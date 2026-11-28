@@ -406,10 +406,19 @@ fn parse_fields(get: &dyn Fn(&str) -> Option<String>) -> Option<InboundEmail> {
 }
 
 /// Extract bare email address from "Name <email>" format.
+///
+/// THE `>` SEARCH MUST START AT THE `<` (measured live 2026-11-28). It used to be
+/// `raw.find('>')`, i.e. from the beginning of the header, so any display name carrying a
+/// closing angle before the address — `"Sales > Orders" <sales@example.com>`, or any of the
+/// obfuscated names spammers send — gave an end offset BEFORE the start and the slice
+/// panicked: `byte range starts at 18 but ends at 7`. A panic here is a LOST message (the
+/// delivery is answered with a dropped connection, so the provider retries into the same
+/// panic), and it is exactly the inbound mail path a customer cannot see failing. Proved
+/// live on production: a token-authenticated delivery with such a name left no row at all.
 fn extract_email_address(raw: &str) -> String {
     if let Some(start) = raw.find('<') {
-        if let Some(end) = raw.find('>') {
-            return raw[start + 1..end].trim().to_lowercase();
+        if let Some(end) = raw[start..].find('>') {
+            return raw[start + 1..start + end].trim().to_lowercase();
         }
     }
     raw.trim().to_lowercase()
@@ -485,5 +494,36 @@ mod tests {
         // The text fields are present and the body is terminated.
         assert!(text.contains("name=\"html\""));
         assert!(text.trim_end().ends_with("--cs-boundary--"));
+    }
+
+    #[test]
+    fn a_display_name_carrying_a_closing_angle_before_the_address_does_not_panic() {
+        // Measured live 2026-11-28: this exact shape panicked the receiver at
+        // `byte range starts at 18 but ends at 7` and the message was never stored.
+        assert_eq!(
+            extract_email_address("\"Sales > Orders\" <sales@example.com>"),
+            "sales@example.com"
+        );
+        assert_eq!(
+            extract_email_address("\"Ops > Support\" <probe@example.invalid>"),
+            "probe@example.invalid"
+        );
+        // The same shape in the two other positions a header can put it.
+        assert_eq!(extract_email_address(">relay< a@b.com>"), "a@b.com");
+        assert_eq!(extract_email_address("<a@b.com> trailing >"), "a@b.com");
+    }
+
+    #[test]
+    fn a_plain_address_and_a_display_name_still_parse() {
+        assert_eq!(
+            extract_email_address("info@example.com"),
+            "info@example.com"
+        );
+        assert_eq!(
+            extract_email_address("David Giraudy <David@Example.COM>"),
+            "david@example.com"
+        );
+        // Nothing usable: empty rather than a panic, so the caller refuses the delivery.
+        assert_eq!(extract_email_address("<>"), "");
     }
 }
