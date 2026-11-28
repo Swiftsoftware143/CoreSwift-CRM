@@ -28,6 +28,8 @@
 //! - `PATCH /api/v1/admin/plan-requests/:id` — one of the three canonical states
 //! - `POST  /api/v1/plan-requests`           — the SIGNED-IN customer door (own workspace, slug
 //!                                             validated against the plan catalogue before writing)
+//! - `GET   /api/v1/plan-requests`           — the SAME door, read back: this workspace's own asks
+//!                                             (scoped on `claims.aid`, never on the request body)
 //!
 //! # Who may read the queue
 //!
@@ -131,6 +133,38 @@ const ONE_SQL: &str = r#"
       LEFT JOIN tenants tn ON tn.id = t.tenant_id
       LEFT JOIN plans p ON p.slug = t.plan_slug
      WHERE t.source = 'plan_request' AND t.id = $1
+"#;
+
+/// One row of a workspace's OWN request list (`GET /api/v1/plan-requests`).
+///
+/// Deliberately narrower than [`PlanRequestRow`]: a customer's own screen needs the plan and where
+/// the ask stands, never another workspace's name, the operator's note copy or any tenant id.
+#[derive(Debug, Serialize, FromRow)]
+pub struct OwnPlanRequestRow {
+    pub id: Uuid,
+    pub plan_slug: Option<String>,
+    pub plan_name: Option<String>,
+    /// The stored ticket status, verbatim — never rewritten.
+    pub status: String,
+    /// The canonical word the customer reads, filled after the read.
+    #[sqlx(skip)]
+    pub state: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// ONE workspace's asks, newest first. Scoped on `tenant_id` in the statement itself, so the caller's
+/// claim is the only thing that decides which rows exist for it.
+const OWN_SQL: &str = r#"
+    SELECT t.id,
+           t.plan_slug,
+           p.name AS plan_name,
+           t.status,
+           t.created_at
+      FROM tickets t
+      LEFT JOIN plans p ON p.slug = t.plan_slug
+     WHERE t.source = 'plan_request' AND t.tenant_id = $1
+     ORDER BY t.created_at DESC
+     LIMIT 20
 "#;
 
 /// The operator gate: platform admin, or an `admin` seat in the platform workspace.
@@ -375,6 +409,28 @@ pub async fn create_plan_request(
     ))
 }
 
+/// `GET /api/v1/plan-requests` — the CALLER'S OWN workspace asks, newest first.
+///
+/// The customer door used to be write-only: after pressing "Request this plan" the row went into the
+/// operator's queue and the buyer could never see it again — closing the modal lost every trace of a
+/// request they had made, so a customer who asked to buy twice had no way to know the first one was
+/// already with us. This read answers that from the workspace the session belongs to (`claims.aid`),
+/// and never from anything the request can supply.
+pub async fn list_own_plan_requests(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl axum::response::IntoResponse> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let mut rows = sqlx::query_as::<_, OwnPlanRequestRow>(OWN_SQL)
+        .bind(tenant_id)
+        .fetch_all(&s.db)
+        .await?;
+    for r in rows.iter_mut() {
+        r.state = queue_status(&r.status).to_string();
+    }
+    Ok(Json(json!({ "count": rows.len(), "items": rows })))
+}
+
 /// The operator queue — mounted at `/api/v1/admin/plan-requests`.
 pub fn admin_router(state: AppState) -> Router<AppState> {
     Router::new()
@@ -397,7 +453,10 @@ pub fn admin_router(state: AppState) -> Router<AppState> {
 /// The signed-in customer door — mounted at `/api/v1/plan-requests`.
 pub fn customer_router(state: AppState) -> Router<AppState> {
     Router::new()
-        .route("/", axum::routing::post(create_plan_request))
+        .route(
+            "/",
+            axum::routing::post(create_plan_request).get(list_own_plan_requests),
+        )
         .layer(axum::middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,
