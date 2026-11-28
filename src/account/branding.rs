@@ -11,7 +11,8 @@
 //! rules in `crate::branding`; this module only wires them to HTTP and to the caller's tenant.
 
 use axum::{
-    extract::{Extension, Multipart, Path, State},
+    extract::{Extension, Path, Request, State},
+    http::HeaderMap,
     response::Response,
     Json,
 };
@@ -79,13 +80,15 @@ const CLEAR_LOGO_URL: &str = "UPDATE tenants \
 pub async fn upload_logo(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
-    mut multipart: Multipart,
+    headers: HeaderMap,
+    request: Request,
 ) -> ApiResult<Json<serde_json::Value>> {
     let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     // STORAGE (B206): a full account keeps accepting mail but takes no new files. Refused BEFORE the
     // bytes are read/stored, with the real numbers in the sentence.
     crate::private_email::storage::enforce_new_file_room(&s.db, tenant_id, "logo").await?;
-    let (content_type, bytes) = crate::image_store::read_uploaded_image(&mut multipart).await?;
+    let (content_type, bytes) =
+        crate::image_store::read_request_image(&s, &headers, request).await?;
     let source_bytes = bytes.len();
 
     // AUTO-SIZE (kanban t_b671a0f7): the customer uploads any PNG/JPEG/GIF/WebP and never touches a

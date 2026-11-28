@@ -6,6 +6,8 @@
 //!
 //! * [`read_uploaded_image`] — the multipart read (first part carrying a filename, size cap,
 //!   MAGIC-BYTE sniff). The upload handler calls this and then persists what it returns.
+//! * [`read_request_image`] — the ONE entry point the handlers use: accepts EITHER a multipart form
+//!   OR a raw image body, so one uploader works against every fleet app.
 //! * [`sniff`] — recognise an image by its bytes, never by the caller's `Content-Type`.
 //! * [`image_response`] — serve stored bytes back with the sniffed type pinned and caching that
 //!   never invites a shared cache to keep one workspace's logo.
@@ -16,9 +18,9 @@
 //! could serve it either.
 
 use axum::{
-    body::Body,
-    extract::Multipart,
-    http::{header, StatusCode},
+    body::{to_bytes, Body},
+    extract::{FromRequest, Multipart, Request},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
 };
 
@@ -102,6 +104,56 @@ pub async fn read_uploaded_image(multipart: &mut Multipart) -> ApiResult<(String
         return Ok((kind.to_string(), data.to_vec()));
     }
     Err(AppError::BadRequest("No image was uploaded".into()))
+}
+
+/// Read an uploaded image from EITHER a `multipart/form-data` form or a RAW image body.
+///
+/// The other fleet apps (FunnelSwift, XrideDispatch) already accept both, so ONE uploader works
+/// against every app; this app historically took the form only, so a client that posted the image as
+/// the raw body was refused by the extractor before the handler ran (measured 2026-11-28: a raw
+/// `image/png` POST to `/api/profile/avatar` with a valid token answered 400 "Invalid multipart
+/// body"). The format is chosen by the `Content-Type` header, but the image is recognised by its
+/// BYTES in either arm — never by the caller's label — and both arms share the same empty-body
+/// refusal, the 2 MB envelope and the magic-byte sniff.
+///
+/// Generic over the router state (`S: Send + Sync`) only so this can call
+/// [`Multipart::from_request`] without naming `AppState`, which would be a larger dependency.
+pub async fn read_request_image<S>(
+    state: &S,
+    headers: &HeaderMap,
+    request: Request,
+) -> ApiResult<(String, Vec<u8>)>
+where
+    S: Send + Sync,
+{
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if content_type.starts_with("multipart/form-data") {
+        let mut multipart = Multipart::from_request(request, state)
+            .await
+            .map_err(|e| AppError::BadRequest(format!("Invalid multipart body: {e}")))?;
+        return read_uploaded_image(&mut multipart).await;
+    }
+
+    let data = to_bytes(request.into_body(), ENVELOPE_BYTES)
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Failed to read the image: {e}")))?;
+    if data.is_empty() {
+        return Err(AppError::BadRequest("The image file is empty".into()));
+    }
+    if data.len() > MAX_IMAGE_BYTES {
+        return Err(AppError::BadRequest(format!(
+            "The image must be {} bytes or smaller (2 MB minus the upload envelope)",
+            MAX_IMAGE_BYTES
+        )));
+    }
+    let kind = sniff(&data)
+        .ok_or_else(|| AppError::BadRequest("Upload a PNG, JPEG, GIF or WebP image".into()))?;
+    Ok((kind.to_string(), data.to_vec()))
 }
 
 // ── Auto-sizing (kanban t_b671a0f7) ────────────────────────────────────────────────────────────

@@ -16,7 +16,8 @@
 //! * `GET  /api/avatars/:user_id`   — PUBLIC: serve the stored bytes (mounted in main.rs)
 
 use axum::{
-    extract::{Extension, Multipart, Path, State},
+    extract::{Extension, Path, Request, State},
+    http::HeaderMap,
     response::{IntoResponse, Response},
     Json,
 };
@@ -267,7 +268,8 @@ pub async fn change_password(
 pub async fn upload_avatar(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
-    mut multipart: Multipart,
+    headers: HeaderMap,
+    request: Request,
 ) -> ApiResult<Json<Value>> {
     let id = subject(&c)?;
     // STORAGE (B206): the same file door rule as the workspace logo — a full account takes no new
@@ -275,7 +277,8 @@ pub async fn upload_avatar(
     if let Ok(tenant_id) = Uuid::parse_str(&c.aid) {
         crate::private_email::storage::enforce_new_file_room(&s.db, tenant_id, "picture").await?;
     }
-    let (content_type, bytes) = crate::image_store::read_uploaded_image(&mut multipart).await?;
+    let (content_type, bytes) =
+        crate::image_store::read_request_image(&s, &headers, request).await?;
     let byte_len = bytes.len();
 
     sqlx::query(
