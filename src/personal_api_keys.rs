@@ -107,6 +107,31 @@ pub async fn mint_with_role(
         )));
     }
     let full_key = generate_key();
+    // A key with NO user is a key that cannot authenticate. The external door resolves a key only
+    // when the user behind it is active and open (`resolve_key`:
+    // `coalesce((SELECT (u.is_active AND u.closed_at IS NULL) …), false)`), so `crm-swift mint-key`
+    // — which passes `None` on purpose, because an operator provisioning a sibling app has no
+    // customer password — used to mint a credential that was born dead (measured 2026-11-28: a
+    // freshly minted key answered 401 "Authentication required" on `GET /api/external/lists`, from
+    // the origin and through the edge). Bind the workspace OWNER instead, so the operator door mints
+    // exactly what a console mint would and the key keeps its user-bound lifecycle.
+    let user_id = match user_id {
+        Some(id) => Some(id),
+        None => sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM users WHERE tenant_id = $1 AND is_active AND closed_at IS NULL \
+             ORDER BY (role = 'owner') DESC, created_at LIMIT 1",
+        )
+        .bind(tenant_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(AppError::Database)?,
+    };
+    let Some(user_id) = user_id else {
+        return Err(AppError::BadRequest(
+            "this workspace has no active user to own an API key — add one before minting"
+                .to_string(),
+        ));
+    };
     let hash = key_hash(&full_key);
     let prefix = key_prefix(&full_key);
     // Fail closed: `seal` refuses when the server secret is missing, so a key is never stored in
