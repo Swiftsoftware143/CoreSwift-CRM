@@ -40,6 +40,23 @@ pub async fn auth_middleware(
         .strip_prefix("Bearer ")
         .ok_or(AppError::Unauthorized)?;
 
+    let claims = authenticate_bearer(&state, token).await?;
+
+    req.extensions_mut().insert(claims);
+    Ok(next.run(req).await)
+}
+
+/// Does THIS bearer token name a live session? Every check the boundary makes, in ONE place, so the
+/// refusing middleware above and the optional-identity one below cannot drift apart:
+///   * signature and expiry (`verify_token`);
+///   * the logout blacklist (fail OPEN on a Redis error or timeout, as the block explains);
+///   * the workspace (`tenants` row named by `aid`) still exists;
+///   * the user (`sub`) still exists, is enabled, and did not change password after the token was
+///     minted.
+///
+/// # Errors
+/// `401 Unauthorized` for every refusal — the same answer an expired token gets.
+pub async fn authenticate_bearer(state: &AppState, token: &str) -> Result<Claims, AppError> {
     let claims = verify_token(token, &state.config.jwt_secret)?;
 
     // Reject tokens invalidated by POST /api/auth/logout. The logout handler has always written
@@ -134,8 +151,41 @@ pub async fn auth_middleware(
         }
     }
 
-    req.extensions_mut().insert(claims);
-    Ok(next.run(req).await)
+    Ok(claims)
+}
+
+/// Optional-identity middleware, for the few routes that answer EITHER a signed-in session OR an
+/// external API key (`/api/mail-compliance/overview` and its suppress-list reader are the pair).
+///
+/// Written after a measured defect (2026-11-28): those two handlers already took
+/// `Option<Extension<Claims>>`, but their router carried NO middleware, so the extension was NEVER
+/// populated — every signed-in caller was answered `401 {"error":"no tenant"}` and the tenant
+/// console's own 401 arm then signed the operator out of the whole app when they opened the
+/// Compliance tab. This middleware inserts the verified claims when a valid bearer is present and
+/// otherwise CONTINUES anonymously: the handler still requires a claim or a key, so nothing becomes
+/// reachable that was not reachable before. A refused credential is dropped silently rather than
+/// turned into a 401 here, because this layer cannot know whether a key will answer instead.
+pub async fn session_claims_if_present(
+    State(state): State<AppState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let token = req
+        .headers()
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|h| h.strip_prefix("Bearer "));
+    if let Some(token) = token {
+        match authenticate_bearer(&state, token).await {
+            Ok(claims) => {
+                req.extensions_mut().insert(claims);
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "optional credential refused; continuing without a session")
+            }
+        }
+    }
+    next.run(req).await
 }
 
 /// Is the workspace named by a token's `aid` claim still in `tenants`?

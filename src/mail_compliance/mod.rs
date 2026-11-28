@@ -1736,9 +1736,20 @@ pub fn router(state: AppState) -> Router<AppState> {
         ))
         .with_state(state.clone());
 
+    // Key OR session. These two handlers take `Option<Extension<Claims>>` and fall back to an API
+    // key, so they must NOT sit behind the refusing middleware above — and they must not sit behind
+    // NO middleware either, which is what this pair shipped as until 2026-11-28: the extension was
+    // never populated, so every signed-in caller was answered 401 "no tenant" (measured on the live
+    // container with a valid platform-admin token) and the console's 401 arm then signed the
+    // operator out. `session_claims_if_present` inserts verified claims when a bearer is present and
+    // otherwise continues, leaving the key arm exactly as it was.
     let key_or_session: Router<AppState> = Router::new()
         .route("/suppressions", get(list_suppressions))
-        .route("/overview", get(overview));
+        .route("/overview", get(overview))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::middleware::session_claims_if_present,
+        ));
 
     session_only.merge(key_or_session).with_state(state)
 }
