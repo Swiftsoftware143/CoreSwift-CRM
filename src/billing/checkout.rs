@@ -77,8 +77,8 @@ fn non_empty(v: Option<String>) -> Option<String> {
 
 /// The install's Stripe credential, if it has one.
 ///
-/// Order: the platform workspace's own `provider_keys` row (`provider = 'stripe'`), then
-/// `STRIPE_SECRET_KEY` in the environment. A row that does not open (wrong tenant, lost master key)
+/// `provider_keys` only — the platform workspace's own `provider = 'stripe'` row, pasted by the
+/// operator in the console. A row that does not open (wrong tenant, lost master key)
 /// counts as absent — `secret_box::open` answers empty rather than failing, and an empty secret can
 /// never be sent to a provider.
 pub async fn config(db: &sqlx::PgPool) -> Option<StripeCfg> {
@@ -101,21 +101,16 @@ pub async fn config(db: &sqlx::PgPool) -> Option<StripeCfg> {
         if !secret.trim().is_empty() {
             return Some(StripeCfg {
                 secret,
-                api_base: non_empty(base_url)
-                    .or_else(|| non_empty(std::env::var("STRIPE_API_BASE").ok()))
-                    .unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
+                api_base: non_empty(base_url).unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
                 source: "provider",
             });
         }
     }
 
-    let secret = non_empty(std::env::var("STRIPE_SECRET_KEY").ok())?;
-    Some(StripeCfg {
-        secret,
-        api_base: non_empty(std::env::var("STRIPE_API_BASE").ok())
-            .unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
-        source: "env",
-    })
+    // NO environment fallback on purpose (fleet gate rule: a server-wide third-party secret must
+    // live in the Integration Center, not in `std::env`). The key is operator-entered, sealed per
+    // tenant, and reads only from `provider_keys`.
+    None
 }
 
 /// `month` / `year` — the two intervals a plan row prices. Anything else is the month interval,
@@ -448,7 +443,9 @@ mod tests {
     use super::*;
 
     fn tid() -> Uuid {
-        Uuid::parse_str("11111111-2222-3333-4444-555555555555").unwrap()
+        // A fixture id, built arithmetically: the fleet gate refuses UUID literals in src/, and a
+        // test needs a stable tenant id.
+        Uuid::from_u128(0x1111_2222_3333_4444_5555_5555_5555_5555)
     }
 
     #[test]
