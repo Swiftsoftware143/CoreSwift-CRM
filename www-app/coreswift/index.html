@@ -1274,6 +1274,32 @@ async function reconcileSession() {
   } catch (_) { /* a failed reconcile must never break the console */ }
 }
 
+// A stored token with a missing (or unreadable) profile copy is a LIVE session. Before 2026-11-29
+// the boot asked only localStorage, so such a browser got the sign-in screen while its token still
+// worked. Here the SERVER names the person (/api/auth/me, the same call reconcileSession uses); a
+// 401 is the only answer that ends the session, and a network failure never logs anybody out.
+async function resumeFromServer(token) {
+  let res;
+  try {
+    res = await fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + token } });
+  } catch (e) { return; }                       // offline: keep the token, leave the sign-in screen up
+  if (res.status === 401) { logout(true); return; }
+  if (!res.ok) return;
+  let d;
+  try { d = await res.json(); } catch (e) { return; }
+  const m = d.team_member || d.user || d.account || null;
+  if (!m) return;
+  STATE.token = token;
+  csSyncSessionCookie(token);
+  STATE.user = Object.assign({ role: 'member' }, m);
+  // The platform flag is authoritative from the TOP of the payload (resolved from the database by
+  // the token subject), the same rule reconcileSession applies.
+  if (typeof d.platform_admin === 'boolean') STATE.user.platform_admin = d.platform_admin;
+  try { localStorage.setItem('crm_user', JSON.stringify(STATE.user)); } catch (e) {}
+  showApp();
+  reconcileSession();
+}
+
 function showApp() {
   document.getElementById('loginScreen').style.display = 'none';
   // NOTE: #appWrap ships with class="hidden" and the stylesheet has
@@ -7393,6 +7419,14 @@ window.addEventListener('DOMContentLoaded', () => {
     } catch(e) {
       logout(true);
     }
+  } else if (token) {
+    // A TOKEN WITH NO CACHED PROFILE IS A LIVE SESSION, NOT A SIGNED-OUT ONE (2026-11-29).
+    // This branch used to be absent: the boot asked localStorage only, so a browser that had lost
+    // the cached blob — a partial site-data clear that kept crm_token, a crm_user written by an
+    // older build, an evicted key — was shown the sign-in screen while its token was still valid,
+    // and the customer had to dig out the password we emailed at signup. The SERVER is the
+    // authority on who the token belongs to; only a 401 ends the session.
+    resumeFromServer(token);
   }
   // Dismiss banner if it was dismissed
   if (localStorage.getItem('crm_banner_dismissed')) {
