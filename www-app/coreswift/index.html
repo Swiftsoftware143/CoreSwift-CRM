@@ -13554,7 +13554,10 @@ TAB_LOADERS['calendar'] = loadCalendarTab;
 
 TAB_LOADERS['pipelines'] = loadPipelinesTab;
 TAB_LOADERS['deals'] = function () { loadPipelinesTab(); dlLoadFields(); };
-TAB_LOADERS['notifications'] = function () { ntLoadRules(); };
+// The feed is loaded HERE, with the alert rules (measured 2026-11-29: this override replaced the
+// loader that called loadNotifications, so opening Notifications left 'Loading notifications...'
+// spinning for ever while the header bell counted 1 unread).
+TAB_LOADERS['notifications'] = function () { loadNotifications(); ntLoadRules(); };
 TAB_LOADERS['campaigns'] = loadCampaignsTab;
 
 // A BROADCAST is not a campaign: a campaign drips a sequence to people enrolled one at a time, a broadcast
