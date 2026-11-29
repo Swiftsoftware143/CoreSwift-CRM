@@ -301,7 +301,7 @@ async fn get_company(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, To
                 co.city, co.state, co.country, coalesce(co.is_active, true) AS is_active,
                 co.created_at, left(coalesce(co.description, ''), 1000) AS description_excerpt,
                 (SELECT count(*) FROM contacts c
-                  WHERE c.company_id = co.id AND c.tenant_id::text = any($1::text[])) AS contact_count,
+                  WHERE c.company_id = co.id AND c.tenant_id::text = any($1::text[]) AND c.is_active = true) AS contact_count,
                 (SELECT count(*) FROM opportunities o
                   WHERE o.company_id = co.id AND o.tenant_id::text = any($1::text[])) AS deal_count
            FROM companies co

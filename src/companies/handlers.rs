@@ -18,10 +18,14 @@ pub async fn list(
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
     // `contact_count` is not a column of `companies`: it is computed here (and in the three
+    // It counts the contacts the console SHOWS: the Contacts tab, the dashboard tiles and
+    // Analytics all filter `is_active = true`, so counting deactivated rows here put a
+    // number on the Companies tab that the contact list never showed (measured
+    // 2026-11-29: 2 counted, 1 listed). Same rule as the tag counts (t_7a54cc6a).
     // sibling queries below) because the tenant shell's Companies tab renders it (t_87036de2).
     let companies = sqlx::query_as::<_, Company>(
         "SELECT c.*, (SELECT COUNT(*) FROM contacts ct \
-         WHERE ct.company_id = c.id AND ct.tenant_id = c.tenant_id) AS contact_count \
+         WHERE ct.company_id = c.id AND ct.tenant_id = c.tenant_id AND ct.is_active = true) AS contact_count \
          FROM companies c WHERE c.tenant_id = $1 AND c.is_active = true ORDER BY c.name",
     )
     .bind(tenant_id)
@@ -69,7 +73,7 @@ pub async fn create(
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
                    $17, $18)
            RETURNING co.*, (SELECT COUNT(*) FROM contacts ct
-             WHERE ct.company_id = co.id AND ct.tenant_id = co.tenant_id) AS contact_count"#,
+             WHERE ct.company_id = co.id AND ct.tenant_id = co.tenant_id AND ct.is_active = true) AS contact_count"#,
     )
     .bind(Uuid::new_v4())
     .bind(tenant_id)
@@ -102,7 +106,7 @@ pub async fn get(
     let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
     let company = sqlx::query_as::<_, Company>(
         "SELECT c.*, (SELECT COUNT(*) FROM contacts ct \
-         WHERE ct.company_id = c.id AND ct.tenant_id = c.tenant_id) AS contact_count \
+         WHERE ct.company_id = c.id AND ct.tenant_id = c.tenant_id AND ct.is_active = true) AS contact_count \
          FROM companies c WHERE c.id = $1 AND c.tenant_id = $2",
     )
     .bind(id)
@@ -161,7 +165,7 @@ pub async fn update(
             description = COALESCE($17, description), updated_at = NOW()
            WHERE id = $18 AND tenant_id = $19
            RETURNING co.*, (SELECT COUNT(*) FROM contacts ct
-             WHERE ct.company_id = co.id AND ct.tenant_id = co.tenant_id) AS contact_count"#,
+             WHERE ct.company_id = co.id AND ct.tenant_id = co.tenant_id AND ct.is_active = true) AS contact_count"#,
     )
     .bind(&req.name)
     .bind(&req.domain)
