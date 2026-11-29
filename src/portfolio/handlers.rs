@@ -293,6 +293,13 @@ pub async fn internal_create(
         .to_string();
     let id = Uuid::new_v4();
 
+    // Harness provenance (kanban t_59666121, same helper/arms as 7ddb2ad): this sync mints a
+    // tenant on behalf of an internal caller, so a harness-driven portfolio push would otherwise
+    // land a root indistinguishable from a customer's on every sweep arm — the nightly key-gap
+    // guard reports any bare-uuid-slug tenant with no marker. NULL when the header is absent or
+    // ill-formed (harness_marker never fails), which is the previous behaviour for every real caller.
+    let probe_harness = crate::auth::handlers::harness_marker(&headers);
+
     // Ensure tenant exists (FK constraint). The mint and its plan row commit TOGETHER (kanban
     // t_6f225dd4): a tenant with no `tenant_plans` row resolves through
     // `module_registry::resolve`'s `no_plan` arm — every registered module granted and NO numeric
@@ -300,21 +307,30 @@ pub async fn internal_create(
     // only writes a plan row for a tenant it actually created.
     let mut tx = s.db.begin().await?;
     let created: Option<(Uuid,)> = sqlx::query_as(
-        "INSERT INTO tenants (id, name, slug) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING RETURNING id",
+        "INSERT INTO tenants (id, name, slug, probe_harness) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING RETURNING id",
     )
     .bind(tenant_id)
     .bind(&name)
     .bind(&slug)
+    .bind(&probe_harness)
     .fetch_optional(&mut *tx)
     .await?;
     if created.is_some() {
         crate::billing::seat_default_plan(&mut tx, tenant_id).await?;
-        // …and its key, in the SAME transaction (plan §6 rule 5, kanban t_a68c7658). Only for the
-        // tenant this request actually CREATED: the ON CONFLICT arm above is an existing workspace
-        // and keeps whatever key it already holds.
-        crate::personal_api_keys::mint_account_key(&mut tx, tenant_id, None, &name).await?;
     }
     tx.commit().await?;
+
+    // …and its key (plan §6 rule 5, kanban t_a68c7658). BEST EFFORT, the same shape as the two
+    // sibling sync sinks (kanban t_e2364c41): the mint used to run INSIDE the tenant transaction,
+    // so a workspace with no active user made it fail and rolled the mint back — this route answered
+    // 400 and created nothing for every new tenant_id (measured on the live container, t_59666121).
+    // A sync request is never refused because a key could not be minted; the mint runs the moment
+    // the tenant commits and `personal_api_keys::sweep_missing_account_keys` repairs a miss. Only
+    // for the tenant this request actually CREATED: the ON CONFLICT arm above is an existing
+    // workspace and keeps whatever key it already holds.
+    if created.is_some() {
+        crate::personal_api_keys::mint_account_key_best_effort(&s.db, tenant_id, None, &name).await;
+    }
 
     sqlx::query(
         "INSERT INTO portfolio_companies (id, tenant_id, name, slug, email, description) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING"
