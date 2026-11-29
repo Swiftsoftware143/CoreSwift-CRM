@@ -1806,7 +1806,8 @@ async function payByCard(idx, btn) {
     const res = await fetch('/api/billing/checkout/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + STATE.token },
-      body: JSON.stringify({ plan_slug: p.slug || p.name, interval: 'month' })
+      body: JSON.stringify({ plan_slug: p.slug || p.name,
+        interval: ((btn && btn.getAttribute('data-pay-interval')) === 'year') ? 'year' : 'month' })
     });
     const d = await res.json().catch(function () { return {}; });
     if (!res.ok || !d.url) {
@@ -1938,9 +1939,17 @@ async function openUpgradeModal() {
         ? ['One private inbox on your own domain', 'Send and receive with your own Mailgun account',
            'Mailbox only — no CRM, calendar or campaigns']
         : planFeatureList(p.features);
+      // THE ANNUAL PRICE IS OFFERED ON EVERY TIER (2026-11-29). `plans.price_yearly` is set on
+      // every active rung (starter 290, professional 790, enterprise 1190, agency 1490 — two months
+      // free on each) and `POST /api/billing/checkout/session` already mints a yearly session, but
+      // this modal printed the annual figure only for the standalone Inbox door and always asked the
+      // server for `month`. A customer could therefore never buy the yearly plan the catalogue prices.
+      const yearly = Math.round(Number(p.price_yearly) || 0);
       const priceLine = isInbox
         ? `${price}<span>/mo</span><div style="font-size:12px;opacity:.75;margin-top:2px">$${p.price_yearly || 10}/yr — two months free</div>`
-        : `${price}<span>/mo</span>`;
+        : `${price}<span>/mo</span>` + (yearly > 0
+            ? `<div style="font-size:12px;opacity:.75;margin-top:2px">or $${yearly}/yr — two months free</div>`
+            : '');
       plansHtml += `<div class="plan-card${isCurrent?' current':''}">
         ${isCurrent ? '<span class="badge badge-primary plan-badge">Current</span>' : ''}
         <div class="plan-name">${escapeHtml(p.name)}</div>
@@ -1955,6 +1964,9 @@ async function openUpgradeModal() {
         ${(!isCurrent && p.is_active !== false && cardCheckout
             && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0))
           ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" style="margin-top:8px;display:inline-block">Pay by card</button>`
+          : ''}
+        ${(!isCurrent && p.is_active !== false && cardCheckout && yearly > 0)
+          ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" data-pay-interval="year" style="margin-top:8px;display:inline-block">Pay yearly — $${yearly}</button>`
           : ''}
         <div data-pay-note="${i}" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
         ${(!isCurrent && p.is_active === false)
