@@ -252,7 +252,38 @@ tr:hover td{background:var(--bg-hover)}
 .grid-2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
 .grid-4{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
-@media(max-width:768px){.grid-2,.grid-3,.grid-4{grid-template-columns:1fr}}
+/* SHELL WIDTH (2026-11-29): both wrappers are flex items and default to min-width:auto, so a wide
+   table inside a screen grew the flex item past the viewport and the whole page (sidebar + header)
+   scrolled sideways — measured live at 1440 on Pipelines & Deals, Deals and Inbox (1660 vs 1440) and
+   Email Domains & Sending (1573). min-width:0 lets .content (overflow:auto) pan the table inside the
+   content area instead. Desktop layout is otherwise untouched. */
+#appWrap{min-width:0}
+.main-wrap{min-width:0}
+
+/* ===== PHONE SHELL (ported 2026-11-29 from www-admin/index.html, kanban t_a6772c00) =====
+   This shell had no width breakpoint for itself: .sidebar is position:fixed at 260px and
+   .main-wrap carries margin-left:var(--sidebar-w) at every width, so a 390px phone left the
+   content 130px and pushed the rest of every view off-screen (measured live 2026-11-29 at
+   390x844 on app.coreswiftcrm.com: documentElement.scrollWidth 1167 vs innerWidth 390).
+   CoreSwift's own convention is the 60px icon rail (STATE.sidebarCollapsed / .sidebar.collapsed),
+   so that is what a phone gets. Both shell rules need !important: the base .main-wrap{margin-left}
+   and the JS-driven .main-wrap.expanded carry their own specificity. Desktop is untouched. */
+@media(max-width:768px){
+  .grid-2,.grid-3,.grid-4{grid-template-columns:1fr}
+  #appWrap{width:100%;min-width:0!important}
+  .main-wrap{min-width:0!important}
+  .sidebar{width:var(--sidebar-collapsed)!important}
+  .sidebar .nav-text,.sidebar .nav-arrow,.sidebar .sidebar-brand-text,.sidebar .nav-group-label{display:none!important}
+  .sidebar .nav-item{justify-content:center;padding:10px 0}
+  .sidebar .nav-icon{margin-right:0;font-size:1.2rem}
+  .sidebar .collapse-btn{display:none}
+  .main-wrap,.main-wrap.expanded{margin-left:var(--sidebar-collapsed)!important}
+  .header{padding:0 12px}
+  .header-title{font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .user-btn #userEmail{display:none}
+  .content-inner{padding:16px}
+  table{max-width:100%}
+}
 
 /* ===== PROVIDER CARDS ===== */
 .provider-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
