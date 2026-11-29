@@ -1219,6 +1219,49 @@ window.bcSend = async function () {
   } catch (e) { out.textContent = 'Could not send: ' + e.message; toast('Could not send: ' + e.message, 'error'); }
 };
 
+// ── THE SETUP DOCUMENTS ARE READ INSIDE THE CONSOLE (2026-11-29) ─────────────────────────────
+// These three documents used to open in a new tab as a blob URL, and every link BETWEEN them died:
+// the guide links `/onboarding.html`, and the web server closes that path on purpose (the setup
+// docs must not be readable before login), so a reader who pressed "The setup order that works"
+// was answered 404 by this app's own vhost — measured live 2026-11-29 on app.coreswiftcrm.com for
+// anon AND for a caller carrying the session cookie, while `/api/docs/guide` (200) carried the
+// dead href. The document now renders in an overlay INSIDE the console and a click on any of the
+// three names opens that document in the same overlay: the session door is the only one that works.
+const DOC_TITLES = { guide: 'User guide', onboarding: 'The setup order that works', help: 'Help' };
+const DOC_NAME_RE = /^(?:https?:\/\/[^/]+)?\/?(guide|onboarding|help)\.html(?:#.*)?$/;
+
+function csDocOverlay() {
+  let ov = document.getElementById('csDocOverlay');
+  if (ov) return ov;
+  ov = document.createElement('div');
+  ov.id = 'csDocOverlay';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#fff;display:flex;flex-direction:column';
+  ov.innerHTML =
+    '<div style="display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid #e5e7eb;background:#fff">' +
+      '<strong id="csDocTitle" style="flex:1;font-size:15px"></strong>' +
+      '<button class="btn btn-secondary btn-sm" id="csDocClose" type="button">Close</button>' +
+    '</div>' +
+    '<iframe id="csDocFrame" title="Setup document" style="flex:1;width:100%;border:0"></iframe>';
+  document.body.appendChild(ov);
+  ov.querySelector('#csDocClose').addEventListener('click', function () { ov.remove(); });
+  return ov;
+}
+
+// The document is same-origin (srcdoc), so its own links can be read and re-routed into the
+// viewer instead of navigating to a path this app answers 404 for.
+function csBindDocLinks(frameDoc) {
+  if (!frameDoc || frameDoc.__csDocBound) return;
+  frameDoc.__csDocBound = true;
+  frameDoc.addEventListener('click', function (e) {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const m = DOC_NAME_RE.exec((a.getAttribute('href') || '').trim());
+    if (!m) return;
+    e.preventDefault();
+    csOpenDoc(m[1]);
+  });
+}
+
 async function csOpenDoc(name) {
   try {
     const res = await fetch('/api/docs/' + encodeURIComponent(name), {
@@ -1227,9 +1270,13 @@ async function csOpenDoc(name) {
     if (res.status === 401) { toast('Sign in again to read the guide.', 'error'); return; }
     if (!res.ok) { toast('Could not open that document (' + res.status + ').', 'error'); return; }
     const html = await res.text();
-    const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
-    window.open(url, '_blank', 'noopener');
-    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    const ov = csDocOverlay();
+    ov.querySelector('#csDocTitle').textContent = DOC_TITLES[name] || name;
+    const frame = ov.querySelector('#csDocFrame');
+    frame.onload = function () {
+      try { csBindDocLinks(frame.contentDocument); } catch (e) { /* never block the document */ }
+    };
+    frame.srcdoc = html;
   } catch (e) { toast('Could not open that document: ' + e.message, 'error'); }
 }
 
