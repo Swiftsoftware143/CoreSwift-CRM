@@ -1790,6 +1790,43 @@ async function requestPlanChange(idx, btn) {
 // paid. This files the same public support request the "Request this plan" button files — naming the
 // plan, its price and the workspace — so the payment and the plan switch meet. It runs before the new
 // tab opens, never blocks it, and its failure costs only the note.
+// PAY BY CARD (kanban t_da0e10b9). "Every paid plan's payment page answers 404" — a buyer's press
+// had nowhere to go. This mints a card checkout for the plan the buyer is looking at: the server
+// prices it from the plan row, the buyer pays on the provider's own hosted page, and the plan is
+// switched by our team when the money lands — the same rule the Request button states. A refusal
+// is shown in the card's own note (never a toast that vanishes) and the Request door stays open.
+async function payByCard(idx, btn) {
+  const p = (window.__csUpgradePlans || [])[idx];
+  if (!p) return;
+  const note = document.querySelector('#modalContainer [data-pay-note="' + idx + '"]');
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Opening secure checkout…'; }
+  if (note) { note.style.display = 'block'; note.style.color = 'var(--text-secondary)'; note.textContent = 'Creating your secure card page…'; }
+  try {
+    const res = await fetch('/api/billing/checkout/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + STATE.token },
+      body: JSON.stringify({ plan_slug: p.slug || p.name, interval: 'month' })
+    });
+    const d = await res.json().catch(function () { return {}; });
+    if (!res.ok || !d.url) {
+      throw new Error((d && d.message) ? d.message : ('HTTP ' + res.status));
+    }
+    if (note) {
+      note.style.color = 'var(--text-secondary)';
+      note.textContent = 'Taking you to the secure card page for ' + (p.name || p.slug) +
+        ' — nothing is charged by this app.';
+    }
+    window.location.href = d.url;
+  } catch (e) {
+    if (note) {
+      note.style.color = 'var(--error)';
+      note.textContent = e.message || 'The card page could not be opened — press Request this plan and our team will take it from here.';
+    }
+    if (btn) { btn.disabled = false; btn.textContent = label || 'Pay by card'; }
+  }
+}
+
 async function recordPaymentHandoff(idx) {
   const p = (window.__csUpgradePlans || [])[idx];
   if (!p) return;
@@ -1866,7 +1903,12 @@ async function openUpgradeModal() {
   try {
     // same envelope: without the unwrap `plans.forEach` did not exist and the modal could not list a
     // single plan (it painted an error instead of "No plans available")
-    const plans = famList(await API.get('/billing/plans'), 'plans');
+    const plansRes = await API.get('/billing/plans');
+    const plans = famList(plansRes, 'plans');
+    // CARD RAIL (kanban t_da0e10b9). The server says whether THIS install can mint a card
+    // checkout straight from the plan row. True means every active paid tier can be paid for by
+    // card without the operator pasting a hosted link anywhere, so the card door is offered.
+    const cardCheckout = !!(plansRes && plansRes.card_checkout);
     // The Inbox door ($1/mo, $10/yr): a STANDALONE plan, not a rung of the CRM ladder. It ships
     // inactive until a payment page exists, so `GET /plans` (active only) never returns it — the
     // console still has to SHOW it, with its own annual price and a request path, or the receive-only
@@ -1910,6 +1952,10 @@ async function openUpgradeModal() {
         ${(!isCurrent && p.is_active !== false && payLinkKind(p.checkout_url) === 'ok')
           ? `<a class="btn btn-secondary btn-sm" data-pay-link="${i}" href="${escapeHtml(String(p.checkout_url).trim())}" target="_blank" rel="noopener" style="margin-top:8px;display:inline-block">Open payment page</a>`
           : ''}
+        ${(!isCurrent && p.is_active !== false && cardCheckout
+            && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0))
+          ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" style="margin-top:8px;display:inline-block">Pay by card</button>`
+          : ''}
         <div data-pay-note="${i}" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
         ${(!isCurrent && p.is_active === false)
           ? `<div data-plan-not-on-sale="1" style="font-size:12px;opacity:.8;margin-top:8px">Sales are not open for this plan yet — pressing Request reaches our team, and nothing is charged.</div>`
@@ -1943,10 +1989,16 @@ async function openUpgradeModal() {
     }
     var anyPayLink = plans.some(p => payLinkKind(p.checkout_url) === 'ok'
       && String(p.id) !== String(STATE.planId));
+    var cardDoor = cardCheckout && plans.some(function (p) {
+      return String(p.id) !== String(STATE.planId) && p.is_active !== false
+        && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0);
+    });
     plansHtml += '<p style="color:var(--text-secondary);font-size:13px;margin-top:14px;text-align:center">'
-      + (anyPayLink
-        ? 'A plan with a payment page can be paid for now: <strong>Open payment page</strong> takes you to our own secure checkout, and your account is switched onto the plan once the payment lands. Prefer a hand-off from our team? Press <strong>Request this plan</strong>.'
-        : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> and it reaches our team.')
+      + (cardDoor
+        ? '<strong>Pay by card</strong> takes you to our secure card checkout for the plan you picked, and your account is switched onto that plan once the payment lands. Prefer to pay another way, or want our team to do it? Press <strong>Request this plan</strong>.'
+        : (anyPayLink
+          ? 'A plan with a payment page can be paid for now: <strong>Open payment page</strong> takes you to our own secure checkout, and your account is switched onto the plan once the payment lands. Prefer a hand-off from our team? Press <strong>Request this plan</strong>.'
+          : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> and it reaches our team.'))
       + '</p>';
     plansHtml += '<p id="planRequestNote" data-plan-request-note style="display:none;color:var(--success);font-size:13px;margin-top:8px;text-align:center"></p>';
     document.querySelector('#modalContainer .modal-body').innerHTML = plansHtml;
@@ -2022,6 +2074,12 @@ async function openUpgradeModal() {
     // it, and a failure only loses the note, never the navigation.
     document.querySelectorAll('#modalContainer [data-pay-link]').forEach(a => {
       a.addEventListener('click', () => recordPaymentHandoff(Number(a.getAttribute('data-pay-link'))));
+    });
+    // The card door: one press mints a real provider session for THIS plan and sends the buyer
+    // to the provider's own page (the money never touches this app). A refusal is painted in the
+    // card's own note, verbatim, and the Request button stays available beside it.
+    document.querySelectorAll('#modalContainer [data-card-pay]').forEach(b => {
+      b.addEventListener('click', () => payByCard(Number(b.getAttribute('data-card-pay')), b));
     });
   } catch(e) {
     document.querySelector('#modalContainer .modal-body').innerHTML = `<p style="color:var(--error)">Failed to load plans: ${escapeHtml(e.message)}</p>`;
@@ -14560,7 +14618,7 @@ window.appGuidePages = {
   webhooks:        { title: "Webhooks", desc: "Send your account's events out to another system in real time.", actions: ["Add an endpoint", "Pick which events it receives"] },
   portfolio:       { title: "Portfolio Companies", desc: "Platform operator view: the businesses managed on this platform. Sync New Company gives a company its own workspace and owner login, emails the owner the login details, and converts a record that has no account behind it \u2014 pressing it again only refreshes the details.", actions: ["Open a company", "Change its plan", "Press \ud83d\udd04 Sync New Company to give a record its own account \u2014 the owner is emailed the login"] },
   users:           { title: "Users", desc: "Platform operator view: every user account across the platform with the workspace it belongs to. This list is read-only — no screen on it creates a person; people join an account through that account's own Team & Invites.", actions: ["Look up a person and the workspace they belong to", "Add somebody from the tenant console under Team & Invites"] },
-  billing:         { title: "Billing & Plans", desc: "Your bill, the plan this account is on, and every plan it could move to. Nothing on this screen changes the plan by itself. Your bill states the one amount due, says there is one subscription, names any plan that ended when the workspace last moved, and states either the next charge date or — when the paid period has already ended and no renewal is on record — the date that period ended, with the fact that nothing has been charged since. Each tier that is not yours carries Request this plan, which tells our team which workspace is asking and charges nothing; a tier that already has a payment page also shows Open payment page, and pressing it files the same request first. When the team has written how to pay, a How to pay for a paid plan block sits at the bottom of the plan list with their own directions. Cancel subscription drops the workspace to the Free plan as soon as you confirm.", actions: ["Read Your bill — the amount, the single subscription and either the next charge date or the date the paid period ended", "Press Request this plan on a tier you want — our team makes the change and nothing is charged here", "Open payment page where a tier shows one, then your request is already filed", "Cancel subscription to drop back to Free at once — it asks you to confirm first"] },
+  billing:         { title: "Billing & Plans", desc: "Your bill, the plan this account is on, and every plan it could move to. Nothing on this screen changes the plan by itself. Your bill states the one amount due, says there is one subscription, names any plan that ended when the workspace last moved, and states either the next charge date or — when the paid period has already ended and no renewal is on record — the date that period ended, with the fact that nothing has been charged since. Each tier that is not yours carries Request this plan, which tells our team which workspace is asking and charges nothing; a tier that already has a payment page also shows Open payment page, and pressing it files the same request first; where the install can take cards, Pay by card opens our secure card checkout for that tier. When the team has written how to pay, a How to pay for a paid plan block sits at the bottom of the plan list with their own directions. Cancel subscription drops the workspace to the Free plan as soon as you confirm.", actions: ["Read Your bill — the amount, the single subscription and either the next charge date or the date the paid period ended", "Press Request this plan on a tier you want — our team makes the change and nothing is charged here", "Open payment page where a tier shows one, then your request is already filed", "Cancel subscription to drop back to Free at once — it asks you to confirm first"] },
   widgets:         { title: "Widgets", desc: "Platform operator view: embeddable pieces you can add to a customer's site.", actions: ["Create a widget"] },
   "native-apps":   { title: "Native Apps", desc: "Platform operator view: the mobile and desktop apps offered to customers.", actions: ["Review the apps"] },
   "audit-log":     { title: "Audit Log", desc: "Platform operator view: a record of who changed what, for accountability.", actions: ["Filter by user or action"] },
