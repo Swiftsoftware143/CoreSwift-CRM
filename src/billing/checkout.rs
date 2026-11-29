@@ -320,8 +320,12 @@ pub async fn create_session(
         ));
     }
 
+    // `plans.price_monthly` / `price_yearly` are NUMERIC; the cast is in the SQL because a NUMERIC
+    // column decoded into `Option<f64>` fails at DECODE time with a 500 (measured live 2026-11-29:
+    // "mismatched types; Rust type Option<f64> (FLOAT8) is not compatible with SQL type NUMERIC").
+    // Money is multiplied by 100 and rounded to integer cents by `amount_cents`.
     let plan: Option<(Uuid, String, String, Option<f64>, Option<f64>, bool)> = sqlx::query_as(
-        "SELECT id, slug, name, price_monthly, price_yearly, is_active \
+        "SELECT id, slug, name, price_monthly::float8, price_yearly::float8, is_active \
            FROM plans \
           WHERE ($1::text IS NOT NULL AND slug = $1) OR ($2::uuid IS NOT NULL AND id = $2) \
           LIMIT 1",
