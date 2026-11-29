@@ -255,7 +255,9 @@ pub async fn mint_account_key_best_effort(
     }
 }
 
-/// The repair step: give a key to every ACTIVE workspace that has never held one.
+/// The repair step: give a key to every ACTIVE workspace that has never held one and has an
+/// active, open user to own it (a workspace with nobody who could authenticate a key is skipped,
+/// never an error — see `KeySweep::skipped_no_active_user`).
 ///
 /// Every door that creates a workspace inside its own transaction mints there and fails closed, so
 /// it cannot produce a keyless row. This sweep exists for the class that cannot take that guarantee
@@ -265,7 +267,16 @@ pub async fn mint_account_key_best_effort(
 ///
 /// Never mints for a workspace that HAS a key row, active or revoked: revoking every key is the
 /// owner's deliberate act (the reason `backfill_missing_keys` is gated to run once).
-pub async fn sweep_missing_account_keys(db: &PgPool) -> Result<usize, AppError> {
+/// What one sweep did: the keys it minted and the workspaces it could not key yet.
+///
+/// The second number is not a failure — it is a STATE (nobody in the workspace can authenticate a
+/// key yet), repaired automatically the moment a user is activated.
+pub struct KeySweep {
+    pub minted: usize,
+    pub skipped_no_active_user: i64,
+}
+
+pub async fn sweep_missing_account_keys(db: &PgPool) -> Result<KeySweep, AppError> {
     let mut tx = db.begin().await.map_err(AppError::Database)?;
     // Serialise across instances and overlapping ticks: two sweeps must never mint two keys.
     sqlx::query("SELECT pg_advisory_xact_lock(7263114002)")
@@ -273,12 +284,39 @@ pub async fn sweep_missing_account_keys(db: &PgPool) -> Result<usize, AppError> 
         .await
         .map_err(AppError::Database)?;
 
-    let missing: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        r#"SELECT t.id, t.name,
-                  (SELECT u.id FROM users u WHERE u.tenant_id = t.id ORDER BY u.created_at LIMIT 1)
+    // A workspace with no ACTIVE, OPEN user cannot own a key: `mint_with_role` binds a key to a
+    // user because `resolve_key` refuses a key whose user is inactive or closed — so minting there
+    // would store a credential that is born dead AND mark the workspace keyed for ever (the sweep
+    // never re-mints a workspace that already has a key row).
+    //
+    // Measured 2026-11-29: ONE such workspace ("FS-Tag Route Co", zero users) made this function
+    // return Err on every ten-minute tick for five hours, and because the mint ran inside this one
+    // transaction the failure rolled back and NO workspace behind it in the queue could be keyed.
+    // One bad row starved the repair for everyone. Both queries below therefore resolve the owner
+    // from active users only and leave the rest for a later tick.
+    let skipped_no_active_user: i64 = sqlx::query_scalar(
+        r#"SELECT count(*)
              FROM tenants t
             WHERE t.is_active
               AND NOT EXISTS (SELECT 1 FROM personal_api_keys k WHERE k.tenant_id = t.id)
+              AND NOT EXISTS (SELECT 1 FROM users u
+                               WHERE u.tenant_id = t.id AND u.is_active AND u.closed_at IS NULL)"#,
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+
+    let missing: Vec<(Uuid, String, Uuid)> = sqlx::query_as(
+        r#"SELECT t.id, t.name,
+                  (SELECT u.id FROM users u
+                    WHERE u.tenant_id = t.id AND u.is_active AND u.closed_at IS NULL
+                    ORDER BY (u.role = 'owner') DESC, u.created_at
+                    LIMIT 1) AS owner_id
+             FROM tenants t
+            WHERE t.is_active
+              AND NOT EXISTS (SELECT 1 FROM personal_api_keys k WHERE k.tenant_id = t.id)
+              AND EXISTS (SELECT 1 FROM users u
+                           WHERE u.tenant_id = t.id AND u.is_active AND u.closed_at IS NULL)
             ORDER BY t.created_at
             LIMIT 500"#,
     )
@@ -287,8 +325,8 @@ pub async fn sweep_missing_account_keys(db: &PgPool) -> Result<usize, AppError> 
     .map_err(AppError::Database)?;
 
     let mut minted = 0usize;
-    for (tenant_id, name, user_id) in missing {
-        if mint_account_key_if_missing(&mut tx, tenant_id, user_id, &name)
+    for (tenant_id, name, owner_id) in missing {
+        if mint_account_key_if_missing(&mut tx, tenant_id, Some(owner_id), &name)
             .await?
             .is_some()
         {
@@ -297,7 +335,10 @@ pub async fn sweep_missing_account_keys(db: &PgPool) -> Result<usize, AppError> 
     }
 
     tx.commit().await.map_err(AppError::Database)?;
-    Ok(minted)
+    Ok(KeySweep {
+        minted,
+        skipped_no_active_user,
+    })
 }
 
 #[derive(Deserialize)]

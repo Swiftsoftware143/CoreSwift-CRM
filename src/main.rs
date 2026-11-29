@@ -171,6 +171,17 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // ── Operator utility: run the keyless-workspace sweep once ────────────────────────────────
+    //   crm-swift sweep-keys
+    //
+    // The same repair the ten-minute worker tick runs, invoked on demand so an operator or a deploy
+    // proof can read the sweep's verdict without waiting for a tick. It mints through the SAME
+    // writer the tick uses, so a manual run can never drift from the scheduled one.
+    if std::env::args().nth(1).as_deref() == Some("sweep-keys") {
+        sweep_keys_mode().await;
+        return Ok(());
+    }
+
     // Load environment variables
     let config = config::AppConfig::from_env()?;
 
@@ -1592,4 +1603,32 @@ async fn shutdown_signal() {
     // Give in-flight requests time to complete
     tokio::time::sleep(Duration::from_millis(500)).await;
     tracing::info!("Server shutdown complete");
+}
+
+/// `crm-swift sweep-keys` — one pass of the keyless-workspace repair (the worker's job 3c).
+async fn sweep_keys_mode() {
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(u) => u,
+        Err(_) => {
+            eprintln!("sweep-keys: DATABASE_URL is not set");
+            std::process::exit(2);
+        }
+    };
+    let db = match db::connect(&url, 1, 2).await {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("sweep-keys: cannot connect to the database: {e}");
+            std::process::exit(1);
+        }
+    };
+    match crate::personal_api_keys::sweep_missing_account_keys(&db).await {
+        Ok(sweep) => println!(
+            "sweep-keys: minted={} skipped_no_active_user={}",
+            sweep.minted, sweep.skipped_no_active_user
+        ),
+        Err(e) => {
+            eprintln!("sweep-keys: the sweep failed: {e}");
+            std::process::exit(1);
+        }
+    }
 }

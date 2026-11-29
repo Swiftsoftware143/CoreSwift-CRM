@@ -119,8 +119,11 @@ pub async fn start_worker(db: PgPool) -> Result<(), Box<dyn std::error::Error + 
         let db = db3c.clone();
         Box::pin(async move {
             match crate::personal_api_keys::sweep_missing_account_keys(&db).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(minted = n, "account keys: keyed workspaces that had none"),
+                Ok(sweep) if sweep.minted == 0 => {}
+                Ok(sweep) => tracing::info!(
+                    minted = sweep.minted,
+                    "account keys: keyed workspaces that had none"
+                ),
                 Err(e) => tracing::error!(error = %e, "account keys: sweep failed this tick"),
             }
         })
