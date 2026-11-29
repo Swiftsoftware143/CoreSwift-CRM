@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>__BRAND_NAME__ · Support</title>
+<title>CoreSwift CRM · Support</title>
 <style>
-  :root{--bg:#f1f5f9;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:__BRAND_COLOR__;
-        --brand-dark:__BRAND_COLOR__;--ok:#16a34a;--warn:#d97706;--err:#dc2626}
+  :root{--bg:#f1f5f9;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;
+        --brand-dark:#2563eb;--ok:#16a34a;--warn:#d97706;--err:#dc2626}
   *{box-sizing:border-box}
   body{margin:0;background:var(--bg);color:var(--ink);
        font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
@@ -115,9 +115,9 @@
 <body>
 <header>
   <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-    __BRAND_LOGO__
+    
     <div>
-      <h1 style="margin:0">__BRAND_NAME__</h1>
+      <h1 style="margin:0">CoreSwift CRM</h1>
       <p id="brandLine" style="margin:4px 0 0">Your requests, and only yours.</p>
     </div>
   </div>
@@ -220,7 +220,39 @@
 
 <script>
 (function () {
-  var TENANT = '__TENANT_ID__';
+  var TENANT = '';
+
+  // A real portal always carries the tenant uuid the SERVER substituted. This file is also published
+  // straight to the marketing and app roots (coreswiftcrm.com/support-portal.html and
+  // app.coreswiftcrm.com/support-portal.html); served from disk nothing is substituted, so the raw
+  // template tokens reached a visitor — measured live 2026-11-29: the tab read the brand token
+  // beside "Support", the header showed the placeholder, and the sign-in form posted to
+  // /s/<tenant>/support with the placeholder still in the address, which can never work. There is
+  // no workspace to talk to in that state,
+  // so say what the page is for instead of rendering a form that cannot succeed.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(TENANT || '')) {
+    document.title = 'Support portal · CoreSwift CRM';
+    try {
+      document.documentElement.style.setProperty('--brand', '#2563eb');
+      document.documentElement.style.setProperty('--brand-dark', '#2563eb');
+    } catch (e) { /* very old browser: the default colours are fine */ }
+    var h1el = document.querySelector('header h1');
+    if (h1el) h1el.textContent = 'Support portal';
+    var bline = document.getElementById('brandLine');
+    if (bline) bline.textContent = 'Open the link the business sent you.';
+    ['loginView', 'listView', 'detailView', 'newView'].forEach(function (v) {
+      var el = document.getElementById(v); if (el) el.classList.add('hide');
+    });
+    var standalone = document.getElementById('notice');
+    if (standalone) {
+      standalone.textContent = 'This page is each business\u2019s own support portal. Open the link in '
+        + 'the email you received from them \u2014 it takes you to their portal, where you can see and '
+        + 'reply to your own requests.';
+      standalone.classList.remove('hide');
+    }
+    return;
+  }
+
   var BASE = '/s/' + TENANT + '/support';
   var STORE = 'cs_portal_' + TENANT;
 
