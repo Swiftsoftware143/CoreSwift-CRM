@@ -7942,6 +7942,26 @@ async function refreshWhoAmI() {
   } catch (e) { /* keep the stored session; the next request will still be authorised or not */ }
 }
 
+// A stored token with a missing (or unreadable) profile copy is a LIVE operator session. Before
+// 2026-11-29 the boot required both localStorage keys, so this browser got the sign-in screen while
+// its token still worked. /api/auth/me names the operator (the same call refreshWhoAmI uses), a 401
+// is the only answer that ends the session, and a network failure logs nobody out.
+async function resumeOperator(token) {
+  let me;
+  try {
+    const r = await fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + token } });
+    if (r.status === 401) { logout(true); return; }
+    if (!r.ok) return;
+    me = await r.json();
+  } catch (e) { return; }
+  if (!me || !me.team_member) return;
+  STATE.token = token;
+  STATE.user = Object.assign({}, me.team_member, { platform_admin: me.platform_admin === true });
+  try { localStorage.setItem('crm_user', JSON.stringify(STATE.user)); } catch (e) {}
+  showApp();
+  refreshWhoAmI();
+}
+
 // ========== INIT ==========
 window.addEventListener('DOMContentLoaded', () => {
   const token = localStorage.getItem('crm_token');
@@ -7961,6 +7981,12 @@ window.addEventListener('DOMContentLoaded', () => {
     } catch(e) {
       logout(true);
     }
+  } else if (token) {
+    // A TOKEN WITH NO CACHED PROFILE IS A LIVE SESSION (2026-11-29). The boot used to require both
+    // localStorage keys, so an operator whose cached blob was lost — a partial site-data clear that
+    // kept crm_token, a blob written by an older build, an evicted key — got the sign-in screen
+    // while the token still worked. The server names the operator; only a 401 ends the session.
+    resumeOperator(token);
   }
   // Dismiss banner if it was dismissed
   if (localStorage.getItem('crm_banner_dismissed')) {
