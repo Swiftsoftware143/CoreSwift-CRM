@@ -3,6 +3,7 @@
 //! Provides CRUD for plan definitions, subscription management per tenant,
 //! and a computed features endpoint that merges plan defaults with tenant overrides.
 
+pub mod checkout;
 pub mod credits;
 pub mod handlers;
 pub mod lines;
@@ -61,6 +62,16 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/readiness",
             axum::routing::get(readiness::payment_readiness),
+        )
+        // CAN A BUYER PAY BY CARD? (kanban t_da0e10b9). The hosted-link arm below is one way to be
+        // paid; this is the other, and it is the one that cannot rot: the session is minted from the
+        // plan row we hold, against the operator's own provider secret. A buyer pressing "Pay by
+        // card" gets a real hosted page instead of a dead link. `checkout.rs` carries the refusals
+        // (inactive plan, no price for that interval, no key, provider said no — all named, all
+        // 4xx/503, never a 500).
+        .route(
+            "/checkout/session",
+            axum::routing::post(checkout::create_session),
         )
         // Credit-based billing
         .route(

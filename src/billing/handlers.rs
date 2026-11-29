@@ -103,8 +103,16 @@ pub async fn list_plans(
         .await?,
     );
 
+    // Does this install have a card rail at all? (kanban t_da0e10b9.) The customer's plan screen
+    // offers "Pay by card" only when the answer is yes: with no provider key the button would be a
+    // dead promise, and with a key the session route mints a real page from the plan row. The key's
+    // health is not probed here — that would put a provider round-trip in front of every catalogue
+    // read; the session route names a refused key the moment a buyer presses the button.
+    let card_checkout = crate::billing::checkout::config(&s.db).await.is_some();
+
     Ok(Json(
-        json!({"plans": plans, "total": total, "page": page, "per_page": per_page}),
+        json!({"plans": plans, "total": total, "page": page, "per_page": per_page,
+               "card_checkout": card_checkout}),
     ))
 }
 
@@ -881,7 +889,7 @@ pub async fn assign_tenant_plan(
 /// `member` and `impersonated` are deliberately excluded — the former is not an
 /// administrative role, and an impersonation token is scoped to read a tenant, not to
 /// change what it is billed for.
-fn is_tenant_billing_owner(role: &str) -> bool {
+pub(crate) fn is_tenant_billing_owner(role: &str) -> bool {
     matches!(role, "owner" | "admin" | "agency_admin")
 }
 

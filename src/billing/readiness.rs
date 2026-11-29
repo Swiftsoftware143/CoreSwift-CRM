@@ -205,6 +205,25 @@ pub async fn payment_readiness(
         }
     }
 
+    // CAN THIS INSTALL TAKE CARD MONEY? (kanban t_da0e10b9). The hosted-link arm above is one way
+    // to be paid; a working provider key is the other, and it sells EVERY active paid plan because
+    // the session is minted from the plan row. `true` = the key authenticated against the provider,
+    // `false` = no key, or a key the provider refused. The per-plan loop below needs this BEFORE it
+    // decides which plans block a sale, so it is resolved here, once.
+    let stripe = crate::billing::checkout::config(&s.db).await;
+    let stripe_configured = stripe.is_some();
+    let card_checkout = match &stripe {
+        Some(cfg) => crate::billing::checkout::key_works(cfg).await == Some(true),
+        None => false,
+    };
+    let stripe_reason = if card_checkout {
+        "ok"
+    } else if stripe_configured {
+        "key_refused"
+    } else {
+        "not_configured"
+    };
+
     // PER PLAN, not per install. This card exists because "one link works" was treated as "the
     // till is open": a buyer then meets a dead (or absent) page on every OTHER plan while the
     // dashboard claims buyers can pay. `can_sell` is therefore true only when EVERY active paid
@@ -251,7 +270,7 @@ pub async fn payment_readiness(
                 }
             }
         };
-        if reason != "ok" {
+        if reason != "ok" && !card_checkout {
             unpayable.push(slug.clone());
         }
         plans.push(json!({
@@ -264,8 +283,11 @@ pub async fn payment_readiness(
     }
 
     let body = json!({
-        // Every paid plan, proven. A single dead or missing page keeps the till closed.
-        "can_sell": !paid.is_empty() && plans_ok == paid.len(),
+        // Every paid plan, proven — either by a live hosted page or by a working card rail.
+        "can_sell": !paid.is_empty() && (card_checkout || plans_ok == paid.len()),
+        "card_checkout": card_checkout,
+        "stripe_configured": stripe_configured,
+        "stripe_reason": stripe_reason,
         "paid_plans": paid.len(),
         "plans_with_link": plans_with_link,
         "plans_ok": plans_ok,

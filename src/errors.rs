@@ -81,6 +81,13 @@ pub enum AppError {
     #[error("{0}")]
     ServiceUnavailable(String),
 
+    /// 424 — An action this service performed depended on ANOTHER system and that system said no
+    /// (the payment provider refused a checkout). Deliberately not 502: an edge CDN REPLACES an
+    /// origin 502/504 with its own page, which hides the operator's reason from the browser that
+    /// needs it (measured 2026-10-02 on missedcallrespondr). The sentence is the caller's, verbatim.
+    #[error("{0}")]
+    FailedDependency(String),
+
     /// 502 — An upstream provider (Mailgun, SMTP, …) refused or failed to send the message. The
     /// caller is owed the provider's own status and a sentence naming the fix — never a 500, which
     /// hides a credential/domain problem behind "Internal server error" (kanban t_173142cf).
@@ -144,6 +151,12 @@ impl IntoResponse for AppError {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "Password hashing error".to_string(),
                 )
+            }
+            AppError::FailedDependency(msg) => {
+                // Not a fault in this service: the action depended on the payment provider and it
+                // said no. 424 (not 502) so a CDN in front of us passes the sentence through.
+                tracing::warn!("Dependency refused: {}", msg);
+                (StatusCode::FAILED_DEPENDENCY, msg.clone())
             }
             AppError::ProviderRefused(msg) => {
                 // Not a fault in this service: the message reached a real provider and it said no.
