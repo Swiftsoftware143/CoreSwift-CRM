@@ -12347,6 +12347,10 @@ function cportalPaint(data) {
       const email = String(c.email || '');
       const name = c.name ? escapeHtml(c.name) : escapeHtml(email.split('@')[0]);
       const canResend = c.state === 'expired' || c.state === 'active' || c.state === 'invited';
+      // Revoke only where there is something to end: a live link, or a session that may be open.
+      // A client never invited has neither, and offering the control would promise an action that
+      // does nothing (the API now refuses it in words as well).
+      const canRevoke = c.state === 'invited' || c.state === 'active';
       h += '<tr data-client="' + escapeHtmlAttr(email) + '">' +
         '<td><div style="font-weight:600">' + name + '</div>' +
           '<div style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(email) + '</div></td>' +
@@ -12357,8 +12361,8 @@ function cportalPaint(data) {
           '<button class="btn btn-primary btn-xs" data-ops="cportal-send-' + escapeHtmlAttr(email) + '" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', true)">' +
             (canResend ? 'Resend' : 'Invite') + '</button> ' +
           '<button class="btn btn-secondary btn-xs" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', false)">Copy link</button> ' +
-          '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Files</button> ' +
-          '<button class="btn btn-ghost btn-xs" onclick="cportalRevoke(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Revoke</button>' +
+          '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Files</button>' +
+          (canRevoke ? ' ' + '<button class="btn btn-ghost btn-xs" onclick="cportalRevoke(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Revoke</button>' : '') +
         '</td></tr>';
       h += '<tr class="cportal-files-row" style="display:none"><td colspan="5" style="background:var(--surface-2,#f8fafc)"></td></tr>';
     });

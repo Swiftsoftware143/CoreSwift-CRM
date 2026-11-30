@@ -1780,6 +1780,25 @@ pub async fn admin_revoke(
     .execute(&s.db)
     .await?
     .rows_affected();
+    // NOTHING TO REVOKE IS A REFUSAL IN WORDS, not a success that claims a link was killed.
+    // A client who was never invited (or whose only link already expired) has no live link and no
+    // session, so answering "the link in their inbox no longer works" would be a lie the operator
+    // could repeat to a customer. The screen hides Revoke on those rows; this guards the API door.
+    if killed == 0 {
+        let signed_in_ever: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM portal_login_tokens
+              WHERE tenant_id = $1 AND lower(address) = $2 AND used_at IS NOT NULL",
+        )
+        .bind(tenant_id)
+        .bind(&email)
+        .fetch_one(&s.db)
+        .await?;
+        if signed_in_ever == 0 {
+            return Err(AppError::Validation(format!(
+                "{email} has never signed in and has no live sign-in link, so there is nothing to revoke."
+            )));
+        }
+    }
     let actor = Uuid::parse_str(&claims.sub).ok();
     let actor_email: Option<String> = match actor {
         Some(id) => {
