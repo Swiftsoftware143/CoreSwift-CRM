@@ -218,21 +218,26 @@
        var note  = (document.getElementById('rnote').value || '').trim();
        var more  = (document.getElementById('rmsg2').value || '').trim();
        if (!email || email.indexOf('@') < 1) { say('Enter the email address we should reply to.', false); return; }
-       var body = 'Asked for the $1 Inbox plan from the /inbox page.\n\n'
-                + 'Domain for the mailbox: ' + (note || '(not given)') + '\n'
-                + 'Notes: ' + (more || '(none)') + '\n'
-                + 'Nothing was charged; the charge opens inside the workspace.';
+       // Filed as a PLAN REQUEST, not a generic support message (2026-11-30): the operator's
+       // plan-request queue counts demand per plan, so asking for the Inbox plan lands in the
+       // queue that decides when the $1 plan goes on sale. Nothing is charged either way.
+       var ask = 'Domain for the mailbox: ' + (note || '(not given)')
+               + '\nNotes: ' + (more || '(none)');
        btn.disabled = true;
-       fetch('https://app.coreswiftcrm.com/api/public/support-request', {
+       fetch('https://app.coreswiftcrm.com/api/public/plan-request', {
          method: 'POST',
          headers: {'Content-Type': 'application/json'},
-         body: JSON.stringify({ email: email, subject: 'Inbox plan — $1 mailbox requested', body: body })
+         body: JSON.stringify({ email: email, plan_slug: 'inbox', note: ask })
        }).then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){
            return { ok: r.ok, status: r.status, body: j }; }); })
          .then(function(res){
            if (res.ok) {
              var ref = (res.body && res.body.ticket_id) || '';
-             say('Request received — the team will set the mailbox up and email you the sign-in.'
+             // Say only what happened: the row always stands in the team's queue; the promise of
+             // a reply is kept only when the team was actually notified.
+             var told = !(res.body && res.body.notified === false);
+             say((told ? 'Request received — the team will set the mailbox up and email you the sign-in.'
+                       : 'Request received — it is in the team\u2019s plan queue, and they read it there.')
                  + (ref ? ' Your reference is ' + ref + '.' : ''), true);
              btn.textContent = 'Requested';
            } else if (res.status === 429) {

@@ -956,6 +956,176 @@ pub async fn file_signup_plan_request(
     })))
 }
 
+/// POST /api/public/plan-request — a visitor who is NOT signed in asks for a priced plan.
+///
+/// WHY THIS DOOR EXISTS (2026-11-30, kanban t_2df7f335's page side): the served $1 Inbox page
+/// (`coreswiftcrm.com/inbox`) filed its reservation through `POST /api/public/support-request`, i.e.
+/// `source = 'form'` with the plan named only in prose. The operator's plan-request queue reads
+/// `source = 'plan_request'` and `plan_slug`, so demand for a plan that is not on sale yet was
+/// invisible AS DEMAND — and that count is exactly what decides when `plans.is_active` is flipped.
+/// This arm writes the same row shape the signed-in door (`POST /api/v1/plan-requests`) and the
+/// signup arm write: one queue, one meaning, whether the person asking has an account or not.
+///
+/// Guards, all refusing BEFORE a row is written: a syntactically real address, a slug naming a REAL
+/// priced plan (unknown / `free` / zero-price refused 400 — nothing filed), at most three asks from
+/// one address per hour (429), and idempotence on the same address + plan + still-open row.
+pub async fn public_plan_request(
+    State(s): State<AppState>,
+    Json(body): Json<super::models::PublicPlanRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let email = crate::security::email_addr::normalize(&body.email)
+        .map_err(|e| AppError::BadRequest(format!("{e} — we need an address we can reply to")))?;
+    let name = cap_chars(
+        &crate::security::free_text::strip_nul(body.name.as_deref().unwrap_or("")),
+        120,
+    );
+    let note = cap_chars(
+        &crate::security::free_text::strip_nul(
+            body.note
+                .as_deref()
+                .or(body.message.as_deref())
+                .unwrap_or(""),
+        ),
+        2000,
+    );
+    let slug = body.plan_slug.trim().to_lowercase();
+    if slug.is_empty() || slug == "free" {
+        return Err(AppError::Validation(
+            "Name the plan you want so the team knows which one to set up.".into(),
+        ));
+    }
+    // A plan may be REQUESTED even when it is not on sale yet — `is_active` governs the catalogue
+    // and the checkout, never the demand queue. What a request must name is a REAL plan with a price.
+    let plan: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT slug, name, COALESCE(is_active, true) FROM plans \
+          WHERE slug = $1 AND COALESCE(price_monthly, 0) > 0",
+    )
+    .bind(&slug)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some((plan_slug, plan_name, on_sale)) = plan else {
+        return Err(AppError::Validation(
+            "That is not a plan this installation prices — nothing was filed.".into(),
+        ));
+    };
+
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tickets \
+          WHERE tenant_id IS NULL AND lower(contact_email) = $1 \
+            AND created_at > now() - interval '1 hour'",
+    )
+    .bind(&email)
+    .fetch_one(&s.db)
+    .await?;
+    if recent >= PUBLIC_SUPPORT_HOURLY_LIMIT {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "status": 429,
+                "error": "You have sent us several messages in the last hour. Please wait a little, or reply to the email we already have from you.",
+                "retry_after_seconds": 3600
+            })),
+        ));
+    }
+
+    let subject = format!("Plan request from the website: {plan_name} plan");
+    let mut message = format!(
+        "This visitor asked for the {plan_name} plan from the website and is not signed in. \
+         Nothing was charged.\n\nPlan: {plan_name} ({plan_slug})"
+    );
+    if !on_sale {
+        message.push_str(
+            "\n\nThe plan is not on sale yet: this is a waiting-list ask. There is no payment page \
+             for it, so nothing can be charged until the team publishes one.",
+        );
+    }
+    if !note.is_empty() {
+        message.push_str(&format!("\n\nThey wrote:\n{note}"));
+    }
+
+    let filed: Option<Uuid> = sqlx::query_scalar(
+        r#"INSERT INTO tickets
+               (tenant_id, subject, description, status, priority, source, plan_slug,
+                contact_email, contact_name)
+           SELECT NULL, $1, $2, 'open', 'medium', 'plan_request', $5, $3, $4
+            WHERE NOT EXISTS (
+                SELECT 1 FROM tickets
+                 WHERE tenant_id IS NULL AND lower(contact_email) = lower($3)
+                   AND lower(subject) = lower($1) AND status IN ('open','pending'))
+           RETURNING id"#,
+    )
+    .bind(&subject)
+    .bind(&message)
+    .bind(&email)
+    .bind(if name.is_empty() {
+        None
+    } else {
+        Some(name.as_str())
+    })
+    .bind(&plan_slug)
+    .fetch_optional(&s.db)
+    .await?;
+
+    let Some(ticket_id) = filed else {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "status": "existing",
+                "plan_slug": plan_slug,
+                "plan_name": plan_name,
+                "message": "You already asked for this plan — the team has your request."
+            })),
+        ));
+    };
+
+    // Tell the OPERATOR through the one implementation every public form uses (best effort: the row
+    // above is the record). A synthetic address is withheld inside that function, before any send.
+    let (notified, notified_reason) = match crate::email::send_support_request_operator_alert(
+        &s.db, &name, &email, &subject, &message,
+    )
+    .await
+    {
+        Ok(crate::email::SupportAlert::Sent) => (true, None),
+        Ok(crate::email::SupportAlert::Withheld(reason)) => {
+            tracing::info!(
+                ticket = %ticket_id,
+                reason,
+                "operator alert withheld; the plan-request row still stands"
+            );
+            (false, Some(reason.to_string()))
+        }
+        Err(e) => {
+            tracing::warn!(
+                ticket = %ticket_id,
+                "public plan-request operator alert was not sent: {e}"
+            );
+            (
+                false,
+                Some("no notification email could be sent for this request".to_string()),
+            )
+        }
+    };
+
+    let mut body = json!({
+        "status": "open",
+        "ticket_id": ticket_id,
+        "plan_slug": plan_slug,
+        "plan_name": plan_name,
+        "on_sale": on_sale,
+        "notified": notified,
+        // What the visitor is told must match what happened: only the first sentence promises a mail.
+        "message": if notified {
+            "Your request is with our team. Nothing was charged."
+        } else {
+            "Your request is in our queue — the team reads it there. Nothing was charged."
+        }
+    });
+    if let Some(reason) = notified_reason {
+        body["notified_reason"] = json!(reason);
+    }
+    Ok((StatusCode::CREATED, Json(body)))
+}
+
 /// POST /api/public/support-answer — the person who wrote from the contact page reads our answer.
 ///
 /// The filing arm above (2026-11-06) writes ONE ticket with no workspace and the address the visitor

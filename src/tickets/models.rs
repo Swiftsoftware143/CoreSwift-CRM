@@ -130,6 +130,29 @@ pub struct PublicSupportRequest {
     pub message: Option<String>,
 }
 
+/// What the served Inbox page posts (`POST /api/public/plan-request`, 2026-11-30).
+///
+/// A visitor who is NOT signed in asks for a priced plan (today: the $1 Inbox plan). Same
+/// no-credential shape as the support form above, but the row it files is a PLAN REQUEST —
+/// `source = 'plan_request'` plus `plan_slug` — so the operator's plan-request queue counts it,
+/// instead of it disappearing into the generic support inbox and being invisible as demand.
+#[derive(Debug, Deserialize)]
+pub struct PublicPlanRequest {
+    pub email: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The plan the visitor asked for, by slug (`inbox`). Must be a REAL priced row; a plan that is
+    /// not on sale yet is still requestable — selling and requesting are different questions.
+    pub plan_slug: String,
+    /// The visitor's words (the mailbox domain they want, monthly or yearly, anything else).
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Accepted as an alias for `note`, so a hand-written client is not refused for naming the same
+    /// field differently.
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 /// What the served contact page posts to read the team's answer (`POST /api/public/support-answer`).
 ///
 /// The reference is the ticket's own uuid, handed to the visitor the moment the form was sent; the

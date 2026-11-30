@@ -454,6 +454,13 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // out. No credential, no workspace: ONE ticket with a NULL tenant, the address the visitor typed,
     // at most three per address per hour. A platform admin's queue labels it "Website visitor".
     "/api/public/support-request",
+    // The PLAN-REQUEST twin of the arm above (2026-11-30). A visitor on the $1 Inbox page is not
+    // signed in, and what they are doing is asking for a PLAN — filed through the support form, the
+    // row was a generic ticket with the plan only in prose, so the operator's plan-request queue
+    // could not count demand for a plan that is not on sale yet. This door writes
+    // `source = 'plan_request'` + `plan_slug`, the same row shape the signed-in door writes. Same
+    // guards as the form: real address, a REALLY priced plan, three an hour, idempotent.
+    "/api/public/plan-request",
     // The READ twin of the arm above (2026-11-07): the visitor who filed that message cannot sign
     // in — that is why they used the page — so the operator's answer, which lives in
     // `ticket_messages`, was unreachable to them. The reference (the ticket's own uuid) plus the
@@ -1650,6 +1657,7 @@ mod tests {
             "/api/public/bookings/public/slots/questions",
             "/api/public/contact",
             "/api/public/support-request",
+            "/api/public/plan-request",
             "/api/public/support-answer",
             "/api/branding/logo/canary-tenant",
             "/api/avatars/canary-user",

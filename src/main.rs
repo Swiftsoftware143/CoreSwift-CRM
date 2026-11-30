@@ -1003,6 +1003,21 @@ async fn main() -> anyhow::Result<()> {
                 ),
             ),
         )
+        // The PLAN-REQUEST twin of the arm above (2026-11-30): a visitor on the $1 Inbox page is not
+        // signed in, and what they are doing is ASKING FOR A PLAN. Filed through the support form it
+        // was a generic ticket with the plan only in prose; this door writes `source = 'plan_request'`
+        // + `plan_slug`, the same row shape the signed-in door writes, so the operator's plan-request
+        // queue can count demand for a plan that is not on sale yet. Named in
+        // `auth::route_policy::PUBLIC_ROUTES`; it reads a body, so it sits behind the same deadline.
+        .route(
+            "/api/public/plan-request",
+            axum::routing::post(tickets::handlers::public_plan_request).layer(
+                axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ),
+            ),
+        )
         // The READ side of the filing arm above: the visitor who cannot sign in reads the team's
         // answer here, with the reference they were given plus the address they filed with. Named in
         // `auth::route_policy::PUBLIC_ROUTES`; it reads a body, so it sits behind the same deadline.
