@@ -332,10 +332,41 @@ fn subject_is_a_person_asking(subject: &str) -> bool {
     REQUESTS.iter().any(|m| s.contains(m))
 }
 
+/// A body that carries a bulk campaign's own plumbing: a web-view mirror link, a subscriber or
+/// campaign id, or the writing side of a marketing-automation host. None of these appears in a
+/// person's request for help; every copy of a mass mailing carries them.
+///
+/// Measured 2026-11-24: a cold pitch from `info@libertyinbox.info` — subject "What One Flat Rate
+/// Actually Buys You" — carried `http://nes.libertyinbox.info/web-view/c2NoZW…` plus campaign and
+/// subscriber ids and no `unsubscribe` phrase at all, so the mailbox-visible markers missed it and
+/// the operator's queue gained a vendor advert as a support ticket. It is the same class as the
+/// `unsubscribe`/`view in browser` markers, one layer further down: campaign plumbing rather than
+/// campaign prose.
+fn body_carries_campaign_tracking(body: &str) -> bool {
+    let s = body.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return false;
+    }
+    const MARKERS: &[&str] = &[
+        "/web-view/",
+        "web-view/",
+        "webview/",
+        "subscriber_id",
+        "subscriber-id",
+        "campaign_id",
+        "campaign-id",
+        "list-manage.com",
+        "mailchi.mp",
+        "hs-scripts.com",
+    ];
+    MARKERS.iter().any(|m| s.contains(m))
+}
+
 /// A bulk mailshot is not a prospect: the body carries a mass-mailing marker and the subject is a
 /// headline, not a request from a person (kanban t_a48c8797).
 fn is_bulk_mailshot(subject: &str, body_plain: &str) -> bool {
-    body_carries_a_bulk_marker(body_plain) && !subject_is_a_person_asking(subject)
+    (body_carries_a_bulk_marker(body_plain) || body_carries_campaign_tracking(body_plain))
+        && !subject_is_a_person_asking(subject)
 }
 
 /// Would filing this message put noise in the queue?
@@ -621,6 +652,34 @@ mod tests {
             "Which tier am I on? I cannot log in.",
             false,
             &["support@ourhelpdesk.com".to_string()]
+        ));
+    }
+
+    #[test]
+    fn a_campaign_tracking_body_is_a_mailshot_even_without_the_word_unsubscribe() {
+        // Measured live 2026-11-24 in the operator's queue: a cold pitch from Liberty Inbox whose
+        // only bulk markers were campaign plumbing — a web-view mirror link and subscriber/campaign
+        // ids — while its plain body contained no `unsubscribe` at all.
+        let body = "http://nes.libertyinbox.info/web-view/c2NoZWR1bGVfY2FtcGFpZ25faWQlM0QxMDc5\
+                    %26subscriber_id%3DEMzU0MDE5MzY\nOne team does everything. We Do Everything.";
+        assert!(noise(
+            "What One Flat Rate Actually Buys You",
+            "info@libertyinbox.info",
+            body
+        ));
+
+        // The same plumbing on a REAL question is still a person: the subject decides.
+        assert!(!noise(
+            "Can you explain your flat rate?",
+            "dana@acme.com",
+            "I clicked http://mailer.example/web-view/abc and want to know more."
+        ));
+
+        // A customer's ordinary link is not campaign plumbing.
+        assert!(!noise(
+            "Invoice for last month",
+            "dana@acme.com",
+            "The invoice is at https://acme.com/invoices/1234 - please confirm receipt."
         ));
     }
 }
