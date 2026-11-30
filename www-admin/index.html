@@ -2552,24 +2552,15 @@ const TAB_RENDERERS = {
   // surface that did not exist. The load itself lives in TAB_LOADERS['bookings'].
   'bookings': () => { return bookingsShell(); },
 
-  'ai-assistant': () => {
-    return pageHeader('AI Assistant', 'Your AI-powered CRM assistant') +
-    '<div class="chat-container">' +
-      '<div class="chat-messages" id="chatMessages">' +
-        '<div class="chat-msg assistant">' +
-          '<div class="msg-role">AI Assistant</div>' +
-          'Connect an LLM provider (OpenAI, DeepSeek, Anthropic) in the <a href="#" onclick="switchTab(&#39;integrations&#39;)">Integration Center</a> to get started.' +
-        '</div>' +
-      '</div>' +
-      '<div class="chat-input-area">' +
-        '<select id="chatModel" style="padding:8px 12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:.85rem">' +
-          '<option value="">Select model...</option>' +
-        '</select>' +
-        '<input type="text" id="chatInput" placeholder="Ask me anything about your CRM..." onkeydown="if(event.key===&#39;Enter&#39;)sendChat()">' +
-        '<button class="btn btn-primary" onclick="sendChat()">Send</button>' +
-      '</div>' +
-    '</div>';
-  },
+  // The panel is REAL: every number and every sentence on it comes from /api/ai/*
+  // (2026-11-29). This tab used to be a fake chat: sendChat() issued NO request at all and
+  // answered every message with "Connect an LLM provider in the Integration Center to enable AI
+  // responses." even when a key WAS connected, so an operator was told to fix something that was
+  // not broken while the app's own AI routes (prioritize / predict / message / channel / timing /
+  // risk / recommend / usage) were reachable from no screen in this console. The load runs from
+  // TAB_LOADERS['ai-assistant'] -> loadAiTab(); the panel is the one the tenant console
+  // (www-app/coreswift) has driven live since the same routes shipped.
+  'ai-assistant': () => aiShell(),
 
   'tracked-links': () => {
     // The rows come from the loader below (TAB_LOADERS['tracked-links'] -> loadTrackedLinksTab).
@@ -7889,16 +7880,125 @@ function tlDeleteLink(id) {
 // (nginx/www-app/coreswift/index.html). Creating a user here needs a real route first (or an invite
 // flow) — a product decision, not a UI stub.
 
-// Chat
-function sendChat() {
-  const input = document.getElementById('chatInput');
-  const msg = input.value.trim();
-  if (!msg) return;
-  const container = document.getElementById('chatMessages');
-  container.innerHTML += `<div class="chat-msg user"><div class="msg-role">You</div>${escapeHtml(msg)}</div>`;
-  input.value = '';
-  container.innerHTML += `<div class="chat-msg assistant"><div class="msg-role">AI Assistant</div><em style="color:var(--text-muted)">Connect an LLM provider in the Integration Center to enable AI responses.</em></div>`;
-  container.scrollTop = container.scrollHeight;
+// ── AI Assistant (real backend: /api/ai/*, same routes the tenant console drives) ──────
+function aiShell() {
+  return pageHeader('AI Assistant', 'Who to call first, and what to say — computed from this workspace',
+    '<button class="btn btn-secondary btn-sm" id="aiRefresh">↻ Re-score contacts</button>') +
+    '<div id="aiUsage" style="color:var(--text-secondary);font-size:.85rem;margin:0 0 10px"></div>' +
+    '<div id="aiBody"><div class="loading-wrap"><div class="spinner"></div> Scoring your contacts...</div></div>' +
+    '<div id="aiResult"></div>' +
+    '<br><div id="aiRecommend"></div>';
+}
+
+async function loadAiTab() {
+  const el = document.getElementById('aiBody');
+  if (!el) return;
+  const btn = document.getElementById('aiRefresh');
+  if (btn) btn.onclick = function () { loadAiTab(); };
+
+  // Provider status FIRST, so the panel states the truth about AI-written copy instead of the
+  // fake chat's canned "connect a provider" sentence. A failed read paints nothing: silence is
+  // honest, a guess is not.
+  try {
+    const usage = await API.get('/ai/usage');
+    const u = document.getElementById('aiUsage');
+    if (u && usage) {
+      u.textContent = (usage.has_own_key || usage.platform_key_available)
+        ? 'AI-written copy is on — this workspace has a provider key connected.'
+        : 'No provider key is connected, so Draft uses the built-in template (real copy you can edit). Connect OpenAI, DeepSeek or Anthropic under Integrations for AI-written copy.';
+    }
+  } catch (_) { /* the status line is a nicety; the panel below is the product */ }
+
+  let d;
+  try {
+    d = await API.post('/ai/prioritize', { limit: 25 });
+  } catch (e) {
+    // The plan refusal is shown EXACTLY as the server words it, and never as an internal key.
+    el.innerHTML = icErr('AI scoring', (e && e.planGate) ? planGateText(e) : e.message);
+    const rec = document.getElementById('aiRecommend');
+    if (rec) rec.innerHTML = '';
+    return;
+  }
+  const rows = ((d && d.prioritized) || []).map(function (c) {
+    const id = escapeHtmlAttr(c.contact_id);
+    return [
+      escapeHtml(c.name || '—'),
+      escapeHtml(c.email || '—'),
+      '<strong>' + (c.priority_score == null ? '—' : c.priority_score) + '</strong>',
+      escapeHtml(c.risk_level || 'healthy'),
+      c.days_inactive == null ? '—' : c.days_inactive + 'd',
+      escapeHtml(c.recommended_action || '—'),
+      '<button class="btn btn-ghost btn-xs" onclick="aiRun(\'risk\',\'' + id + '\')">Risk</button>' +
+      ' <button class="btn btn-ghost btn-xs" onclick="aiRun(\'predict\',\'' + id + '\')">Win %</button>' +
+      ' <button class="btn btn-ghost btn-xs" onclick="aiRun(\'timing\',\'' + id + '\')">Timing</button>' +
+      ' <button class="btn btn-ghost btn-xs" onclick="aiRun(\'channel\',\'' + id + '\')">Channel</button>' +
+      ' <button class="btn btn-ghost btn-xs" onclick="aiRun(\'message\',\'' + id + '\')">Draft</button>'
+    ];
+  });
+  el.innerHTML = card('Priority queue (' + rows.length + ' of ' + ((d && d.count) || 0) + ')',
+    '<p style="color:var(--text-secondary);margin:0">Ranked by the AI scoring module: lead score, account health and inactivity. ' +
+    'Pick an action on a row to ask the assistant about that contact.</p>' +
+    dataTable(['Contact', 'Email', 'Priority', 'Risk', 'Inactive', 'Recommended', 'Ask the assistant'],
+      rows, 'No contacts to score yet.'), '');
+
+  const rec2 = document.getElementById('aiRecommend');
+  if (rec2) {
+    rec2.innerHTML = card('🎯 Recommend a campaign',
+      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
+        '<div style="flex:1;min-width:240px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Goal</label>' +
+        '<input type="text" id="aiGoal" placeholder="re-engage trial users who never imported contacts"></div>' +
+        '<button class="btn btn-primary btn-sm" id="aiGoalGo">Recommend</button>' +
+      '</div>', '');
+    const g = document.getElementById('aiGoalGo');
+    if (g) g.addEventListener('click', aiRecommend);
+  }
+}
+
+async function aiRun(action, contactId) {
+  const out = document.getElementById('aiResult');
+  if (out) out.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Asking the assistant...</div>';
+  let d;
+  try {
+    if (action === 'risk') d = await API.post('/ai/risk', { contact_id: contactId });
+    else if (action === 'predict') d = await API.post('/ai/predict', { contact_id: contactId });
+    else if (action === 'timing') d = await API.post('/ai/timing', { contact_id: contactId });
+    else if (action === 'channel') d = await API.post('/ai/channel', { contact_id: contactId, context: 'churn_risk' });
+    else d = await API.post('/ai/message', { contact_id: contactId, context: 'churn_risk', channel: 'email' });
+  } catch (e) {
+    if (out) out.innerHTML = icErr('The assistant could not answer', e.message);
+    return;
+  }
+  aiShow(action, d);
+}
+
+async function aiRecommend() {
+  const goalEl = document.getElementById('aiGoal');
+  const goal = goalEl ? String(goalEl.value || '').trim() : '';
+  if (!goal) { toast('Type a goal first', 'error'); return; }
+  const out = document.getElementById('aiResult');
+  if (out) out.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Building a recommendation...</div>';
+  let d;
+  try { d = await API.post('/ai/recommend', { campaign_goal: goal }); }
+  catch (e) { if (out) out.innerHTML = icErr('The assistant could not answer', e.message); return; }
+  aiShow('recommend', d);
+}
+
+function aiShow(action, d) {
+  const out = document.getElementById('aiResult');
+  if (!out) return;
+  const titles = { risk: '🛑 Churn risk', predict: '📈 Win probability', timing: '⏰ Best send time',
+                   channel: '📣 Suggested channel', message: '✍️ Drafted follow-up',
+                   recommend: '🎯 Campaign recommendation' };
+  let body = '<pre style="white-space:pre-wrap;word-break:break-word;font-size:.82rem;margin:0">' +
+    escapeHtml(JSON.stringify(d, null, 1)) + '</pre>';
+  if (d && d.subject && d.body) {
+    body = '<div class="form-group"><label>Subject</label><input type="text" readonly value="' +
+      escapeHtmlAttr(d.subject) + '"></div>' +
+      '<div class="form-group"><label>Body</label><textarea rows="8" readonly>' + escapeHtml(d.body) + '</textarea></div>' +
+      '<p style="color:var(--text-secondary)">Saved to templates as <code>' + escapeHtml(d.template_slug || '') + '</code> ' +
+      '(message id ' + escapeHtml(String(d.message_id || '')) + ').</p>' + body;
+  }
+  out.innerHTML = card(titles[action] || action, body, '');
 }
 
 // Contact/company filters
@@ -8382,7 +8482,7 @@ window.appGuidePages = {
   inbox: { title: 'Private Email', desc: 'The platform view of private email: every customer brings their own domain, and sending and receiving are TWO separate choices: Mailgun or any SMTP service (Amazon SES, SendGrid, Postmark, Google Workspace) for sending, Mailgun or SendGrid for receiving \u2014 so no customer mail passes through a CoreSwift domain. The two keys are the customer\u2019s: the API key sends (Mailgun \u2192 Settings \u2192 API Keys \u2192 Private API key) and the webhook signing key receives (Mailgun \u2192 Send \u2192 Domains \u2192 the domain \u2192 Webhook signing key); without the second the domain is send-only. Catch-all is sold by the plan and checked when mail arrives \u2014 Professional ($79) and upward here \u2014 so a downgraded workspace shows \u201coff \u2014 not on your plan\u201d while its switch is remembered. Seats: Free 1, Starter 3, Pro 5 (not on sale), Professional 15, Enterprise 20, Agency 100. Storage \u2014 never a clock \u2014 is the bound: 2 GB on Free up to 250 GB on Agency, with one email per rung at 50, 75 and 99 per cent per month. After 30 days from the first verified mailbox the address still receives and stops sending; nothing is deleted and a plan move restores sending on the next request.', actions: ['Read a customer\u2019s limits, overrides and catch-all state on Private Email Admin', 'A bounce on an unknown address is the plan, not the domain: check sells_catch_all and catch_all_domains_off_plan', 'A domain reading Needs attention means Mailgun refused the key \u2014 nothing else in the app is affected', 'Trial expiry is receive-only, not deletion \u2014 Upgrade CRM restores sending (the $1 Keep-inbox line is not on sale yet)'] },
   calendar: { title: 'Calendar', desc: 'Booking calendars for this workspace and the Google Calendar each one mirrors into. The card at the top is the public address every workspace gets automatically, with the name in front of the domain, the optional custom domain and its live verified / waiting-for-DNS state. An address another workspace already holds is refused by the database, and the system address keeps answering when a custom domain is added or removed. Each calendar is also its own page under the account address, and the owner can give one calendar its own subdomain (the account then becomes the first path segment); a name another workspace or calendar already holds is refused with a plain sentence plus a suggested free name.', actions: ['Read the public calendar address and its custom-domain state', 'Check a custom domain once its CNAME is in place', 'Open or create the booking calendars below'] },
   bookings: { title: 'Bookings', desc: 'Appointments booked through your public booking links.', actions: ['Share a booking link', 'Review upcoming bookings'] },
-  'ai-assistant': { title: 'AI Assistant', desc: 'Writes and helps with content using your provider key (BYOK).', actions: ['Paste a provider key under Integrations', 'Ask it to draft copy'] },
+  'ai-assistant': { title: 'AI Assistant', desc: 'Ranks your contacts by lead score, account health and inactivity, and answers per contact: churn risk, win probability, the best time to write, the suggested channel and a drafted follow-up — all from this workspace\'s own data.', actions: ['Press "Re-score contacts" to rank who to call first', 'Pick Risk, Win %, Timing, Channel or Draft on a row', 'Type a goal under Recommend a campaign and read the plan'] },
   'tracked-links': { title: 'Tracked Links', desc: 'Links whose clicks are counted, for campaigns and outreach.', actions: ['Create a tracked link and use it in an email'] },
   checklists: { title: 'Checklists', desc: 'Step lists attached to contacts or deals, so a process is followed.', actions: ['Create a checklist and attach it'] },
   'round-robin': { title: 'Round Robin', desc: 'Distributes new leads evenly across your team.', actions: ['Choose the team and the rotation'] },
@@ -9229,6 +9329,9 @@ TAB_RENDERERS['feedback'] = function () {
     + '<div id="feedbackList"><div class="loading-wrap"><div class="spinner"></div> Loading feedback...</div></div>';
 };
 TAB_LOADERS['feedback'] = loadFeedbackTab;
+
+// The AI Assistant panel's load (the renderer above is aiShell()).
+TAB_LOADERS['ai-assistant'] = loadAiTab;
 
 async function loadFeedbackTab() {
   const wrap = document.getElementById('feedbackList');
