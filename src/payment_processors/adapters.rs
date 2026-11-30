@@ -1,0 +1,611 @@
+//! ONE ADAPTER PER PAYMENT PROCESSOR — create a payment, on the plan's own processor (kanban t_d1a19cf8).
+//!
+//! Why this exists. `billing::checkout` used to post a Stripe Checkout Session directly and refuse every
+//! other processor, so the three slots shipped by t_4241f51d could be configured but never used: NMI and
+//! EPI were decorative. A plan now carries its processor, and this module is the only place that knows how
+//! to ask one of them for money.
+//!
+//! Three providers, three different request shapes, ONE result:
+//!   * Stripe       — `POST {base}/v1/checkout/sessions`, bearer secret key, form body, `mode=payment`.
+//!                    Answer: `{id: "cs_…", url: "https://checkout.stripe.com/…"}`.
+//!   * NMI          — Three-Step Redirect, step one: `POST {base}/api/transact.php` with `security-key`,
+//!                    `type=sale`, `amount`, `order-id`, `redirect-url`. Answer is a urlencoded body
+//!                    carrying `form-url` (the hosted card form) and `token-id` (the handle for step three).
+//!                    The charge is completed on our side with `complete_nmi` when the buyer comes back;
+//!                    NMI's own signed webhook is what seats the plan.
+//!   * EPI (m360)   — `POST {base}/checkout/sessions`, bearer `m360_…` key, JSON body.
+//!                    Answer: `{id: "…", url: "https://…"}` (a hosted checkout page).
+//!
+//! Non-vacuity rules:
+//!   * `slot.base_url` is honoured when the operator set one (a self-hosted gateway or this fleet's own
+//!     proof harness); otherwise each provider's real host is used, so unset behaviour is unchanged.
+//!   * A refusal is mapped to a status a buyer can read: 424 for "the provider said no" (carrying the
+//!     provider's own sentence, trimmed), 503 for "this install's key is refused" (an operator gap, never
+//!     a 500 in a buyer's face). The secret is never logged, echoed or returned.
+//!   * A provider answer with no hosted page is a refusal, not a success: a buyer who cannot be sent
+//!     anywhere has not been sold anything.
+
+use crate::errors::AppError;
+use crate::payment_processors::slots::{provider_name, Slot};
+use serde_json::{json, Value};
+use std::time::Duration;
+use uuid::Uuid;
+
+pub const DEFAULT_STRIPE_API: &str = "https://api.stripe.com";
+pub const DEFAULT_NMI_API: &str = "https://secure.nmi.com";
+pub const DEFAULT_EPI_API: &str = "https://www.merchant360.com/api/m360/v1";
+
+/// One provider call; a buyer waits for this and nothing longer.
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
+/// A provider's own sentence is shown to a buyer: bounded, and never a stack.
+const MESSAGE_LIMIT: usize = 240;
+
+pub fn default_base(provider: &str) -> &'static str {
+    match provider {
+        "stripe" => DEFAULT_STRIPE_API,
+        "nmi" => DEFAULT_NMI_API,
+        "epi" => DEFAULT_EPI_API,
+        _ => DEFAULT_STRIPE_API,
+    }
+}
+
+pub fn api_base(slot: &Slot) -> String {
+    slot.base_url
+        .clone()
+        .unwrap_or_else(|| default_base(&slot.provider).to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+/// What to charge, in this app's own terms. The amount comes from a plan row or a booking order —
+/// never from a request body.
+#[derive(Debug, Clone)]
+pub struct ChargeRequest {
+    pub amount_cents: i64,
+    pub currency: String,
+    pub description: String,
+    /// OUR handle for this payment (a `plan_checkout_sessions.id` or a booking order id). It travels to
+    /// the processor as the order/reference id so a webhook can match the payment to the row it belongs
+    /// to even when the processor's own session id is not echoed back.
+    pub reference: Uuid,
+    /// `plan` or `booking` — recorded with the payment, never used to price it.
+    pub reference_kind: &'static str,
+    pub success_url: String,
+    pub cancel_url: String,
+}
+
+/// The provider's answer, reduced to what the app needs and can prove.
+#[derive(Debug, Clone)]
+pub struct Charge {
+    pub provider: String,
+    /// The processor's OWN id for this payment (Stripe `cs_…`, NMI `token-id`, EPI session id).
+    pub session_id: String,
+    /// The hosted page the buyer is sent to.
+    pub url: String,
+    /// The provider's raw answer, kept for the log/audit trail (never a secret).
+    pub raw: Value,
+}
+
+fn trim_message(raw: &str) -> String {
+    let one_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = one_line.chars().take(MESSAGE_LIMIT).collect();
+    if out.trim().is_empty() {
+        out = "the provider gave no reason".to_string();
+    }
+    out
+}
+
+fn http_client() -> Result<reqwest::Client, AppError> {
+    reqwest::Client::builder()
+        .timeout(PROVIDER_TIMEOUT)
+        .user_agent("CoreSwift-checkout/2.0")
+        .build()
+        .map_err(|e| AppError::Internal(format!("checkout client: {e}")))
+}
+
+fn unreachable(provider: &str, err: impl std::fmt::Display) -> AppError {
+    AppError::FailedDependency(format!(
+        "{} could not be reached just now ({err}). Nothing was charged — try again in a moment.",
+        provider_name(provider)
+    ))
+}
+
+/// A non-2xx answer. 401/403 means the INSTALL's key is wrong (an operator gap → 503 with the fix in the
+/// sentence); anything else is the provider refusing this particular payment → 424 with its own words.
+fn refused(provider: &str, status: u16, body: &str) -> AppError {
+    let said = provider_body_message(body);
+    tracing::warn!(provider, status, provider_message = %said, "payment provider refused a charge");
+    if status == 401 || status == 403 {
+        return AppError::ServiceUnavailable(format!(
+            "Card payments are not connected: {} refused this install's key. An operator must paste a \
+             valid key under Integration Center → Payment processors. Nothing was charged.",
+            provider_name(provider)
+        ));
+    }
+    AppError::FailedDependency(format!(
+        "{} refused this payment (HTTP {status}): {said}. Nothing was charged.",
+        provider_name(provider)
+    ))
+}
+
+/// The provider's own reason, from JSON (`error.message` / `message` / `error`) or a plain body.
+pub fn provider_body_message(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        for path in [
+            &["error", "message"][..],
+            &["message"][..],
+            &["error_description"][..],
+            &["error"][..],
+        ] {
+            let mut cur = &v;
+            let mut found = true;
+            for key in path {
+                match cur.get(*key) {
+                    Some(next) => cur = next,
+                    None => {
+                        found = false;
+                        break;
+                    }
+                }
+            }
+            if found {
+                if let Some(s) = cur.as_str() {
+                    if !s.trim().is_empty() {
+                        return trim_message(s);
+                    }
+                }
+            }
+        }
+    }
+    // NMI answers urlencoded (`response=2&responsetext=…`) or XML; the sentence is what matters.
+    if let Some(t) = field_from_pairs(body, &["responsetext", "error_response", "message"]) {
+        return trim_message(&t);
+    }
+    trim_message(body)
+}
+
+/// Read a field out of an `a=b&c=d` body (already-decoded or percent-encoded values are both accepted).
+fn field_from_pairs(body: &str, names: &[&str]) -> Option<String> {
+    for pair in body.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if names.iter().any(|n| key.trim().eq_ignore_ascii_case(n)) {
+            let decoded = urlencoding_decode(value.trim());
+            if !decoded.is_empty() {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+fn urlencoding_decode(v: &str) -> String {
+    let bytes = v.replace('+', " ");
+    let mut out = String::with_capacity(bytes.len());
+    let mut chars = bytes.as_bytes().iter().copied().peekable();
+    while let Some(b) = chars.next() {
+        if b == b'%' {
+            let hi = chars.next();
+            let lo = chars.next();
+            if let (Some(h), Some(l)) = (hi, lo) {
+                let hex = String::from_utf8_lossy(&[h, l]).to_string();
+                if let Ok(byte) = u8::from_str_radix(&hex, 16) {
+                    out.push(byte as char);
+                    continue;
+                }
+                out.push('%');
+                out.push_str(&hex);
+                continue;
+            }
+            out.push('%');
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// A hosted page a buyer can actually be sent to.
+fn hosted_url(provider: &str, raw: Option<&str>) -> Result<String, AppError> {
+    let url = raw
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .ok_or_else(|| {
+            AppError::FailedDependency(format!(
+                "{} accepted the payment but returned no page to send the buyer to. Nothing was charged.",
+                provider_name(provider)
+            ))
+        })?;
+    Ok(url.to_string())
+}
+
+// ── STRIPE ───────────────────────────────────────────────────────────────────────────────────────
+fn stripe_form(req: &ChargeRequest) -> Vec<(String, String)> {
+    vec![
+        ("mode".into(), "payment".into()),
+        ("success_url".into(), req.success_url.clone()),
+        ("cancel_url".into(), req.cancel_url.clone()),
+        ("client_reference_id".into(), req.reference.to_string()),
+        ("line_items[0][quantity]".into(), "1".into()),
+        (
+            "line_items[0][price_data][currency]".into(),
+            req.currency.clone(),
+        ),
+        (
+            "line_items[0][price_data][unit_amount]".into(),
+            req.amount_cents.to_string(),
+        ),
+        (
+            "line_items[0][price_data][product_data][name]".into(),
+            req.description.clone(),
+        ),
+        ("metadata[cs_session]".into(), req.reference.to_string()),
+        ("metadata[kind]".into(), req.reference_kind.to_string()),
+    ]
+}
+
+async fn stripe_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, AppError> {
+    let url = format!("{}/v1/checkout/sessions", api_base(slot));
+    let resp = http_client()?
+        .post(&url)
+        .bearer_auth(&slot.api_key)
+        .form(&stripe_form(req))
+        .send()
+        .await
+        .map_err(|e| unreachable("stripe", e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(refused("stripe", status.as_u16(), &body));
+    }
+    let v: Value = serde_json::from_str(&body).map_err(|e| {
+        AppError::FailedDependency(format!(
+            "Stripe answered in a shape this app does not understand ({e}). Nothing was charged."
+        ))
+    })?;
+    let session_id = v
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::FailedDependency(
+                "Stripe accepted the checkout but returned no session id, so it cannot be confirmed. \
+                 Nothing was charged."
+                    .to_string(),
+            )
+        })?;
+    let page = hosted_url("stripe", v.get("url").and_then(Value::as_str))?;
+    Ok(Charge {
+        provider: "stripe".into(),
+        session_id,
+        url: page,
+        raw: v,
+    })
+}
+
+// ── EPI (Merchant360 / Cygma) ────────────────────────────────────────────────────────────────────
+fn epi_body(req: &ChargeRequest) -> Value {
+    json!({
+        "amount": req.amount_cents,
+        "currency": req.currency,
+        "description": req.description,
+        "reference": req.reference.to_string(),
+        "success_url": req.success_url,
+        "cancel_url": req.cancel_url,
+        "metadata": { "cs_session": req.reference.to_string(), "kind": req.reference_kind },
+    })
+}
+
+async fn epi_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, AppError> {
+    let url = format!("{}/checkout/sessions", api_base(slot));
+    let resp = http_client()?
+        .post(&url)
+        .bearer_auth(&slot.api_key)
+        .json(&epi_body(req))
+        .send()
+        .await
+        .map_err(|e| unreachable("epi", e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(refused("epi", status.as_u16(), &body));
+    }
+    let v: Value = serde_json::from_str(&body).map_err(|e| {
+        AppError::FailedDependency(format!(
+            "Electronic Payments answered in a shape this app does not understand ({e}). Nothing was \
+             charged."
+        ))
+    })?;
+    // The documented answer is `{id, url}`; a wrapped `{session:{…}}` is accepted too.
+    let obj = v.get("session").unwrap_or(&v);
+    let session_id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::FailedDependency(
+                "Electronic Payments accepted the checkout but returned no session id, so it cannot be \
+                 confirmed. Nothing was charged."
+                    .to_string(),
+            )
+        })?;
+    let page = hosted_url("epi", obj.get("url").and_then(Value::as_str))?;
+    Ok(Charge {
+        provider: "epi".into(),
+        session_id,
+        url: page,
+        raw: v,
+    })
+}
+
+// ── NMI (Three-Step Redirect) ───────────────────────────────────────────────────────────────────
+/// NMI wants dollars as a decimal string; the app holds integer cents.
+pub fn dollars(cents: i64) -> String {
+    format!("{}.{:02}", cents / 100, (cents % 100).abs())
+}
+
+fn nmi_step_one_form(slot: &Slot, req: &ChargeRequest) -> Vec<(String, String)> {
+    let mut form = vec![
+        ("security-key".into(), slot.api_key.clone()),
+        ("type".into(), "sale".into()),
+        ("amount".into(), dollars(req.amount_cents)),
+        ("currency".into(), req.currency.to_ascii_uppercase()),
+        ("order-id".into(), req.reference.to_string()),
+        ("order-description".into(), req.description.clone()),
+        ("redirect-url".into(), req.success_url.clone()),
+        // NMI's own fields carry the app's handles back to the webhook.
+        ("merchant-defined-field-1".into(), req.reference.to_string()),
+        (
+            "merchant-defined-field-2".into(),
+            req.reference_kind.to_string(),
+        ),
+    ];
+    if let Some(user) = slot.metadata.get("username").and_then(Value::as_str) {
+        if !user.trim().is_empty() {
+            form.push(("username".into(), user.trim().to_string()));
+        }
+    }
+    form
+}
+
+async fn nmi_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, AppError> {
+    let url = format!("{}/api/transact.php", api_base(slot));
+    let resp = http_client()?
+        .post(&url)
+        .form(&nmi_step_one_form(slot, req))
+        .send()
+        .await
+        .map_err(|e| unreachable("nmi", e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(refused("nmi", status.as_u16(), &body));
+    }
+    let answered_ok = field_from_pairs(&body, &["response"]).as_deref() == Some("1");
+    let form_url = field_from_pairs(&body, &["form-url", "form_url"]);
+    let token_id = field_from_pairs(&body, &["token-id", "token_id"]);
+    if !answered_ok || form_url.is_none() || token_id.is_none() {
+        let said = field_from_pairs(&body, &["responsetext", "error_response"])
+            .map(|s| trim_message(&s))
+            .unwrap_or_else(|| trim_message(&body));
+        tracing::warn!(provider = "nmi", status = status.as_u16(), provider_message = %said, "NMI refused a charge");
+        return Err(AppError::FailedDependency(format!(
+            "NMI refused this payment: {said}. Nothing was charged."
+        )));
+    }
+    let page = hosted_url("nmi", form_url.as_deref())?;
+    Ok(Charge {
+        provider: "nmi".into(),
+        session_id: token_id.unwrap_or_default(),
+        url: page,
+        raw: json!({
+            "response": field_from_pairs(&body, &["response"]),
+            "responsetext": field_from_pairs(&body, &["responsetext"]),
+            "orderid": field_from_pairs(&body, &["orderid", "order-id"]),
+        }),
+    })
+}
+
+/// NMI step three: turn the tokenized card into a real sale. Answers the processor's transaction id.
+///
+/// Called only when the buyer's browser comes back through NMI's redirect (the token is the card the
+/// buyer entered on NMI's page, never a card that touched this server). It does NOT change a plan: the
+/// plan is seated by NMI's own signed webhook, which is the only confirmation this app trusts.
+pub async fn complete_nmi(
+    slot: &Slot,
+    token_id: &str,
+    amount_cents: i64,
+    order_id: &str,
+) -> Result<String, AppError> {
+    let url = format!("{}/api/transact.php", api_base(slot));
+    let form = vec![
+        ("security-key".to_string(), slot.api_key.clone()),
+        ("type".to_string(), "sale".to_string()),
+        ("amount".to_string(), dollars(amount_cents)),
+        ("token-id".to_string(), token_id.to_string()),
+        ("order-id".to_string(), order_id.to_string()),
+    ];
+    let resp = http_client()?
+        .post(&url)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| unreachable("nmi", e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(refused("nmi", status.as_u16(), &body));
+    }
+    let answered_ok = field_from_pairs(&body, &["response"]).as_deref() == Some("1");
+    let txn = field_from_pairs(&body, &["transactionid", "transaction_id"]).unwrap_or_default();
+    if !answered_ok || txn.trim().is_empty() {
+        let said = field_from_pairs(&body, &["responsetext", "error_response"])
+            .map(|s| trim_message(&s))
+            .unwrap_or_else(|| trim_message(&body));
+        return Err(AppError::FailedDependency(format!(
+            "NMI refused the card ({said}). Nothing was charged."
+        )));
+    }
+    Ok(txn)
+}
+
+/// Create a payment on the slot's own processor. The only dispatch point in the app.
+pub async fn create_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, AppError> {
+    if req.amount_cents <= 0 {
+        return Err(AppError::Conflict(
+            "There is nothing to charge for this purchase, so no payment was created.".to_string(),
+        ));
+    }
+    match slot.provider.as_str() {
+        "stripe" => stripe_charge(slot, req).await,
+        "epi" => epi_charge(slot, req).await,
+        "nmi" => nmi_charge(slot, req).await,
+        other => Err(AppError::ServiceUnavailable(format!(
+            "{} is not a payment processor this app can charge on. Nothing was charged.",
+            provider_name(other)
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::payment_processors::slots::Slot;
+    use std::collections::BTreeMap;
+
+    fn req() -> ChargeRequest {
+        ChargeRequest {
+            amount_cents: 2900,
+            currency: "usd".into(),
+            description: "CoreSwift CRM — Starter".into(),
+            reference: Uuid::from_u128(0xabc),
+            reference_kind: "plan",
+            success_url: "https://app.example/dashboard?checkout=success".into(),
+            cancel_url: "https://app.example/dashboard?checkout=cancelled".into(),
+        }
+    }
+
+    fn slot(provider: &str) -> Slot {
+        Slot {
+            provider: provider.into(),
+            tenant_id: Uuid::from_u128(1),
+            api_key: "«redacted:test_key»".into(),
+            secrets: BTreeMap::new(),
+            metadata: json!({}),
+            base_url: None,
+            is_active: true,
+        }
+    }
+
+    #[test]
+    fn the_amount_is_the_row_not_the_request() {
+        assert_eq!(dollars(2900), "29.00");
+        assert_eq!(dollars(1), "0.01");
+        assert_eq!(dollars(100000), "1000.00");
+    }
+
+    #[test]
+    fn each_provider_gets_its_own_real_host() {
+        assert_eq!(api_base(&slot("stripe")), "https://api.stripe.com");
+        assert_eq!(api_base(&slot("nmi")), "https://secure.nmi.com");
+        assert_eq!(
+            api_base(&slot("epi")),
+            "https://www.merchant360.com/api/m360/v1"
+        );
+        let mut s = slot("nmi");
+        s.base_url = Some("http://127.0.0.1:9999/".into());
+        assert_eq!(api_base(&s), "http://127.0.0.1:9999");
+    }
+
+    #[test]
+    fn the_stripe_form_is_a_one_off_charge_carrying_our_handle() {
+        let form = stripe_form(&req());
+        let get = |k: &str| form.iter().find(|(a, _)| a == k).map(|(_, b)| b.as_str());
+        assert_eq!(get("mode"), Some("payment"));
+        assert_eq!(get("line_items[0][price_data][unit_amount]"), Some("2900"));
+        assert_eq!(
+            get("metadata[cs_session]"),
+            Some(Uuid::from_u128(0xabc).to_string().as_str())
+        );
+        assert_eq!(get("metadata[kind]"), Some("plan"));
+        // A price the CALLER supplied cannot exist.
+        assert!(!form.iter().any(|(k, _)| k == "amount_total"));
+    }
+
+    #[test]
+    fn the_nmi_form_carries_the_security_key_and_the_redirect() {
+        let form = nmi_step_one_form(&slot("nmi"), &req());
+        let get = |k: &str| form.iter().find(|(a, _)| a == k).map(|(_, b)| b.as_str());
+        assert_eq!(get("security-key"), Some("«redacted:test_key»"));
+        assert_eq!(get("amount"), Some("29.00"));
+        assert_eq!(get("currency"), Some("USD"));
+        assert_eq!(
+            get("order-id"),
+            Some(Uuid::from_u128(0xabc).to_string().as_str())
+        );
+        assert_eq!(
+            get("redirect-url"),
+            Some("https://app.example/dashboard?checkout=success")
+        );
+    }
+
+    #[test]
+    fn nmi_answers_are_read_out_of_the_urlencoded_body() {
+        let body = "response=1&responsetext=SUCCESS&form-url=https%3A%2F%2Fsecure.nmi.com%2Fapi%2Fv2%2Fthree-step%2FKEY&token-id=tok_9f3ab2e1&transactionid=1234567890";
+        assert_eq!(field_from_pairs(body, &["response"]).as_deref(), Some("1"));
+        assert_eq!(
+            field_from_pairs(body, &["form-url"]).as_deref(),
+            Some("https://secure.nmi.com/api/v2/three-step/KEY")
+        );
+        assert_eq!(
+            field_from_pairs(body, &["token-id"]).as_deref(),
+            Some("tok_9f3ab2e1")
+        );
+        assert_eq!(
+            field_from_pairs(body, &["transactionid"]).as_deref(),
+            Some("1234567890")
+        );
+        // A refusal keeps NMI's own sentence.
+        let refused = "response=2&responsetext=Incorrect+CVV&response_code=300";
+        assert_eq!(
+            provider_body_message(refused),
+            "Incorrect CVV",
+            "NMI's reason must survive the urlencoding"
+        );
+    }
+
+    #[test]
+    fn the_epi_body_is_json_in_cents() {
+        let body = epi_body(&req());
+        assert_eq!(body["amount"], json!(2900));
+        assert_eq!(body["currency"], json!("usd"));
+        assert_eq!(body["metadata"]["kind"], json!("plan"));
+        assert_eq!(
+            body["metadata"]["cs_session"],
+            json!(Uuid::from_u128(0xabc).to_string())
+        );
+    }
+
+    #[test]
+    fn provider_reasons_are_trimmed_never_empty() {
+        assert_eq!(
+            provider_body_message(r#"{"error":{"message":"Invalid API Key provided: sk_***"}}"#),
+            "Invalid API Key provided: sk_***"
+        );
+        assert_eq!(provider_body_message(""), "the provider gave no reason");
+        assert_eq!(provider_body_message("plain refusal"), "plain refusal");
+        let long = "x".repeat(2000);
+        assert!(provider_body_message(&long).chars().count() <= MESSAGE_LIMIT);
+    }
+
+    #[test]
+    fn a_bad_key_is_an_operator_gap_not_a_server_fault() {
+        let e = refused("stripe", 401, r#"{"error":{"message":"Invalid API Key"}}"#);
+        assert!(matches!(e, AppError::ServiceUnavailable(_)));
+        let e = refused("epi", 422, r#"{"message":"Amount too small"}"#);
+        assert!(matches!(e, AppError::FailedDependency(_)));
+    }
+}

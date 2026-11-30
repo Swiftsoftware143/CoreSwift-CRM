@@ -1,117 +1,55 @@
-//! Card checkout for THIS install's own plans.
+//! Card checkout for THIS install's own plans — dispatched on the PLAN'S OWN PROCESSOR (kanban t_d1a19cf8).
 //!
-//! Why this exists (kanban t_da0e10b9): "every paid plan's payment page answers 404 — buyers cannot
-//! actually pay". The only money arm this app had was a per-plan hosted link (`plans.checkout_url`),
-//! and on this install every link was empty or dead. The surface that turns a buyer's click into a
-//! charge therefore has to exist IN the product, priced from the plan row we already hold, so the
-//! operator's only job is pasting a provider secret (David's standing rule: he enters his own keys,
-//! the surface must exist).
-//!
-//! What it does: `POST /api/billing/checkout/session` mints a Stripe Checkout Session for one plan
-//! and one billing interval, and answers the hosted page's URL. The money lands in the operator's
-//! own Stripe account; the plan switch stays the operator's act (`PUT /api/admin/tenants/:id/plan`),
-//! exactly as the hosted-link arm worked — this replaces a dead paste with a live session.
+//! History that decides the shape:
+//!   * t_da0e10b9 built the first card till because every plan's pasted hosted page was dead. It posted a
+//!     Stripe Checkout Session and nothing else.
+//!   * t_4241f51d added three processor slots (Stripe direct, NMI, EPI) with one active per workspace, but
+//!     the till still loaded the STRIPE slot specifically and refused every other processor, so a slot was
+//!     decorative: NMI and EPI could be configured and never used.
+//!   * t_d1a19cf8 (David's rule — never cosmetic, always live) makes the choice per PLAN and dispatches:
+//!     `plans.payment_processor` → one adapter (Stripe / NMI / EPI) → the processor's own hosted page, with
+//!     the row's id in `plan_checkout_sessions`. The plan is seated by the processor's SIGNED WEBHOOK
+//!     (`payment_processors::fulfil`), never by the buyer's return URL.
 //!
 //! Non-vacuity rules, all load-bearing:
-//! * The price comes from the PLAN ROW (`plans.price_monthly` / `price_yearly`), never from the
-//!   request. A body that carries a price is not even deserialised.
-//! * Only an ACTIVE plan with a non-zero price for the requested interval can be sold; an inactive
-//!   or free tier is refused by name (`plan_not_sellable`) rather than opening a $0 session.
-//! * No key configured is a REFUSAL with the fix in the sentence (503, the fleet's "operator
-//!   configuration is missing" status — never a 500, which would put an operator gap in front of a
-//!   buyer as a server fault).
-//! * A provider refusal is 424, not 502: Cloudflare REPLACES an origin 502/504 with its own page
-//!   (measured 2026-10-02 on missedcallrespondr), so a 502 would hide the operator's reason from the
-//!   browser that needs it.
-//! * The secret is read through `secret_box::open` (sealed per tenant) or the environment; it is
-//!   never logged, never echoed, and never written to the response.
+//!   * The price comes from the PLAN ROW (`plans.price_monthly` / `price_yearly`), never from the request.
+//!   * Only an ACTIVE plan with a non-zero price for the requested interval can be sold.
+//!   * WHICH processor: the plan's own; a plan that names none inherits the platform's active processor. A
+//!     plan that names a processor whose keys are missing is REFUSED in words, with NO row written — that
+//!     is the difference between "not sellable yet" and "a session that can never be confirmed".
+//!   * The credential is the PLATFORM's slot for that processor (the operator is selling their own plans),
+//!     falling back to the buyer's own slot FOR THE SAME PROCESSOR. It never silently charges through a
+//!     different processor's key.
+//!   * One live route to payment: a plan has no pasted hosted page any more (migration 241 dropped
+//!     `plans.checkout_url` and preserved any value as a note).
 //!
 //! `provider_keys.base_url` is honoured on purpose: it is the seam a self-hosted, Stripe-compatible
-//! endpoint (or this fleet's own proof mock) needs, and it is operator-authored. It is also why the
-//! readiness probe does not apply the SSRF host filter to it — the same filter still governs any
-//! link a plan carries.
+//! endpoint (or this fleet's own proof harness) needs, and it is operator-authored.
 
-use axum::{extract::Extension, extract::State, Json};
+use axum::{
+    extract::{Extension, Query, State},
+    response::{IntoResponse, Redirect, Response},
+    Json,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::time::Duration;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::models::Claims;
 use crate::errors::{ApiResult, AppError};
+use crate::payment_processors::adapters::{self, Charge, ChargeRequest};
+use crate::payment_processors::slots;
 use crate::AppState;
 
-/// Where Stripe's API lives unless the operator pointed `provider_keys.base_url` somewhere else.
-const DEFAULT_API_BASE: &str = "https://api.stripe.com";
-/// The console a buyer returns to. Overridable so a deployment that is not the fleet's own still
-/// sends its buyer back to ITS pages rather than ours.
-const DEFAULT_APP_URL: &str = "https://app.coreswiftcrm.com";
-/// The workspace that held the PLATFORM's own provider keys is resolved by
-/// `payment_processors::slots::platform_tenant`; the slug is no longer duplicated here.
-/// One provider call; a buyer waits for this and nothing longer.
-const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// The resolved credential pair for one checkout.
-#[derive(Clone)]
-pub struct StripeCfg {
-    pub secret: String,
-    pub api_base: String,
-    /// `provider` (a row in `provider_keys`) or `env` — for the operator sentence only.
-    pub source: &'static str,
-}
-
-impl std::fmt::Debug for StripeCfg {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never let the secret reach a log line through `{:?}`.
-        f.debug_struct("StripeCfg")
-            .field("secret_len", &self.secret.len())
-            .field("api_base", &self.api_base)
-            .field("source", &self.source)
-            .finish()
-    }
-}
+/// The console a buyer returns to. Overridable so a deployment that is not the fleet's own still sends
+/// its buyer back to ITS pages rather than ours.
+pub const DEFAULT_APP_URL: &str = "https://app.coreswiftcrm.com";
 
 fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// The install's Stripe credential, if Stripe is the PLATFORM's active processor and it has a key.
-///
-/// Used by the operator-facing readiness reads (`GET /api/billing/readiness`, the plans screen's
-/// `card_checkout` flag). A checkout itself does NOT use this: it resolves the CALLER's workspace
-/// through `payment_processors::slots::resolve_for_checkout`, because the choice is per workspace
-/// (kanban t_4241f51d). Answering `None` when another processor is active is the honest answer to
-/// "can a buyer pay by card through Stripe right now?".
-pub async fn config(db: &sqlx::PgPool) -> Option<StripeCfg> {
-    use crate::payment_processors::slots;
-
-    let platform = slots::platform_tenant(db).await?;
-    let (provider, _) = slots::active_for(db, platform).await?;
-    if provider != "stripe" {
-        return None;
-    }
-    let slot = slots::load(db, platform, "stripe")
-        .await
-        .ok()
-        .flatten()
-        .filter(slots::Slot::configured)?;
-
-    // NO environment fallback on purpose (fleet gate rule: a server-wide third-party secret must
-    // live in the Integration Center, not in `std::env`). The key is operator-entered, sealed per
-    // tenant, and reads only from `provider_keys`.
-    Some(StripeCfg {
-        secret: slot.api_key.clone(),
-        api_base: slot
-            .base_url
-            .clone()
-            .unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
-        source: "provider",
-    })
-}
-
-/// `month` / `year` — the two intervals a plan row prices. Anything else is the month interval,
-/// because the console's own control only ever offers the two and a typo must not create a
-/// yearly commitment at a monthly price.
+/// `month` / `year` — the two intervals a plan row prices.
 pub fn interval_of(raw: Option<&str>) -> &'static str {
     match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("year") | Some("annual") | Some("yearly") => "year",
@@ -132,65 +70,26 @@ pub fn amount_cents(monthly: Option<f64>, yearly: Option<f64>, interval: &str) -
     Some(cents as i64)
 }
 
-/// Where the buyer lands afterwards. Stripe replaces `{CHECKOUT_SESSION_ID}` itself.
-pub fn return_urls(app_url: &str) -> (String, String) {
-    let base = app_url.trim_end_matches('/');
-    (
-        format!("{base}/dashboard?checkout=success&session_id={{CHECKOUT_SESSION_ID}}"),
-        format!("{base}/dashboard?checkout=cancelled"),
-    )
-}
-
-fn app_url() -> String {
+pub fn app_url() -> String {
     non_empty(std::env::var("PUBLIC_APP_URL").ok()).unwrap_or_else(|| DEFAULT_APP_URL.to_string())
 }
 
-/// The checkout session's form body. A pure function so the request's shape is testable without a
-/// provider: every field a Stripe Checkout Session needs for a recurring charge is here, and the
-/// amount is the plan's own cents value.
-#[allow(clippy::too_many_arguments)]
-pub fn session_form(
-    plan_slug: &str,
-    plan_name: &str,
-    interval: &str,
-    amount_cents: i64,
-    tenant_id: Uuid,
-    success_url: &str,
-    cancel_url: &str,
-) -> Vec<(String, String)> {
-    let product = format!("CoreSwift CRM — {plan_name}");
-    let mut pairs: Vec<(String, String)> = vec![
-        ("mode".into(), "subscription".into()),
-        ("success_url".into(), success_url.into()),
-        ("cancel_url".into(), cancel_url.into()),
-        ("client_reference_id".into(), tenant_id.to_string()),
-        ("line_items[0][quantity]".into(), "1".into()),
-        ("line_items[0][price_data][currency]".into(), "usd".into()),
-        (
-            "line_items[0][price_data][unit_amount]".into(),
-            amount_cents.to_string(),
-        ),
-        (
-            "line_items[0][price_data][recurring][interval]".into(),
-            interval.to_string(),
-        ),
-        (
-            "line_items[0][price_data][product_data][name]".into(),
-            product,
-        ),
-        ("metadata[tenant_id]".into(), tenant_id.to_string()),
-        ("metadata[plan_slug]".into(), plan_slug.to_string()),
-        (
-            "subscription_data[metadata][tenant_id]".into(),
-            tenant_id.to_string(),
-        ),
-        (
-            "subscription_data[metadata][plan_slug]".into(),
-            plan_slug.to_string(),
-        ),
-    ];
-    pairs.shrink_to_fit();
-    pairs
+/// Where a buyer lands when they come back. The reference is OUR row id, so the return page can say
+/// "we are waiting for the processor's confirmation" without trusting anything the buyer carries.
+pub fn return_urls(app_url: &str, reference: Uuid, provider: &str) -> (String, String) {
+    let base = app_url.trim_end_matches('/');
+    if provider == "nmi" {
+        // NMI's Three-Step Redirect needs a server hop to complete the sale with the token it issued;
+        // that hop is NOT the confirmation (the webhook is), and it charges nothing twice.
+        return (
+            format!("{base}/api/payment-webhooks/checkout-return?s={reference}&p=nmi"),
+            format!("{base}/dashboard?checkout=cancelled"),
+        );
+    }
+    (
+        format!("{base}/dashboard?checkout=success&session_id={reference}&provider={provider}"),
+        format!("{base}/dashboard?checkout=cancelled&provider={provider}"),
+    )
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -205,96 +104,19 @@ pub struct SessionRequest {
 
 #[derive(Debug, Serialize)]
 pub struct SessionResponse {
+    /// The processor's hosted page.
     pub url: String,
+    /// The processor's own id for this payment (proved by the provider's answer).
     pub session_id: String,
+    /// Our row's id — the handle the return page and the webhook share.
+    pub reference: Uuid,
     pub plan: String,
     pub interval: String,
     pub amount_cents: i64,
     pub provider: String,
 }
 
-/// The provider's own refusal, trimmed to something a buyer can be shown: never a key, never a
-/// stack, and never an empty sentence.
-pub fn provider_message(body: &str, status: u16) -> String {
-    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
-    let msg = parsed
-        .get("error")
-        .and_then(|e| e.get("message"))
-        .and_then(|m| m.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let msg = if msg.is_empty() {
-        format!("the provider answered HTTP {status}")
-    } else {
-        msg
-    };
-    let mut out: String = msg.chars().take(240).collect();
-    if out.trim().is_empty() {
-        out = format!("the provider answered HTTP {status}");
-    }
-    out
-}
-
-async fn post_session(cfg: &StripeCfg, form: Vec<(String, String)>) -> Result<Value, AppError> {
-    let url = format!(
-        "{}/v1/checkout/sessions",
-        cfg.api_base.trim_end_matches('/')
-    );
-    let client = reqwest::Client::builder()
-        .timeout(PROVIDER_TIMEOUT)
-        .user_agent("CoreSwift-checkout/1.0")
-        .build()
-        .map_err(|e| AppError::Internal(format!("checkout client: {e}")))?;
-
-    let resp = client
-        .post(&url)
-        .bearer_auth(&cfg.secret)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| {
-            AppError::FailedDependency(format!(
-                "The payment provider could not be reached just now ({e}). Nothing was charged — \
-                 try again, or press Request this plan and our team will take it from here."
-            ))
-        })?;
-
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        return serde_json::from_str::<Value>(&body).map_err(|e| {
-            AppError::FailedDependency(format!(
-                "The payment provider answered in a shape this app does not understand ({e}). \
-                 Nothing was charged."
-            ))
-        });
-    }
-
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        tracing::warn!(
-            source = cfg.source,
-            "stripe refused the install's secret key (401) — the operator must paste a live key"
-        );
-        return Err(AppError::ServiceUnavailable(
-            "Card payments are not connected yet: the payment provider refused this install's key. \
-             An operator must paste a valid Stripe secret key under Providers. Nothing was charged."
-                .to_string(),
-        ));
-    }
-
-    let msg = provider_message(&body, status.as_u16());
-    tracing::warn!(status = %status, provider_message = %msg, "stripe refused a checkout session");
-    Err(AppError::FailedDependency(format!(
-        "The payment provider refused this checkout (HTTP {status}): {msg}. Nothing was charged."
-    )))
-}
-
-/// `POST /api/billing/checkout/session` — mint a card checkout for one plan.
-///
-/// Body: `{"plan_slug": "starter", "interval": "month"}` (or `plan_id`). Answers the hosted page's
-/// URL; the caller redirects. Gated on the workspace's billing owner (the same predicate the cancel
-/// arm uses) or a platform admin.
+/// `POST /api/billing/checkout/session` — create a payment for one plan, on that plan's processor.
 pub async fn create_session(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -317,11 +139,19 @@ pub async fn create_session(
     }
 
     // `plans.price_monthly` / `price_yearly` are NUMERIC; the cast is in the SQL because a NUMERIC
-    // column decoded into `Option<f64>` fails at DECODE time with a 500 (measured live 2026-11-29:
-    // "mismatched types; Rust type Option<f64> (FLOAT8) is not compatible with SQL type NUMERIC").
-    // Money is multiplied by 100 and rounded to integer cents by `amount_cents`.
-    let plan: Option<(Uuid, String, String, Option<f64>, Option<f64>, bool)> = sqlx::query_as(
-        "SELECT id, slug, name, price_monthly::float8, price_yearly::float8, is_active \
+    // column decoded into `Option<f64>` fails at DECODE time with a 500.
+    type Row = (
+        Uuid,
+        String,
+        String,
+        Option<f64>,
+        Option<f64>,
+        bool,
+        Option<String>,
+    );
+    let plan: Option<Row> = sqlx::query_as(
+        "SELECT id, slug, name, price_monthly::float8, price_yearly::float8, is_active, \
+                payment_processor \
            FROM plans \
           WHERE ($1::text IS NOT NULL AND slug = $1) OR ($2::uuid IS NOT NULL AND id = $2) \
           LIMIT 1",
@@ -331,7 +161,7 @@ pub async fn create_session(
     .fetch_optional(&s.db)
     .await?;
 
-    let (plan_id, plan_slug, plan_name, monthly, yearly, active) = plan
+    let (plan_id, plan_slug, plan_name, monthly, yearly, active, chosen) = plan
         .ok_or_else(|| AppError::NotFound("No plan with that slug on this install.".to_string()))?;
 
     if !active {
@@ -353,119 +183,365 @@ pub async fn create_session(
         ))
     })?;
 
-    // WHICH PROCESSOR THIS WORKSPACE USES — a setting, not a constant (kanban t_4241f51d). The answer
-    // is the workspace's own choice, falling back to the platform's; it never silently uses a DIFFERENT
-    // processor's key. Unconfigured is a refusal in words with nothing charged.
-    let resolved = crate::payment_processors::slots::resolve_for_checkout(&s.db, tid).await?;
-    if resolved.provider != "stripe" {
-        return Err(AppError::ServiceUnavailable(format!(
-            "Payments are not set up for this workspace yet: {} is the selected payment processor and \
-             card checkout through it is not wired on this install. Nothing was charged.",
-            crate::payment_processors::slots::provider_name(&resolved.provider)
-        )));
-    }
-    let cfg = StripeCfg {
-        secret: resolved.slot.api_key.clone(),
-        api_base: resolved
-            .slot
-            .base_url
-            .clone()
-            .unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
-        source: resolved.credential_source,
+    // ── WHICH PROCESSOR: the plan's own, else the platform's active one ──────────────────────────
+    let provider = match chosen.filter(|p| slots::is_known(p)) {
+        Some(p) => p,
+        None => {
+            let platform = slots::platform_tenant(&s.db).await;
+            let inherited = match platform {
+                Some(p) => slots::active_for(&s.db, p).await.map(|(x, _)| x),
+                None => None,
+            };
+            inherited.ok_or_else(|| {
+                AppError::ServiceUnavailable(format!(
+                    "{}: the {plan_name} plan has no payment processor chosen and the platform has no \
+                     active one. Nothing was charged.",
+                    slots::NOT_SET_UP
+                ))
+            })?
+        }
     };
 
-    let app = app_url();
-    let (success_url, cancel_url) = return_urls(&app);
-    let form = session_form(
-        &plan_slug,
-        &plan_name,
-        interval,
-        cents,
-        tid,
-        &success_url,
-        &cancel_url,
-    );
+    // ── THE CREDENTIAL for THAT processor, or a refusal in words (and no row) ────────────────────
+    let (slot, credential_source) = slots::resolve_slot(&s.db, tid, &provider).await?;
 
-    let answer = post_session(&cfg, form).await?;
-    let url = answer
-        .get("url")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
-        .ok_or_else(|| {
-            AppError::FailedDependency(
-                "The payment provider accepted the checkout but returned no page to send the buyer \
-                 to. Nothing was charged."
-                    .to_string(),
-            )
-        })?;
-    let session_id = answer
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
+    let reference = Uuid::new_v4();
+    let app = app_url();
+    let (success_url, cancel_url) = return_urls(&app, reference, &provider);
+    let charge = adapters::create_charge(
+        &slot,
+        &ChargeRequest {
+            amount_cents: cents,
+            currency: "usd".to_string(),
+            description: format!("CoreSwift CRM — {plan_name} ({interval})"),
+            reference,
+            reference_kind: "plan",
+            success_url,
+            cancel_url,
+        },
+    )
+    .await?;
+
+    // The row exists only AFTER the processor answered, so a refusal leaves nothing behind.
+    let recorded: Result<(), sqlx::Error> = sqlx::query(
+        "INSERT INTO plan_checkout_sessions \
+             (id, tenant_id, plan_id, provider, provider_session_id, amount_cents, currency, \
+              billing_interval, status, checkout_url, metadata) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'usd', $7, 'pending', $8, $9)",
+    )
+    .bind(reference)
+    .bind(tid)
+    .bind(plan_id)
+    .bind(&provider)
+    .bind(&charge.session_id)
+    .bind(cents)
+    .bind(interval)
+    .bind(&charge.url)
+    .bind(json!({
+        "credential_source": credential_source,
+        "plan_slug": plan_slug,
+        "provider_answer": charge.raw,
+    }))
+    .execute(&s.db)
+    .await
+    .map(|_| ());
+
+    if let Err(e) = recorded {
+        tracing::error!(
+            tenant = %tid,
+            provider,
+            session = %charge.session_id,
+            error = %e,
+            "a processor created a payment but this app could not record it — the buyer is not sent on"
+        );
+        return Err(AppError::Internal(
+            "The payment processor accepted this purchase but it could not be recorded just now, so \
+             nothing was charged and no page was opened. Please try again."
+                .to_string(),
+        ));
+    }
 
     tracing::info!(
         tenant = %tid,
         plan = %plan_slug,
         plan_id = %plan_id,
+        provider,
         interval,
         amount_cents = cents,
-        session = %session_id,
-        "checkout session created"
+        provider_session = %charge.session_id,
+        credential_source,
+        reference = %reference,
+        "payment created by the plan's processor"
     );
 
     Ok(Json(SessionResponse {
-        url,
-        session_id,
+        url: charge.url,
+        session_id: charge.session_id,
+        reference,
         plan: plan_slug,
         interval: interval.to_string(),
         amount_cents: cents,
-        provider: "stripe".to_string(),
+        provider,
     }))
 }
 
-/// Is the till wired for card money at all? One provider read, bounded, answering:
-/// `Some(true)` = the key works, `Some(false)` = the provider refused it, `None` = could not tell.
+/// Open a payment for a workspace on a NAMED processor — the shared door the booking deposit uses, so
+/// the two money paths cannot disagree about how a processor is called or whose key is used.
+pub async fn open_payment(
+    db: &sqlx::PgPool,
+    credential_tenant: Uuid,
+    provider: &str,
+    request: ChargeRequest,
+) -> Result<Charge, AppError> {
+    let (slot, _source) = slots::resolve_slot(db, credential_tenant, provider).await?;
+    adapters::create_charge(&slot, &request).await
+}
+
+/// Seat a plan that a verified payment paid for. Answers the `tenant_plans` row that changed.
 ///
-/// Read by the readiness read (the operator's dashboard) and by `GET /api/billing/plans` (the
-/// customer's own screen decides whether to offer a card button). `GET /v1/balance` is the cheapest
-/// call that proves a secret key both authenticates and may be used.
-pub async fn key_works(cfg: &StripeCfg) -> Option<bool> {
-    let url = format!("{}/v1/balance", cfg.api_base.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(6))
-        .user_agent("CoreSwift-checkout/1.0")
-        .build()
-        .ok()?;
-    match tokio::time::timeout(
-        Duration::from_secs(8),
-        client.get(&url).bearer_auth(&cfg.secret).send(),
+/// Same statement as the operator's own assignment (`billing::handlers::assign_tenant_plan`), so a plan
+/// seated by a webhook and a plan seated by hand produce identical rows — the resolver, the plan-line
+/// trigger and the audit trail see ONE shape. Idempotent on the business fact: a workspace already on
+/// that plan and cycle gets its period refreshed, never a second row.
+pub async fn seat_paid_plan(
+    state: &AppState,
+    tenant_id: Uuid,
+    plan_id: Uuid,
+    interval: &str,
+    session_id: Uuid,
+) -> Result<Uuid, AppError> {
+    let cycle = if interval == "year" {
+        "yearly"
+    } else {
+        "monthly"
+    };
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tenant_plans WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&state.db)
+            .await?;
+
+    let sub_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tenant_plans \
+             (id, tenant_id, plan_id, status, billing_cycle, current_period_starts_at, \
+              current_period_ends_at) \
+         VALUES ($1, $2, $3, 'active', $4, NOW(), \
+                 NOW() + CASE WHEN $4 = 'yearly' THEN INTERVAL '1 year' ELSE INTERVAL '1 month' END) \
+         ON CONFLICT (tenant_id) DO UPDATE SET \
+             plan_id = EXCLUDED.plan_id, \
+             status = 'active', \
+             billing_cycle = EXCLUDED.billing_cycle, \
+             canceled_at = NULL, \
+             trial_ends_at = NULL, \
+             current_period_starts_at = EXCLUDED.current_period_starts_at, \
+             current_period_ends_at = EXCLUDED.current_period_ends_at, \
+             updated_at = NOW() \
+         RETURNING id",
     )
-    .await
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(plan_id)
+    .bind(cycle)
+    .fetch_one(&state.db)
+    .await?;
+
+    if let Err(e) = crate::private_email::trial::reconcile_access_modes(&state.db, tenant_id).await
     {
-        Ok(Ok(r)) => Some(r.status().is_success()),
-        Ok(Err(_)) => Some(false),
-        Err(_) => None,
+        tracing::warn!(error = %e, tenant = %tenant_id, "could not settle mailbox states after a paid plan");
     }
+
+    crate::audit::logger::log_event(
+        &state.db,
+        tenant_id,
+        None,
+        "subscription.paid",
+        "subscription",
+        Some(sub_id),
+        Some(json!({
+            "plan_id": plan_id,
+            "billing_cycle": cycle,
+            "checkout_session": session_id,
+            "created_row": existing.is_none(),
+            "seated_by": "payment_webhook",
+        })),
+        None,
+    )
+    .await;
+
+    Ok(sub_id)
+}
+
+/// `GET /api/payment-webhooks/checkout-return?s=<reference>&p=nmi&token-id=…` — NMI step three.
+///
+/// A PUBLIC route (the buyer's browser carries no session after a redirect). It does exactly one thing:
+/// turn NMI's tokenized card into the sale, so the money is real. It NEVER seats a plan — that is NMI's
+/// signed webhook's job — so a buyer who stops here (or replays this URL) changes no entitlement.
+pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>) -> Response {
+    let app = app_url();
+    let base = app.trim_end_matches('/');
+    let fallback = format!("{base}/dashboard?checkout=cancelled");
+    let Some(raw_reference) = q.s.as_deref() else {
+        return Redirect::to(&fallback).into_response();
+    };
+    let Ok(reference) = Uuid::parse_str(raw_reference) else {
+        return Redirect::to(&fallback).into_response();
+    };
+
+    let row: Option<(String, i64, String, String)> = sqlx::query_as(
+        "SELECT provider, amount_cents, status, provider_session_id \
+           FROM plan_checkout_sessions WHERE id = $1",
+    )
+    .bind(reference)
+    .fetch_optional(&s.db)
+    .await
+    .unwrap_or(None);
+
+    let Some((provider, amount_cents, status, session_id)) = row else {
+        return Redirect::to(&fallback).into_response();
+    };
+    if provider != "nmi" || status != "pending" {
+        return Redirect::to(&format!(
+            "{base}/dashboard?checkout=success&session_id={reference}&provider=nmi"
+        ))
+        .into_response();
+    }
+
+    // The token NMI appended to its redirect. Without it nothing is charged (the buyer closed the form).
+    let token = q
+        .token_id
+        .clone()
+        .or_else(|| q.token.clone())
+        .filter(|t| !t.trim().is_empty());
+    let Some(token) = token else {
+        return Redirect::to(&fallback).into_response();
+    };
+    if !token.trim().eq_ignore_ascii_case(&session_id) {
+        tracing::warn!(reference = %reference, "NMI return carried a token that is not this payment's");
+        return Redirect::to(&fallback).into_response();
+    }
+
+    // Whose credential completes the sale: the platform's when it has an NMI slot, else the buyer's.
+    let tenant = Uuid::parse_str(&q.aid.clone().unwrap_or_default()).unwrap_or_else(|_| {
+        // No tenant supplied: the platform is the operator selling its own plans.
+        Uuid::nil()
+    });
+    let owner = if tenant.is_nil() {
+        slots::platform_tenant(&s.db).await.unwrap_or_default()
+    } else {
+        tenant
+    };
+    let slot = match slots::resolve_slot(&s.db, owner, "nmi").await {
+        Ok((slot, _)) => slot,
+        Err(e) => {
+            tracing::warn!(error = %e, "NMI return: no NMI credential to complete the sale");
+            return Redirect::to(&fallback).into_response();
+        }
+    };
+
+    match adapters::complete_nmi(&slot, &token, amount_cents, &reference.to_string()).await {
+        Ok(txn) => {
+            let _ = sqlx::query(
+                "UPDATE plan_checkout_sessions SET provider_transaction_id = $2 \
+                  WHERE id = $1 AND provider_transaction_id IS NULL",
+            )
+            .bind(reference)
+            .bind(&txn)
+            .execute(&s.db)
+            .await;
+            tracing::info!(reference = %reference, txn = %txn, "NMI step three completed the sale");
+            Redirect::to(&format!(
+                "{base}/dashboard?checkout=success&session_id={reference}&provider=nmi"
+            ))
+            .into_response()
+        }
+        Err(e) => {
+            tracing::warn!(reference = %reference, error = %e, "NMI step three refused the card");
+            Redirect::to(&format!(
+                "{base}/dashboard?checkout=failed&session_id={reference}&provider=nmi"
+            ))
+            .into_response()
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ReturnQuery {
+    pub s: Option<String>,
+    #[serde(rename = "token-id", alias = "token_id")]
+    pub token_id: Option<String>,
+    pub token: Option<String>,
+    /// Optional workspace hint, used ONLY to choose which NMI credential completes the sale.
+    pub aid: Option<String>,
+}
+
+/// `GET /api/billing/checkout/status?session=<reference>` — what the buyer's return page may say.
+///
+/// Read-only, and honest: `pending` means the processor has not confirmed yet, which is exactly what a
+/// return URL cannot change. Gated to the payment's own workspace.
+pub async fn session_status(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Query(q): Query<StatusQuery>,
+) -> ApiResult<Json<Value>> {
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let Some(raw) = q.session.as_deref().and_then(|v| Uuid::parse_str(v).ok()) else {
+        return Err(AppError::BadRequest(
+            "Name the payment: ?session=<id>".to_string(),
+        ));
+    };
+    let row = sqlx::query_as::<_, (String, String, i64, Option<chrono::DateTime<chrono::Utc>>)>(
+        "SELECT provider, status, amount_cents, paid_at FROM plan_checkout_sessions \
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(raw)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some((provider, status, amount_cents, paid_at)) = row else {
+        return Err(AppError::NotFound(
+            "No payment with that reference on this workspace.".to_string(),
+        ));
+    };
+    Ok(Json(json!({
+        "provider": provider,
+        "status": status,
+        "amount_cents": amount_cents,
+        "paid_at": paid_at,
+        "confirmed_by": if status == "paid" { "processor_webhook" } else { "not_yet" },
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct StatusQuery {
+    pub session: Option<String>,
+}
+
+/// "Is any card till wired?" — true only when some processor is both configured and the platform's
+/// active one. Never used to price or dispatch a charge.
+pub async fn any_processor_ready(db: &sqlx::PgPool) -> bool {
+    let Some(platform) = slots::platform_tenant(db).await else {
+        return false;
+    };
+    let Some((provider, _)) = slots::active_for(db, platform).await else {
+        return false;
+    };
+    slots::load(db, platform, &provider)
+        .await
+        .ok()
+        .flatten()
+        .map(|slot| slot.configured())
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tid() -> Uuid {
-        // A fixture id, built arithmetically: the fleet gate refuses UUID literals in src/, and a
-        // test needs a stable tenant id.
-        Uuid::from_u128(0x1111_2222_3333_4444_5555_5555_5555_5555)
-    }
-
     #[test]
     fn price_comes_from_the_plan_row() {
         assert_eq!(amount_cents(Some(29.0), Some(290.0), "month"), Some(2900));
         assert_eq!(amount_cents(Some(29.0), Some(290.0), "year"), Some(29000));
         assert_eq!(amount_cents(Some(1.0), None, "month"), Some(100));
-        // Not sellable: no price for that interval, zero, negative or not finite.
         assert_eq!(amount_cents(None, Some(290.0), "month"), None);
         assert_eq!(amount_cents(Some(0.0), Some(0.0), "month"), None);
         assert_eq!(amount_cents(Some(-5.0), None, "month"), None);
@@ -484,77 +560,17 @@ mod tests {
     }
 
     #[test]
-    fn the_session_form_carries_every_recurring_field() {
-        let form = session_form(
-            "starter",
-            "Starter",
-            "month",
-            2900,
-            tid(),
-            "https://app.example/dashboard?checkout=success&session_id={CHECKOUT_SESSION_ID}",
-            "https://app.example/dashboard?checkout=cancelled",
-        );
-        let get = |k: &str| form.iter().find(|(a, _)| a == k).map(|(_, b)| b.as_str());
-        assert_eq!(get("mode"), Some("subscription"));
-        assert_eq!(get("line_items[0][price_data][unit_amount]"), Some("2900"));
+    fn a_return_url_carries_our_own_reference() {
+        let reference = Uuid::from_u128(0xabc);
+        let (ok, cancel) = return_urls("https://app.example/", reference, "stripe");
+        assert!(ok.contains(&reference.to_string()));
+        assert!(ok.contains("provider=stripe"));
         assert_eq!(
-            get("line_items[0][price_data][recurring][interval]"),
-            Some("month")
+            cancel,
+            "https://app.example/dashboard?checkout=cancelled&provider=stripe"
         );
-        assert_eq!(get("line_items[0][price_data][currency]"), Some("usd"));
-        assert_eq!(get("line_items[0][quantity]"), Some("1"));
-        assert_eq!(get("metadata[plan_slug]"), Some("starter"));
-        assert_eq!(get("metadata[tenant_id]"), Some(tid().to_string().as_str()));
-        assert_eq!(
-            get("subscription_data[metadata][plan_slug]"),
-            Some("starter")
-        );
-        assert!(get("success_url")
-            .unwrap()
-            .contains("{CHECKOUT_SESSION_ID}"));
-        // No field carries a price the CALLER supplied.
-        assert!(!form.iter().any(|(k, _)| k == "amount_total"));
-    }
-
-    #[test]
-    fn provider_refusals_are_trimmed_never_empty() {
-        assert_eq!(
-            provider_message(
-                r#"{"error":{"message":"Invalid API Key provided: sk_***"}}"#,
-                401
-            )
-            .contains("Invalid API Key"),
-            true
-        );
-        assert_eq!(
-            provider_message("not json", 500),
-            "the provider answered HTTP 500"
-        );
-        assert_eq!(provider_message("", 400), "the provider answered HTTP 400");
-        // A very long provider sentence is cut, not echoed whole.
-        let long = format!(r#"{{"error":{{"message":"{}"}}}}"#, "x".repeat(2000));
-        assert!(provider_message(&long, 400).chars().count() <= 240);
-    }
-
-    #[test]
-    fn return_urls_trim_a_trailing_slash() {
-        let (ok, cancel) = return_urls("https://app.example/");
-        assert_eq!(
-            ok,
-            "https://app.example/dashboard?checkout=success&session_id={CHECKOUT_SESSION_ID}"
-        );
-        assert_eq!(cancel, "https://app.example/dashboard?checkout=cancelled");
-    }
-
-    #[test]
-    fn a_debug_line_never_carries_the_secret() {
-        let cfg = StripeCfg {
-            secret: "sk_live_supersecret".to_string(),
-            api_base: DEFAULT_API_BASE.to_string(),
-            source: "provider",
-        };
-        let printed = format!("{cfg:?}");
-        assert!(!printed.contains("supersecret"));
-        assert!(printed.contains("secret_len"));
+        // NMI's hop is the server route, because step three needs the token on our side.
+        let (nmi_ok, _) = return_urls("https://app.example", reference, "nmi");
+        assert!(nmi_ok.contains("/api/payment-webhooks/checkout-return"));
     }
 }

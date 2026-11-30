@@ -103,12 +103,12 @@ pub async fn list_plans(
         .await?,
     );
 
-    // Does this install have a card rail at all? (kanban t_da0e10b9.) The customer's plan screen
-    // offers "Pay by card" only when the answer is yes: with no provider key the button would be a
-    // dead promise, and with a key the session route mints a real page from the plan row. The key's
-    // health is not probed here — that would put a provider round-trip in front of every catalogue
-    // read; the session route names a refused key the moment a buyer presses the button.
-    let card_checkout = crate::billing::checkout::config(&s.db).await.is_some();
+    // Does this install have a card rail at all? (kanban t_da0e10b9, re-pointed at the per-plan
+    // processor model by t_d1a19cf8.) True when SOME processor is configured AND active on the
+    // platform's own workspace — the workspace that sells these plans. The customer's plan screen
+    // offers a card button only when the answer is yes; the session route names the exact refusal
+    // (plan processor unset, untested, or keys missing) the moment a buyer presses it.
+    let card_checkout = crate::billing::checkout::any_processor_ready(&s.db).await;
 
     Ok(Json(
         json!({"plans": plans, "total": total, "page": page, "per_page": per_page,
@@ -169,6 +169,52 @@ fn settled_billing(
     Ok((ptype, unit, count))
 }
 
+/// The processor a plan may name (kanban t_d1a19cf8). Two conditions, both from the database:
+///   * it is one of the three real processors (`available_providers.key`);
+///   * a Test connection for it has PASSED on the platform's own workspace — the workspace that is
+///     selling these plans. That is what makes "the plan editor shows only the processors whose Test
+///     connection has PASSED" a server fact, not a screen rule.
+///
+/// A new plan with no processor named inherits the platform's ACTIVE processor, so an operator who has
+/// already chosen one does not have to choose again per plan.
+async fn plan_processor_for_write(
+    state: &AppState,
+    requested: Option<&str>,
+) -> ApiResult<Option<String>> {
+    use crate::payment_processors::slots;
+
+    let requested = requested.map(str::trim).filter(|p| !p.is_empty());
+    let Some(name) = requested else {
+        let Some(platform) = slots::platform_tenant(&state.db).await else {
+            return Ok(None);
+        };
+        return Ok(slots::active_for(&state.db, platform).await.map(|(p, _)| p));
+    };
+    let provider = name.to_ascii_lowercase();
+    if !slots::is_known(&provider) {
+        return Err(AppError::BadRequest(format!(
+            "\"{name}\" is not a payment processor this app can charge on — choose stripe, nmi or epi. \
+             Nothing was changed."
+        )));
+    }
+    let platform = slots::platform_tenant(&state.db).await;
+    let proved = match platform {
+        Some(tid) => slots::tested_processors(&state.db, tid)
+            .await
+            .contains(&provider),
+        None => false,
+    };
+    if !proved {
+        return Err(AppError::BadRequest(format!(
+            "{} cannot be chosen for a plan yet: its Test connection has not passed. Open Integration \
+             Center → Payment processors, paste its keys and press Test connection — then choose it \
+             here. Nothing was changed.",
+            slots::provider_name(&provider)
+        )));
+    }
+    Ok(Some(provider))
+}
+
 pub async fn create_plan(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -193,9 +239,13 @@ pub async fn create_plan(
         ));
     }
 
+    // WHICH PROCESSOR CHARGES FOR THIS PLAN (kanban t_d1a19cf8): a real reference, validated against a
+    // PASSING Test connection, inheriting the platform's active processor when the operator names none.
+    let payment_processor = plan_processor_for_write(&s, r.payment_processor.as_deref()).await?;
+
     let plan = sqlx::query_as::<_, Plan>(
-        r#"INSERT INTO plans (id, name, slug, description, price_monthly, price_yearly, features, checkout_url, payment_provider, thank_you_url, price_type, billing_interval, billing_interval_count)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *"#
+        r#"INSERT INTO plans (id, name, slug, description, price_monthly, price_yearly, features, payment_processor, thank_you_url, price_type, billing_interval, billing_interval_count)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *"#
     )
     .bind(Uuid::new_v4())
     .bind(&r.name)
@@ -204,8 +254,7 @@ pub async fn create_plan(
     .bind(Decimal::from_f64_retain(r.price_monthly).unwrap_or(Decimal::ZERO))
     .bind(Decimal::from_f64_retain(r.price_yearly).unwrap_or(Decimal::ZERO))
     .bind(&r.features)
-    .bind(&r.checkout_url)
-    .bind(&r.payment_provider)
+    .bind(&payment_processor)
     .bind(&r.thank_you_url)
     .bind(&price_type)
     .bind(&interval)
@@ -297,6 +346,15 @@ pub async fn update_plan(
         r.billing_interval_count.or(existing.billing_interval_count),
     )?;
 
+    // THE PLAN'S PROCESSOR (kanban t_d1a19cf8). Three states, deliberately distinct: absent = leave it,
+    // `""` = clear it (inherit the platform's active processor), a name = switch it after the same
+    // PASSING-Test validation the create arm applies.
+    let processor_write: Option<String> = match r.payment_processor.as_deref() {
+        None => existing.payment_processor.clone(),
+        Some("") => None,
+        Some(name) => plan_processor_for_write(&s, Some(name)).await?,
+    };
+
     let plan = sqlx::query_as::<_, Plan>(
         r#"UPDATE plans SET
             name = COALESCE($1, name),
@@ -304,23 +362,21 @@ pub async fn update_plan(
             price_monthly = $3,
             price_yearly = $4,
             features = COALESCE($5, features),
-            checkout_url = COALESCE($6, checkout_url),
-            payment_provider = COALESCE($7, payment_provider),
-            thank_you_url = COALESCE($8, thank_you_url),
-            is_active = COALESCE($9, is_active),
-            price_type = $11,
-            billing_interval = $12,
-            billing_interval_count = $13,
+            payment_processor = $6,
+            thank_you_url = COALESCE($7, thank_you_url),
+            is_active = COALESCE($8, is_active),
+            price_type = $10,
+            billing_interval = $11,
+            billing_interval_count = $12,
             updated_at = NOW()
-           WHERE id = $10 RETURNING *"#,
+           WHERE id = $9 RETURNING *"#,
     )
     .bind(&r.name)
     .bind(&r.description)
     .bind(price_monthly)
     .bind(price_yearly)
     .bind(&r.features)
-    .bind(&r.checkout_url)
-    .bind(&r.payment_provider)
+    .bind(&processor_write)
     .bind(&r.thank_you_url)
     .bind(r.is_active)
     .bind(id)
@@ -1107,8 +1163,8 @@ pub async fn get_features(
 ) -> ApiResult<impl IntoResponse> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
 
-    let row = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<String>, Option<String>, serde_json::Value, serde_json::Value)>(
-        r#"SELECT p.id, p.slug, p.checkout_url, p.payment_provider, p.thank_you_url, p.features, COALESCE(tp.feature_overrides, '{}'::jsonb)
+    let row = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<String>, serde_json::Value, serde_json::Value)>(
+        r#"SELECT p.id, p.slug, p.payment_processor, p.thank_you_url, p.features, COALESCE(tp.feature_overrides, '{}'::jsonb)
            FROM tenant_plans tp
            JOIN plans p ON tp.plan_id = p.id
            WHERE tp.tenant_id = $1 AND tp.status IN ('active', 'trialing')"#
@@ -1117,15 +1173,8 @@ pub async fn get_features(
     .fetch_optional(&s.db)
     .await?;
 
-    let (
-        plan_id,
-        plan_slug,
-        checkout_url,
-        payment_provider,
-        thank_you_url,
-        plan_features,
-        overrides,
-    ) = match row {
+    let (plan_id, plan_slug, payment_processor, thank_you_url, plan_features, overrides) = match row
+    {
         Some(r) => r,
         None => {
             return Err(AppError::NotFound(
@@ -1141,8 +1190,7 @@ pub async fn get_features(
             id: plan_id,
             name: plan_slug.clone(),
             slug: plan_slug,
-            checkout_url,
-            payment_provider,
+            payment_processor,
             thank_you_url
         },
         features,
@@ -1246,7 +1294,7 @@ pub async fn get_credit_usage(
 ///
 /// Deliberately NARROW, and narrower than the authenticated `GET /api/billing/plans`: `slug`,
 /// `name`, the two amounts, the two allowances a buyer is sold, and the operator's words. No plan
-/// `id`, no `checkout_url`, no `payment_provider`, no raw feature JSON, no timestamps — a visitor
+/// `id`, no `payment_processor`, no raw feature JSON, no timestamps — a visitor
 /// needs a price list and a way to pay, and the ids and payment links are the console's business.
 /// `is_active = false` rows never reach a member of the public. Pricing/order mirrors the operator
 /// ladder ("cheapest first"): `sort_order` pin → price → name → id.

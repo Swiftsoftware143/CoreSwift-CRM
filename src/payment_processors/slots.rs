@@ -246,6 +246,99 @@ pub async fn resolve_for_checkout(
     )))
 }
 
+/// Resolve the credential for a NAMED processor — the one rule every money path uses.
+///
+/// Order: the PLATFORM's slot for that processor (the operator selling its own plans/booking deposits),
+/// then the caller's own slot FOR THE SAME PROCESSOR. It never falls back to a different processor: a
+/// purchase that names NMI is never charged through a Stripe key that happens to be lying around
+/// (kanban t_d1a19cf8).
+pub async fn resolve_slot(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    provider: &str,
+) -> Result<(Slot, &'static str), AppError> {
+    if !is_known(provider) {
+        return Err(AppError::BadRequest(format!(
+            "{} is not a payment processor this app supports. Nothing was charged.",
+            provider_name(provider)
+        )));
+    }
+    if let Some(platform) = platform_tenant(db).await {
+        if let Some(slot) = load(db, platform, provider).await?.filter(Slot::configured) {
+            return Ok((slot, "platform"));
+        }
+    }
+    if let Some(slot) = load(db, tenant_id, provider)
+        .await?
+        .filter(Slot::configured)
+    {
+        return Ok((slot, "workspace"));
+    }
+    Err(AppError::ServiceUnavailable(format!(
+        "{NOT_SET_UP}: {} is the chosen processor for this purchase but its keys are missing. Nothing \
+         was charged.",
+        provider_name(provider)
+    )))
+}
+
+/// The persisted result of a Test connection: `Some(true)` = the last test PASSED, `Some(false)` = it
+/// failed, `None` = this workspace never tested it.
+pub async fn last_check(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    provider: &str,
+) -> Option<(bool, chrono::DateTime<chrono::Utc>, String)> {
+    sqlx::query_as(
+        "SELECT ok, checked_at, message FROM payment_processor_checks \
+          WHERE tenant_id = $1 AND provider = $2",
+    )
+    .bind(tenant_id)
+    .bind(provider)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Record what a Test connection just answered. Called by the test route, never by a purchase.
+pub async fn save_check(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    provider: &str,
+    ok: bool,
+    message: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO payment_processor_checks (tenant_id, provider, ok, message, checked_at) \
+         VALUES ($1, $2, $3, $4, NOW()) \
+         ON CONFLICT (tenant_id, provider) DO UPDATE \
+            SET ok = EXCLUDED.ok, message = EXCLUDED.message, checked_at = NOW()",
+    )
+    .bind(tenant_id)
+    .bind(provider)
+    .bind(ok)
+    .bind(message.chars().take(400).collect::<String>())
+    .execute(db)
+    .await
+    .map(|_| ())
+}
+
+/// The processors whose latest Test connection PASSED for this workspace, in catalogue order. The plan
+/// editor offers exactly this list (kanban t_d1a19cf8).
+pub async fn tested_processors(db: &sqlx::PgPool, tenant_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT provider FROM payment_processor_checks \
+          WHERE tenant_id = $1 AND ok = true ORDER BY checked_at DESC",
+    )
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|p| is_known(p))
+    .collect()
+}
+
 /// `GET /api/payment-processors` — the three slots, their masked credentials, and which one is active.
 pub async fn list_processors(
     State(s): State<AppState>,
@@ -275,6 +368,14 @@ pub async fn list_processors(
             .iter()
             .find(|r| r.get::<String, _>("key") == provider);
         let slot = load(&s.db, tenant_id, provider).await?;
+        // THE TEST VERDICT (kanban t_d1a19cf8): the plan editor offers ONLY processors whose Test
+        // connection has PASSED. Persisted by the test route, read here — the screen cannot offer a
+        // processor nobody ever proved.
+        let check = last_check(&s.db, tenant_id, provider).await;
+        let (test_passed, tested_at, test_message) = match check {
+            Some((ok, at, msg)) => (ok, Some(at), msg),
+            None => (false, None, String::new()),
+        };
         let (name, description, requires_base_url, requires_metadata, requires_secrets) = match meta
         {
             Some(r) => (
@@ -308,6 +409,9 @@ pub async fn list_processors(
             "metadata": slot.as_ref().map(|sl| sl.metadata.clone()).unwrap_or_else(|| json!({})),
             "base_url": slot.as_ref().and_then(|sl| sl.base_url.clone()),
             "active": active.as_ref().map(|(a, _)| a == provider).unwrap_or(false),
+            "test_passed": test_passed,
+            "tested_at": tested_at,
+            "test_message": test_message,
             "webhook_url": format!("{}/api/payment-webhooks/{}", app.trim_end_matches('/'), provider),
         }));
     }

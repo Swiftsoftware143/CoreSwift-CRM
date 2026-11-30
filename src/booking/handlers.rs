@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::error::BookingError;
-use crate::errors::AppError;
+use crate::errors::{ApiResult, AppError};
 
 // ---------- admin (requires Extension<TenantId>) ----------
 
@@ -1029,6 +1029,128 @@ pub async fn public_get_order(
 ) -> Result<Json<OrderWithBookings>> {
     let mut c = pool.acquire().await?;
     Ok(Json(service::get_order(&mut c, id, None).await?))
+}
+
+/// `POST /api/public/booking/orders/:id/deposit` — create this booking's deposit on the TENANT'S OWN
+/// payment processor (kanban t_d1a19cf8).
+///
+/// Why: a booking that costs money was paid on a pasted hosted page, so the money and the booking were
+/// two separate facts and nothing flipped `booking_orders.payment_status`. Now the deposit is a real
+/// payment created by the workspace's processor (Stripe / NMI / EPI), recorded on the order
+/// (`payment_provider`, `processor_session_id`, `processor_checkout_url`), and flipped to paid by that
+/// processor's SIGNED WEBHOOK — never by the buyer's return URL. The pasted link stays only as the
+/// fallback for a workspace with no processor configured (the booking page keeps its existing panel).
+///
+/// Idempotent: a booking that already has a pending processor page answers the same page instead of
+/// creating a second charge.
+pub async fn public_deposit(
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    type Row = (
+        Uuid,
+        i64,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT tenant_id, total_cents, payment_status, manage_token, payment_provider, \
+                processor_session_id, processor_checkout_url \
+           FROM booking_orders WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&pool)
+    .await?;
+    let Some((tenant_id, total_cents, payment_status, manage_token, provider, session_id, url)) =
+        row
+    else {
+        return Err(AppError::NotFound(
+            "No booking with that reference.".to_string(),
+        ));
+    };
+
+    if payment_status == "paid" {
+        return Ok(Json(serde_json::json!({
+            "paid": true,
+            "message": "This booking is already paid.",
+        })));
+    }
+    if total_cents <= 0 {
+        return Err(AppError::Conflict(
+            "This booking costs nothing, so there is no deposit to take.".to_string(),
+        ));
+    }
+    // A page already created for this booking is answered again — one booking, one charge.
+    if let (Some(provider), Some(session), Some(url)) = (provider, session_id, url) {
+        if !session.trim().is_empty() && !url.trim().is_empty() {
+            return Ok(Json(serde_json::json!({
+                "url": url,
+                "provider": provider,
+                "session_id": session,
+                "reused": true,
+            })));
+        }
+    }
+
+    // WHOSE PROCESSOR: this booking's workspace, falling back to the platform's own choice only when the
+    // workspace has none (a small workspace selling through the operator's account).
+    let Some((provider, _source)) =
+        crate::payment_processors::slots::active_for(&pool, tenant_id).await
+    else {
+        return Err(AppError::ServiceUnavailable(
+            "Payments are not set up for this workspace yet: no payment processor is active, so the \
+             booking's deposit was not created. The pasted payment link (if the owner set one) is still \
+             shown on the booking page."
+                .to_string(),
+        ));
+    };
+
+    let manage = format!("https://booking.coreswiftcrm.com/book/manage/{manage_token}");
+    let charge = crate::billing::checkout::open_payment(
+        &pool,
+        tenant_id,
+        &provider,
+        crate::payment_processors::adapters::ChargeRequest {
+            amount_cents: total_cents,
+            currency: "usd".to_string(),
+            description: format!("Booking deposit — {id}"),
+            reference: id,
+            reference_kind: "booking",
+            success_url: format!("{manage}?payment=success"),
+            cancel_url: format!("{manage}?payment=cancelled"),
+        },
+    )
+    .await?;
+
+    sqlx::query(
+        "UPDATE booking_orders SET payment_provider = $2, processor_session_id = $3, \
+                processor_checkout_url = $4 WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&provider)
+    .bind(&charge.session_id)
+    .bind(&charge.url)
+    .execute(&pool)
+    .await?;
+
+    tracing::info!(
+        tenant = %tenant_id,
+        order = %id,
+        provider,
+        amount_cents = total_cents,
+        provider_session = %charge.session_id,
+        "booking deposit created by the workspace's processor"
+    );
+
+    Ok(Json(serde_json::json!({
+        "url": charge.url,
+        "provider": provider,
+        "session_id": charge.session_id,
+        "amount_cents": total_cents,
+    })))
 }
 
 pub async fn public_submit_creative(

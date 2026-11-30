@@ -613,11 +613,18 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // THE THREE PAYMENT RECEIVERS (kanban t_4241f51d). Anonymous by necessity: Stripe, NMI and
     // Electronic Payments (Merchant360) cannot hold a session. Each is authenticated by the provider's
     // OWN signature over the raw body — Stripe/EPI `t=<unix>,v1=<hex>`, NMI `t=<nonce>,s=<hex>` — and
-    // each refuses an unsigned, forged, stale or replayed delivery with a 4xx before parsing it. The
-    // handler writes nothing but an evidence row; no money state changes from a webhook body.
+    // each refuses an unsigned, forged, stale or replayed delivery with a 4xx before parsing it. Since
+    // t_d1a19cf8 a VERIFIED, newly-recorded event also applies the payment it names (seats the plan /
+    // marks a booking deposit paid) — never from the body alone: the tenant is whoever's signing secret
+    // verified it, and every write is guarded on a pending row.
     "/api/payment-webhooks/stripe",
     "/api/payment-webhooks/nmi",
     "/api/payment-webhooks/epi",
+    // NMI's Three-Step Redirect returns the BUYER'S BROWSER here with the token it issued (kanban
+    // t_d1a19cf8). Public because a browser carries no session after a redirect; it completes the sale
+    // on our side and then redirects. It cannot seat a plan — NMI's signed receiver above is the only
+    // confirmation — so replaying this URL changes no entitlement.
+    "/api/payment-webhooks/checkout-return",
 ];
 
 /// Service-to-service routes: reachable with the app's own shared key and nothing else.
@@ -1974,20 +1981,26 @@ mod tests {
     /// both methods, plus `POST /api/payment-processors/:provider/test`), three are the signed receivers
     /// (`POST /api/payment-webhooks/{stripe,nmi,epi}`, all on PUBLIC_ROUTES because a provider holds no
     /// session and the signature is the credential). The 17 root-level mounts are unchanged.
+    /// 645 mounted / 628 on `/api**` (2026-11-30, kanban t_d1a19cf8, PER-PLAN PROCESSOR DISPATCH): +3, all
+    /// on `/api**`, and the 17 root-level mounts are unchanged — `GET /api/billing/checkout/status` (what
+    /// the buyer's return page may say; private), `GET /api/payment-webhooks/checkout-return` (NMI's
+    /// Three-Step Redirect hop, PUBLIC because a browser carries no session, and it cannot seat a plan),
+    /// and `POST /api/public/booking/orders/:id/deposit` (the booking deposit on the workspace's own
+    /// processor; public by the same rule as the order it belongs to).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            642,
+            645,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 625,
+            api, 628,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 17 root-level mounts are the served surfaces plus the inbound receivers. The

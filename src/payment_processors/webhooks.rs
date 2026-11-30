@@ -34,6 +34,13 @@ pub fn router(state: AppState) -> axum::Router<AppState> {
         .route("/stripe", post(stripe))
         .route("/nmi", post(nmi))
         .route("/epi", post(epi))
+        // NMI's Three-Step Redirect sends the buyer's BROWSER back here with the token it issued; this is
+        // the only provider hop that needs our server, and it never seats a plan (the signed receiver
+        // above does that). Public for the same reason the receivers are.
+        .route(
+            "/checkout-return",
+            axum::routing::get(crate::billing::checkout::nmi_return),
+        )
         .layer(middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,
@@ -316,12 +323,47 @@ async fn receive(
     .await
     {
         Ok(true) => {
+            // THE MONEY STEP (kanban t_d1a19cf8). This runs only for a delivery that just verified AND
+            // was newly recorded — a replay is refused above, before this point. `fulfil` is guarded on
+            // `status = 'pending'` / `payment_status = 'unpaid'` as well, so even a duplicate can never
+            // seat a plan twice.
+            let outcome = match crate::payment_processors::fulfil::after_verified(
+                state, tenant_id, provider, &payload,
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    tracing::error!(
+                        tenant = %tenant_id,
+                        provider,
+                        error = %e,
+                        "a verified payment could not be applied — an operator must check this event"
+                    );
+                    // The event IS recorded; a failure here is not a delivery failure. Answer 200 with the
+                    // gap named, so the provider does not retry a delivery we already hold, and the log
+                    // carries the alert.
+                    return reply(
+                        StatusCode::OK,
+                        json!({
+                            "received": true,
+                            "provider": provider,
+                            "event": event_id,
+                            "type": event_type,
+                            "recorded": true,
+                            "fulfilment": "failed",
+                            "error": "the payment verified but could not be applied — see the server log",
+                        }),
+                    );
+                }
+            };
             tracing::info!(
                 tenant = %tenant_id,
                 provider,
                 event = event_id.as_deref().unwrap_or("(no id)"),
                 event_type = event_type.as_deref().unwrap_or("(no type)"),
-                "payment webhook verified and recorded (no money state changed)"
+                fulfilment = outcome.as_str(),
+                "payment webhook verified and applied"
             );
             reply(
                 StatusCode::OK,
@@ -331,6 +373,7 @@ async fn receive(
                     "event": event_id,
                     "type": event_type,
                     "recorded": true,
+                    "fulfilment": outcome.as_str(),
                 }),
             )
         }

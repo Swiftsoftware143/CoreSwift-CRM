@@ -20,6 +20,8 @@
 //!
 //! Deliberately out of scope: prices, charging, subscriptions. This card makes the processor a setting.
 
+pub mod adapters;
+pub mod fulfil;
 pub mod slots;
 pub mod test_connection;
 pub mod webhooks;

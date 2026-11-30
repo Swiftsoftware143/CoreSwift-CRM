@@ -642,24 +642,21 @@ async function loadFeatureMatrix() {
 // /billing/plans/{id}, gated on the platform-admin flag — the role-string gate it used to carry
 // refused the platform admin with 403, so this panel's Save never once worked.
 let FP_PLANS = [];
-// A hosted payment page a buyer can actually be SENT to. A URL-syntax test alone is not enough:
-// the fleet's probe/reserved hosts (`*.invalid`, `*.test`, `*.example`, localhost, test.com, x.com)
-// are exactly what a leftover probe row points at, and `https://example.invalid/probe-pay-...`
-// passes every syntax check while resolving to nothing. MEASURED 2026-11-17: the live `starter`
-// plan carried such a link, so it counted as a payable plan and a buyer who pressed "Open payment
-// page" landed on a host that does not resolve. Server-verified `dead` verdicts are the other half
-// (`/billing/readiness` on the admin console); this helper refuses what a link obviously is not.
-function payLinkKind(link) {
-  const s = String(link || '').trim();
-  if (!s) return 'none';
-  if (!/^https:\/\//i.test(s)) return 'not_https';
-  let host = '';
-  try { host = new URL(s).hostname.toLowerCase(); } catch (_) { return 'not_https'; }
-  if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' ||
-      /(^|\.)(invalid|test|example|localhost)$/.test(host) ||
-      host === 'test.com' || host === 'www.test.com' ||
-      host === 'x.com' || host === 'www.x.com') return 'probe';
-  return 'ok';
+// THE PLAN'S PAYMENT PROCESSOR (kanban t_d1a19cf8). A plan no longer carries a pasted payment page:
+// migration 241 retired `plans.checkout_url` (the cosmetic path David ruled out) and gave every plan a
+// REAL processor reference instead. This panel is that control:
+//   * the picker offers ONLY the processors whose Test connection has PASSED on this workspace — a
+//     processor nobody proved cannot be attached to a plan (the server refuses it too, so the screen
+//     and the door agree);
+//   * a plan left on "Platform default" inherits the workspace's active processor;
+//   * the badge under the picker is the server's own readiness verdict for that plan
+//     (`GET /api/billing/readiness`), i.e. whether a buyer pressing Upgrade would actually reach a
+//     processor that can take the money.
+let FP_PROCS = [];
+function fpProcName(key) {
+  if (!key) return '';
+  const hit = FP_PROCS.find(p => p.provider === key);
+  return (hit && hit.name) ? hit.name : key;
 }
 async function loadPlanPaymentLinks() {
   const wrap = document.getElementById('fpPay');
@@ -671,27 +668,31 @@ async function loadPlanPaymentLinks() {
       escapeHtml(e.message) + '</div>';
     return;
   }
+  try {
+    const p = await API.get('/payment-processors');
+    FP_PROCS = (p && Array.isArray(p.items)) ? p.items : [];
+  } catch (_) { FP_PROCS = []; }
+  const offerable = FP_PROCS.filter(p => p.test_passed === true);
+  const offerableKeys = offerable.map(p => p.provider);
+  const platformDefault = (FP_PROCS.find(p => p.active) || {}).provider || '';
+
   const rows = FP_PLANS.map(p => {
-    const link = String(p.checkout_url || '').trim();
-    const kind = payLinkKind(link);
-    const state = kind === 'none'
-      ? '<span class="badge" style="background:#fef3c7;color:#92400e">not set</span>'
-      : (kind === 'ok'
-        ? '<span class="badge badge-success">set</span> <a href="' + escapeHtml(link) + '" target="_blank" rel="noopener" style="font-size:12px">open</a>'
-        : '<span class="badge" style="background:#fee2e2;color:#991b1b">' +
-          (kind === 'probe' ? 'test address \u2014 cannot take money' : 'not a secure link') + '</span>');
+    const current = String(p.payment_processor || '');
+    const opts = ['<option value=""' + (current ? '' : ' selected') + '>Platform default' +
+      (platformDefault ? ' (' + escapeHtml(fpProcName(platformDefault)) + ')' : ' — none chosen') + '</option>']
+      .concat(offerable.map(o => '<option value="' + escapeHtml(o.provider) + '"' +
+        (current === o.provider ? ' selected' : '') + '>' + escapeHtml(o.name) + '</option>'))
+      .concat(current && offerableKeys.indexOf(current) < 0
+        ? ['<option value="' + escapeHtml(current) + '" selected>' + escapeHtml(fpProcName(current)) +
+           ' — test not passed</option>']
+        : []);
     return '<tr>' +
       '<td><strong>' + escapeHtml(p.name || p.slug || '') + '</strong>' +
         '<div style="font-size:11px;color:var(--text-muted)">' + planPriceHtml(p, true) + '</div></td>' +
-      '<td>' + state +
-        '<div data-paystate="' + escapeHtml(String(p.id)) + '" style="margin-top:4px"></div></td>' +
-      '<td><input class="input" data-pay="' + escapeHtml(String(p.id)) + '" value="' + escapeHtml(link) +
-        '" placeholder="https://your-provider-payment-page" style="min-width:320px"></td>' +
-      '<td><button class="btn btn-primary btn-sm" data-save="' + escapeHtml(String(p.id)) + '">Save</button></td>' +
-      // IS THIS TIER ON SALE? (2026-11-27) A plan with `is_active = false` is invisible to every
-      // buyer and refused by every plan writer. Nothing in any console could show or change that, so
-      // the $1 Inbox plan could only be switched on by a SQL statement. The switch writes the same
-      // PATCH the link box above uses.
+      '<td><select class="input" data-proc="' + escapeHtml(String(p.id)) + '" style="min-width:220px">' +
+        opts.join('') + '</select>' +
+        '<div data-procnote="' + escapeHtml(String(p.id)) + '" style="margin-top:4px;font-size:11px;color:var(--text-muted)"></div></td>' +
+      '<td><button class="btn btn-primary btn-sm" data-procsave="' + escapeHtml(String(p.id)) + '">Save</button></td>' +
       '<td>' + (p.is_active === false
         ? '<span class="badge" style="background:#fef3c7;color:#92400e">not on sale</span>'
           + '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">Buyers cannot see or buy this tier.</div>'
@@ -701,91 +702,64 @@ async function loadPlanPaymentLinks() {
       '</td>' +
       '</tr>';
   }).join('');
-  // AT A GLANCE, CAN I SELL ANYTHING? (2026-11-17) Every row below carries its own verdict, but
-  // nothing on this screen said whether ANY plan can take money — and zero sellable pages reads
-  // the same as one healthy plan when the eye is scanning the table. That is exactly the state
-  // this install was in: four paid plans, no payment page on any of them, `checkout/status`
-  // answering `configured:false` on every app. Counted from the same rows the table renders;
-  // nothing is computed server-side, so the banner cannot disagree with the links under it.
-  const paidPlans = FP_PLANS.filter(p => Number(p.price_monthly || 0) > 0 && p.is_active !== false);
-  const sellablePlans = paidPlans.filter(p => payLinkKind(p.checkout_url) === 'ok');
-  const noneSellable = paidPlans.length > 0 && sellablePlans.length === 0;
-  const paySummary = '<div class="card" id="fpPaySummary" style="margin-bottom:16px;border-left:4px solid ' +
-      (noneSellable ? '#ef4444' : '#10b981') + '"><div class="card-body">' +
+
+  const paidPlans = FP_PLANS.filter(p => (Number(p.price_monthly || 0) > 0 || Number(p.price_yearly || 0) > 0) && p.is_active !== false);
+  const provable = paidPlans.filter(p => {
+    const k = String(p.payment_processor || platformDefault || '');
+    return k && offerableKeys.indexOf(k) >= 0;
+  });
+  const noneSellable = paidPlans.length > 0 && provable.length === 0;
+  const summary = '<div class="card" id="fpPaySummary" style="margin-bottom:16px;border-left:4px solid ' +
+      ((paidPlans.length && provable.length === paidPlans.length) ? '#10b981' : '#ef4444') + '"><div class="card-body">' +
       '<strong style="display:block;margin-bottom:4px">' +
-      (noneSellable
-        ? 'Buyers cannot pay: none of the ' + paidPlans.length + ' paid plans has a payment page'
-        : sellablePlans.length + ' of ' + paidPlans.length + ' paid plans have a payment page') +
+      (paidPlans.length === 0
+        ? 'No paid plan is on sale'
+        : noneSellable
+          ? 'Buyers cannot pay: none of the ' + paidPlans.length + ' paid plans charges on a processor that passed its test'
+          : provable.length + ' of ' + paidPlans.length + ' paid plans charge on a processor that passed its test') +
       '</strong><div style="font-size:13px;color:var(--text-muted)">' +
-      (noneSellable
-        ? 'Anyone who presses Upgrade on a paid plan files a request instead of paying. Paste a payment page link into a plan below and it can be bought as soon as you save.'
-        : 'The badge under each link says whether that page actually answered — a link that opens nothing cannot sell. Every plan without a link files a request instead of paying.') +
+      (offerable.length === 0
+        ? 'No processor has passed its Test connection yet. Open Integration Center &rarr; Payment processors, paste your Stripe / NMI / Electronic Payments keys and press Test connection — only proven processors can be attached to a plan.'
+        : 'A plan charges on its own processor. Choose one below; a plan left on the platform default uses ' +
+          (platformDefault ? escapeHtml(fpProcName(platformDefault)) : 'nothing (no active processor is chosen)') + '.') +
       '</div></div></div>';
-  wrap.innerHTML = paySummary + '<div class="card"><div class="card-header"><h3 style="margin:0;font-size:16px">Plan payment links</h3></div>' +
+
+  wrap.innerHTML = summary + '<div class="card"><div class="card-header"><h3 style="margin:0;font-size:16px">Payment processor per plan</h3></div>' +
     '<div class="card-body">' +
-    '<p style="font-size:13px;color:var(--text-muted);margin:0 0 12px">A hosted payment page for a plan — an NMI or EPD hosted page, a PayPal button, a Stripe Payment Link, anything that takes the money. A plan carrying one can be sold while this installation holds no payment key: the buyer pays on that page and the workspace is switched on here once the money lands. Leave a plan empty to keep it request-only. Create the page in your provider&#39;s own dashboard and paste its https://&hellip; address here — every provider&#39;s page is accepted, and pressing the link in the app now files the buyer&#39;s plan request so the payment and the switch meet. The server opens EVERY paid plan&#39;s page: the badge under each link says whether the page answered, because a saved link that answers a dead page is worse than an empty box. Every plan has to open before buyers count as able to pay.</p>' +
-    '<div class="table-wrap"><table class="table"><thead><tr><th>Plan</th><th>Link</th><th>Payment page</th><th></th><th>On sale</th></tr></thead><tbody>' +
-    (rows || '<tr><td colspan="5">No plans found</td></tr>') + '</tbody></table></div></div></div>';
-  wrap.querySelectorAll('[data-save]').forEach(b => {
-    b.addEventListener('click', () => savePlanPaymentLink(b.getAttribute('data-save'), b));
+    '<p style="font-size:13px;color:var(--text-muted);margin:0 0 12px">Each plan takes the money on ONE processor — this is the live door: a buyer pressing Upgrade on the plan gets that processor&#39;s own hosted page, and the workspace is switched onto the plan only when that processor&#39;s signed webhook confirms the payment. Two plans may sit on two different processors at the same time. Only processors whose <strong>Test connection</strong> has passed are offered; the badge under the plan says whether the server believes a buyer could pay right now.</p>' +
+    '<div class="table-wrap"><table class="table"><thead><tr><th>Plan</th><th>Processor</th><th></th><th>On sale</th></tr></thead><tbody>' +
+    (rows || '<tr><td colspan="4">No plans found</td></tr>') + '</tbody></table></div></div></div>';
+  wrap.querySelectorAll('[data-procsave]').forEach(b => {
+    b.addEventListener('click', () => savePlanProcessor(b.getAttribute('data-procsave'), b));
   });
   wrap.querySelectorAll('[data-sale]').forEach(b => {
     b.addEventListener('click', () => setPlanSale(b.getAttribute('data-sale'), b.getAttribute('data-sale-on') === '1', b));
   });
-  // `set` only says a value exists. The verdict under it is the server's real probe (the same read
-  // the Dashboard card uses), so a pasted link that answers 404 is visible HERE, on the plan it
-  // belongs to, instead of only after a buyer presses Upgrade. Cached for five minutes.
+  // The server's own per-plan verdict, painted under the picker. Read-only, and only from a SUCCESSFUL
+  // read, so a failed request never turns into a claim about the till.
   try {
-    // `fresh=1` bypasses the five-minute cache: the operator just saved a link and needs the
-    // verdict now. The Dashboard card keeps the cached read.
     const r = await API.get('/billing/readiness?fresh=1');
     const byslug = {};
     (Array.isArray(r && r.plans) ? r.plans : []).forEach(v => { byslug[String(v.slug)] = v; });
     FP_PLANS.forEach(p => {
-      const slot = wrap.querySelector('[data-paystate="' + String(p.id) + '"]');
+      const slot = wrap.querySelector('[data-procnote="' + String(p.id) + '"]');
       const v = byslug[String(p.slug)];
       if (!slot || !v) return;
-      slot.innerHTML = v.reason === 'ok'
-        ? '<span class="badge badge-success">page opens</span>'
-        : v.reason === 'dead'
-          ? '<span class="badge" style="background:#fee2e2;color:#991b1b">page answers a dead link</span>'
-          : v.reason === 'not_https'
-            ? '<span class="badge" style="background:#fee2e2;color:#991b1b">not a secure https link</span>'
-            : v.reason === 'unknown'
-              ? '<span class="badge" style="background:#fef3c7;color:#92400e">could not check just now</span>'
-              : '';
+      const map = {
+        ok: ['#16a34a', 'A buyer can pay on ' + fpProcName(v.processor)],
+        no_processor: ['#dc2626', 'No processor chosen for this plan'],
+        processor_untested: ['#dc2626', 'That processor has not passed its Test connection'],
+        not_configured: ['#dc2626', 'That processor has no enabled key stored']
+      };
+      const hit = map[v.reason] || ['#92400e', 'Could not check this plan just now'];
+      slot.style.color = hit[0];
+      slot.textContent = hit[1];
     });
-    // The banner above counted LINKS; this is the server's answer about pages that actually OPEN.
-    // Repainted only from a SUCCESSFUL read, so a slow payment host never turns a claim into a lie,
-    // and `unknown` is never reported as shut.
-    const sum = document.getElementById('fpPaySummary');
-    if (sum) {
-      const reasonOf = (p) => String(((byslug[String(p.slug)] || {}).reason) || '');
-      const open = paidPlans.filter(p => reasonOf(p) === 'ok');
-      const shut = paidPlans.filter(p => ['dead', 'not_https', 'no_link', 'probe'].indexOf(reasonOf(p)) >= 0);
-      const names = (arr) => arr.map(p => String(p.name || p.slug || '')).join(', ');
-      const allOpen = paidPlans.length > 0 && open.length === paidPlans.length;
-      sum.style.borderLeftColor = allOpen ? '#10b981' : '#ef4444';
-      sum.innerHTML = '<div class="card-body"><strong style="display:block;margin-bottom:4px">' +
-        (allOpen
-          ? 'All ' + paidPlans.length + ' paid plans have a payment page that opens'
-          : (open.length === 0
-            ? 'Buyers cannot pay: none of the ' + paidPlans.length + ' paid plans has a payment page that opens'
-            : open.length + ' of ' + paidPlans.length + ' paid plans have a payment page that opens')) +
-        '</strong><div style="font-size:13px;color:var(--text-muted)">' +
-        (allOpen
-          ? 'Checked against the provider page itself, not just the link on file.'
-          : (shut.length
-            ? 'Not sellable yet: ' + escapeHtml(names(shut)) + '. Anyone who presses Upgrade on those files a request instead of paying \u2014 paste a page that opens and save it.'
-            : 'Some pages could not be checked just now, so nothing is claimed about them.')) +
-        '</div></div>';
-    }
   } catch (_) { /* platform-admin only; a tenant just sees no verdict */ }
 }
 
 // PUT A TIER ON SALE (or take it off). The customer's modal lists ACTIVE plans only, so this is
-// the one switch that decides whether a tier can be seen or bought at all — the $1 Inbox plan ships
-// `is_active = false` and used to be reachable from no screen at all.
+// the one switch that decides whether a tier can be seen or bought at all.
 async function setPlanSale(id, on, btn) {
   if (!id || !btn || btn.disabled) return;
   const plan = FP_PLANS.find(p => String(p.id) === String(id)) || {};
@@ -802,22 +776,21 @@ async function setPlanSale(id, on, btn) {
   }
 }
 
-async function savePlanPaymentLink(id, btn) {
-  const input = document.querySelector('#fpPay [data-pay="' + id + '"]');
-  if (!input || !btn || btn.disabled) return;
-  const url = String(input.value || '').trim();
-  if (url && !/^https?:\/\//i.test(url)) { toast('A payment link must start with https://', 'error'); return; }
-  if (url && payLinkKind(url) === 'probe') { toast('That is a test address, not a payment page \u2014 it can never take money. Paste the page your provider gave you.', 'error'); return; }
+async function savePlanProcessor(id, btn) {
+  const sel = document.querySelector('#fpPay [data-proc="' + id + '"]');
+  if (!sel || !btn || btn.disabled) return;
   btn.disabled = true;
   btn.textContent = 'Saving…';
   try {
-    await API.patch('/billing/plans/' + encodeURIComponent(id), { checkout_url: url });
-    toast(url ? 'Payment link saved' : 'Payment link cleared', 'success');
+    // `''` CLEARS the plan's processor (inherit the platform's); a name switches it. The server refuses
+    // a processor whose Test connection has not passed, with a sentence naming the fix.
+    await API.patch('/billing/plans/' + encodeURIComponent(id), { payment_processor: String(sel.value || '') });
+    toast(sel.value ? 'Plan now charges on ' + fpProcName(sel.value) : 'Plan now uses the platform default processor', 'success');
     await loadPlanPaymentLinks();
   } catch (e) {
     btn.disabled = false;
     btn.textContent = 'Save';
-    toast('Could not save the link: ' + e.message, 'error');
+    toast('Could not save the processor: ' + e.message, 'error');
   }
 }
 
@@ -4246,10 +4219,13 @@ async function loadPaymentGap() {
     const s = String(slug || '');
     return s ? s.charAt(0).toUpperCase() + s.slice(1) : 'A plan';
   };
+  // THE VERDICT VOCABULARY, PER PLAN (kanban t_d1a19cf8). A plan is buyable when the processor it
+  // charges on has PASSED its test connection and has an enabled key. The old reasons (no_link /
+  // not_https / dead) belonged to the retired pasted page.
   const of = (reason) => rows.filter(p => p.reason === reason).map(p => label(p.slug));
-  const missing = of('no_link');
-  const unusable = of('not_https');
-  const dead = of('dead');
+  const missing = of('no_processor');
+  const unusable = of('processor_untested');
+  const dead = of('not_configured');
   // The app has a card checkout of its OWN (kanban t_da0e10b9, `src/billing/checkout.rs`): the buyer
   // pays in Stripe from the plan modal and the workspace is switched on when the money lands. It
   // needs ONE thing from the operator — a Stripe secret key pasted in the PLATFORM workspace
@@ -4262,16 +4238,16 @@ async function loadPaymentGap() {
   if (missing.length + unusable.length + dead.length === 0) { box.innerHTML = ''; return; }
   const parts = [];
   if (missing.length) {
-    parts.push('No payment page: ' + missing.join(', ') + '. A buyer who picks ' + (missing.length === 1 ? 'that plan' : 'one of those') + ' can only ask you to switch it by hand, so nothing is charged.');
+    parts.push('No processor chosen: ' + missing.join(', ') + '. A buyer who picks ' + (missing.length === 1 ? 'that plan' : 'one of those') + ' can only ask you to switch it by hand, so nothing is charged.');
   }
   if (unusable.length) {
-    parts.push('Not a secure https page: ' + unusable.join(', ') + '. The upgrade screen will not send a buyer there.');
+    parts.push('Processor not proved: ' + unusable.join(', ') + '. Open Integration Center → Payment processors, paste the keys and press Test connection, then choose that processor on the plan.');
   }
   if (dead.length) {
-    parts.push('These payment pages answer a dead page: ' + dead.join(', ') + '. A buyer who picks one lands on nothing and nothing is charged.');
+    parts.push('Processor has no key: ' + dead.join(', ') + '. The plan names a processor this install cannot charge on, so a buyer pressing Upgrade is refused.');
   }
   if (noCardCheckout) {
-    parts.push('Card payments inside the app are not set up: paste your Stripe secret key under Integration Center → provider keys (in your own SwiftSoftware workspace) and every active plan can be bought with a card — no hosted page needed.');
+    parts.push('Card payments inside the app are not set up: open Integration Center → Payment processors, paste your Stripe, NMI or Electronic Payments keys in your own SwiftSoftware workspace and press Test connection — then every plan can be bought with a card on the processor it names.');
   }
   const why = parts.join(' ');
   box.innerHTML = '<div class="card" data-console="payments-closed" data-payment-provider-missing="1" style="border-left:4px solid #dc2626">'

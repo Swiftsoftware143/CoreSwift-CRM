@@ -12,8 +12,12 @@ pub struct Plan {
     pub price_monthly: Decimal,
     pub price_yearly: Decimal,
     pub features: serde_json::Value,
-    pub checkout_url: Option<String>,
-    pub payment_provider: Option<String>,
+    /// The processor that charges for THIS plan — a real reference to `available_providers.key`
+    /// (`stripe` | `nmi` | `epi`), never free text. NULL = inherit the platform's active processor
+    /// (kanban t_d1a19cf8). A plan has no pasted hosted page any more; migration 241 retired it and
+    /// preserved any value in `legacy_payment_note`.
+    pub payment_processor: Option<String>,
+    pub legacy_payment_note: Option<String>,
     pub thank_you_url: Option<String>,
     pub is_active: bool,
     pub sort_order: i32,
@@ -43,8 +47,12 @@ pub struct CreatePlanRequest {
     pub price_monthly: f64,
     pub price_yearly: f64,
     pub features: serde_json::Value,
-    pub checkout_url: Option<String>,
-    pub payment_provider: Option<String>,
+    /// The processor that charges for THIS plan — a real reference to `available_providers.key`
+    /// (`stripe` | `nmi` | `epi`), never free text. NULL = inherit the platform's active processor
+    /// (kanban t_d1a19cf8). A plan has no pasted hosted page any more; migration 241 retired it and
+    /// preserved any value in `legacy_payment_note`.
+    pub payment_processor: Option<String>,
+    pub legacy_payment_note: Option<String>,
     pub thank_you_url: Option<String>,
     /// "one_time" or "recurring".
     #[serde(default, alias = "priceType")]
@@ -70,8 +78,10 @@ pub struct UpdatePlanRequest {
     pub price_monthly: Option<f64>,
     pub price_yearly: Option<f64>,
     pub features: Option<serde_json::Value>,
-    pub checkout_url: Option<String>,
-    pub payment_provider: Option<String>,
+    /// Absent = leave the plan's processor alone; `""` = clear it (inherit the platform's); a name =
+    /// switch it, refused unless that processor's Test connection has PASSED.
+    #[serde(default)]
+    pub payment_processor: Option<String>,
     pub thank_you_url: Option<String>,
     pub is_active: Option<bool>,
     /// "one_time" or "recurring".
@@ -154,8 +164,7 @@ pub struct PlanSummary {
     pub id: Uuid,
     pub name: String,
     pub slug: String,
-    pub checkout_url: Option<String>,
-    pub payment_provider: Option<String>,
+    pub payment_processor: Option<String>,
     pub thank_you_url: Option<String>,
 }
 

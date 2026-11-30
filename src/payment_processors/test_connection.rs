@@ -336,7 +336,13 @@ pub async fn test_processor(
         _ => unreachable!("is_known narrowed the three"),
     };
 
-    // The outcome, never the credential.
+    // The outcome, never the credential. PERSISTED as well as logged: the plan editor offers only the
+    // processors whose Test connection PASSED (kanban t_d1a19cf8).
+    if let Err(e) =
+        slots::save_check(&s.db, tenant_id, &provider, outcome.ok, &outcome.message).await
+    {
+        tracing::warn!(error = %e, tenant = %tenant_id, processor = %provider, "could not record the test result");
+    }
     tracing::info!(
         tenant = %tenant_id,
         processor = %provider,

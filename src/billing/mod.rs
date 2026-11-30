@@ -73,6 +73,12 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/checkout/session",
             axum::routing::post(checkout::create_session),
         )
+        // WHAT DID THE PROCESSOR SAY? The buyer's return page reads this instead of trusting the URL it
+        // arrived on: `pending` until the processor's signed webhook says paid (kanban t_d1a19cf8).
+        .route(
+            "/checkout/status",
+            axum::routing::get(checkout::session_status),
+        )
         // Credit-based billing
         .route(
             "/credits/balance",
