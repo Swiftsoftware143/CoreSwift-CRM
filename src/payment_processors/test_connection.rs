@@ -98,6 +98,55 @@ fn xml_tag(body: &str, tag: &str) -> Option<String> {
     }
 }
 
+/// One field out of an NMI answer, in whichever shape NMI used.
+///
+/// MEASURED 2026-11-30 by the live proof of t_d1a19cf8: `/api/query.php` answers
+/// **`response=1&responsetext=SUCCESS&…`** (urlencoded) unless the caller asks for XML, and this
+/// reader only understood XML tags — so a perfectly good NMI key was reported as
+/// "NMI refused this key: NMI answered HTTP 200" and NMI could never pass its Test connection, which
+/// made it impossible to attach NMI to a plan. All three published shapes are accepted now: JSON
+/// (the newer API), the urlencoded Query API answer, and the XML form.
+fn nmi_field(body: &str, name: &str) -> Option<String> {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(s) = v.get(name).and_then(Value::as_str) {
+            if !s.trim().is_empty() {
+                return Some(s.trim().to_string());
+            }
+        }
+    }
+    for pair in body.split('&') {
+        let Some((k, raw)) = pair.split_once('=') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case(name) {
+            let decoded = percent_decode(raw.trim().replace('+', " ").as_str());
+            if !decoded.trim().is_empty() {
+                return Some(decoded.trim().to_string());
+            }
+        }
+    }
+    xml_tag(body, name)
+}
+
+fn percent_decode(v: &str) -> String {
+    let bytes = v.as_bytes();
+    let mut out = String::with_capacity(v.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte as char);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
 /// The key prefix is the only place Stripe states the mode of a secret key; `/v1/account` itself does not.
 fn stripe_mode(key: &str) -> &'static str {
     if key.starts_with("sk_test_") || key.starts_with("rk_test_") {
@@ -202,12 +251,15 @@ async fn nmi_test(slot: &Slot) -> Result<TestOutcome, AppError> {
     };
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
-    let code = xml_tag(&body, "response");
-    // NMI answers a bad key with `<error_response>Specified API key not found …</error_response>`
-    // (measured live 2026-11-30), so that tag is the refusal sentence — not "HTTP 200".
-    let text = xml_tag(&body, "responsetext")
-        .or_else(|| xml_tag(&body, "error_response"))
-        .or_else(|| xml_tag(&body, "error"))
+    // The Query API answers urlencoded (`response=1&responsetext=SUCCESS`), the newer API answers JSON
+    // and some deployments answer XML — `nmi_field` reads all three (see its doc for the live
+    // measurement that forced this).
+    let code = nmi_field(&body, "response");
+    // NMI answers a bad key with `<error_response>Specified API key not found …</error_response>` (or the
+    // urlencoded equivalent), so the provider's own sentence is the refusal — never "HTTP 200".
+    let text = nmi_field(&body, "responsetext")
+        .or_else(|| nmi_field(&body, "error_response"))
+        .or_else(|| nmi_field(&body, "error"))
         .unwrap_or_else(|| format!("NMI answered HTTP {}", status.as_u16()));
 
     if status.is_success() && code.as_deref() == Some("1") {
@@ -380,6 +432,33 @@ mod tests {
         assert_eq!(
             xml_tag(refused, "error_response").as_deref(),
             Some("Specified API key not found REFID:1")
+        );
+    }
+
+    #[test]
+    fn nmi_answers_are_read_in_all_three_shapes() {
+        // The urlencoded Query API answer — the one that used to read as a refusal.
+        let urlencoded = "response=1&responsetext=SUCCESS&authcode=123456&transactionid=0";
+        assert_eq!(nmi_field(urlencoded, "response").as_deref(), Some("1"));
+        assert_eq!(
+            nmi_field(urlencoded, "responsetext").as_deref(),
+            Some("SUCCESS")
+        );
+        // XML (a bad key's answer).
+        let xml = "<?xml version=\"1.0\"?><nm_response><error_response>Specified API key not found REFID:1</error_response></nm_response>";
+        assert_eq!(
+            nmi_field(xml, "error_response").as_deref(),
+            Some("Specified API key not found REFID:1")
+        );
+        // JSON (the newer API).
+        assert_eq!(
+            nmi_field(r#"{"response":"1","responsetext":"SUCCESS"}"#, "response").as_deref(),
+            Some("1")
+        );
+        // Percent-encoded sentences survive.
+        assert_eq!(
+            nmi_field("responsetext=Incorrect+CVV%21", "responsetext").as_deref(),
+            Some("Incorrect CVV!")
         );
     }
 
