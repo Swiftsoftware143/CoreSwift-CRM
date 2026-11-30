@@ -778,60 +778,18 @@ async function loadFeatureMatrix() {
       mh += '</tbody></table></div>';
       h = mh + h;
     }
-    wrap.innerHTML = h + fpPaymentSection(plans) + fpPayInstructionsSection();
+    wrap.innerHTML = h + fpPayInstructionsSection();
     fpLoadPayInstructions();
-    wrap.querySelectorAll('[data-pay-save]').forEach(function (b) {
-      b.addEventListener('click', function () { fpSavePayLink(b.getAttribute('data-pay-save')); });
-    });
   } catch (e) {
     wrap.innerHTML = '<div style="padding:20px;color:var(--danger,#f66)">Could not load the registry: ' +
       escapeHtml(e.message) + '</div>';
   }
 }
 
-// ── Payment page per plan — the money door the console could not open (2026-11-18) ──────────
-// The customer's plan modal shows an "Open payment page" door whenever a plan carries a hosted
-// checkout link (`plans.checkout_url`), and PATCH /api/billing/plans/:id has always accepted that
-// field — but this console had NO control that could set it. Measured 2026-11-18: every active plan
-// on this install has `checkout_url = NULL` and `payment_provider = NULL`, `payment_providers` holds
-// no row, and real buyers are refused at checkout with `payment_provider_not_configured`. A hosted
-// link needs no API integration at all: the operator creates a payment page (Stripe Payment Link,
-// PayPal button page, any https checkout), pastes it here, the buyer pays on that page and the
-// workspace is switched onto the plan by hand. The field only ever holds an https address and is
-// validated with the same predicate the customer's modal uses (`payLinkKind`), so the admin screen
-// and the buyer's screen can never disagree about whether a plan has a working door.
-function fpPayState(link) {
-  const k = payLinkKind(link);
-  if (k === 'ok') return { tone: '#16a34a', text: 'Live — buyers see “Open payment page”' };
-  if (k === 'not_https') return { tone: '#dc2626', text: 'Must start with https://' };
-  if (k === 'probe') return { tone: '#dc2626', text: 'That address is a placeholder, not a real page' };
-  return { tone: 'var(--text-muted)', text: 'No payment page — buyers can only ask the team' };
-}
+// A plan's payment door is its PROCESSOR, not a pasted page (kanban t_d1a19cf8). The editor lives on
+// ONE screen — the admin console's Plans & Billing → "Payment processor per plan".
+// ── (retired) Payment page per plan ───────────────────────────────────────────────────────
 
-function fpPaymentSection(plans) {
-  let h = '<div style="margin-top:26px;max-width:980px">' +
-    '<h3 style="margin:0 0 6px">Payment page for each plan</h3>' +
-    '<p style="color:var(--text-secondary);margin:0 0 14px;font-size:13px">' +
-    'Paste the https address of the page that takes the money for a plan (a Stripe Payment Link, a ' +
-    'PayPal button page, any hosted checkout). A buyer who presses that plan is sent there, and the ' +
-    'account is switched onto the plan once the payment lands. Leave it empty and buyers can still ' +
-    'press <strong>Request this plan</strong> — the ask reaches the team and nothing is lost.</p>' +
-    '<div id="fpPayRows">';
-  plans.forEach(function (p) {
-    const st = fpPayState(p.checkout_url);
-    h += '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 0;' +
-      'border-bottom:1px solid var(--border,#2a2a2a)">' +
-      '<strong style="min-width:150px">' + escapeHtml(p.name || p.slug) + '</strong>' +
-      '<input type="url" data-pay-input="' + escapeHtml(p.id) + '" placeholder="https://buy.stripe.com/…" ' +
-      'value="' + escapeHtml(p.checkout_url || '') + '" style="flex:1;min-width:280px;padding:8px 10px;' +
-      'border:1px solid var(--border,#333);border-radius:6px;background:transparent;color:inherit">' +
-      '<button class="btn btn-secondary btn-sm" data-pay-save="' + escapeHtml(p.id) + '">Save</button>' +
-      '<span data-pay-state="' + escapeHtml(p.id) + '" style="font-size:12px;color:' + st.tone + '">' +
-      escapeHtml(st.text) + '</span></div>';
-  });
-  h += '</div><p id="fpPayMsg" style="font-size:13px;margin-top:10px"></p></div>';
-  return h;
-}
 
 // How customers pay you — the operator's own money instructions (2026-11-27) ─────────────────
 // GET|PUT /api/admin/billing-settings has been live since the fleet-parity work, and on this
@@ -899,38 +857,6 @@ function fpLoadPayInstructions() {
   });
 }
 
-async function fpSavePayLink(planId) {
-  const inp = document.querySelector('[data-pay-input="' + planId + '"]');
-  const msg = document.getElementById('fpPayMsg');
-  const stEl = document.querySelector('[data-pay-state="' + planId + '"]');
-  if (!inp || !msg) return;
-  const url = String(inp.value || '').trim();
-  if (url && payLinkKind(url) !== 'ok') {
-    msg.style.color = '#dc2626';
-    msg.textContent = 'Not saved: that address is not a real https payment page.';
-    return;
-  }
-  msg.style.color = 'var(--text-muted)';
-  msg.textContent = 'Saving…';
-  try {
-    const plan = await API.patch('/billing/plans/' + planId, { checkout_url: url });
-    const saved = (plan && typeof plan.checkout_url === 'string') ? plan.checkout_url : url;
-    inp.value = saved;
-    const s = fpPayState(saved);
-    if (stEl) { stEl.style.color = s.tone; stEl.textContent = s.text; }
-    if (FP_DATA && FP_DATA.plans) {
-      const row = FP_DATA.plans.find(function (p) { return p.id === planId; });
-      if (row) row.checkout_url = saved;
-    }
-    msg.style.color = '#16a34a';
-    msg.textContent = saved
-      ? 'Saved. Buyers on this plan now get “Open payment page”.'
-      : 'Cleared. Buyers on this plan can only ask the team.';
-  } catch (e) {
-    msg.style.color = '#dc2626';
-    msg.textContent = 'Could not save: ' + (e && e.message ? e.message : 'unknown error');
-  }
-}
 
 async function toggleFeature(el) {
   const planId = el.dataset.plan, slug = el.dataset.slug, key = el.dataset.key;
@@ -2036,100 +1962,6 @@ async function requestPlanChange(idx, btn) {
   }
 }
 
-// Pressing "Open payment page" is a HAND-OFF, and a hand-off this installation cannot see is a
-// purchase it can never fulfil. There is no card checkout here (retired 2026-09-25) and no provider
-// key, so the operator's own hosted page takes the money and nothing tells CoreSwift which workspace
-// paid. This files the same public support request the "Request this plan" button files — naming the
-// plan, its price and the workspace — so the payment and the plan switch meet. It runs before the new
-// tab opens, never blocks it, and its failure costs only the note.
-// PAY BY CARD (kanban t_da0e10b9). "Every paid plan's payment page answers 404" — a buyer's press
-// had nowhere to go. This mints a card checkout for the plan the buyer is looking at: the server
-// prices it from the plan row, the buyer pays on the provider's own hosted page, and the plan is
-// switched by our team when the money lands — the same rule the Request button states. A refusal
-// is shown in the card's own note (never a toast that vanishes) and the Request door stays open.
-async function payByCard(idx, btn) {
-  const p = (window.__csUpgradePlans || [])[idx];
-  if (!p) return;
-  const note = document.querySelector('#modalContainer [data-pay-note="' + idx + '"]');
-  const label = btn ? btn.textContent : '';
-  if (btn) { btn.disabled = true; btn.textContent = 'Opening secure checkout…'; }
-  if (note) { note.style.display = 'block'; note.style.color = 'var(--text-secondary)'; note.textContent = 'Creating your secure card page…'; }
-  try {
-    const res = await fetch('/api/billing/checkout/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + STATE.token },
-      body: JSON.stringify({ plan_slug: p.slug || p.name,
-        interval: ((btn && btn.getAttribute('data-pay-interval')) === 'year') ? 'year' : 'month' })
-    });
-    const d = await res.json().catch(function () { return {}; });
-    if (!res.ok || !d.url) {
-      throw new Error((d && d.message) ? d.message : ('HTTP ' + res.status));
-    }
-    if (note) {
-      note.style.color = 'var(--text-secondary)';
-      note.textContent = 'Taking you to the secure card page for ' + (p.name || p.slug) +
-        ' — nothing is charged by this app.';
-    }
-    window.location.href = d.url;
-  } catch (e) {
-    if (note) {
-      note.style.color = 'var(--error)';
-      note.textContent = e.message || 'The card page could not be opened — press Request this plan and our team will take it from here.';
-    }
-    if (btn) { btn.disabled = false; btn.textContent = label || 'Pay by card'; }
-  }
-}
-
-async function recordPaymentHandoff(idx) {
-  const p = (window.__csUpgradePlans || [])[idx];
-  if (!p) return;
-  const user = STATE.user || {};
-  const name = p.name || p.slug || 'this';
-  const price = p.price_monthly || p.price || 0;
-  const note = document.querySelector('#modalContainer [data-pay-note="' + idx + '"]');
-  if (note) {
-    note.style.display = 'block';
-    note.textContent = 'Opening ' + name + '’s payment page — nothing is charged by this app.';
-  }
-  if (!user.email) return;   // no address means no way to reach this buyer; the page still opens
-  try {
-    const res = await fetch(PLAN_REQUEST_INTAKE, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      keepalive: true,
-      body: JSON.stringify({
-        subject: 'Payment started: ' + name + ' plan',
-        message: 'This account pressed Open payment page for the ' + name + ' plan ($' + price
-          + '/month) from Plans & Billing, so payment is happening on CoreSwift’s own payment page.'
-          + ' The account is on ' + (STATE.planName || 'no plan') + ' today and must be switched onto '
-          + name + ' once the money lands — nothing about this is automatic.'
-          + (String(STATE.planName || '').toLowerCase() === 'inbox'
-            ? ' IMPORTANT: the $1 Inbox subscription must be cancelled in the same step, so the account is never billed $1 on top of the new plan.'
-            : '')
-          + ' Account: ' + (user.company || user.account_name || '(unnamed)')
-          + ' [' + (user.account_id || '') + ']. Payer: ' + (user.email || '') + '.',
-        name: user.name || user.email || '',
-        email: user.email || ''
-      })
-    });
-    const d = await res.json().catch(function () { return {}; });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    // THE SAME SHAPES AS THE UPGRADE BUTTON. status:'existing' means an earlier press already
-    // filed this purchase, so the note says that rather than promising a hand-off twice.
-    if (note) {
-      note.textContent = (d && d.status === 'existing')
-        ? 'Your payment page is opening. This purchase was already in CoreSwift’s queue from an earlier press, so the team will match your payment to it.'
-        : 'Noted — CoreSwift will switch this account onto ' + name
-          + ' once your payment lands. Nothing is charged by this app.';
-    }
-  } catch (e) {
-    // The payment page is already opening; a failed note is not a failed purchase.
-    if (note) {
-      note.textContent = 'Your payment page is opening. If you pay, reply to our email so we can switch '
-        + 'your account onto ' + name + '.';
-    }
-  }
-}
 
 // A hosted payment page a buyer can actually be SENT to. A URL-syntax test alone is not enough:
 // the fleet's probe/reserved hosts (`*.invalid`, `*.test`, `*.example`, localhost, test.com, x.com)
@@ -2138,18 +1970,6 @@ async function recordPaymentHandoff(idx) {
 // plan carried such a link, so it counted as a payable plan and a buyer who pressed "Open payment
 // page" landed on a host that does not resolve. Server-verified `dead` verdicts are the other half
 // (`/billing/readiness` on the admin console); this helper refuses what a link obviously is not.
-function payLinkKind(link) {
-  const s = String(link || '').trim();
-  if (!s) return 'none';
-  if (!/^https:\/\//i.test(s)) return 'not_https';
-  let host = '';
-  try { host = new URL(s).hostname.toLowerCase(); } catch (_) { return 'not_https'; }
-  if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' ||
-      /(^|\.)(invalid|test|example|localhost)$/.test(host) ||
-      host === 'test.com' || host === 'www.test.com' ||
-      host === 'x.com' || host === 'www.x.com') return 'probe';
-  return 'ok';
-}
 async function openUpgradeModal() {
   let plansHtml = '<div class="loading-wrap"><div class="spinner"></div> Loading plans...</div>';
   showModal('Compare Plans', plansHtml, '', true);
@@ -2210,9 +2030,6 @@ async function openUpgradeModal() {
           ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
         </ul>
         ${isCurrent ? '' : `<button class="btn btn-primary btn-sm" data-request-plan="${i}" style="margin-top:10px">Request this plan</button>`}
-        ${(!isCurrent && p.is_active !== false && payLinkKind(p.checkout_url) === 'ok')
-          ? `<a class="btn btn-secondary btn-sm" data-pay-link="${i}" href="${escapeHtml(String(p.checkout_url).trim())}" target="_blank" rel="noopener" style="margin-top:8px;display:inline-block">Open payment page</a>`
-          : ''}
         ${(!isCurrent && p.is_active !== false && cardCheckout
             && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0))
           ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" style="margin-top:8px;display:inline-block">Pay by card</button>`
@@ -2251,8 +2068,9 @@ async function openUpgradeModal() {
         + 'proration. Moving back down to Inbox returns you to $1, and your mailbox and all its mail stay '
         + 'exactly where they are.</p>';
     }
-    var anyPayLink = plans.some(p => payLinkKind(p.checkout_url) === 'ok'
-      && String(p.id) !== String(STATE.planId));
+    // ONE LIVE DOOR (kanban t_d1a19cf8). The pasted hosted page is retired — its control, its save
+    // handler and its helper are gone from this file: a plan charges on ITS OWN processor, and the
+    // account is switched on when that processor's signed webhook confirms the payment.
     var cardDoor = cardCheckout && plans.some(function (p) {
       return String(p.id) !== String(STATE.planId) && p.is_active !== false
         && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0);
@@ -2260,9 +2078,7 @@ async function openUpgradeModal() {
     plansHtml += '<p style="color:var(--text-secondary);font-size:13px;margin-top:14px;text-align:center">'
       + (cardDoor
         ? '<strong>Pay by card</strong> takes you to our secure card checkout for the plan you picked, and your account is switched onto that plan once the payment lands. Prefer to pay another way, or want our team to do it? Press <strong>Request this plan</strong>.'
-        : (anyPayLink
-          ? 'A plan with a payment page can be paid for now: <strong>Open payment page</strong> takes you to our own secure checkout, and your account is switched onto the plan once the payment lands. Prefer a hand-off from our team? Press <strong>Request this plan</strong>.'
-          : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> and it reaches our team.'))
+        : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> and it reaches our team.')
       + '</p>';
     plansHtml += '<p id="planRequestNote" data-plan-request-note style="display:none;color:var(--success);font-size:13px;margin-top:8px;text-align:center"></p>';
     document.querySelector('#modalContainer .modal-body').innerHTML = plansHtml;
@@ -2326,18 +2142,6 @@ async function openUpgradeModal() {
     window.__csUpgradePlans = plans;
     document.querySelectorAll('#modalContainer [data-request-plan]').forEach(b => {
       b.addEventListener('click', () => requestPlanChange(Number(b.getAttribute('data-request-plan')), b));
-    });
-    // THE PAYMENT PAGE IS A DOOR WITH NO POST-BOX unless the press is recorded. Measured 2026-11-12
-    // (kanban t_a27fd2a4): a plan carrying a hosted page rendered "Open payment page" and pressing it
-    // left NO record anywhere on this installation — no session row (the card checkout that used to
-    // write one was retired 2026-09-25), no ticket, nothing. A buyer who then paid was invisible: the
-    // workspace stayed on its old plan until an operator happened to recognise the payment. The press
-    // now files the same public support request "Request this plan" files, naming the plan, the price
-    // and the workspace, BEFORE the new tab opens. It can never block the purchase: the anchor is
-    // target=_blank so this page survives, the fetch carries keepalive so a slow reply cannot cancel
-    // it, and a failure only loses the note, never the navigation.
-    document.querySelectorAll('#modalContainer [data-pay-link]').forEach(a => {
-      a.addEventListener('click', () => recordPaymentHandoff(Number(a.getAttribute('data-pay-link'))));
     });
     // The card door: one press mints a real provider session for THIS plan and sends the buyer
     // to the provider's own page (the money never touches this app). A refusal is painted in the
@@ -15970,7 +15774,7 @@ window.appGuidePages = {
   webhooks:        { title: "Webhooks", desc: "Send your account's events out to another system in real time.", actions: ["Add an endpoint", "Pick which events it receives"] },
   portfolio:       { title: "Portfolio Companies", desc: "Platform operator view: the businesses managed on this platform. Sync New Company gives a company its own workspace and owner login, emails the owner the login details, and converts a record that has no account behind it \u2014 pressing it again only refreshes the details.", actions: ["Open a company", "Change its plan", "Press \ud83d\udd04 Sync New Company to give a record its own account \u2014 the owner is emailed the login"] },
   users:           { title: "Users", desc: "Platform operator view: every user account across the platform with the workspace it belongs to. This list is read-only — no screen on it creates a person; people join an account through that account's own Team & Invites.", actions: ["Look up a person and the workspace they belong to", "Add somebody from the tenant console under Team & Invites"] },
-  billing:         { title: "Billing & Plans", desc: "Your bill, the plan this account is on, and every plan it could move to. Nothing on this screen changes the plan by itself. Your bill states the one amount due, says there is one subscription, names any plan that ended when the workspace last moved, and states either the next charge date or — when the paid period has already ended and no renewal is on record — the date that period ended, with the fact that nothing has been charged since. Each tier that is not yours carries Request this plan, which tells our team which workspace is asking and charges nothing; a tier that already has a payment page also shows Open payment page, and pressing it files the same request first; where the install can take cards, Pay by card opens our secure card checkout for that tier monthly, and a tier that carries an annual price shows it under the monthly one (or $290/yr — two months free, on every paid tier today) with its own Pay yearly door onto the same secure checkout, one charge a year. When the team has written how to pay, a How to pay for a paid plan block sits at the bottom of the plan list with their own directions. Cancel subscription drops the workspace to the Free plan as soon as you confirm.", actions: ["Read Your bill — the amount, the single subscription and either the next charge date or the date the paid period ended", "Press Request this plan on a tier you want — our team makes the change and nothing is charged here", "Open payment page where a tier shows one, then your request is already filed", "Press Pay yearly on a tier with an annual price — one card charge for the year at the price on the card, and nothing is charged by this app", "Cancel subscription to drop back to Free at once — it asks you to confirm first"] },
+  billing:         { title: "Billing & Plans", desc: "Your bill, the plan this account is on, and every plan it could move to. Nothing on this screen changes the plan by itself. Your bill states the one amount due, says there is one subscription, names any plan that ended when the workspace last moved, and states either the next charge date or — when the paid period has already ended and no renewal is on record — the date that period ended, with the fact that nothing has been charged since. Each tier that is not yours carries Request this plan, which tells our team which workspace is asking and charges nothing; a paid tier also shows Pay by card, which opens the secure payment page of the processor that plan sells on and switches the workspace onto the plan once that processor confirms the payment; nothing is charged by this app itself, and a tier that carries an annual price shows it under the monthly one (or $290/yr — two months free, on every paid tier today) with its own Pay yearly door onto the same secure checkout, one charge a year. When the team has written how to pay, a How to pay for a paid plan block sits at the bottom of the plan list with their own directions. Cancel subscription drops the workspace to the Free plan as soon as you confirm.", actions: ["Read Your bill — the amount, the single subscription and either the next charge date or the date the paid period ended", "Press Request this plan on a tier you want — our team makes the change and nothing is charged here", "Press Pay by card on a paid tier to pay for it on the plan\u2019s own processor \u2014 the plan switches when that processor confirms", "Press Pay yearly on a tier with an annual price — one card charge for the year at the price on the card, and nothing is charged by this app", "Cancel subscription to drop back to Free at once — it asks you to confirm first"] },
   widgets:         { title: "Widgets", desc: "Platform operator view: embeddable pieces you can add to a customer's site.", actions: ["Create a widget"] },
   "native-apps":   { title: "Native Apps", desc: "Platform operator view: the mobile and desktop apps offered to customers.", actions: ["Review the apps"] },
   "audit-log":     { title: "Audit Log", desc: "Platform operator view: a record of who changed what, for accountability.", actions: ["Filter by user or action"] },
