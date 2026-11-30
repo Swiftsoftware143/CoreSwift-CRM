@@ -732,6 +732,7 @@ Content-Type: application/json
     spreadsheet on Monday, added by hand on Friday. The <strong>Duplicates</strong> screen (in the
     sidebar, directly under <strong>Contacts</strong>) shows you every set of records that look like
     the same person so you can decide what to keep.</p>
+    <p>What is true: duplicates are detected and grouped, and a lead arriving twice by email merges into one contact. Everything else is left for you to decide.</p>
     <p>It compares two things:</p>
     <ul>
       <li><strong>The same phone number</strong>, once punctuation and spacing are ignored —
@@ -2131,7 +2132,7 @@ PATCH /api/account/:id — Update name</pre>
       <li><strong>Multi-Directory / ZaarHub</strong> — directory listings and city campaigns</li>
     </ul>
     <p>Each connector can be connected/disconnected and synced per tenant, and is gated by the
-       <code>native_apps</code> flag above.</p>
+       <code>native_apps</code> flag above. Each connected app stores one sync setting: the tags you choose are applied on every push.</p>
     <h3>Private Email</h3>
     <p>Bring your own domain (Mailgun, SMTP, SES or Postmark), provision mailboxes such as
        <code>info&#64;yourcompany.com</code>, send through your provider's DKIM/SPF signing (the provider
