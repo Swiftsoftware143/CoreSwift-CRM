@@ -2726,6 +2726,8 @@ const TAB_RENDERERS = {
     return pageHeader('Billing & Plans', 'Manage subscription plans and pricing',
       '<button class="btn btn-ghost btn-sm" id="cancelSubBtn" onclick="cancelSubscription()">Cancel subscription</button>') +
     '<div id="billCard"><div class="loading-wrap"><div class="spinner"></div> Loading your bill...</div></div>' +
+    // The customer's OWN plan asks, read back from GET /api/v1/plan-requests (2026-11-30).
+    '<div id="myPlanRequests"></div>' +
     '<div id="subscriptionCard"><div class="loading-wrap"><div class="spinner"></div> Loading subscription...</div></div>' +
     '<div id="creditsCard"><div class="loading-wrap"><div class="spinner"></div> Loading credits...</div></div>' +
     '<div id="plansContent"><div class="loading-wrap"><div class="spinner"></div> Loading plans...</div></div>';
@@ -3352,6 +3354,7 @@ const TAB_LOADERS = {
     if (!plansContentEl) return;
     await loadCredits();
     await loadBillState();
+    await loadMyPlanRequests();
     await loadSubscriptionState();
     try {
       // GET /api/billing/plans answers an ENVELOPE ({page,per_page,plans,total}) with the 6 real plans
@@ -8006,6 +8009,45 @@ function periodEndInPast(iso) {
 }
 function periodEndDate(iso) {
   try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
+}
+
+// ── YOUR PLAN REQUESTS ON THE BILLING SCREEN (2026-11-30) ────────────────────────────────────────
+// A customer who pressed "Request this plan" was told it reached the team, and the ask became a
+// row in the operator's queue (POST /api/v1/plan-requests) — but the screen they land on said
+// nothing, so a buyer on Free had no way to tell whether their ask survived, and pressing again
+// is what they did. The upgrade modal already read the rows back; this paints the same rows,
+// in plain words, under the bill. The server scopes them on the session's own claim, so nothing
+// here can show another workspace's asks. A failed read paints NOTHING: a network blip must
+// never look like "your request is gone".
+async function loadMyPlanRequests() {
+  const el = document.getElementById('myPlanRequests');
+  if (!el) return;
+  let items = [];
+  try {
+    const d = await API.get('/v1/plan-requests');
+    items = (d && Array.isArray(d.items)) ? d.items : [];
+  } catch (e) { el.innerHTML = ''; return; }
+  if (!items.length) { el.innerHTML = ''; return; }
+  const words = {
+    open: 'with our team \u2014 nothing has been charged',
+    contacted: 'we have been in touch about it',
+    closed: 'closed'
+  };
+  const when = function (iso) {
+    try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
+  };
+  const rows = items.slice(0, 3).map(function (it) {
+    const name = it.plan_name || it.plan_slug || 'a plan';
+    const state = words[it.state] || 'with our team';
+    const asked = when(it.created_at);
+    return '<li data-plan-request-state="' + escapeHtml(String(it.state || '')) + '"><strong>'
+      + escapeHtml(name) + '</strong> \u2014 ' + escapeHtml(state)
+      + (asked ? ' (asked ' + escapeHtml(asked) + ')' : '') + '</li>';
+  }).join('');
+  el.innerHTML = card('Your plan requests',
+    '<ul style="margin:0;padding-left:18px">' + rows + '</ul>'
+    + '<p class="config-desc" style="margin-top:10px">Your plan does not change until our team '
+    + 'switches it, and asking charges nothing. To ask for another plan, press <strong>Upgrade Now</strong>.</p>');
 }
 
 async function loadBillState() {
