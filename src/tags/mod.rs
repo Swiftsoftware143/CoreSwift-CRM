@@ -112,7 +112,10 @@ pub async fn apply_by_name(
 /// that silently does nothing is the failure David reported: "they will get tagged with the product they
 /// purchase" — which cannot work if the tag has to exist first.
 ///
-/// A tag created this way has no category, so it cannot join an exclusive group by accident.
+/// A tag created this way inherits the category of the account's existing tag with the same word
+/// (trigger `tags_inherit_category_trg`, migration 229), so naming a temperature tag "Hot" when a
+/// "hot" already sits in an exclusive group joins that group instead of standing beside it. A word
+/// the account has never seen stays uncategorised and cannot join an exclusive group by accident.
 pub async fn apply_or_create_by_name(
     db: &sqlx::PgPool,
     tenant_id: uuid::Uuid,
