@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Book</title>
+<title>Book an appointment</title>
 <style>
   :root{
     --ink:#0f172a; --ink-2:#475569; --muted:#64748b; --line:#e2e8f0; --card:#ffffff; --bg:#f8fafc;
@@ -375,7 +375,22 @@
         return;
       }
       var list = host.calendars || [];
-      el('calName').textContent = host.workspace ? 'Book with ' + host.workspace.replace(/-/g, ' ') : 'Book';
+      var slugName = host.workspace ? host.workspace.replace(/-/g, ' ') : '';
+      el('calName').textContent = slugName ? 'Book with ' + slugName : 'Book';
+      document.title = slugName ? 'Book with ' + slugName + ' \u2014 appointment times' : 'Book an appointment';
+      // THE PUBLIC LANDING PAGE NAMED THE BUSINESS BY ITS DATABASE SLUG, and its tab title was the
+      // bare word "Book" (measured 2026-11-30 on booking.coreswiftcrm.com: heading "Book with
+      // swiftsoftware", document.title "Book"). The name the owner actually set is the workspace
+      // brand, one calendar-detail fetch away; use it for the heading and the tab/link-preview title
+      // when it exists, and keep the slug heading when that fetch fails.
+      if (list.length) {
+        api('/c/' + encodeURIComponent(list[0].slug) + (WSQ ? '?' + WSQ : '')).then(function (p) {
+          var bname = (p && p.branding && p.branding.name) || '';
+          if (!bname) return;
+          el('calName').textContent = 'Book with ' + bname;
+          document.title = 'Book with ' + bname + ' \u2014 appointment times';
+        }).catch(function () { /* the slug heading stands */ });
+      }
       if (!list.length) {
         // A VISITOR WHO TYPED THIS ADDRESS WAS TOLD TO REPLY TO AN EMAIL THAT DOES NOT EXIST
         // (measured live 2026-11-18 on booking.bvpremiereproducts.com: "Book with bvpp / Nothing is
