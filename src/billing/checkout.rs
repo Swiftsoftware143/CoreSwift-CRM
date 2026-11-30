@@ -46,8 +46,8 @@ const DEFAULT_API_BASE: &str = "https://api.stripe.com";
 /// The console a buyer returns to. Overridable so a deployment that is not the fleet's own still
 /// sends its buyer back to ITS pages rather than ours.
 const DEFAULT_APP_URL: &str = "https://app.coreswiftcrm.com";
-/// The workspace that holds the PLATFORM's own provider keys (CoreSwift selling CoreSwift).
-const PLATFORM_TENANT_SLUG: &str = "swiftsoftware";
+/// The workspace that held the PLATFORM's own provider keys is resolved by
+/// `payment_processors::slots::platform_tenant`; the slug is no longer duplicated here.
 /// One provider call; a buyer waits for this and nothing longer.
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -75,42 +75,38 @@ fn non_empty(v: Option<String>) -> Option<String> {
     v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// The install's Stripe credential, if it has one.
+/// The install's Stripe credential, if Stripe is the PLATFORM's active processor and it has a key.
 ///
-/// `provider_keys` only — the platform workspace's own `provider = 'stripe'` row, pasted by the
-/// operator in the console. A row that does not open (wrong tenant, lost master key)
-/// counts as absent — `secret_box::open` answers empty rather than failing, and an empty secret can
-/// never be sent to a provider.
+/// Used by the operator-facing readiness reads (`GET /api/billing/readiness`, the plans screen's
+/// `card_checkout` flag). A checkout itself does NOT use this: it resolves the CALLER's workspace
+/// through `payment_processors::slots::resolve_for_checkout`, because the choice is per workspace
+/// (kanban t_4241f51d). Answering `None` when another processor is active is the honest answer to
+/// "can a buyer pay by card through Stripe right now?".
 pub async fn config(db: &sqlx::PgPool) -> Option<StripeCfg> {
-    let row: Option<(Uuid, String, Option<String>)> = sqlx::query_as(
-        "SELECT pk.tenant_id, pk.api_key, pk.base_url \
-           FROM provider_keys pk \
-           JOIN tenants t ON t.id = pk.tenant_id \
-          WHERE t.slug = $1 AND pk.provider = 'stripe' AND COALESCE(pk.is_active, true) \
-          ORDER BY pk.updated_at DESC NULLS LAST, pk.created_at DESC \
-          LIMIT 1",
-    )
-    .bind(PLATFORM_TENANT_SLUG)
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten();
+    use crate::payment_processors::slots;
 
-    if let Some((tenant_id, stored, base_url)) = row {
-        let secret = crate::secret_box::open(tenant_id, &stored);
-        if !secret.trim().is_empty() {
-            return Some(StripeCfg {
-                secret,
-                api_base: non_empty(base_url).unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
-                source: "provider",
-            });
-        }
+    let platform = slots::platform_tenant(db).await?;
+    let (provider, _) = slots::active_for(db, platform).await?;
+    if provider != "stripe" {
+        return None;
     }
+    let slot = slots::load(db, platform, "stripe")
+        .await
+        .ok()
+        .flatten()
+        .filter(slots::Slot::configured)?;
 
     // NO environment fallback on purpose (fleet gate rule: a server-wide third-party secret must
     // live in the Integration Center, not in `std::env`). The key is operator-entered, sealed per
     // tenant, and reads only from `provider_keys`.
-    None
+    Some(StripeCfg {
+        secret: slot.api_key.clone(),
+        api_base: slot
+            .base_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
+        source: "provider",
+    })
 }
 
 /// `month` / `year` — the two intervals a plan row prices. Anything else is the month interval,
@@ -357,14 +353,26 @@ pub async fn create_session(
         ))
     })?;
 
-    let cfg = config(&s.db).await.ok_or_else(|| {
-        AppError::ServiceUnavailable(
-            "Card payments are not connected yet: this install has no payment provider key. An \
-             operator must paste a Stripe secret key under Providers (or give the plan a hosted \
-             payment link). Nothing was charged."
-                .to_string(),
-        )
-    })?;
+    // WHICH PROCESSOR THIS WORKSPACE USES — a setting, not a constant (kanban t_4241f51d). The answer
+    // is the workspace's own choice, falling back to the platform's; it never silently uses a DIFFERENT
+    // processor's key. Unconfigured is a refusal in words with nothing charged.
+    let resolved = crate::payment_processors::slots::resolve_for_checkout(&s.db, tid).await?;
+    if resolved.provider != "stripe" {
+        return Err(AppError::ServiceUnavailable(format!(
+            "Payments are not set up for this workspace yet: {} is the selected payment processor and \
+             card checkout through it is not wired on this install. Nothing was charged.",
+            crate::payment_processors::slots::provider_name(&resolved.provider)
+        )));
+    }
+    let cfg = StripeCfg {
+        secret: resolved.slot.api_key.clone(),
+        api_base: resolved
+            .slot
+            .base_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_API_BASE.to_string()),
+        source: resolved.credential_source,
+    };
 
     let app = app_url();
     let (success_url, cancel_url) = return_urls(&app);

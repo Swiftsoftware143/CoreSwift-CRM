@@ -65,6 +65,8 @@ pub mod module_registry;
 pub mod monitoring;
 pub mod native_apps;
 pub mod notifications;
+/// THREE selectable payment processors + ONE active per workspace (kanban t_4241f51d).
+pub mod payment_processors;
 pub mod personal_api_keys;
 pub mod pipelines;
 pub mod plan_requests;
@@ -737,6 +739,20 @@ async fn main() -> anyhow::Result<()> {
             integration_center::router(state.clone()),
         )
         .nest("/api", provider_keys::router(state.clone()))
+        // THE PROCESSOR CHOICE (kanban t_4241f51d): the three slots, one active per workspace, and a
+        // test connection per slot that cannot move money. The credential seat is `provider_keys`.
+        .nest(
+            "/api/payment-processors",
+            payment_processors::router(state.clone()),
+        )
+        // THE SIGNED RECEIVERS. Public by necessity (a provider holds no session); each verifies the
+        // provider's own signature BEFORE parsing and records the event without changing money.
+        // Named in `auth::route_policy::PUBLIC_ROUTES`. Mounted on their own prefix rather than under
+        // `/api/billing` so a nested router cannot swallow them.
+        .nest(
+            "/api/payment-webhooks",
+            payment_processors::webhooks::router(state.clone()),
+        )
         .nest(
             "/api/external",
             external_api::router().layer(axum::middleware::from_fn_with_state(

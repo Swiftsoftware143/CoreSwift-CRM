@@ -1575,6 +1575,10 @@ const MENU = [
   // migration 113 and is granted to every paid plan, but nothing in this console ever called it —
   // the report an operator needs to keep the pipeline clean was reachable only by hand with a token.
   // It is a top-level entry next to Contacts because that is the screen it reports on.
+  // CLIENTS & PORTAL (David, 2026-11-30): the tenant's own client-facing product. The API could
+  // invite, revoke and list files; nothing on any screen called it, so a tenant had no way to give
+  // a client a sign-in. It sits beside Contacts because that is the list it acts on.
+  { id:'client-portal', icon:'🗂️', label:'Clients & portal' },
   { id:'duplicates', icon:'🧬', label:'Duplicates' },
   { id:'industries', icon:'🏭', label:'Industries' },
   { type:'group', icon:'💰', label:'Sales', children:[
@@ -2820,7 +2824,9 @@ const TAB_RENDERERS = {
     card('🧭 How data flows',
       '<p style="color:var(--text-secondary);margin:0">CoreSwift is the hub: the capture apps on this page <strong>push their leads INTO this account</strong> ' +
       '(capture app &rarr; CoreSwift), and CoreSwift is the single home for them. Connecting an app stores the key that lets that app deliver here. ' +
-      'Provider keys below are the BYOK keys your own features call (email, SMS, LLM).</p>') +
+      'Provider keys below are the BYOK keys your own features call (email, SMS, LLM). ' +
+      'The 💳 <strong>Payment processor</strong> card chooses who takes card payments — Stripe, NMI or Electronic Payments — ' +
+      'and exactly one of them is used for checkout at a time.</p>') +
     '<div id="icLeadSourcesWrap" data-ops="ic-lead-sources"><div class="loading-wrap"><div class="spinner"></div> Loading lead sources...</div></div>' +
     '<br>' +
     '<div id="icKeysWrap" data-ops="ic-personal-keys"><div class="loading-wrap"><div class="spinner"></div> Loading API keys...</div></div>' +
@@ -4049,7 +4055,7 @@ async function runPurge() {
 // though the API returns {count, items} — which is why every provider read
 // "Not connected" no matter what the account had stored.
 
-const IC = { apps: [], status: {}, providers: [], keys: {}, overview: null, isAdmin: false, loaded: false };
+const IC = { apps: [], status: {}, providers: [], keys: {}, payment: null, overview: null, isAdmin: false, loaded: false };
 
 const IC_ADMIN_ROLES = ['owner', 'account_owner', 'admin', 'agency_admin'];
 
@@ -4076,11 +4082,20 @@ const IC_BASE_DEFAULT = {
   'incentiveswift': 'https://app.incentiveswift.com'
 };
 
-const IC_FIELD_LABEL = { api_key: 'API Key', base_url: 'API Base URL', webhook_secret: 'Webhook Secret' };
+const IC_FIELD_LABEL = { api_key: 'API Key', base_url: 'API Base URL', webhook_secret: 'Webhook Secret',
+  publishable_key: 'Publishable key', webhook_signing_secret: 'Webhook signing secret',
+  tokenization_key: 'Tokenization key (Collect.js)', username: 'Gateway username', terminal_id: 'Terminal id' };
 
 const IC_FIELD_HINT = {
   base_url: 'The address this app answers on, e.g. https://app.funnelswift.net — the connection test calls it directly.',
-  webhook_secret: 'The signing secret this app sends with its webhook payloads.'
+  webhook_secret: 'The signing secret this app sends with its webhook payloads.',
+  // The three payment processors (kanban t_4241f51d). Every value below is sealed with the account's
+  // other credentials and is never shown back in full.
+  publishable_key: 'Stripe publishable key (pk_live_… / pk_test_…). This is the key a checkout page may show; it is stored sealed beside the secret key.',
+  webhook_signing_secret: 'The signing secret for the webhook address shown beside the slot (Stripe whsec_…, NMI webhook signing key, EPI whsec_…). Without it every delivery is refused as unsigned.',
+  tokenization_key: "NMI's Collect.js tokenization key — the PUBLIC key a checkout page loads to tokenize a card.",
+  username: 'NMI gateway username. Only needed if your account queries with username/password instead of a security key.',
+  terminal_id: 'EPI / Merchant360 terminal id. Only needed for card-present sales; online checkout does not use it.'
 };
 
 const IC_PROVIDER_ICON = { brain:'🤖', mail:'✉️', newspaper:'📰', database:'🗄️', key:'🔑', phone:'📱', message:'💬', chart:'📈', search:'🔎', globe:'🌐' };
@@ -4120,6 +4135,8 @@ function icBind(el) {
       else if (act === 'disconnect') icDisconnectApp(slug);
       else if (act === 'provider') icOpenProvider(provider);
       else if (act === 'provider-del') icDeleteProvider(provider);
+      else if (act === 'pp-test') icTestProcessor(provider);
+      else if (act === 'pp-active') icSetActiveProcessor(provider);
       else if (act === 'sync') icSyncOpen(slug);
       else if (act === 'history') icSyncHistory(slug);
     });
@@ -4315,10 +4332,14 @@ async function icLoadProviders() {
   let providers = [], keys = {};
   try {
     const res = await Promise.all([API.get('/available-providers'), API.get('/provider-keys'),
-                                   API.get('/ai/usage').catch(() => null)]);
+                                   API.get('/ai/usage').catch(() => null),
+                                   API.get('/payment-processors').catch(() => null)]);
     providers = (res[0] && res[0].items) || [];
     ((res[1] && res[1].items) || []).forEach(k => { keys[k.provider] = k; });
     IC.aiUsage = res[2] || null;
+    // The three processor slots and which one checkout uses (kanban t_4241f51d). This is a SETTING,
+    // not a deploy: the active one can be switched here at any time.
+    IC.payment = res[3] || null;
   } catch (e) {
     wrap.innerHTML = icErr('Could not load provider keys', e.message);
     return;
@@ -4378,6 +4399,10 @@ function icRenderProviders() {
     html += card('📊 What the AI has cost', body);
   }
 
+  // The processor choice belongs ABOVE the key cards: it is the question an owner asks first
+  // ("which one takes the money?"), and it is answered by a setting rather than by editing code.
+  html += icPaymentCard();
+
   if (!IC.providers.length) {
     el.innerHTML = html + '<div class="card"><div class="card-body"><div class="empty-state"><h3>No providers registered</h3>' +
       '<p>The provider catalogue is empty.</p></div></div></div>';
@@ -4428,6 +4453,80 @@ function icRenderProviders() {
   icBind(el);
 }
 
+// ── Payment processor: THREE slots, ONE active (kanban t_4241f51d) ──
+// The owner is choosing between Stripe direct, NMI and Electronic Payments (EPI). Each slot is saved
+// beside the other provider keys; exactly ONE is used for checkout; switching is this button, not a
+// deploy. "Test connection" never moves money (it reads the account / runs a query).
+function icSecretMasks(s) {
+  const m = (s && s.secrets_masked) || {};
+  const keys = Object.keys(m);
+  if (!keys.length) return '';
+  return '<br>' + keys.map(k =>
+    escapeHtml(k.replace(/_/g, ' ')) + ': <code>' + escapeHtml(m[k]) + '</code>').join(' · ');
+}
+
+function icPaymentCard() {
+  const p = IC.payment;
+  if (!p) return '';
+  const slots = p.slots || [];
+  const active = slots.find(s => s.provider === p.active);
+  let body = '<p style="color:var(--text-secondary);margin:0 0 10px">One processor takes the money; the ' +
+    'others stay saved and idle. <strong>Active now: ' + escapeHtml(active ? active.name : 'none chosen') +
+    '</strong></p>';
+  slots.forEach(s => {
+    const on = !!s.active;
+    body += '<div style="border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px' +
+        (on ? ';border-color:var(--accent)' : '') + '">' +
+      '<div style="display:flex;justify-content:space-between;gap:8px;align-items:center">' +
+        '<strong>' + escapeHtml(s.name) + '</strong>' +
+        '<span class="provider-status"><span class="status-dot ' + (s.configured ? 'connected' : 'disconnected') +
+          '"></span> ' + (s.configured ? 'Configured' : 'Not configured') + (on ? ' · in use' : '') + '</span>' +
+      '</div>' +
+      '<div style="font-size:.74rem;color:var(--text-muted);margin:4px 0 8px">' +
+        (s.configured ? '<code>' + escapeHtml(s.api_key_masked || '') + '</code>' + icSecretMasks(s)
+                      : 'No keys saved yet.') +
+      '</div>' +
+      (s.configured ? '<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:6px;word-break:break-all">' +
+        'Webhook address: <code>' + escapeHtml(s.webhook_url || '') + '</code></div>' : '') +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button class="btn ' + (s.configured ? 'btn-secondary' : 'btn-primary') + ' btn-xs" data-ic="provider" ' +
+          'data-provider="' + escapeHtmlAttr(s.provider) + '">' + (s.configured ? 'Replace keys' : 'Set up keys') + '</button>' +
+        (s.configured ? '<button class="btn btn-ghost btn-xs" data-ic="pp-test" data-provider="' +
+          escapeHtmlAttr(s.provider) + '">Test connection</button>' : '') +
+        (s.configured && !on ? '<button class="btn btn-primary btn-xs" data-ic="pp-active" data-provider="' +
+          escapeHtmlAttr(s.provider) + '">Use for checkout</button>' : '') +
+      '</div>' +
+    '</div>';
+  });
+  body += '<p style="font-size:.74rem;color:var(--text-muted);margin:0">A test connection never moves money. ' +
+    'An unsigned webhook is refused, and an event from a processor that is not active is refused too.</p>';
+  return card('💳 Payment processor', body);
+}
+
+async function icTestProcessor(provider) {
+  toast('Testing ' + provider + ' — no money moves…', 'info');
+  try {
+    const r = await API.post('/payment-processors/' + encodeURIComponent(provider) + '/test', {});
+    showModal('Test connection: ' + escapeHtml(provider),
+      '<p style="margin:0;font-size:.9rem">' + escapeHtml(r.message || 'No answer from the provider.') + '</p>' +
+      (r.detail ? '<p style="font-size:.72rem;color:var(--text-muted);margin-top:8px;word-break:break-word">' +
+        escapeHtml(r.detail) + '</p>' : ''),
+      '<button class="btn btn-primary" onclick="closeModal()">Close</button>');
+  } catch (e) {
+    toast('Test failed: ' + e.message, 'error');
+  }
+}
+
+async function icSetActiveProcessor(provider) {
+  try {
+    await API.put('/payment-processors', { provider: provider });
+    toast(provider + ' is now used for checkout', 'success');
+  } catch (e) {
+    toast('Could not switch: ' + e.message, 'error');
+  }
+  await icLoadProviders();
+}
+
 function icOpenProvider(pkey) {
   const p = IC.providers.find(x => x.key === pkey);
   if (!p) return;
@@ -4449,6 +4548,15 @@ function icOpenProvider(pkey) {
     body += '<div class="form-group"><label>' + escapeHtml(f) + '</label>' +
       '<input type="text" id="icPkMeta_' + escapeHtmlAttr(f) + '" value="' + escapeHtmlAttr(cur) + '" autocomplete="off">' +
       '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT[f] || ('Required by ' + p.name + ' alongside the key.')) + '</span></div>';
+  });
+  // The companions that are CREDENTIALS (kanban t_4241f51d): a password input each, sealed server-side,
+  // and shown only as a mask. Leaving one blank keeps the value already stored.
+  (p.requires_secrets || []).forEach(f => {
+    const masked = (existing && existing.secrets_masked && existing.secrets_masked[f]) || '';
+    body += '<div class="form-group"><label>' + escapeHtml(IC_FIELD_LABEL[f] || f.replace(/_/g, ' ')) + '</label>' +
+      '<input type="password" id="icPkSecret_' + escapeHtmlAttr(f) + '" autocomplete="off" placeholder="' +
+        escapeHtmlAttr(masked ? ('saved: ' + masked + ' — leave blank to keep') : ('paste ' + f.replace(/_/g, ' '))) + '">' +
+      '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT[f] || ('Stored sealed with your other ' + p.name + ' credentials; never shown back in full.')) + '</span></div>';
   });
   body += '<p class="form-hint">Stored on this account only. ' +
     (existing ? 'Saving replaces the current key immediately. ' : '') +
@@ -4479,6 +4587,13 @@ async function icSaveProvider(pkey) {
     if (el && el.value.trim()) meta[f] = el.value.trim();
   });
   if (Object.keys(meta).length) payload.metadata = meta;
+  const secretFields = (prov.requires_secrets || []);
+  const secrets = {};
+  secretFields.forEach(f => {
+    const el = document.getElementById('icPkSecret_' + f);
+    if (el && el.value.trim()) secrets[f] = el.value.trim();
+  });
+  if (Object.keys(secrets).length) payload.secrets = secrets;
   const missing = required.filter(f => !meta[f]);
   try {
     await API.post('/provider-keys', payload);
@@ -12101,6 +12216,304 @@ async function removeBrandingLogo() {
   } catch (e) { if (status) status.textContent = 'Remove failed: ' + e.message; }
 }
 
+// ── CLIENTS & PORTAL (kanban t_43877c1d) ────────────────────────────────────────────────────────
+// The client portal's API shipped with NO screen: a tenant could not invite a client, resend the
+// link, take access away, or hand the sign-in link over by hand. This is that screen.
+//
+// Reads ONE endpoint: GET /api/portal-admin/clients —
+//   { domain, portal_url, entitled, invites_per_hour,
+//     clients:[{contact_id,name,email,state,last_sign_in_at,expires_at,last_sent_at,
+//               last_sent_action,last_sent_by,files}],
+//     activity:[{at,action,email,actor}] }
+// `state` is DERIVED server-side from portal_login_tokens (active | invited | expired | not_invited)
+// — the panel never works it out from a date, so it cannot disagree with the row that decides access.
+//
+// Three actions share ONE writer, POST /api/portal-admin/invite { email, send }:
+//   Invite / Resend  send:true        — invalidates the previous link, mints one, emails it
+//   Copy link        send:false       — same, hands the link back instead of mailing it
+// and POST /api/portal-admin/revoke { email } ends the outstanding link AND any open session.
+// Every send is capped at three per client per hour and recorded in the audit trail, so the
+// Activity list answers "did we send it?" with a name and a time.
+let CPORTAL = { data: null, files: null, filesBy: null };
+
+TAB_RENDERERS['client-portal'] = () => {
+  return pageHeader('Clients & portal',
+    'Give a client their own sign-in to your portal — and see, per client, whether they were sent one, used it, or never had one') +
+  '<div id="cportalStatus" style="margin:0 0 12px;color:var(--text-secondary)"></div>' +
+  '<div id="cportalAddress"></div>' +
+  '<div class="card" style="margin-bottom:16px"><div class="card-body">' +
+    '<h3 style="margin:0 0 4px">Give a client their portal</h3>' +
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 10px">' +
+      'Type the email address of one of your contacts. They receive a one-use sign-in link, ' +
+      'branded as your business, that expires in 30 minutes. The link in their last email stops ' +
+      'working the moment you send a new one.</p>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<input type="email" id="cportalEmail" class="input" placeholder="client@example.com" ' +
+        'style="flex:1;min-width:240px" onkeydown="if(event.key===\'Enter\')cportalInviteFromForm()">' +
+      '<button class="btn btn-primary" data-ops="cportal-invite" onclick="cportalInviteFromForm()">Send sign-in link</button>' +
+      '<button class="btn btn-secondary" data-ops="cportal-copy-new" onclick="cportalCopyFromForm()">Copy a link instead</button>' +
+    '</div>' +
+  '</div></div>' +
+  '<div id="cportalPanel"><div class="loading-wrap"><div class="spinner"></div> Loading your clients...</div></div>' +
+  '<div id="cportalActivity"></div>';
+};
+
+TAB_LOADERS['client-portal'] = async () => { await loadClientPortalTab(); };
+
+function cportalWhen(iso) {
+  if (!iso) return '';
+  try {
+    return new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  } catch (e) { return ''; }
+}
+
+function cportalSay(text, isError) {
+  const el = document.getElementById('cportalStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.style.color = isError ? 'var(--error)' : 'var(--text-secondary)';
+}
+
+function cportalStateBadge(c) {
+  if (c.state === 'active') {
+    return '<span class="badge badge-success">Signed in</span>' +
+      (c.last_sign_in_at ? '<div style="font-size:12px;color:var(--text-secondary);margin-top:3px">last ' + escapeHtml(cportalWhen(c.last_sign_in_at)) + '</div>' : '');
+  }
+  if (c.state === 'invited') {
+    return '<span class="badge badge-primary">Link ready</span>' +
+      (c.expires_at ? '<div style="font-size:12px;color:var(--text-secondary);margin-top:3px">expires ' + escapeHtml(cportalWhen(c.expires_at)) + '</div>' : '');
+  }
+  if (c.state === 'expired') {
+    return '<span class="badge badge-warning">Expired</span>' +
+      '<div style="font-size:12px;color:var(--text-secondary);margin-top:3px">link ran out — resend one</div>';
+  }
+  return '<span class="badge">Not invited</span>';
+}
+
+function cportalSentLine(c) {
+  if (!c.last_sent_at) return '<span style="color:var(--text-secondary)">—</span>';
+  const what = (c.last_sent_action || '').replace('portal.', '');
+  const verb = what === 'invite' ? 'Invited' : what === 'resend' ? 'Resent' : what === 'copy_link' ? 'Link copied' : what === 'revoke' ? 'Access withdrawn' : what;
+  return escapeHtml(verb) + ' ' + escapeHtml(cportalWhen(c.last_sent_at)) +
+    (c.last_sent_by ? '<div style="font-size:12px;color:var(--text-secondary);margin-top:2px">by ' + escapeHtml(c.last_sent_by) + '</div>' : '');
+}
+
+function cportalPaint(data) {
+  CPORTAL.data = data;
+  const entitled = !!(data && data.entitled);
+  const domain = data && data.domain;
+  const addressBox = document.getElementById('cportalAddress');
+  if (addressBox) {
+    if (!domain) {
+      addressBox.innerHTML = '<div class="card" style="margin-bottom:16px;border-left:3px solid var(--warning)"><div class="card-body">' +
+        '<strong>One step first: your portal address.</strong>' +
+        '<p style="color:var(--text-secondary);font-size:13px;margin:6px 0 10px">The sign-in link has to point at a hostname that answers. Set it on the Branding screen — it is the business\'s own domain, and the portal opens at portal.&lt;your domain&gt;.</p>' +
+        '<button class="btn btn-secondary" onclick="switchTab(\'branding\')">Open Branding</button>' +
+        '</div></div>';
+    } else {
+      let h = '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">' +
+        '<div style="flex:1;min-width:240px"><strong>Your portal</strong>' +
+        '<div style="font-family:ui-monospace,monospace;font-size:13px;margin-top:2px">' + escapeHtml(data.portal_url || ('https://portal.' + domain)) + '</div>' +
+        '<div style="color:var(--text-secondary);font-size:12px;margin-top:4px">Your clients sign in there with the link you send — no password to remember.</div></div>' +
+        '<button class="btn btn-ghost btn-sm" onclick="cportalCopyText(' + JSON.stringify(data.portal_url || ('https://portal.' + domain)).replace(/"/g, '&quot;') + ')">Copy portal address</button>' +
+        '</div></div>';
+      if (!entitled) {
+        h += '<div class="card" style="margin-bottom:16px;border-left:3px solid var(--warning)"><div class="card-body">' +
+          '<strong>The client portal is not included in this workspace\'s plan.</strong>' +
+          '<p style="color:var(--text-secondary);font-size:13px;margin:6px 0 0">Inviting a client is refused until the portal is on your plan. ' +
+          'Your platform operator can add it to your plan, or grant it to this workspace alone — nothing here can be worked around by trying again.</p>' +
+          '</div></div>';
+      }
+      addressBox.innerHTML = h;
+    }
+  }
+  const panel = document.getElementById('cportalPanel');
+  if (!panel) return;
+  const clients = (data && Array.isArray(data.clients)) ? data.clients : [];
+  if (!clients.length) {
+    panel.innerHTML = '<div class="card"><div class="card-body"><p style="color:var(--text-secondary);margin:0">' +
+      'No contacts with an email address yet. Add a client under Contacts — then their row appears here, ready to invite.</p></div></div>';
+  } else {
+    let h = '<div class="card"><div class="table-wrap"><table><thead><tr>' +
+      '<th>Client</th><th>Portal</th><th>Last sent</th><th>Files</th><th style="text-align:right">Actions</th>' +
+      '</tr></thead><tbody>';
+    clients.forEach(function (c) {
+      const email = String(c.email || '');
+      const name = c.name ? escapeHtml(c.name) : escapeHtml(email.split('@')[0]);
+      const canResend = c.state === 'expired' || c.state === 'active' || c.state === 'invited';
+      h += '<tr data-client="' + escapeHtmlAttr(email) + '">' +
+        '<td><div style="font-weight:600">' + name + '</div>' +
+          '<div style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(email) + '</div></td>' +
+        '<td>' + cportalStateBadge(c) + '</td>' +
+        '<td style="font-size:13px">' + cportalSentLine(c) + '</td>' +
+        '<td>' + (c.files ? '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">' + c.files + '</button>' : '<span style="color:var(--text-secondary)">0</span>') + '</td>' +
+        '<td style="text-align:right;white-space:nowrap">' +
+          '<button class="btn btn-primary btn-xs" data-ops="cportal-send-' + escapeHtmlAttr(email) + '" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', true)">' +
+            (canResend ? 'Resend' : 'Invite') + '</button> ' +
+          '<button class="btn btn-secondary btn-xs" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', false)">Copy link</button> ' +
+          '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Files</button> ' +
+          '<button class="btn btn-ghost btn-xs" onclick="cportalRevoke(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Revoke</button>' +
+        '</td></tr>';
+      h += '<tr class="cportal-files-row" style="display:none"><td colspan="5" style="background:var(--surface-2,#f8fafc)"></td></tr>';
+    });
+    h += '</tbody></table></div></div>';
+    panel.innerHTML = h;
+  }
+  const act = document.getElementById('cportalActivity');
+  if (act) {
+    const rows = (data && Array.isArray(data.activity)) ? data.activity : [];
+    let h = '<div class="card" style="margin-top:16px"><div class="card-body">' +
+      '<h3 style="margin:0 0 4px">Who sent what, and when</h3>' +
+      '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 10px">' +
+        'Every invite, resend, copied link and revocation in this workspace, newest first. ' +
+        'This is the answer to “did we send it?” — a person and a time, not a guess.</p>';
+    if (!rows.length) {
+      h += '<p style="color:var(--text-secondary);margin:0">Nothing sent yet.</p>';
+    } else {
+      h += '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse">' +
+        '<thead><tr><th style="text-align:left">When</th><th style="text-align:left">What</th><th style="text-align:left">Client</th><th style="text-align:left">By</th></tr></thead><tbody>';
+      rows.forEach(function (a) {
+        const what = (a.action || '').replace('portal.', '');
+        const label = what === 'invite' ? 'Sign-in link sent' : what === 'resend' ? 'New link sent (old one cancelled)'
+          : what === 'copy_link' ? 'Link copied to send by hand' : what === 'revoke' ? 'Portal access withdrawn' : what;
+        h += '<tr><td style="font-size:12px;white-space:nowrap">' + escapeHtml(cportalWhen(a.at)) + '</td>' +
+          '<td>' + escapeHtml(label) + '</td>' +
+          '<td style="font-size:13px">' + escapeHtml(a.email || '—') + '</td>' +
+          '<td style="font-size:13px">' + escapeHtml(a.actor || 'the platform') + '</td></tr>';
+      });
+      h += '</tbody></table></div>';
+    }
+    h += '</div></div>';
+    act.innerHTML = h;
+  }
+}
+
+async function loadClientPortalTab() {
+  const panel = document.getElementById('cportalPanel');
+  try {
+    const d = await API.get('/portal-admin/clients');
+    cportalPaint(d);
+  } catch (e) {
+    // A workspace without the feature is TOLD so (402 carries the server's sentence); anything else
+    // is a real failure and is named as one — the two must not look the same.
+    if (panel) {
+      panel.innerHTML = '<div class="card"><div class="card-body"><p style="margin:0">' +
+        escapeHtml((e && e.message) || 'The clients list could not be loaded.') + '</p></div></div>';
+    }
+  }
+}
+
+function cportalEmailArg(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (!v || v.indexOf('@') < 0) { cportalSay('Enter the client\'s email address.', true); return null; }
+  return v;
+}
+
+async function cportalInviteFromForm() {
+  const email = cportalEmailArg((document.getElementById('cportalEmail') || {}).value);
+  if (!email) return;
+  await cportalSend(email, true);
+  const box = document.getElementById('cportalEmail');
+  if (box) box.value = '';
+}
+
+async function cportalCopyFromForm() {
+  const email = cportalEmailArg((document.getElementById('cportalEmail') || {}).value);
+  if (!email) return;
+  await cportalSend(email, false);
+}
+
+// ONE call for invite, resend and copy. `send:false` mints the link and hands it back so the
+// operator can paste it into their own message — the door exists because a business's mail can be
+// down, and because some clients would rather be told in person.
+async function cportalSend(email, send) {
+  cportalSay(send ? ('Sending to ' + email + '…') : ('Preparing a link for ' + email + '…'), false);
+  try {
+    const d = await API.post('/portal-admin/invite', { email: email, send: !!send });
+    if (d && d.link) {
+      await cportalCopyText(d.link);
+      cportalSay((d.detail || 'Link ready.') + ' It is on your clipboard — paste it into a message.', false);
+    } else {
+      cportalSay((d && d.detail) || 'Done.', false);
+    }
+    await loadClientPortalTab();
+  } catch (e) {
+    cportalSay((e && e.message) || 'That did not work.', true);
+  }
+}
+
+async function cportalRevoke(email) {
+  const ok = window.confirm('Turn off portal access for ' + email + '?\n\nTheir link stops working and any session they have open ends. Files and projects they filed are kept.');
+  if (!ok) return;
+  cportalSay('Turning off access for ' + email + '…', false);
+  try {
+    const d = await API.post('/portal-admin/revoke', { email: email });
+    cportalSay((d && d.detail) || 'Access withdrawn.', false);
+    await loadClientPortalTab();
+  } catch (e) {
+    cportalSay((e && e.message) || 'That did not work.', true);
+  }
+}
+
+// The files a client filed through their portal — GET /api/portal-admin/files, filtered to them.
+// Read once per visit and reused, so pressing Files on five rows is one request.
+async function cportalShowFiles(email) {
+  const allRows = document.querySelectorAll('#cportalPanel tbody tr');
+  // The drawer belongs to the row that was pressed: find it by its data-client attribute.
+  let drawer = null;
+  allRows.forEach(function (tr) { if (tr.getAttribute('data-client') === email) drawer = tr.nextElementSibling; });
+  if (!drawer) return;
+  if (drawer.style.display !== 'none') { drawer.style.display = 'none'; return; }
+  document.querySelectorAll('#cportalPanel tr.cportal-files-row').forEach(function (tr) { tr.style.display = 'none'; });
+  drawer.style.display = '';
+  const cell = drawer.querySelector('td');
+  cell.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading files...</div>';
+  try {
+    if (!CPORTAL.files) {
+      const d = await API.get('/portal-admin/files');
+      CPORTAL.files = (d && Array.isArray(d.files)) ? d.files : [];
+    }
+    const mine = CPORTAL.files.filter(function (f) { return String(f.client_email || '').toLowerCase() === String(email).toLowerCase(); });
+    if (!mine.length) {
+      cell.innerHTML = '<p style="margin:6px 0;color:var(--text-secondary)">' + escapeHtml(email) + ' has not filed any files through the portal yet.</p>';
+      return;
+    }
+    let h = '<div style="padding:6px 0"><strong style="font-size:13px">Files from ' + escapeHtml(email) + '</strong>' +
+      '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;margin-top:6px"><tbody>';
+    mine.forEach(function (f) {
+      const size = f.size_bytes ? (f.size_bytes > 1048576 ? (f.size_bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size_bytes / 1024)) + ' KB') : '';
+      h += '<tr><td>' + escapeHtml(f.filename || 'file') + '</td>' +
+        '<td style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(size) + '</td>' +
+        '<td style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(cportalWhen(f.created_at)) + '</td>' +
+        '<td style="text-align:right"><button class="btn btn-secondary btn-xs" onclick="cportalDownload(' + JSON.stringify(f.id).replace(/"/g, '&quot;') + ')">Download</button></td></tr>';
+    });
+    h += '</tbody></table></div></div>';
+    cell.innerHTML = h;
+  } catch (e) {
+    cell.innerHTML = '<p style="margin:6px 0;color:var(--error)">' + escapeHtml((e && e.message) || 'The files could not be loaded.') + '</p>';
+  }
+}
+
+async function cportalDownload(id) {
+  try {
+    const d = await API.get('/portal-admin/files/' + encodeURIComponent(id) + '/download');
+    if (d && d.url) window.open(d.url, '_blank', 'noopener');
+  } catch (e) {
+    cportalSay((e && e.message) || 'That file could not be opened.', true);
+  }
+}
+
+// Clipboard first, then a selectable fallback: a link that cannot be copied is useless, and a
+// browser that refuses the clipboard API must not leave the operator with nothing.
+async function cportalCopyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    try { window.prompt('Copy this link:', text); return true; } catch (_) { return false; }
+  }
+}
+
 // ── Duplicates: the pipeline-cleanliness report ── (kanban 2026-11-01)
 // GET /api/account-match/duplicates answers
 //   { groups:[{kind:'phone'|'name', key, count, contact_ids:[uuid]}], total_groups, contacts_in_groups }
@@ -15532,6 +15945,7 @@ window.appGuidePages = {
   calendar:        { requires: ["A booking calendar with at least one position and its opening hours."], title: "Calendar", desc: "Your public calendar address, the booking calendars it shows, and the Google Calendar each one mirrors into. The card at the top is your address \u2014 <your-workspace>.coreswiftcrm.com \u2014 and it works the moment your account exists: anyone with it sees your open booking calendars and can reserve a place without an account. Change the name in front of the domain, or point a domain you own at the same calendar; the system address keeps answering either way, so a DNS mistake can never take your calendar away. Below it are your booking calendars with the Google Calendar each one pushes bookings into. Each calendar is also its own page under your address (for example acme.coreswiftcrm.com/consultations), and Give it its own address gives one calendar its own subdomain; a name already taken is refused with a plain sentence plus a suggested free one.", actions: ["Copy your calendar address, or open it to see what a visitor sees", "Change the calendar address name and press Save name", "To use your own domain: type it, press Save domain, point a CNAME at the address shown, then press Check now", "Open or create a booking calendar below, and connect Google Calendar to push its bookings into", "Give one calendar its own address (or remove it)"] },
   bookings:        { requires: ["Your availability hours, or nothing can be booked with you."], title: "Bookings", desc: "Appointment slots people can book with you, and the bookings they made.", actions: ["Set your availability", "Review upcoming bookings"] },
   "ai-assistant":  { title: "AI Assistant", desc: "Ranks your contacts by lead score, account health and inactivity, then answers per contact: churn risk, win probability, the best time to write, the suggested channel and a drafted follow-up — all from this workspace\'s own data.", actions: ["Press Re-score contacts to rank who to call first", "Pick Risk, Win %, Timing, Channel or Draft on a row", "Type a goal under Recommend a campaign and read the plan"] },
+  "client-portal": { requires: ["A portal address on the Branding screen (portal.<your domain>), or the link has nowhere to point.", "The client portal on your plan, or granted to this workspace — inviting is refused, in words, until it is."], title: "Clients & portal", desc: "The tenant's own client-facing portal: each client of yours signs in to portal.<your domain> by an emailed one-use link, and sees only their own projects, files and messages — no password to choose or forget. This screen is the one place that answers, per client, whether a sign-in link was ever sent, whether it is still live, and when they last signed in; the state comes from the sign-in records themselves, never from a guess. Invite, Resend and Copy link share one writer, so sending again always cancels the previous link instead of leaving two working credentials in an inbox; Revoke ends the outstanding link AND any session already open. Invites are capped at three per client per hour, and every send, copy and revocation is recorded with who did it and when.", actions: ["Type a client's email and press Send sign-in link — it goes out branded as your business", "Copy a link instead when your mail is unreliable, or the client would rather be told in person", "Resend to replace a link that expired or was never received — the old one stops working", "Revoke to take a client's access away immediately", "Press the file count on a row to see the documents that client filed"] },
   "tracked-links": { title: "Tracked Links", desc: "Links you can send that report back when someone clicks them.", actions: ["Create a tracked link", "Copy it into a message", "Check its clicks"] },
   checklists:      { title: "Checklists", desc: "Repeatable step lists your team works through for a process.", actions: ["Create a checklist", "Tick items off"] },
   "round-robin":   { title: "Round Robin", desc: "Share new leads evenly around your team instead of one person taking all of them.", actions: ["Turn it on", "Choose which team members take leads"] },

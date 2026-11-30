@@ -610,6 +610,14 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // private in production, and no unit test can tell the two apart. `anonymous_arms_are_on_the
     // _public_list` below pins the CLASS, not these two paths.
     "/api/webhooks/mailgun/events",
+    // THE THREE PAYMENT RECEIVERS (kanban t_4241f51d). Anonymous by necessity: Stripe, NMI and
+    // Electronic Payments (Merchant360) cannot hold a session. Each is authenticated by the provider's
+    // OWN signature over the raw body — Stripe/EPI `t=<unix>,v1=<hex>`, NMI `t=<nonce>,s=<hex>` — and
+    // each refuses an unsigned, forged, stale or replayed delivery with a 4xx before parsing it. The
+    // handler writes nothing but an evidence row; no money state changes from a webhook body.
+    "/api/payment-webhooks/stripe",
+    "/api/payment-webhooks/nmi",
+    "/api/payment-webhooks/epi",
 ];
 
 /// Service-to-service routes: reachable with the app's own shared key and nothing else.
@@ -1039,6 +1047,20 @@ mod tests {
         Nest {
             prefix: "/api",
             src: include_str!("../provider_keys/mod.rs"),
+            func: "router",
+        },
+        // The processor slots, the active-processor setting and the per-slot test connection
+        // (kanban t_4241f51d). One prefix, three routes.
+        Nest {
+            prefix: "/api/payment-processors",
+            src: include_str!("../payment_processors/mod.rs"),
+            func: "router",
+        },
+        // The three signed receivers. Public, and therefore counted: a mount this table cannot see is
+        // a surface nobody reviews.
+        Nest {
+            prefix: "/api/payment-webhooks",
+            src: include_str!("../payment_processors/webhooks.rs"),
             func: "router",
         },
         Nest {
@@ -1934,27 +1956,38 @@ mod tests {
     /// `/files/sign`, `/files/{id}/complete`, `/files/{id}/download`, `/files/{id}` (DELETE) — all
     /// allowlisted in [`PUBLIC_ROUTES`] because the credential is the `x-portal-token` header the
     /// boundary cannot read. Five are the team's session-authenticated surface
-    /// `/api/portal-admin/{settings,invite,files,files/{id}/download,files/{id}}`, on NO allowlist. The
+    /// `/api/portal-admin/{clients,settings,invite,revoke,files,files/{id}/download,files/{id}}`, on NO allowlist. The
     /// other two are the page itself (`/portal` and its slash twin), which are root-level served
     /// surfaces like `/s/:tenant_id/support` — so the root-level count moves from 14 to 16, not because
     /// the API grew but because the portal page is a document the app renders.
     /// 635 mounted / 619 on `/api**` (2026-11-30, kanban t_77b0289a, ONE BRANDING RECORD): +2, both on
     /// `/api**` and both the branding screen's own arm — `GET|PUT /api/account/branding` (one path, two
     /// methods, read and its ONE writer). The 16 root-level mounts are unchanged.
+    /// 637 mounted / 620 on `/api**` (2026-11-30, kanban t_43877c1d, THE CLIENTS SCREEN): +2, both on
+    /// `/api**` and both the team's own surface beside the invite door — `GET
+    /// /api/portal-admin/clients` (the state of every client, derived from `portal_login_tokens`) and
+    /// `POST /api/portal-admin/revoke`. Invite, resend and copy share the ONE `/api/portal-admin/invite`
+    /// writer that was already mounted, so no third path was added for them. The 16 root-level mounts
+    /// are unchanged.
+    /// 642 mounted / 625 on `/api**` (2026-11-30, kanban t_4241f51d, THE PAYMENT PROCESSORS): +5, all on
+    /// `/api**`. Two are the processor-choice surface (`GET|PUT /api/payment-processors`, one path with
+    /// both methods, plus `POST /api/payment-processors/:provider/test`), three are the signed receivers
+    /// (`POST /api/payment-webhooks/{stripe,nmi,epi}`, all on PUBLIC_ROUTES because a provider holds no
+    /// session and the signature is the credential). The 17 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            635,
+            642,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 618,
+            api, 625,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 17 root-level mounts are the served surfaces plus the inbound receivers. The
