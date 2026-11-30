@@ -1950,6 +1950,57 @@ PATCH /api/account/:id — Update name</pre>
 </section>
 
 <!-- ======= 15. THEMES &amp; APPEARANCE ======= -->
+<section id="payment-processors">
+<h2 class="sec-title"><span class="sec-num">💳</span> Taking card payments: Stripe, NMI or Electronic Payments</h2>
+<p><strong>Settings &rarr; Integration Center &rarr; 💳 Payment processor</strong> is where this workspace
+chooses who takes its card payments. Three processors can be saved at the same time &mdash;
+<strong>Stripe</strong> (your own Stripe account, charged directly), <strong>NMI</strong> and
+<strong>Electronic Payments (EPI)</strong> &mdash; and exactly <strong>one</strong> of them is used for
+checkout. The others stay saved and idle. Switching which one is active is a setting on this screen, not
+a rebuild or a support request, so you can try one, keep the others on file and change your mind at any
+time.</p>
+
+<h3>Set up a processor</h3>
+<ol>
+<li>On the <strong>Payment processor</strong> card, press <strong>Set up keys</strong> (or
+<strong>Replace keys</strong>) on that processor.</li>
+<li>Paste the processor's own credentials. Each one is stored sealed with your account's other
+credentials: it is never shown back in full, never written to a log, and leaving a field blank keeps
+the value that is already saved.
+  <ul>
+  <li><strong>Stripe</strong> &mdash; the secret key (<code>sk_live_…</code> or <code>sk_test_…</code>),
+  the publishable key (<code>pk_…</code>) and the webhook signing secret (<code>whsec_…</code>) from
+  Stripe's dashboard under <em>Developers &rarr; Webhooks</em>.</li>
+  <li><strong>NMI</strong> &mdash; the API security key, the Collect.js tokenization key (the public key
+  your checkout page loads) and the webhook signing key from <em>Settings &rarr; Webhooks</em>.</li>
+  <li><strong>Electronic Payments (EPI)</strong> &mdash; the Merchant360 API key
+  (<code>m360_live_…</code> or <code>m360_test_…</code>) and the webhook signing secret
+  (<code>whsec_…</code>) from <em>Developers &amp; API</em>.</li>
+  </ul>
+</li>
+<li>Press <strong>Test connection</strong>. The test never moves money: Stripe answers with the
+account it belongs to and whether the key is a test or a live key, NMI answers a read-only query, and
+Electronic Payments answers with the merchant the key belongs to. You will see the processor's own
+sentence, <em>“Connected as … (test mode)”</em> or its exact refusal if the key is wrong.</li>
+<li>Press <strong>Use for checkout</strong> on the one you want to take the money. One processor at a
+time; the card always says which one is in use.</li>
+</ol>
+
+<h3>The webhook address, and what happens to a delivery</h3>
+<p>Once a processor is saved, the card shows the exact webhook address to paste into that processor's
+dashboard. Every delivery to it is checked against that processor's own signature before anything is
+read. A delivery with no signature, a forged one, an old one, or a repeat of one already received is
+<strong>refused</strong> and changes nothing. A delivery that verifies is recorded as evidence; it does
+not by itself change a plan, an invoice or a balance. A processor you have saved but <em>not</em>
+activated has its events refused too, with the sentence naming the processor that is active &mdash; so
+switching processors changes which one this workspace answers, exactly as you would expect.</p>
+
+<h3>While no processor is set up</h3>
+<p>Checkout refuses in words rather than failing silently or charging through a processor you did not
+choose: the buyer is told <em>“Payments are not set up for this workspace yet.”</em> and nothing is
+charged. Saving keys and pressing <strong>Use for checkout</strong> is all that changes it.</p>
+</section>
+
 <section id="themes">
   <h2 class="sec-title"><span class="sec-num">15</span> Themes &amp; Appearance</h2>
   <div class="card">
@@ -2280,6 +2331,71 @@ own address.</li>
 </ul>
 <p>An account that has never set any branding keeps the look it had before: the app&rsquo;s own header on
 mail, and the default colour everywhere. Removing the logo keeps the name and the colour.</p>
+</section>
+
+<section id="client-portal">
+<h2 class="sec-title"><span class="sec-num">🗂️</span> Give a client their portal</h2>
+<p><strong>Sidebar &rarr; Clients &amp; portal</strong> is where a client of yours gets their own
+sign-in to your portal. There is no password to choose and none to forget: you send a one-use link,
+they press it, and they are in &mdash; on <code>portal.yourbusiness.com</code>, under your name, your
+logo and your colour. Nothing on that page or in that email says which software you run.</p>
+
+<h3>The list, in plain words</h3>
+<p>Every contact of this workspace with an email address has a row, and its state is read from the
+sign-in records themselves &mdash; never guessed from a date on the screen:</p>
+<ul>
+<li><strong>Not invited</strong> &mdash; no link has ever been sent to this address.</li>
+<li><strong>Link ready</strong> &mdash; a link is still live, with the date and time it expires (30 minutes after it was sent).</li>
+<li><strong>Signed in</strong> &mdash; they have used a link, with the date of their last sign-in.</li>
+<li><strong>Expired</strong> &mdash; links were sent, none was used, and the last one has run out. Press <em>Resend</em>.</li>
+<li><strong>Access withdrawn</strong> &mdash; you pressed Revoke. Their link is dead and any session they had open ended; press
+<em>Invite</em> when you want them back.</li>
+</ul>
+
+<h3>The four actions on a row</h3>
+<ol>
+<li><strong>Invite</strong> &mdash; emails them a sign-in link. It works once and expires in 30 minutes,
+and it arrives branded as your business: your display name, your logo and your colour, with a footer
+that says you invited them &mdash; no mention of this platform anywhere.</li>
+<li><strong>Resend</strong> &mdash; the same thing, and it <em>cancels the link in their last email</em>.
+Two working links in one inbox is how a client ends up on a page that no longer works, so sending
+again always replaces the old one.</li>
+<li><strong>Copy link</strong> &mdash; mints a link and puts it on your clipboard instead of mailing it.
+Use it when your own mail is unreliable, when the client would rather be told in person or over the
+phone, or when their inbox is filtering you. The link is a credential: send it to them the way you
+would send a password.</li>
+<li><strong>Revoke</strong> &mdash; turns the portal off for that client immediately. The link in their
+inbox stops working, and if they are signed in right now their session ends on their next click.
+It deletes nothing they filed: their projects, messages and documents stay, and you can invite them
+again whenever you like.</li>
+</ol>
+<p>Press the number in the <strong>Files</strong> column to see the documents that client has filed
+through the portal, with <em>Download</em> beside each one.</p>
+
+<h3>What keeps it from becoming noise</h3>
+<ul>
+<li><strong>Three emails per client per hour.</strong> A fourth is refused with a sentence that says
+how long to wait, and offers the copied link instead. Nothing is silently skipped.</li>
+<li><strong>Every send, copy and revocation is recorded</strong> in <em>Who sent what, and when</em> at
+the bottom of the screen: the action, the client, the person who pressed it and the time. That is
+the answer to &ldquo;did we send it?&rdquo;.</li>
+<li><strong>Only your own contacts can be invited.</strong> An address that is not a contact of this
+workspace is refused with the sentence <em>&ldquo;That address is not a contact of this workspace, so
+there is no portal to invite them to.&rdquo;</em> Add them under Contacts first.</li>
+<li><strong>The portal address has to exist.</strong> If <em>Settings &rarr; Branding &rarr; Portal
+address</em> is empty, the screen says so and links you there &mdash; a link has to point at a
+hostname that answers.</li>
+<li><strong>The portal is a plan feature.</strong> If your plan does not include it, the screen says
+so in words and inviting is refused by the server itself; no amount of pressing gets around it. Ask
+your platform operator to add the portal to your plan, or to grant it to this workspace alone.</li>
+</ul>
+
+<h3>What the client sees</h3>
+<p>The sign-in page at your portal address asks only for their email &mdash; the same one-use link
+arrives, or they can ask for one themselves. Once in, they see their own projects, their own files
+(they can upload documents straight to storage) and their own message thread with your team, and
+nothing belonging to any other client. Their credential never appears in a web address or a log: it
+travels in a request header, and the link itself uses a fragment the server never receives.</p>
 </section>
 
 <h2>Accounts</h2>

@@ -579,6 +579,64 @@ no template and resolves the GLOBAL transport, not a workspace's.</li>
 `bin/deploy-coreswift-app.sh` (the app and admin consoles).</li>
 </ul>
 
+## Client portal — invite, resend, revoke, copy (the Clients screen)
+
+**Console -> Clients & portal** is the operator's door to the client portal. Before it existed the
+portal's API (`src/client_portal/mod.rs`) could invite, list files and set the address, and NO screen
+called any of it — a tenant had no way to give a client a sign-in.
+
+<table>
+<thead><tr><th>Piece</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>`GET /api/portal-admin/clients`</td>
+<td>the screen's one read: every contact with an email, plus `state`, `expires_at`,
+`last_sign_in_at`, the last portal action (what, when, by whom) and a file count; plus `activity`
+(the workspace's last 25 portal actions) and `entitled`.</td></tr>
+<tr><td>`POST /api/portal-admin/invite {email, send}`</td>
+<td>the ONE writer behind **Invite**, **Resend** and **Copy link**. `send:true` emails the link;
+`send:false` returns it in the response (`link`) and mails nothing. Both invalidate every
+outstanding link for that address first, so a resend can never leave two working credentials.</td></tr>
+<tr><td>`POST /api/portal-admin/revoke {email}`</td>
+<td>marks the outstanding `portal_login_tokens` row `revoked_at`, and writes a
+`portal_access_revocations` row that ends a session the client ALREADY has open.</td></tr>
+<tr><td>the credential</td><td>`x-portal-token` request header, never a query string and never a
+cookie. The grant is `base64(email).<issued_at>.<hmac>` over `tenant:email:issued_at`; the instant is
+inside the signature so a caller cannot age it forward past a revocation.</td></tr>
+<tr><td>the state</td><td>derived on every read from `portal_login_tokens`: `active` (a `used_at`
+exists — `last_sign_in_at`), `invited` (an unused, unrevoked, unexpired link — `expires_at`),
+`expired` (links existed, none live, none used), `not_invited` (none ever). Nothing is stored, so a
+row cannot claim a state the tables contradict.</td></tr>
+</tbody></table>
+
+<h3>Rules and limits</h3>
+<ul>
+<li>**Three emailed links per client per rolling hour** (`INVITES_PER_HOUR`). Counted from
+`audit_logs` (`entity_type='contact'`, `action in ('portal.invite','portal.resend')`), so the ceiling
+and the trail read the same rows. The fourth answers 429 with the wait in minutes and offers Copy
+link. `Copy link` is not counted: nothing is sent.</li>
+<li>**Every action is audited** through `audit::logger::log_event` — `portal.invite`,
+`portal.resend`, `portal.copy_link`, `portal.revoke`, with the address, whether it was emailed, any
+send error, and the user id. That is the answer to "did we send it?".</li>
+<li>**A mail failure is not a 500.** The link is already minted, so the answer carries
+`sent:false`, the `link`, and a sentence telling the operator to copy it. The old door answered 500
+and lost the credential.</li>
+<li>**A refused address keeps its sentence**: *"That address is not a contact of this workspace, so
+there is no portal to invite them to."* (`AppError::NotFound`, the same text the door answered
+before this screen existed).</li>
+<li>**The feature is the admin's to assign** (`modules.key = 'client_portal'`). `POST
+/api/portal-admin/invite` and `/revoke` call `require_entitled` FIRST, so a workspace whose plan was
+not given the module — and has no `feature_overrides` grant — is refused server-side with
+`UpgradeRequired("The client portal")` however it calls the door. The screen states the same thing in
+words instead of hiding the buttons.</li>
+<li>**White-label:** the invite goes out as `client_portal_link`, one of
+`email::WHITE_LABEL_TEMPLATES`. Its header, logo URL (served from `portal.<domain>/portal/logo`),
+from-name and footer are the tenant's; the footer says "{business} invited you to their client
+portal". No vendor string on the page, the favicon, the mail or the error pages.</li>
+<li>**Tests / proof:** `scripts/portal-clients-acceptance.py` on a scratch tenant (token row, email
+content, sign-in, ACTIVE, resend invalidates, revoke ends a live session, non-client sentence, 4th
+invite refused).</li>
+</ul>
+
 ---
 
 ## Private Email — the free mailbox and the $1 "Inbox" plan

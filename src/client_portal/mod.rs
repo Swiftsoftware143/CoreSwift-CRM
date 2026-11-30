@@ -173,10 +173,18 @@ fn grant_key(state: &AppState) -> String {
     format!("coreswift-client-portal-v1:{}", state.config.jwt_secret)
 }
 
-fn grant_mac(state: &AppState, tenant_id: Uuid, email: &str) -> Result<HmacSha256, AppError> {
+fn grant_mac(
+    state: &AppState,
+    tenant_id: Uuid,
+    email: &str,
+    issued_at: i64,
+) -> Result<HmacSha256, AppError> {
     let mut mac = HmacSha256::new_from_slice(grant_key(state).as_bytes())
         .map_err(|e| AppError::Internal(format!("portal grant key: {e}")))?;
-    mac.update(format!("{tenant_id}:{email}").as_bytes());
+    // The instant is INSIDE the signed string, so a caller cannot move it forward to outlive a
+    // revocation (see `authenticated`). A grant minted before this field existed has no instant and
+    // is treated as `0`, i.e. older than every revocation — it is refused once access is withdrawn.
+    mac.update(format!("{tenant_id}:{email}:{issued_at}").as_bytes());
     Ok(mac)
 }
 
@@ -185,30 +193,42 @@ pub(crate) fn mint_grant(
     tenant_id: Uuid,
     email: &str,
 ) -> Result<String, AppError> {
-    let mac = grant_mac(state, tenant_id, email)?;
+    let issued_at = chrono::Utc::now().timestamp();
+    let mac = grant_mac(state, tenant_id, email, issued_at)?;
     let sig = mac.finalize().into_bytes();
     Ok(format!(
-        "{}.{}",
+        "{}.{}.{}",
         URL_SAFE_NO_PAD.encode(email),
+        issued_at,
         hex::encode(sig.as_slice())
     ))
 }
 
-/// The authenticated address, or `None`. The tenant id is inside the MAC, so a grant minted for one
-/// business is refused by another.
-fn open_grant(state: &AppState, tenant_id: Uuid, token: &str) -> Option<String> {
-    let (email_b64, sig_hex) = token.split_once('.')?;
+/// The authenticated address and the instant its grant was minted, or `None`. The tenant id is
+/// inside the MAC, so a grant minted for one business is refused by another.
+fn open_grant(state: &AppState, tenant_id: Uuid, token: &str) -> Option<(String, i64)> {
+    let mut parts = token.split('.');
+    let email_b64 = parts.next()?;
+    let second = parts.next()?;
+    // Two parts = the pre-revocation format (`email.sig`): valid signature, instant unknown (`0`).
+    let (issued_at, sig_hex) = match parts.next() {
+        Some(sig) => (second.parse::<i64>().ok()?, sig),
+        None => (0i64, second),
+    };
     let email = String::from_utf8(URL_SAFE_NO_PAD.decode(email_b64).ok()?).ok()?;
     if !email.contains('@') {
         return None;
     }
     let sig = hex::decode(sig_hex).ok()?;
-    let mac = grant_mac(state, tenant_id, &email).ok()?;
+    let mac = grant_mac(state, tenant_id, &email, issued_at).ok()?;
     mac.verify_slice(&sig).ok()?;
-    Some(email)
+    Some((email, issued_at))
 }
 
-fn authenticated(
+/// The authenticated address. REVOKE has to end access a client is ALREADY USING, so the grant is
+/// checked against this workspace's revocations for the same address: one recorded after the grant
+/// was minted ends it on the next request, not only the next link.
+async fn authenticated(
     state: &AppState,
     headers: &HeaderMap,
     tenant_id: Uuid,
@@ -220,7 +240,21 @@ fn authenticated(
     if raw.is_empty() {
         return Err(AppError::Unauthorized);
     }
-    open_grant(state, tenant_id, raw).ok_or(AppError::Unauthorized)
+    let (email, issued_at) = open_grant(state, tenant_id, raw).ok_or(AppError::Unauthorized)?;
+    let revoked: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "SELECT max(revoked_at) FROM portal_access_revocations
+          WHERE tenant_id = $1 AND lower(address) = $2",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .fetch_one(&state.db)
+    .await?;
+    if let Some(at) = revoked {
+        if at.timestamp() >= issued_at {
+            return Err(AppError::Unauthorized);
+        }
+    }
+    Ok(email)
 }
 
 fn normalise_email(raw: &str) -> String {
@@ -483,9 +517,12 @@ pub async fn consume_link(
         return Err(AppError::Unauthorized);
     }
     let address: Option<String> = sqlx::query_scalar(
+        // `revoked_at IS NULL` is what makes RESEND and REVOKE real: without it the old link in the
+        // client's inbox kept working, so "a new link replaces the old one" was only a sentence.
         "UPDATE portal_login_tokens
             SET used_at = now()
-          WHERE tenant_id = $1 AND token_hash = $2 AND used_at IS NULL AND expires_at > now()
+          WHERE tenant_id = $1 AND token_hash = $2
+            AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()
           RETURNING address",
     )
     .bind(tenant_id)
@@ -506,7 +543,7 @@ pub async fn consume_link(
 pub async fn me(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
     let (tenant_id, domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let person: Option<(String, String)> = sqlx::query_as(
         "SELECT first_name, last_name FROM contacts
           WHERE tenant_id = $1 AND lower(email) = $2 ORDER BY created_at ASC LIMIT 1",
@@ -556,7 +593,7 @@ pub struct PortalDeal {
 pub async fn deals(State(s): State<AppState>, headers: HeaderMap) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let rows = sqlx::query_as::<_, PortalDeal>(&concat!(
         "SELECT o.id, o.name, o.value, o.currency, o.is_won, o.is_lost, o.expected_close_date, \
                 ps.name AS stage, o.updated_at \
@@ -586,7 +623,7 @@ pub async fn messages(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let rows = sqlx::query_as::<_, (Uuid, String, String, chrono::DateTime<chrono::Utc>, i64)>(
         &concat!(
             "SELECT t.id, t.subject, t.status, t.updated_at, \
@@ -623,7 +660,7 @@ pub async fn message_thread(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let subject: Option<(Uuid, String, String)> = sqlx::query_as(&concat!(
         "SELECT t.id, t.subject, t.status FROM tickets t \
           WHERE t.id = $3 AND t.tenant_id = $1 AND (lower(coalesce(t.contact_email, '')) = $2 \
@@ -673,7 +710,7 @@ pub async fn new_thread(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let subject = body.subject.trim().to_string();
     if subject.is_empty() || subject.len() > 200 {
         return Err(AppError::Validation(
@@ -719,7 +756,7 @@ pub async fn reply(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let message = body.message.trim().to_string();
     if message.is_empty() {
         return Err(AppError::Validation("Write a message first.".into()));
@@ -813,7 +850,7 @@ pub async fn sign_upload(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let r2 = storage(&s)?;
 
     let content_type = body.content_type.trim().to_lowercase();
@@ -907,7 +944,7 @@ pub async fn complete_upload(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let r2 = storage(&s)?;
 
     let row: Option<(String, String, i64)> = sqlx::query_as(&concat!(
@@ -1017,7 +1054,7 @@ pub async fn list_files(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let rows = sqlx::query_as::<_, PortalFile>(&concat!(
         "SELECT id, filename, content_type, size_bytes, sha256, opportunity_id, created_at \
            FROM portal_files \
@@ -1040,7 +1077,7 @@ pub async fn download(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let r2 = storage(&s)?;
     let key: Option<(String, String)> = sqlx::query_as(&concat!(
         "SELECT r2_key, filename FROM portal_files \
@@ -1072,7 +1109,7 @@ pub async fn delete_file(
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _domain) = require_portal_tenant(&s, &headers).await?;
     require_entitled(&s, tenant_id).await?;
-    let email = authenticated(&s, &headers, tenant_id)?;
+    let email = authenticated(&s, &headers, tenant_id).await?;
     let r2 = storage(&s)?;
     let key: Option<(String,)> = sqlx::query_as(&concat!(
         "SELECT r2_key FROM portal_files \
@@ -1310,19 +1347,213 @@ pub async fn admin_save_settings(
     })))
 }
 
+// ── The clients screen: who is a client, and where their portal stands ───
+//
+// The API already had the two halves of "give a client their portal" — a one-time link in the
+// `client_portal_link` mail, and the client's own passwordless sign-in. What it did not have was a
+// place for an operator to SEE the state, SEND it again, take it away, or hand the link over by
+// hand when the business's own mail is unreliable. This block is that screen's server half.
+
+/// The cap the screen enforces: three EMAILED links per client per rolling hour. A copy is not
+/// counted — nothing is sent, and only a signed-in operator can mint one.
+pub const INVITES_PER_HOUR: i64 = 3;
+
+/// One client row as the screen reads it. `state` is DERIVED from `portal_login_tokens` on every
+/// read — never stored and never guessed, so a row cannot still say "invited" after the link died.
+#[derive(Debug, sqlx::FromRow)]
+struct PortalClientRow {
+    contact_id: Uuid,
+    name: Option<String>,
+    email: String,
+    last_sign_in_at: Option<chrono::DateTime<chrono::Utc>>,
+    live_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    tokens_total: i64,
+    revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_sent_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_sent_action: Option<String>,
+    last_sent_by: Option<String>,
+    files: i64,
+}
+
+/// `active` — they have signed in at least once (their last sign-in is the timestamp);
+/// `invited` — a link is outstanding and has not expired;
+/// `expired` — links were issued and every one is used, revoked or past its expiry, with no
+///             sign-in recorded (the earlier `used_at` is what makes `active`);
+/// `not_invited` — no link has ever been issued for this address.
+fn portal_state(row: &PortalClientRow) -> &'static str {
+    // Signed in AFTER the last revocation is what "active" means: a client who signed in and was
+    // then cut off must not still read as signed in, or the screen would say access exists while
+    // every request is refused.
+    let signed_in = match (row.last_sign_in_at, row.revoked_at) {
+        (Some(sign_in), Some(revoked)) => sign_in > revoked,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if signed_in {
+        "active"
+    } else if row.live_expires_at.is_some() {
+        "invited"
+    } else if row.revoked_at.is_some() {
+        "revoked"
+    } else if row.tokens_total > 0 {
+        "expired"
+    } else {
+        "not_invited"
+    }
+}
+
+const CLIENTS_SQL: &str = r#"SELECT DISTINCT ON (lower(c.email))
+       c.id AS contact_id,
+       NULLIF(trim(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')), '') AS name,
+       lower(c.email) AS email,
+       tok.last_sign_in_at,
+       tok.live_expires_at,
+       tok.tokens_total,
+       (SELECT max(r.revoked_at) FROM portal_access_revocations r
+         WHERE r.tenant_id = $1 AND lower(r.address) = lower(c.email)) AS revoked_at,
+       la.created_at AS last_sent_at,
+       la.action AS last_sent_action,
+       la.actor AS last_sent_by,
+       (SELECT count(*) FROM portal_files pf
+         WHERE pf.tenant_id = $1 AND pf.contact_id = c.id AND pf.status = 'stored') AS files
+  FROM contacts c
+  LEFT JOIN LATERAL (
+        SELECT max(t.used_at) AS last_sign_in_at,
+               max(t.expires_at) FILTER (
+                   WHERE t.used_at IS NULL AND t.revoked_at IS NULL AND t.expires_at > now()
+               ) AS live_expires_at,
+               count(*) AS tokens_total
+          FROM portal_login_tokens t
+         WHERE t.tenant_id = $1 AND lower(t.address) = lower(c.email)
+  ) tok ON true
+  LEFT JOIN LATERAL (
+        SELECT al.created_at, al.action, u.email AS actor
+          FROM audit_logs al
+          LEFT JOIN users u ON u.id = al.user_id
+         WHERE al.tenant_id = $1 AND al.entity_type = 'contact' AND al.entity_id = c.id
+           AND al.action LIKE 'portal.%'
+         ORDER BY al.created_at DESC
+         LIMIT 1
+  ) la ON true
+ WHERE c.tenant_id = $1 AND c.email IS NOT NULL AND btrim(c.email) <> ''
+ ORDER BY lower(c.email), c.created_at ASC
+ LIMIT 500"#;
+
+/// `GET /api/portal-admin/clients` — the Clients screen's one read: every client of this workspace,
+/// the state of their portal, who last sent them a link and when, and the recent trail.
+pub async fn admin_clients(
+    State(s): State<AppState>,
+    Extension(claims): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+    let domain: Option<String> = sqlx::query_scalar(
+        "SELECT domain FROM portal_hosts WHERE tenant_id = $1 AND is_active LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+    let rows = sqlx::query_as::<_, PortalClientRow>(CLIENTS_SQL)
+        .bind(tenant_id)
+        .fetch_all(&s.db)
+        .await?;
+    let mut clients: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "contact_id": r.contact_id,
+                "name": r.name,
+                "email": r.email,
+                "state": portal_state(r),
+                "last_sign_in_at": r.last_sign_in_at,
+                "expires_at": r.live_expires_at,
+                "revoked_at": r.revoked_at,
+                "last_sent_at": r.last_sent_at,
+                "last_sent_action": r.last_sent_action,
+                "last_sent_by": r.last_sent_by,
+                "files": r.files,
+            })
+        })
+        .collect();
+    // The order an operator works in: people waiting on a link first, then the unfinished, then the
+    // signed-in, then the quiet. Name order inside a state.
+    let rank = |s: &str| match s {
+        "invited" => 0,
+        "expired" => 1,
+        "revoked" => 2,
+        "not_invited" => 3,
+        "active" => 4,
+        _ => 4,
+    };
+    clients.sort_by(|a, b| {
+        let sa = a["state"].as_str().unwrap_or("");
+        let sb = b["state"].as_str().unwrap_or("");
+        rank(sa).cmp(&rank(sb)).then_with(|| {
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["name"].as_str().unwrap_or(""))
+        })
+    });
+    let activity: Vec<(
+        chrono::DateTime<chrono::Utc>,
+        String,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT al.created_at, al.action, al.changes->>'email', u.email
+               FROM audit_logs al
+               LEFT JOIN users u ON u.id = al.user_id
+              WHERE al.tenant_id = $1 AND al.entity_type = 'contact' AND al.action LIKE 'portal.%'
+              ORDER BY al.created_at DESC
+              LIMIT 25",
+    )
+    .bind(tenant_id)
+    .fetch_all(&s.db)
+    .await?;
+    let activity: Vec<serde_json::Value> = activity
+        .into_iter()
+        .map(|(at, action, email, actor)| {
+            json!({ "at": at, "action": action, "email": email, "actor": actor })
+        })
+        .collect();
+    Ok(Json(json!({
+        "domain": domain,
+        "portal_url": domain.as_ref().map(|d| format!("https://portal.{d}")),
+        "entitled": entitled(&s, tenant_id).await?,
+        "invites_per_hour": INVITES_PER_HOUR,
+        "clients": clients,
+        "activity": activity,
+    })))
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Invite {
     pub email: String,
+    /// `false` = mint the link and hand it BACK without emailing it: the "copy the sign-in link"
+    /// action, which exists because a business's own mail can be unreliable and because some
+    /// clients prefer to be told in person.
+    #[serde(default = "invite_sends")]
+    pub send: bool,
 }
 
-/// `POST /api/portal/admin/invite` — the operator sends a client their sign-in link. This is the
-/// "give a client their portal address" control: it names the address AND mails the link.
+fn invite_sends() -> bool {
+    true
+}
+
+/// `POST /api/portal-admin/invite` — the ONE writer behind invite, resend and copy.
+///
+/// All three do the same two things (invalidate the previous link, mint a new single-use one) and
+/// differ only in whether the mail goes out. One writer means a resend can never leave two working
+/// links, and the trail cannot disagree with what was actually sent.
 pub async fn admin_invite(
     State(s): State<AppState>,
     Extension(claims): Extension<Claims>,
     Json(body): Json<Invite>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+    // THE DOOR ENFORCES THE FEATURE, not the screen: a workspace whose plan was not given the
+    // client portal (and has no override) is refused here, in words, however it calls this.
+    require_entitled(&s, tenant_id).await?;
     let email = normalise_email(&body.email);
     if !email.contains('@') || email.len() > 320 {
         return Err(AppError::Validation(
@@ -1346,30 +1577,249 @@ pub async fn admin_invite(
                 .into(),
         ));
     }
+    let contact_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = $2
+          ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .fetch_optional(&s.db)
+    .await?;
+
+    // ── The ceiling: three emailed links per client per rolling hour ──────────────────────────
+    if body.send {
+        if let Some(cid) = contact_id {
+            let (sent, oldest): (i64, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+                "SELECT count(*), min(created_at) FROM audit_logs
+                  WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id = $2
+                    AND action IN ('portal.invite', 'portal.resend')
+                    AND created_at > now() - interval '1 hour'",
+            )
+            .bind(tenant_id)
+            .bind(cid)
+            .fetch_one(&s.db)
+            .await?;
+            if sent >= INVITES_PER_HOUR {
+                let wait = oldest
+                    .map(|t| {
+                        let elapsed = (chrono::Utc::now() - t).num_minutes().max(0);
+                        (60 - elapsed).max(1)
+                    })
+                    .unwrap_or(60);
+                return Err(AppError::RateLimited(format!(
+                    "That client has already been sent {sent} sign-in links in the last hour. The \
+                     next email can go in about {wait} minutes — or press Copy sign-in link and \
+                     send it to them yourself."
+                )));
+            }
+        }
+    }
+
+    // A new link replaces the old one: an operator pressing Resend must not leave two working
+    // credentials in the client's inbox.
+    sqlx::query(
+        "UPDATE portal_login_tokens SET revoked_at = now()
+          WHERE tenant_id = $1 AND lower(address) = $2 AND used_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .execute(&s.db)
+    .await?;
+
     let token = mint_link_token();
     sqlx::query(
         "INSERT INTO portal_login_tokens (tenant_id, address, token_hash, expires_at)
-         VALUES ($1, $2, $3, now() + interval '30 minutes')",
+         VALUES ($1, $2, $3, now() + interval '30 minutes')
+         RETURNING expires_at",
     )
     .bind(tenant_id)
     .bind(&email)
     .bind(hash_link_token(&token))
     .execute(&s.db)
     .await?;
+    let expires_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT max(expires_at) FROM portal_login_tokens
+          WHERE tenant_id = $1 AND lower(address) = $2 AND used_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(&email)
+        .fetch_one(&s.db)
+        .await?
+        // The row was just inserted, so this is never NULL in practice; a NULL decode would be a 500,
+        // and a link that exists is not worth failing the send over.
+        .unwrap_or_else(|| chrono::Utc::now() + chrono::Duration::minutes(30));
     let link = format!("https://portal.{domain}/#t={token}");
-    crate::email::send_template_email(
+
+    let mut emailed = false;
+    let mut send_error: Option<String> = None;
+    if body.send {
+        match crate::email::send_template_email(
+            &s.db,
+            tenant_id,
+            &email,
+            "client_portal_link",
+            &json!({ "link": link }),
+        )
+        .await
+        {
+            Ok(()) => emailed = true,
+            // A send fault is NOT the operator's problem to guess at: the link is already minted, so
+            // the answer says so and hands it back to be copied. Answering 500 here is what made the
+            // old door useless when a business's mail was down — the credential existed and was lost.
+            Err(e) => {
+                tracing::warn!(tenant = %tenant_id, error = %e, "client portal link could not be emailed");
+                send_error = Some(e);
+            }
+        }
+    }
+
+    let was_active = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM portal_login_tokens
+          WHERE tenant_id = $1 AND lower(address) = $2 AND used_at IS NOT NULL",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .fetch_one(&s.db)
+    .await?
+        > 0;
+    let action = if !body.send {
+        "portal.copy_link"
+    } else if was_active {
+        "portal.resend"
+    } else {
+        "portal.invite"
+    };
+    let actor = Uuid::parse_str(&claims.sub).ok();
+    crate::audit::logger::log_event(
         &s.db,
         tenant_id,
-        &email,
-        "client_portal_link",
-        &json!({ "link": link }),
+        actor,
+        action,
+        "contact",
+        contact_id,
+        Some(json!({
+            "email": email,
+            "emailed": emailed,
+            "send_error": send_error.clone(),
+            "expires_at": expires_at,
+        })),
+        None,
     )
-    .await
-    .map_err(|e| AppError::Internal(format!("the sign-in link could not be sent: {e}")))?;
+    .await;
+
+    let detail = if emailed {
+        if was_active {
+            format!("A new sign-in link was sent to {email}. The previous link no longer works.")
+        } else {
+            format!("A sign-in link was sent to {email}. It works once and expires in 30 minutes.")
+        }
+    } else if let Some(err) = send_error.as_deref() {
+        format!(
+            "The email could not be sent ({err}). The link is ready — copy it and send it to {email} \
+             yourself; it works once and expires in 30 minutes."
+        )
+    } else {
+        format!(
+            "Sign-in link ready for {email}. Copy it and send it however you like — it works once \
+             and expires in 30 minutes."
+        )
+    };
     Ok(Json(json!({
-        "sent": true,
+        "sent": emailed,
+        "emailed": emailed,
+        // Only handed back when the operator asked to copy it, or when the mail could not go out.
+        "link": if !body.send || send_error.is_some() { Some(link) } else { None },
         "email": email,
+        "expires_at": expires_at,
+        "state": "invited",
         "portal_url": format!("https://portal.{domain}"),
+        "detail": detail,
+        "invites_per_hour": INVITES_PER_HOUR,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Revoke {
+    pub email: String,
+}
+
+/// `POST /api/portal-admin/revoke` — take the portal away from one client, now.
+///
+/// Two things end together, because either one alone is a lie: the outstanding LINK (still in an
+/// inbox) and any session already open (a grant is an HMAC with no expiry, so it is refused by a
+/// revocation recorded after it was minted — `authenticated`). Revoking does not delete anything the
+/// client filed; it ends their access.
+pub async fn admin_revoke(
+    State(s): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Json(body): Json<Revoke>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+    require_entitled(&s, tenant_id).await?;
+    let email = normalise_email(&body.email);
+    if !email.contains('@') || email.len() > 320 {
+        return Err(AppError::Validation(
+            "Enter the client's email address.".into(),
+        ));
+    }
+    let contact_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = $2
+          ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .fetch_optional(&s.db)
+    .await?;
+    let killed = sqlx::query(
+        "UPDATE portal_login_tokens SET revoked_at = now()
+          WHERE tenant_id = $1 AND lower(address) = $2 AND used_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .execute(&s.db)
+    .await?
+    .rows_affected();
+    let actor = Uuid::parse_str(&claims.sub).ok();
+    let actor_email: Option<String> = match actor {
+        Some(id) => {
+            sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&s.db)
+                .await?
+        }
+        None => None,
+    };
+    sqlx::query(
+        "INSERT INTO portal_access_revocations (tenant_id, address, actor_user_id, actor_email)
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(tenant_id)
+    .bind(&email)
+    .bind(actor)
+    .bind(&actor_email)
+    .execute(&s.db)
+    .await?;
+    crate::audit::logger::log_event(
+        &s.db,
+        tenant_id,
+        actor,
+        "portal.revoke",
+        "contact",
+        contact_id,
+        Some(json!({ "email": email, "links_killed": killed })),
+        None,
+    )
+    .await;
+    Ok(Json(json!({
+        "revoked": true,
+        "links_killed": killed,
+        "email": email,
+        "state": if contact_id.is_some() { "expired" } else { "not_invited" },
+        "detail": format!(
+            "Portal access is off for {email}. The link in their inbox no longer works and any \
+             session they have open will end on their next action."
+        ),
     })))
 }
 
@@ -1505,6 +1955,10 @@ pub fn admin_router(state: AppState) -> Router<AppState> {
             get(admin_settings).put(admin_save_settings),
         )
         .route("/api/portal-admin/invite", post(admin_invite))
+        // The Clients screen (kanban t_43877c1d): the read it paints, and the one destructive
+        // control — invite/resend/copy share `admin_invite`, so a resend cannot leave two links.
+        .route("/api/portal-admin/clients", get(admin_clients))
+        .route("/api/portal-admin/revoke", post(admin_revoke))
         .route("/api/portal-admin/files", get(admin_files))
         .route("/api/portal-admin/files/:id/download", get(admin_download))
         .route(
