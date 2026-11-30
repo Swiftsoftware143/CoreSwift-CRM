@@ -567,8 +567,11 @@ pub async fn public_index(
         })));
     };
 
+    // The desk's own name: the ONE branding record first, the helpdesk site's own row as the
+    // fallback for a workspace that named a site before branding had a page.
     let site_name: Option<String> = sqlx::query_scalar(
-        "SELECT COALESCE(NULLIF(brand->>'name', ''), name) FROM helpdesk_sites WHERE tenant_id = $1",
+        "SELECT COALESCE(NULLIF(btrim(t.brand_support_name), ''), NULLIF(btrim(t.branding_name), ''), hs.name) \
+           FROM helpdesk_sites hs JOIN tenants t ON t.id = hs.tenant_id WHERE hs.tenant_id = $1",
     )
     .bind(tid)
     .fetch_optional(&s.db)

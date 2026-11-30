@@ -308,14 +308,17 @@ pub async fn handler(
 ) -> ApiResult<Json<serde_json::Value>> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let user = Uuid::parse_str(&c.sub).ok();
-    // the account's own site name is a reasonable default section name when none is given
-    let site: Option<String> =
-        sqlx::query_scalar("SELECT name FROM helpdesk_sites WHERE tenant_id = $1")
-            .bind(tid)
-            .fetch_optional(&s.db)
-            .await
-            .ok()
-            .flatten();
+    // the account's own name — the ONE branding record, then the workspace, then its desk site —
+    // is a reasonable default section name when none is given
+    let site: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(btrim(t.brand_support_name), ''), NULLIF(btrim(t.branding_name), ''), t.name, hs.name) \
+           FROM helpdesk_sites hs JOIN tenants t ON t.id = hs.tenant_id WHERE hs.tenant_id = $1",
+    )
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await
+    .ok()
+    .flatten();
     let created = generate(&s.db, tid, user, &req, site.as_deref()).await?;
     Ok(Json(serde_json::json!({
         "drafted": created.len(),

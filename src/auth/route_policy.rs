@@ -447,6 +447,29 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/calendar/site",
     "/api/public/calendar/site/:slug",
     "/api/public/calendar/book",
+    // --- THE CLIENT PORTAL (kanban t_adec685a) -------------------------------------------------
+    // A client of the business has no console session and never will: their credential is a stateless
+    // HMAC grant in the `x-portal-token` HEADER, minted from an emailed one-time link, and every arm
+    // below resolves the ACCOUNT from the request's `Host` (portal.<customer-domain>, a row in
+    // `portal_hosts`) and filters every statement by that account plus the grant's address. Nothing
+    // here reads a tenant id from the caller, so these doors cannot be aimed at another business.
+    //
+    // They are anonymous at the BOUNDARY only in the same sense the support portal's JSON is: the
+    // boundary cannot see the header credential, so the handler decides — and refuses with 401.
+    "/api/portal/link",
+    "/api/portal/link/consume",
+    "/api/portal/me",
+    "/api/portal/deals",
+    "/api/portal/messages",
+    "/api/portal/messages/:id",
+    "/api/portal/messages/:id/reply",
+    "/api/portal/files",
+    "/api/portal/files/sign",
+    "/api/portal/files/:id/complete",
+    "/api/portal/files/:id/download",
+    "/api/portal/files/:id",
+    // The TEAM's side (`/api/portal-admin/**`) is deliberately NOT here: it is a console surface, it
+    // carries the session, and it must answer 401 to a stranger exactly like every sibling module.
     // Public contact form on the marketing site.
     "/api/public/contact",
     // The served contact page's filing arm (2026-11-06). Every support address this app printed lived
@@ -1332,6 +1355,21 @@ mod tests {
             src: include_str!("../domain_redirects/mod.rs"),
             func: "router",
         },
+        // THE CLIENT PORTAL (kanban t_adec685a). Two routers, mounted at the ROOT with their paths
+        // already absolute, so the prefix here is empty: the client's page and `/api/portal/**` (host
+        // resolved, grant-authenticated) and the team's `/api/portal-admin/**` (session-authenticated).
+        // Listed as a Nest for the same reason as the row above: a mount this table cannot see is a
+        // surface nobody reviews, and the client portal is a door onto customer documents.
+        Nest {
+            prefix: "",
+            src: include_str!("../client_portal/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "",
+            src: include_str!("../client_portal/mod.rs"),
+            func: "admin_router",
+        },
     ];
 
     /// The body of `fn <func>`, assuming rustfmt puts the closing brace at column 0.
@@ -1890,24 +1928,34 @@ mod tests {
     /// /api/campaigns/{id}/followup/branches/{step}`, `POST /api/campaigns/{id}/followup/run-now`,
     /// `GET|POST /api/campaigns/{id}/engagement-triggers` (one path, two methods) and `DELETE
     /// /api/campaigns/engagement-triggers/{id}`. The 14 root-level mounts are unchanged.
+    /// 633 mounted / 617 on `/api**` (2026-11-30, kanban t_adec685a, THE CLIENT PORTAL): +19 mounts.
+    /// Twelve are the client's own API on the portal host — `/api/portal/link`, `/link/consume`, `/me`,
+    /// `/deals`, `/messages` (GET+POST), `/messages/{id}`, `/messages/{id}/reply`, `/files` (GET),
+    /// `/files/sign`, `/files/{id}/complete`, `/files/{id}/download`, `/files/{id}` (DELETE) — all
+    /// allowlisted in [`PUBLIC_ROUTES`] because the credential is the `x-portal-token` header the
+    /// boundary cannot read. Five are the team's session-authenticated surface
+    /// `/api/portal-admin/{settings,invite,files,files/{id}/download,files/{id}}`, on NO allowlist. The
+    /// other two are the page itself (`/portal` and its slash twin), which are root-level served
+    /// surfaces like `/s/:tenant_id/support` — so the root-level count moves from 14 to 16, not because
+    /// the API grew but because the portal page is a document the app renders.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            614,
+            633,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 600,
+            api, 617,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 14 root-level mounts are the served surfaces plus the inbound receivers.
-        assert_eq!(mounted.len() - api, 14);
+        // ...and the 16 root-level mounts are the served surfaces plus the inbound receivers.
+        assert_eq!(mounted.len() - api, 16);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

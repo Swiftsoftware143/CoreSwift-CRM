@@ -1,57 +1,61 @@
-//! `branding` — per-TENANT email branding (kanban t_feab8aff, porting t_c06a32eb from FunnelSwift).
+//! `branding` — ONE brand store per workspace, and the ONE set of rules for reading it.
 //!
-//! David 2026-10-08: *"even though these are transactional emails he wants the branding uniform,
-//! with somewhere to put a logo or similar to personalise them"* — per TENANT, not per app. In this
-//! app a tenant IS a workspace/account (`email_templates.aid`, the JWT claim `aid`), which is exactly
-//! the axis the template override already uses, so branding is keyed by the same id the senders pass
-//! as the tenant id.
+//! David 2026-11-30: *"everywhere that the tenant needs to put their branding should all be on one
+//! page so they don't have to go all over the software figuring out what to do"* — because before
+//! this, a workspace's brand lived in six places and every surface read a different one, so a logo
+//! set on the email tab left the client portal login blank.
 //!
-//! # Where it lives
+//! # The canonical store (decided, not drifted into)
 //!
-//! * `brand_name` / `brand_color` / `logo_url` are one jsonb document under
-//!   `tenants.settings -> 'email_branding'` — the store the console Settings screen already reads
-//!   and writes (`GET`/`PATCH /api/account/:id/settings`), so the text half needs no new column.
-//! * The logo's BYTES live in `tenant_logos` (migration 116) and are streamed back by
-//!   `GET /api/branding/logo/:tenant_id`. See `crate::image_store` for why the bytes are in the
-//!   database rather than on disk.
+//! `tenants` columns, and nothing else writable:
 //!
-//! # The one-writer-per-field rule
+//! | field               | column                       |
+//! |---------------------|------------------------------|
+//! | business name       | `tenants.branding_name`      |
+//! | logo (bytes keyed)  | `tenants.logo_url`           |
+//! | accent colour       | `tenants.accent_color`       |
+//! | support/portal name | `tenants.brand_support_name` |
+//! | email "from" name   | `tenants.brand_email_from`   |
 //!
-//! `logo_url` is owned by the logo endpoints: `POST|DELETE /api/account/branding/logo` write it and
-//! `account::handlers::update_settings` PRESERVES the stored value when the tenant saves name/colour
-//! (the panel echoes the document it was given, and a stale echo must not un-reference a logo that is
-//! still there). `brand_name` / `brand_color` are owned by the settings write, which validates them.
+//! WHY the columns won: `tenants` is the row every consumer already loads (the mailer, the booking
+//! page, the portal host lookup), it is already exported and backed up, and a typed column can hold
+//! a rule a blob cannot (`accent_color` is `varchar(7)`, so a free-text colour is unstorable). The
+//! duplicates were MIGRATED into it and the writable copy deleted
+//! (`migrations/234_branding_one_store.sql`): `settings -> 'email_branding'` no longer exists on any
+//! row, so a reader that was missed shows the un-branded fallback — visible — instead of quietly
+//! disagreeing with the page.
 //!
-//! # Nothing configured means the app's own identity (not nothing at all)
+//! Two things keep their own store and are EDITED on the branding page rather than copied into it:
+//! the signature block (`tenant_email_signatures`, one row per workspace) and the portal address
+//! (`portal_hosts`, one row per workspace, which also drives the nginx vhost).
 //!
-//! [`Branding::from_value`] returns `None` when neither a name nor a logo is set, and the renderer
-//! adds nothing for `None` — that is the additivity property this module was ported with, and it is
-//! still pinned by its own test.
+//! # Two readings, named so a caller cannot pick the wrong one by accident
 //!
-//! But an account with no branding of its own must NOT get a headerless message (kanban
-//! t_5054a5c9, the same fleet decision as ADASwift 05af30a / MissedCall Respondr t_6a8af451): the
-//! first mail a brand-new customer receives is the credentials mail, and it has to say who it is
-//! from. So the SEND funnel (`crate::email::queue_outbound_message`) resolves
-//! `load(..).unwrap_or_else(app_default_branding)` — the app's own name plus a PNG wordmark served
-//! on this app's host, painted in [`DEFAULT_BRAND_COLOR`] — while an account's own branding still
-//! wins field by field.
+//! * [`load`] — "is this workspace branded, and with what". `None` when it has set nothing, which is
+//!   what keeps the mail header additive for the many workspaces that never touched it.
+//! * [`identity`] — the identity a CLIENT-FACING page paints. Never `None`: the workspace's own name
+//!   and the default colour stand in, so a portal is never headerless and never somebody else's.
 
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// The `tenants.settings` key holding this workspace's email-branding document.
+/// The `tenants.settings` key the brand document USED to live under. Kept only so the old write path
+/// can refuse it loudly instead of silently swallowing a panel that still posts it.
 pub const SETTINGS_KEY: &str = "email_branding";
 
 /// The longest brand name accepted. Long enough for a legal name, short enough that it cannot be
 /// used as a header-injection or layout-breaking payload.
 pub const MAX_BRAND_NAME: usize = 60;
 
+/// The longest support name / email from-name accepted.
+pub const MAX_DISPLAY_NAME: usize = 80;
+
 /// The rule colour used when the tenant set a name/logo but no colour of their own.
 pub const DEFAULT_BRAND_COLOR: &str = "#4f46e5";
 
-/// One tenant's email branding, as stored.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One tenant's branding, as stored in the canonical columns.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Branding {
     /// The display name to print above the message. Empty = not set.
     pub brand_name: String,
@@ -59,11 +63,15 @@ pub struct Branding {
     pub brand_color: String,
     /// Where the logo is served from, as stored. Written by the logo endpoints only.
     pub logo_url: String,
+    /// What the desk/portal answers as. Empty = fall back to the business name.
+    pub support_name: String,
+    /// The friendly name on outbound mail. Empty = fall back to the business name.
+    pub email_from: String,
 }
 
 impl Branding {
-    /// Read a stored document. `None` when there is nothing to render with — i.e. neither a brand
-    /// name nor a logo — which is what keeps the change additive for every unbranded tenant.
+    /// Read a stored `email_branding` document. Kept for the unit tests that pin the legacy shape;
+    /// [`load`] is what production reads (the columns).
     pub fn from_value(v: &Value) -> Option<Branding> {
         let s = |k: &str| {
             v.get(k)
@@ -76,11 +84,31 @@ impl Branding {
             brand_name: s("brand_name").chars().take(MAX_BRAND_NAME).collect(),
             brand_color: s("brand_color"),
             logo_url: s("logo_url"),
+            support_name: s("support_name"),
+            email_from: s("email_from"),
         };
         if b.brand_name.is_empty() && b.logo_url.is_empty() {
             return None;
         }
         Some(b)
+    }
+
+    /// True when nothing is configured, so a caller need not test five fields.
+    pub fn is_blank(&self) -> bool {
+        self.brand_name.is_empty()
+            && self.logo_url.is_empty()
+            && self.support_name.is_empty()
+            && self.email_from.is_empty()
+    }
+
+    /// The name a client-facing surface prints: the support name ("SwiftSoftware Support") when the
+    /// workspace chose one, else the business name.
+    pub fn display_name(&self) -> &str {
+        if !self.support_name.is_empty() {
+            &self.support_name
+        } else {
+            &self.brand_name
+        }
     }
 
     /// The colour to actually paint with: the tenant's when it is a well-formed hex colour, else the
@@ -116,7 +144,7 @@ impl Branding {
     /// three. `alt` carries the brand name so a blocked image still says whose mail this is.
     pub fn header_html(&self, logo_absolute: Option<&str>) -> String {
         let color = self.effective_color();
-        let name = escape_html(&self.brand_name);
+        let name = escape_html(self.display_name());
         let inner = match logo_absolute {
             Some(url) => format!(
                 "<img src=\"{}\" alt=\"{}\" style=\"max-height:56px;max-width:240px;display:inline-block\">",
@@ -142,43 +170,227 @@ impl Branding {
     /// The one-line header for the PLAIN-TEXT part: the brand name and nothing else (a text part
     /// cannot carry an image). `""` when no brand name is set.
     pub fn text_header(&self) -> String {
-        if self.brand_name.is_empty() {
+        let name = self.display_name();
+        if name.is_empty() {
             String::new()
         } else {
-            format!("{}\n\n", self.brand_name)
+            format!("{name}\n\n")
         }
     }
 }
 
-/// Load this tenant's branding. `None` on no row, an unreadable row, or nothing configured.
+/// The identity a client-facing page paints. Always usable: the workspace's own name and the default
+/// colour stand in, so a portal login is never headerless and never carries somebody else's brand.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    /// Business display name, falling back to the workspace name.
+    pub name: String,
+    /// The colour to paint, already validated (never a raw stored string).
+    pub color: String,
+    /// The logo path/URL as stored, or empty. Callers resolve it for their own origin.
+    pub logo_url: String,
+    /// The support/portal name, falling back to the business name.
+    pub support_name: String,
+    /// The email "from" name, falling back to the business name.
+    pub email_from: String,
+    /// True when the workspace configured none of its own (so a page may say "default look").
+    pub unbranded: bool,
+}
+
+/// The pieces [`load`] and [`identity`] both read, in one query.
+struct Stored {
+    branding_name: Option<String>,
+    support_name: Option<String>,
+    email_from: Option<String>,
+    accent_color: Option<String>,
+    primary_color: Option<String>,
+    logo_url: Option<String>,
+    name: String,
+}
+
+fn trimmed(v: Option<String>) -> String {
+    v.map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+type StoredRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+);
+
+async fn stored(pool: &PgPool, tenant_id: Uuid) -> Result<Option<Stored>, sqlx::Error> {
+    let row: Option<StoredRow> = sqlx::query_as(
+        "SELECT NULLIF(btrim(branding_name), ''), NULLIF(btrim(brand_support_name), ''), \
+                NULLIF(btrim(brand_email_from), ''), \
+                NULLIF(btrim(accent_color), ''), NULLIF(btrim(primary_color), ''), \
+                NULLIF(btrim(logo_url), ''), name \
+           FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(
+        |(branding_name, support_name, email_from, accent_color, primary_color, logo_url, name)| {
+            Stored {
+                branding_name,
+                support_name,
+                email_from,
+                accent_color,
+                primary_color,
+                logo_url,
+                name,
+            }
+        },
+    ))
+}
+
+/// Load this tenant's branding from the canonical columns. `None` when the row is unreadable or the
+/// workspace has configured nothing.
 ///
 /// A read failure is NOT fatal to a send: an email that cannot read its branding still goes out with
 /// the app's own identity, exactly as every mail did before this module existed.
 pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Option<Branding> {
-    // `fetch_optional` wraps the scalar in an Option, so the SCALAR type has to be `Option<Value>`
-    // too: a tenant with no `email_branding` key answers NULL, and decoding that into a bare `Value`
-    // fails (measured live 2026-10-08 — the warning below fired on every send until this was fixed).
-    let row: Result<Option<Option<Value>>, sqlx::Error> =
-        sqlx::query_scalar("SELECT settings -> 'email_branding' FROM tenants WHERE id = $1")
-            .bind(tenant_id)
-            .fetch_optional(pool)
-            .await;
-    let stored: Option<Value> = match row {
-        Ok(v) => v.flatten(),
+    let s = match stored(pool, tenant_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return None,
         Err(e) => {
             tracing::warn!(
                 tenant = %tenant_id,
                 error = %e,
-                "email branding could not be read — sending with the app's own identity"
+                "branding could not be read — using the app's own identity"
             );
-            None
+            return None;
         }
     };
-    // An unreadable row means "unbranded" here: `?` on the Option, not on the read error.
-    Branding::from_value(stored.as_ref()?)
+    let branding = Branding {
+        brand_name: trimmed(s.branding_name)
+            .chars()
+            .take(MAX_BRAND_NAME)
+            .collect(),
+        brand_color: trimmed(s.accent_color),
+        logo_url: trimmed(s.logo_url),
+        support_name: trimmed(s.support_name)
+            .chars()
+            .take(MAX_DISPLAY_NAME)
+            .collect(),
+        email_from: trimmed(s.email_from)
+            .chars()
+            .take(MAX_DISPLAY_NAME)
+            .collect(),
+    };
+    if branding.is_blank() {
+        None
+    } else {
+        Some(branding)
+    }
 }
 
-/// Validate an incoming `email_branding` document, for the settings write.
+/// The identity a CLIENT-FACING page paints. Never `None`.
+///
+/// Name: branding name → support name → the workspace's own name. Colour: a chosen accent, else the
+/// legacy primary colour, else [`DEFAULT_BRAND_COLOR`] (what every page shows today, so a workspace
+/// that never picked a colour sees no change). A stored colour that is not a hex value is ignored
+/// HERE as well as at write time: this string is interpolated into a stylesheet.
+pub async fn identity(pool: &PgPool, tenant_id: Uuid) -> Identity {
+    let fallback = Identity {
+        name: String::new(),
+        color: DEFAULT_BRAND_COLOR.to_string(),
+        logo_url: String::new(),
+        support_name: String::new(),
+        email_from: String::new(),
+        unbranded: true,
+    };
+    let s = match stored(pool, tenant_id).await {
+        Ok(Some(s)) => s,
+        Ok(None) => return fallback,
+        Err(e) => {
+            tracing::warn!(tenant = %tenant_id, error = %e, "branding could not be read for a page");
+            return fallback;
+        }
+    };
+    let branding_name = trimmed(s.branding_name);
+    let support_name = trimmed(s.support_name);
+    let email_from_stored = trimmed(s.email_from);
+    let logo_url = trimmed(s.logo_url);
+    let name = if !branding_name.is_empty() {
+        branding_name.clone()
+    } else if !support_name.is_empty() {
+        support_name.clone()
+    } else {
+        s.name.trim().to_string()
+    };
+    // The colour: a chosen accent, then the legacy primary, then the default — and only a HEX value
+    // can be painted, because this string is interpolated into a stylesheet.
+    let stored_color = [trimmed(s.accent_color), trimmed(s.primary_color)]
+        .into_iter()
+        .find(|c| is_hex_color(c))
+        .unwrap_or_else(|| DEFAULT_BRAND_COLOR.to_string());
+    let unbranded = branding_name.is_empty()
+        && logo_url.is_empty()
+        && support_name.is_empty()
+        && email_from_stored.is_empty();
+    let email_from = if email_from_stored.is_empty() {
+        name.clone()
+    } else {
+        email_from_stored
+    };
+    Identity {
+        name: name.clone(),
+        color: stored_color,
+        logo_url,
+        support_name: if support_name.is_empty() {
+            name
+        } else {
+            support_name
+        },
+        email_from,
+        unbranded,
+    }
+}
+
+/// Validate a branding WRITE: the shape one screen posts to `PUT /api/account/branding`.
+///
+/// Refuses (with the reason) rather than silently storing something a renderer would have to defend
+/// against: an over-long name, a name carrying control characters, or a colour that is not a
+/// `#rrggbb` hex. An ABSENT field is fine — that is "leave this field alone".
+pub fn validate_write(v: &Value) -> Result<(), String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "Branding must be an object".to_string())?;
+    for (key, label, max) in [
+        ("brand_name", "Business display name", MAX_BRAND_NAME),
+        ("support_name", "Support / portal name", MAX_DISPLAY_NAME),
+        ("email_from", "Email from name", MAX_DISPLAY_NAME),
+        ("brand_color", "Brand colour", 7),
+    ] {
+        match obj.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if key == "brand_color" {
+                    if !t.is_empty() && !is_hex6(t) {
+                        return Err("Brand colour must be a hex colour such as #4f46e5".to_string());
+                    }
+                } else {
+                    if t.chars().any(|c| c.is_control()) {
+                        return Err(format!("{label} must not contain control characters"));
+                    }
+                    if t.chars().count() > max {
+                        return Err(format!("{label} must be {max} characters or fewer"));
+                    }
+                }
+            }
+            Some(_) => return Err(format!("{label} must be text")),
+        }
+    }
+    Ok(())
+}
+
+/// Validate an incoming legacy `email_branding` document, for the old settings write.
 ///
 /// Refuses (with the reason) rather than silently storing something the renderer would have to
 /// defend against: an over-long name, a name carrying control characters, or a colour that is not a
@@ -218,6 +430,15 @@ pub fn validate_value(v: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `#rrggbb` exactly — the only shape the canonical `accent_color` column can hold.
+pub fn is_hex6(s: &str) -> bool {
+    let body = match s.strip_prefix('#') {
+        Some(b) => b,
+        None => return false,
+    };
+    body.len() == 6 && body.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// `#rgb` / `#rrggbb` / `#rrggbbaa`.
 pub fn is_hex_color(s: &str) -> bool {
     let body = match s.strip_prefix('#') {
@@ -230,7 +451,7 @@ pub fn is_hex_color(s: &str) -> bool {
 /// Escape text for interpolation into an HTML attribute or text node.
 ///
 /// Small and local on purpose: this module is the only place a tenant-controlled string is written
-/// into mail markup, and the app carries no HTML sanitiser.
+/// into markup, and the app carries no HTML sanitiser.
 pub fn escape_html(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -246,8 +467,7 @@ pub fn escape_html(s: &str) -> String {
     out
 }
 
-/// The document the console writes when a tenant saves name/colour. Kept here so the shape the
-/// renderer reads and the shape the panel writes cannot drift.
+/// The legacy document shape, kept so the unit tests and any in-flight caller cannot drift.
 pub fn document(brand_name: &str, brand_color: &str, logo_url: &str) -> Value {
     json!({
         "brand_name": brand_name,
@@ -265,6 +485,7 @@ mod tests {
             brand_name: name.to_string(),
             brand_color: color.to_string(),
             logo_url: logo.to_string(),
+            ..Default::default()
         }
     }
 
@@ -289,6 +510,7 @@ mod tests {
                 .as_deref(),
             Some("https://app.coreswiftcrm.com/api/branding/logo/abc?v=7")
         );
+        assert!(!got.is_blank());
     }
 
     #[test]
@@ -332,6 +554,19 @@ mod tests {
     }
 
     #[test]
+    fn the_support_name_is_what_a_client_facing_page_prints() {
+        let got = Branding {
+            brand_name: "Acme Holdings".into(),
+            support_name: "Acme Support".into(),
+            ..Default::default()
+        };
+        assert_eq!(got.display_name(), "Acme Support");
+        assert!(got.text_header().starts_with("Acme Support"));
+        // ...and with no support name the business name is used
+        assert_eq!(b("Acme", "", "").display_name(), "Acme");
+    }
+
+    #[test]
     fn an_invalid_stored_colour_falls_back_instead_of_being_painted() {
         // A row written straight into the database bypasses the write-time check, so the renderer
         // decides again: `red;background:url(javascript:…)` must never reach a style attribute.
@@ -359,6 +594,22 @@ mod tests {
         assert!(validate_value(&json!({"brand_color": ""})).is_ok());
         assert!(validate_value(&json!({"brand_name": 12})).is_err());
         assert!(validate_value(&json!("nope")).is_err());
+    }
+
+    #[test]
+    fn the_branding_write_validates_every_field_the_screen_posts() {
+        assert!(validate_write(&json!({
+            "brand_name": "Acme", "support_name": "Acme Support",
+            "email_from": "Acme", "brand_color": "#4f46e5"
+        }))
+        .is_ok());
+        assert!(validate_write(&json!({})).is_ok());
+        // the exact payload the portal once wrote into a <style> block
+        assert!(validate_write(&json!({"brand_color": "red;background:url(x)"})).is_err());
+        assert!(validate_write(&json!({"brand_color": "#4f46e5ff"})).is_err());
+        assert!(validate_write(&json!({"support_name": "A".repeat(81)})).is_err());
+        assert!(validate_write(&json!({"email_from": "A\u{7}B"})).is_err());
+        assert!(validate_write(&json!({"brand_name": 5})).is_err());
     }
 
     #[test]

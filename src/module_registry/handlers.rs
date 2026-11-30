@@ -153,6 +153,10 @@ pub struct OverrideAssign {
     pub enabled: bool,
     #[serde(default)]
     pub limit_value: Option<f64>,
+    /// `clear: true` REMOVES the override so the plan decides again — the arm the console needs to
+    /// undo a grant it made (a set-only door would make a wrong override permanent).
+    #[serde(default)]
+    pub clear: bool,
 }
 
 /// POST /api/admin/tenants/:id/overrides — an explicit per-tenant override, which wins over the
@@ -181,19 +185,33 @@ pub async fn set_override(
         None => json!(r.enabled),
     };
 
-    let n = sqlx::query(
-        "UPDATE tenant_plans
-            SET feature_overrides = jsonb_set(
-                    COALESCE(feature_overrides, '{}'::jsonb), ARRAY[$2], $3::jsonb, true),
-                updated_at = now()
-          WHERE tenant_id = $1 AND status = 'active'",
-    )
-    .bind(tenant_id)
-    .bind(&r.feature_key)
-    .bind(value.to_string())
-    .execute(&s.db)
-    .await?
-    .rows_affected();
+    let n = if r.clear {
+        sqlx::query(
+            "UPDATE tenant_plans
+                SET feature_overrides = COALESCE(feature_overrides, '{}'::jsonb) - $2,
+                    updated_at = now()
+              WHERE tenant_id = $1 AND status = 'active'",
+        )
+        .bind(tenant_id)
+        .bind(&r.feature_key)
+        .execute(&s.db)
+        .await?
+        .rows_affected()
+    } else {
+        sqlx::query(
+            "UPDATE tenant_plans
+                SET feature_overrides = jsonb_set(
+                        COALESCE(feature_overrides, '{}'::jsonb), ARRAY[$2], $3::jsonb, true),
+                    updated_at = now()
+              WHERE tenant_id = $1 AND status = 'active'",
+        )
+        .bind(tenant_id)
+        .bind(&r.feature_key)
+        .bind(value.to_string())
+        .execute(&s.db)
+        .await?
+        .rows_affected()
+    };
 
     if n == 0 {
         return Err(AppError::NotFound(format!(
@@ -205,6 +223,7 @@ pub async fn set_override(
     Ok(Json(json!({
         "tenant_id": tenant_id,
         "feature_key": r.feature_key,
+        "cleared": r.clear,
         "resolved": resolved,
         "ok": true
     })))

@@ -124,6 +124,8 @@ pub struct PurgeReport {
     pub users_removed: i64,
     pub contacts_removed: i64,
     pub lists_removed: i64,
+    /// Objects deleted from the client-portal bucket before the rows went (kanban t_adec685a).
+    pub portal_objects_purged: usize,
 }
 
 impl PurgeReport {
@@ -196,6 +198,8 @@ pub struct EraseReport {
     pub lists_removed: i64,
     /// Billing rows copied to `erasure_billing_retention` before the cascade (tax retention).
     pub billing_documents_retained: i64,
+    /// Objects deleted from the client-portal bucket before the rows went (kanban t_adec685a).
+    pub portal_objects_purged: usize,
     pub audit_id: Uuid,
     pub erased_at: chrono::DateTime<chrono::Utc>,
 }
@@ -268,6 +272,14 @@ pub async fn erase_tenant(
     // Portfolio/owner accounts are never erased, whatever door asks (same guards as delete_tenant).
     guarded_workspace(db, id).await?;
 
+    // ── THE BUCKET IS PART OF THE WORKSPACE (kanban t_adec685a) ────────────────────────────────
+    // Client documents live in a private R2 bucket, not in the rows below, so the cascade would leave
+    // them behind. Purged FIRST and OUTSIDE the transaction: if the bucket cannot be reached the erase
+    // aborts before a single row is removed, and a failed purge can never be reported as "erased".
+    let portal_objects_purged = crate::client_portal::purge_tenant_with_pool(db, id)
+        .await
+        .map_err(|e| AppError::Internal(format!("workspace erasure stopped: {e}")))?;
+
     let mut tx = db.begin().await?;
     let users_removed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE tenant_id = $1")
         .bind(id)
@@ -316,6 +328,7 @@ pub async fn erase_tenant(
         "contacts": contacts_removed,
         "lists": lists_removed,
         "billing_documents_retained": billing_documents_retained,
+        "portal_objects_purged": portal_objects_purged,
     }))
     .fetch_one(&mut *tx)
     .await?;
@@ -330,7 +343,7 @@ pub async fn erase_tenant(
     tx.commit().await?;
 
     tracing::info!(
-        "[purge] workspace ERASED door=OwnerErase tenant={id} actor={actor_user_id} users={users_removed} contacts={contacts_removed} lists={lists_removed} billing_docs_kept={billing_documents_retained} audit={audit_id}"
+        "[purge] workspace ERASED door=OwnerErase tenant={id} actor={actor_user_id} users={users_removed} contacts={contacts_removed} lists={lists_removed} billing_docs_kept={billing_documents_retained} portal_objects_purged={portal_objects_purged} audit={audit_id}"
     );
 
     Ok(EraseReport {
@@ -341,6 +354,7 @@ pub async fn erase_tenant(
         contacts_removed,
         lists_removed,
         billing_documents_retained,
+        portal_objects_purged,
         audit_id,
         erased_at,
     })
@@ -360,7 +374,6 @@ pub async fn delete_tenant(
 
     // ── 2. the caller must name the workspace it means ─────────────────────────────────────────
     check_confirmation(door, confirmed_slug, &slug, id).map_err(AppError::Conflict)?;
-
     // ── 3./4. the fleet door only ever reaches a machine-provisioned mirror ────────────────────
     if door == Door::Fleet {
         let emails: Vec<String> =
@@ -382,6 +395,11 @@ pub async fn delete_tenant(
     }
 
     // ── the delete: counts first (same transaction), then the one statement ────────────────────
+    // The bucket goes first: client documents are objects, not rows, so the cascade cannot reach
+    // them (kanban t_adec685a). A purge that fails aborts the delete and says why.
+    let portal_objects_purged = crate::client_portal::purge_tenant_with_pool(db, id)
+        .await
+        .map_err(|e| AppError::Internal(format!("workspace deletion stopped: {e}")))?;
     let mut tx = db.begin().await?;
     // One const statement per table (never a built string: the pre-deploy gate refuses
     // concatenated SQL, and a literal is auditable at a glance).
@@ -408,7 +426,7 @@ pub async fn delete_tenant(
     tx.commit().await?;
 
     tracing::info!(
-        "[purge] workspace deleted door={door:?} tenant={id} slug={slug} users={users_removed} contacts={contacts_removed} lists={lists_removed}"
+        "[purge] workspace deleted door={door:?} tenant={id} slug={slug} users={users_removed} contacts={contacts_removed} lists={lists_removed} portal_objects_purged={portal_objects_purged}"
     );
 
     Ok(PurgeReport {
@@ -420,6 +438,7 @@ pub async fn delete_tenant(
         users_removed,
         contacts_removed,
         lists_removed,
+        portal_objects_purged,
     })
 }
 

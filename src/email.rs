@@ -324,8 +324,15 @@ pub async fn render_email(
         }
     }
 
-    let (text, html, is_html, branded, own_logo) =
-        compose_body(db, tenant_id, &text_body, &html_body, use_html).await;
+    let (text, html, is_html, branded, own_logo) = compose_body(
+        db,
+        tenant_id,
+        &text_body,
+        &html_body,
+        use_html,
+        is_white_label(template_type),
+    )
+    .await;
 
     Ok(RenderedEmail {
         subject,
@@ -334,6 +341,85 @@ pub async fn render_email(
         is_html,
         branded,
         own_logo,
+    })
+}
+
+/// Template types whose recipient is a CLIENT of the business and which must therefore carry NO
+/// vendor identity at all (David, 2026-11-30): the portal is the TENANT'S product, so the page, the
+/// mail and its header are the tenant's name, logo and colour and nothing else.
+pub const WHITE_LABEL_TEMPLATES: &[&str] = &["client_portal_link"];
+
+pub fn is_white_label(template_type: &str) -> bool {
+    WHITE_LABEL_TEMPLATES.contains(&template_type)
+}
+
+/// The white-label footer: says WHY the message arrived, in the business's own words, and names no
+/// vendor and no platform address. Idempotent, like `with_support_footer`.
+fn with_client_footer(brand: &str, text: &str, html: &str) -> (String, String) {
+    let brand = if brand.trim().is_empty() {
+        "the business"
+    } else {
+        brand.trim()
+    };
+    let line =
+        format!("You received this message because {brand} invited you to their client portal.");
+    let text = if text.is_empty() || text.contains(&line) {
+        text.to_string()
+    } else {
+        format!("{text}\n\n{line}\n")
+    };
+    let html = if html.is_empty() || html.contains(&line) {
+        html.to_string()
+    } else {
+        format!(
+            "{html}\n<p style=\"font-size:13px;color:#6b7280;text-align:center;\">{}</p>",
+            line.replace('&', "&amp;").replace('<', "&lt;")
+        )
+    };
+    (text, html)
+}
+
+/// The logo URL a client-facing mail may use: the tenant's own portal host, never the platform's.
+/// `None` when the workspace has no logo, or no portal host to serve it from.
+async fn white_label_logo_url(db: &PgPool, tenant_id: Uuid) -> Option<String> {
+    let has_logo: Option<i64> =
+        sqlx::query_scalar("SELECT 1::bigint FROM tenant_logos WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    has_logo?;
+    let domain: Option<String> = sqlx::query_scalar::<_, String>(
+        "SELECT domain FROM portal_hosts WHERE tenant_id = $1 AND is_active LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let domain = domain?;
+    Some(format!("https://portal.{domain}/portal/logo"))
+}
+
+/// The tenant's OWN name as the brand, for a workspace that has configured no branding. Never the
+/// app's name: a client of the business must not be told which platform the business runs on.
+async fn tenant_name_branding(db: &PgPool, tenant_id: Uuid) -> Option<crate::branding::Branding> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    let name = name.unwrap_or_default().trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    Some(crate::branding::Branding {
+        brand_name: name.chars().take(crate::branding::MAX_BRAND_NAME).collect(),
+        brand_color: crate::branding::DEFAULT_BRAND_COLOR.to_string(),
+        logo_url: String::new(),
+        ..Default::default()
     })
 }
 
@@ -348,12 +434,18 @@ pub async fn render_email(
 /// and wordmark (kanban t_5054a5c9), because the first mail a brand-new customer receives must say
 /// who it is from. Every transactional body also leaves with the app's own support address on it,
 /// applied HERE for the same one-place reason and AFTER the header so the footer stays last.
+///
+/// WHITE-LABEL (David, 2026-11-30): a client-facing template (`WHITE_LABEL_TEMPLATES`) takes the
+/// other arm — the tenant's name/logo/colour with the tenant's NAME as the fallback, a footer that
+/// names the business and no vendor, and a logo URL on the tenant's own portal host. The app's
+/// support page and name are never written into a client's mail.
 async fn compose_body(
     db: &PgPool,
     tenant_id: Uuid,
     text_body: &str,
     html_body: &str,
     is_html: bool,
+    white_label: bool,
 ) -> (String, String, bool, bool, bool) {
     let stored = crate::branding::load(db, tenant_id).await;
     let branded = stored.is_some();
@@ -361,6 +453,35 @@ async fn compose_body(
         .as_ref()
         .and_then(|b| b.resolve_logo_url(APP_URL))
         .is_some();
+
+    if white_label {
+        let mut brand = match stored {
+            Some(b) => b,
+            None => match tenant_name_branding(db, tenant_id).await {
+                Some(b) => b,
+                // Nothing to brand with: send the body as it is rather than fall back to the
+                // platform's name — an unbranded client mail is better than a vendor-branded one.
+                None => {
+                    return (
+                        text_body.to_string(),
+                        html_body.to_string(),
+                        is_html,
+                        branded,
+                        own_logo,
+                    )
+                }
+            },
+        };
+        brand.logo_url = white_label_logo_url(db, tenant_id)
+            .await
+            .unwrap_or_default();
+        let brand_name = brand.brand_name.clone();
+        let (text_body, html_body, is_html) =
+            apply_branding(Some(&brand), text_body, html_body, is_html);
+        let (text_body, html_body) = with_client_footer(&brand_name, &text_body, &html_body);
+        return (text_body, html_body, is_html, branded, own_logo);
+    }
+
     let branding = stored.unwrap_or_else(app_default_branding);
     let (text_body, html_body, is_html) =
         apply_branding(Some(&branding), text_body, html_body, is_html);
@@ -1609,6 +1730,9 @@ fn app_default_branding() -> crate::branding::Branding {
         brand_name: APP_NAME.to_string(),
         brand_color: String::new(),
         logo_url: APP_LOGO_PATH.to_string(),
+        // The app's own identity has no support-name/from-name of its own: the header prints the
+        // brand name, and the send funnel's footer names the support page.
+        ..Default::default()
     }
 }
 

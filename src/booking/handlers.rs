@@ -887,9 +887,9 @@ pub async fn public_calendar(
     // calendar now, and the page paints them; a workspace with no branding set keeps the default look.
     let branding: Option<serde_json::Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object(\
-                 'name', coalesce(settings->'email_branding'->>'brand_name', name),\
-                 'color', coalesce(settings->'email_branding'->>'brand_color', primary_color, accent_color),\
-                 'logo_url', coalesce(logo_url, settings->'email_branding'->>'logo_url')\
+                 'name', coalesce(NULLIF(btrim(branding_name), ''), NULLIF(btrim(brand_support_name), ''), name),\
+                 'color', coalesce(NULLIF(btrim(accent_color), ''), NULLIF(btrim(primary_color), '')),\
+                 'logo_url', NULLIF(btrim(logo_url), '')\
              )\
            FROM tenants WHERE id = $1",
     )

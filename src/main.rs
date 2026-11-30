@@ -28,6 +28,7 @@ mod broadcasts;
 pub mod calendar_host;
 pub mod campaigns;
 pub mod checklists;
+pub mod client_portal;
 pub mod communications;
 pub mod companies;
 mod config;
@@ -113,6 +114,10 @@ pub struct AppState {
     /// middlewares could not have been mounted even if someone had tried. That is why the rate limiter
     /// was decorative.
     pub rate_limiter: crate::rate_limiter::RateLimiterState,
+    /// The private Cloudflare R2 bucket that holds client-portal documents (kanban t_adec685a).
+    /// `None` = this deployment has no bucket wired, and the portal says so instead of writing bytes
+    /// into Postgres — see `client_portal::r2` for why that is the honest failure.
+    pub r2: Option<crate::client_portal::r2::R2>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -417,11 +422,26 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Connected to Redis");
 
     // Build shared state
+    //
+    // The portal's bucket is read from the environment at boot. Absent configuration is NOT fatal
+    // (a deployment without the credential still runs everything else); the portal's file arms then
+    // answer an honest refusal instead of storing documents in the database.
+    let r2 = crate::client_portal::r2::R2::from_env();
+    match r2.as_ref() {
+        Some(bucket) => tracing::info!(
+            bucket = bucket.bucket(),
+            "client portal file storage: Cloudflare R2 configured"
+        ),
+        None => tracing::warn!(
+            "client portal file storage is NOT configured (R2_* unset): uploads will be refused"
+        ),
+    }
     let state = AppState {
         db,
         redis,
         rate_limiter: crate::rate_limiter::RateLimiterState::from_config(&config),
         config: config.clone(),
+        r2,
     };
 
     // The MCP door validates its tool registry the first time it is built (a duplicate name, an
@@ -430,6 +450,25 @@ async fn main() -> anyhow::Result<()> {
     if let Err(e) = crate::mcp_door::door(&state) {
         anyhow::bail!("{e}");
     }
+
+    // Client portal: an upload is signed before it happens, so an abandoned one leaves a reservation
+    // row (and at most one object in the bucket). Swept hourly — a reservation that was never completed
+    // is not a file, and its object must not outlive the intent to upload it.
+    let state_for_portal_sweep = state.clone();
+    tokio::spawn(async move {
+        tracing::info!("client portal upload sweep started (hourly)");
+        loop {
+            match crate::client_portal::sweep_stale_pending(&state_for_portal_sweep).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    swept = n,
+                    "client portal: retired stale upload reservations"
+                ),
+                Err(e) => tracing::warn!(error = %e, "client portal: upload sweep failed"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+        }
+    });
     // The delete-free registry is built at the same moment and for the same reason: a key that may
     // not delete must never be the caller that discovers a malformed tool list (kanban t_30fc7d62).
     if let Err(e) = crate::mcp_door::door_no_delete(&state) {
@@ -1122,6 +1161,12 @@ async fn main() -> anyhow::Result<()> {
         // hang off the `/api/widgets` nest, where the nest prefix doubled the path and NOTHING served
         // the advertised URL; the authenticated widget CRUD stays on that nest.
         .merge(support_widgets::public_router(state.clone()))
+        // THE CLIENT PORTAL (kanban t_adec685a): the portal host's page and the client's own API, plus
+        // the team's side of it (`/api/portal-admin/**`, session-authenticated). Both are merged at the
+        // ROOT because their paths are already absolute — nesting them under `/api` would double the
+        // prefix exactly as the support widget's did (route_policy's docs, 2026-10-14).
+        .merge(client_portal::router(state.clone()))
+        .merge(client_portal::admin_router(state.clone()))
         .merge(mail_compliance::public_router(state.clone()))
         // Layer stack (inner to outer = last to first in call order)
         .layer(CompressionLayer::new())
@@ -1144,6 +1189,13 @@ async fn main() -> anyhow::Result<()> {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::boundary::require_credential,
+        ))
+        // A portal hostname serves the portal and NOTHING else (kanban t_adec685a): every other path
+        // on `portal.<domain>` answers 404, so a mis-edited vhost cannot put the staff console in front
+        // of a client. Outside the boundary so it narrows before anything else decides.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::client_portal::refuse_non_portal_paths,
         ))
         .layer(CorsLayer::permissive())
         .with_state(state.clone());

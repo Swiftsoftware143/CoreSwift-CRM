@@ -513,26 +513,44 @@ its counter existed (see the table above). The authored numbers survive in plan 
 so a retired key comes back the same way once the quantity it counts is measurable.
 
 
-## Email branding (per workspace)
+## Branding (one record per workspace)
 
-A workspace sets its own brand display name, colour and logo, and every transactional mail it
-sends carries them. Keyed by the tenant id (`email_templates.aid`), so it is per WORKSPACE,
-not per app.
+A workspace sets its brand in ONE place — **Settings -> Branding** in the console — and every
+customer-facing surface reads that one record: the client portal sign-in page, the portal pages, the
+public booking page, the customer support portal, transactional email and the signature under every
+message. (No invoice document is rendered by this app yet — the client portal's invoices are a later
+scope — so the record is ready for one but nothing claims it today.) Before this the brand lived in
+six places and each surface read a different one, so a logo set on the email tab left the portal login
+blank.
+
+**The canonical store is the `tenants` columns** (migration 234). They won because `tenants` is the
+row every consumer already loads, it is exported and backed up, and a typed column can hold a rule a
+jsonb blob cannot (`accent_color` is `varchar(7)`, so a free-text colour is unstorable).
 <table>
 <thead><tr><th>Piece</th><th>Where</th></tr></thead>
 <tbody>
-<tr><td>`brand_name`, `brand_color`, `logo_url`</td>
-<td>the workspace's OWN `tenants.settings` row, key `email_branding` — the store
-`GET|PATCH /api/account/:id/settings` already reads and writes. No new column.</td></tr>
+<tr><td>`branding_name`, `logo_url`, `accent_color`, `brand_support_name`, `brand_email_from`</td>
+<td>the `tenants` row. `branding_name` is the business display name, `logo_url` the pointer to the
+logo bytes, `accent_color` the six-digit accent, `brand_support_name` what the desk/portal answers as,
+`brand_email_from` the friendly from-name on outbound mail.</td></tr>
+<tr><td>`GET|PUT /api/account/branding`</td>
+<td>the branded screen's one read and ONE writer of those columns. An omitted field is left alone; an
+empty string clears it (NULL). Colour is validated to `#rrggbb` at write AND at render.</td></tr>
 <tr><td>the logo BYTES</td><td>`tenant_logos` (migration 116), one row per tenant,
 `tenant_id` PK -> `tenants` ON DELETE CASCADE. The container binds only its
-binary and `migrations/`, so a run-time file would die on the next restart.</td></tr>
+binary and `migrations/`, so a run-time file would die on the next restart. The portal's R2 bucket is
+for PRIVATE client documents; the logo must be fetchable by a mail client with no credential, which a
+private bucket cannot do, so the bytes stay here (see `src/image_store.rs`).</td></tr>
 <tr><td>`POST|DELETE /api/account/branding/logo`</td>
 <td>authenticated; the workspace id is the JWT `aid`, never the path. The ONLY writers of
-`logo_url` (version-stamped `?v=<epoch>`).</td></tr>
+`tenants.logo_url` (version-stamped `?v=<epoch>`).</td></tr>
 <tr><td>`GET /api/branding/logo/:tenant_id`</td>
 <td>**PUBLIC** (in `auth::route_policy::PUBLIC_ROUTES`): a mail client fetches
 the `<img src>` with no credential. 404 when the workspace has no logo.</td></tr>
+<tr><td>the signature</td><td>`tenant_email_signatures`, one row per workspace — its own store,
+**edited** on the Branding screen, not copied into the tenants columns.</td></tr>
+<tr><td>the portal address</td><td>`portal_hosts`, one row per workspace — its own store (it also
+drives the vhost), **edited** on the Branding screen.</td></tr>
 <tr><td>the render hook</td><td>`src/email.rs::queue_outbound_message` — the ONE funnel both
 the `email_templates` row and the inline fallback pass through. Binds
 `{{brand_name}}`/`{{logo_url}}` per account, prepends the header block to the
@@ -541,8 +559,9 @@ HTML part and the brand name to the text part. Additive: no name and no logo ren
 <h3>Rules and limits</h3>
 <ul>
 <li>**One writer per field.** `logo_url` is written only by the logo endpoints;
-a settings write that OMITS it inherits the stored value, so a stale panel echo cannot un-reference a
-logo that is still stored. An explicit `""` clears it.</li>
+`branding_name`/`brand_support_name`/`brand_email_from`/`accent_color` only by
+`PUT /api/account/branding`. `PATCH /api/account/:id/settings` REFUSES an `email_branding` object, so
+a stale panel cannot recreate the second writable copy migration 234 deleted.</li>
 <li>**Upload cap:** `image_store::MAX_IMAGE_BYTES` = **2,031,616**
 bytes (2 MB minus the multipart envelope). The per-route `DefaultBodyLimit` is inert here —
 `body_deadline::body_read_deadline_middleware` reads the body OUTSIDE every route layer, with

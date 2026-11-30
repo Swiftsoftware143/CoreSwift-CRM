@@ -725,10 +725,10 @@ async function loadFeatureMatrix() {
         const on = v === true;
         h += '<td style="text-align:center;padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
           '<input type="checkbox" style="width:18px;height:18px;cursor:pointer"' +
-          ' data-plan="' + escapeHtml(p.id) + '" data-slug="' + escapeHtml(p.slug) + '"' +
+          ' data-kind="feature" data-plan="' + escapeHtml(p.id) + '" data-slug="' + escapeHtml(p.slug) + '"' +
           ' data-key="' + escapeHtml(f.key) + '"' + (on ? ' checked' : '') +
           ' onchange="toggleFeature(this)" title="' +
-          (v === undefined ? 'not set on this plan (allowed)' : (on ? 'enabled' : 'disabled')) + '">' +
+          (v === undefined ? 'not set on this plan (refused until set)' : (on ? 'enabled' : 'disabled')) + '">' +
           (v === undefined ? '<div style="font-size:11px;color:var(--text-muted)">unset</div>' : '') +
           '</td>';
       });
@@ -736,9 +736,48 @@ async function loadFeatureMatrix() {
     });
     h += '</tbody></table></div>' +
       '<p style="color:var(--text-secondary);margin-top:14px;max-width:820px">' +
-      'An <strong>unset</strong> box means the plan does not mention that feature, which the server treats as ' +
-      '<em>allowed</em> (so existing tenants are never silently stripped). Unticking writes an explicit ' +
-      '<code>false</code> and is what actually denies the request with HTTP 402. Changes save immediately.</p>';
+      'A <strong>ticked</strong> box grants the capability to every workspace on that plan. An ' +
+      '<strong>unset</strong> box means the plan carries no entry at all, and the server <em>refuses</em> ' +
+      'it (fail-closed) — so the sentence a customer gets and the box you tick always agree. ' +
+      'Changes save immediately and apply to the next request.</p>';
+
+    // WHOLE MODULES (David, 2026-11-30). The client portal is sold as a MODULE, and a features-only
+    // matrix had no box for it at all. Each module row writes `plan_modules.enabled` through the
+    // admin endpoint — the same row `module_registry::resolve` reads — so this is the control that
+    // actually hands "this feature" to "whatever plan I want".
+    const mods = d.modules || [];
+    if (mods.length) {
+      let mh = '<h3 style="margin:22px 0 8px">Modules</h3>' +
+        '<p style="color:var(--text-secondary);margin:0 0 10px;max-width:820px">A module is a whole ' +
+        'capability (for example the client portal). Ticking it here sells it on that plan.</p>' +
+        '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;min-width:820px">' +
+        '<thead><tr><th style="text-align:left;padding:10px;border-bottom:2px solid var(--border,#333)">Module</th>';
+      plans.forEach(p => {
+        mh += '<th style="text-align:center;padding:10px;border-bottom:2px solid var(--border,#333)">' +
+              escapeHtml(p.name || p.slug) + '</th>';
+      });
+      mh += '</tr></thead><tbody>';
+      mods.forEach(m => {
+        mh += '<tr><td style="padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+          '<strong>' + escapeHtml(m.label) + '</strong><br>' +
+          '<span style="color:var(--text-muted);font-size:12px">' + escapeHtml(m.key) + '</span></td>';
+        plans.forEach(p => {
+          const v = (m.plans || {})[p.slug];
+          const on = v === true;
+          mh += '<td style="text-align:center;padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+            '<input type="checkbox" style="width:18px;height:18px;cursor:pointer"' +
+            ' data-kind="module" data-slug="' + escapeHtml(p.slug) + '"' +
+            ' data-key="' + escapeHtml(m.key) + '"' + (on ? ' checked' : '') +
+            ' onchange="toggleFeature(this)" title="' +
+            (v === undefined ? 'not set on this plan (refused until set)' : (on ? 'enabled' : 'disabled')) + '">' +
+            (v === undefined ? '<div style="font-size:11px;color:var(--text-muted)">unset</div>' : '') +
+            '</td>';
+        });
+        mh += '</tr>';
+      });
+      mh += '</tbody></table></div>';
+      h = mh + h;
+    }
     wrap.innerHTML = h + fpPaymentSection(plans) + fpPayInstructionsSection();
     fpLoadPayInstructions();
     wrap.querySelectorAll('[data-pay-save]').forEach(function (b) {
@@ -895,22 +934,117 @@ async function fpSavePayLink(planId) {
 
 async function toggleFeature(el) {
   const planId = el.dataset.plan, slug = el.dataset.slug, key = el.dataset.key;
+  const kind = el.dataset.kind || 'feature';
   const on = el.checked;
   el.disabled = true;
   try {
-    // features is replaced whole (COALESCE), never merged — so merge client-side or the
-    // plan loses its numeric limits.
-    const plan = ((FP_DATA && FP_DATA.plans) || []).find(p => p.id === planId);
-    const merged = Object.assign({}, (plan && plan.features) || {});
-    merged[key] = on;
-    await API.patch('/billing/plans/' + planId, { features: merged });
-    if (plan) plan.features = merged;
+    // THE ROW THE GATE READS, through the admin endpoint that writes it (David, 2026-11-30).
+    // It used to PATCH `plans.features` — a legacy jsonb blob `module_registry::resolve` no longer
+    // reads — so the box moved and nothing else did. A feature writes `plan_module_features`, a
+    // module writes `plan_modules`; both are what the door checks on the next request.
+    if (kind === 'module') {
+      await API.post('/admin/plans/' + encodeURIComponent(slug) + '/modules', { module_key: key, enabled: on });
+    } else {
+      await API.post('/admin/plans/' + encodeURIComponent(slug) + '/features', { feature_key: key, enabled: on });
+    }
     toast(key + ' turned ' + (on ? 'ON' : 'OFF') + ' for ' + slug, 'success');
+    await loadFeatureMatrix();
   } catch (e) {
     el.checked = !on;
     toast('Save failed: ' + e.message, 'error');
   } finally {
     el.disabled = false;
+  }
+}
+
+// ── One workspace: the per-workspace override (David, 2026-11-30) ────────────────────────────
+// The list is the SERVER's resolution (`GET /api/admin/tenants/:id/entitlements`), not a second
+// opinion drawn here: the state shown is the state the door will answer with, and the source says
+// WHY (override, plan module, plan feature, or no plan at all).
+let ENT_TENANTS = [];
+
+async function loadEntTenantOptions() {
+  const sel = document.getElementById('entTenant');
+  if (!sel) return;
+  if (!ENT_TENANTS.length) {
+    try {
+      const d = await API.get('/admin/tenants');
+      ENT_TENANTS = (d && d.tenants) || [];
+    } catch (_) { ENT_TENANTS = []; }
+  }
+  sel.innerHTML = '<option value="">— pick a workspace —</option>' + ENT_TENANTS.map(function (t) {
+    return '<option value="' + escapeHtmlAttr(t.id) + '">' + escapeHtml(t.name || t.slug || t.id) + '</option>';
+  }).join('');
+}
+
+async function loadEntitlements() {
+  const sel = document.getElementById('entTenant');
+  const box = document.getElementById('entList');
+  const ref = document.getElementById('entResolved');
+  if (!sel || !box) return;
+  const id = sel.value;
+  if (!id) { box.textContent = 'Pick a workspace to see what it is entitled to.'; if (ref) ref.textContent = ''; return; }
+  box.textContent = 'Loading…';
+  try {
+    const d = await API.get('/admin/tenants/' + encodeURIComponent(id) + '/entitlements');
+    const ents = d.entitlements || [];
+    // One row per key, de-duplicated (a key registered as both module and feature answers twice).
+    const seen = {};
+    const rows = [];
+    ents.forEach(function (e) {
+      if (seen[e.key]) return;
+      seen[e.key] = true;
+      rows.push(e);
+    });
+    // The capability this work is about is always first, whether or not the server lists it.
+    rows.sort(function (a, b) {
+      if (a.key === 'client_portal') return -1;
+      if (b.key === 'client_portal') return 1;
+      return a.key.localeCompare(b.key);
+    });
+    box.innerHTML =
+      '<div class="form-hint" style="margin-bottom:8px">Plan: <strong>' +
+        escapeHtml((d.plan && (d.plan.name + ' (' + d.plan.slug + ', ' + d.plan.status + ')')) || (d.no_plan ? 'no plan — every feature is granted' : 'none')) +
+      '</strong></div>' +
+      '<table style="width:100%;border-collapse:collapse">' +
+      rows.map(function (e) {
+        return '<tr><td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+            '<strong>' + escapeHtml(e.key) + '</strong>' +
+            '<span style="color:var(--text-muted);font-size:12px"> &middot; ' + escapeHtml(e.source) + '</span></td>' +
+          '<td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a);text-align:right">' +
+            (e.enabled ? '<span style="color:#16a34a">granted</span>' : '<span style="color:#dc2626">refused</span>') + '</td>' +
+          '<td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a);text-align:right">' +
+            (e.source === 'tenant_override'
+              ? '<button class="btn btn-ghost btn-xs" onclick="setOverride(\'' + id + '\',\'' + escapeHtmlAttr(e.key) + '\',null)">Clear override</button>'
+              : (e.enabled
+                  ? '<button class="btn btn-ghost btn-xs" onclick="setOverride(\'' + id + '\',\'' + escapeHtmlAttr(e.key) + '\',false)">Refuse</button>'
+                  : '<button class="btn btn-secondary btn-xs" onclick="setOverride(\'' + id + '\',\'' + escapeHtmlAttr(e.key) + '\',true)">Grant</button>')) +
+          '</td></tr>';
+      }).join('') + '</table>';
+    const resolved = document.getElementById('entResolved');
+    if (resolved) {
+      resolved.textContent = rows.length
+        ? rows.length + ' registered key(s). “no plan” grants every key; an explicit override always wins over the plan.'
+        : 'The catalogue returned no keys.';
+    }
+  } catch (e) {
+    box.textContent = 'Could not load entitlements: ' + e.message;
+  }
+}
+
+// `enabled === null` clears the override (the plan decides again). The server answers with the
+// RESOLVED state, which is printed verbatim — the console never claims a grant it did not write.
+async function setOverride(tenantId, key, enabled) {
+  try {
+    // `enabled === null` is the CLEAR arm: the override is deleted and the plan decides again.
+    const body = { feature_key: key, enabled: enabled === null ? false : enabled };
+    if (enabled === null) body.clear = true;
+    const d = await API.post('/admin/tenants/' + encodeURIComponent(tenantId) + '/overrides', body);
+    const r = (d && d.resolved) || {};
+    toast(key + ' ' + (r.enabled ? 'granted' : 'refused') + ' for this workspace (source: ' + (r.source || '?') + ')', 'success');
+    await loadEntitlements();
+  } catch (e) {
+    toast('Override failed: ' + e.message, 'error');
   }
 }
 
@@ -1531,9 +1665,9 @@ const SETTINGS_MENU = [
   // A platform-operator-only screen therefore had nothing of its own to show and every press would
   // have hit the operator's OWN workspace. Tenant scope it is: this is the arm (a) decision.
   { id:'webhooks', icon:'🔗', label:'Webhooks' },
-  // Per-TENANT email branding (kanban t_feab8aff, ported from t_c06a32eb). Lives in the
-  // workspace's OWN settings menu: the logo and name are the ACCOUNT's, set by the account.
-  { id:'branding', icon:'🎨', label:'Email Branding' },
+  // ONE branding record per workspace (David, 2026-11-30). Every surface reads it: the client
+  // portal sign-in page, the portal, the booking page, transactional email and invoices.
+  { id:'branding', icon:'🎨', label:'Branding' },
   // Mail compliance (kanban t_bec0f198): the delivery evidence, the per-account do-not-mail
   // list, its remove arm and the two CSV downloads. The API has shipped all of it since
   // migration 181 and no console screen called any of it. It sits with the account's OWN
@@ -2788,13 +2922,26 @@ const TAB_RENDERERS = {
   // too, so there is exactly one place to manage credentials.
   'features-plans': () => {
     let html = pageHeader('Features & Plans', 'Turn modules on or off per plan — enforced on every request') +
-      '<div id="fpWrap"><div style="text-align:center;padding:40px;color:var(--text-muted)">Loading feature registry...</div></div>';
+      '<div id="fpWrap"><div style="text-align:center;padding:40px;color:var(--text-muted)">Loading feature registry...</div></div>' +
+      '<br>' +
+      // ONE WORKSPACE (David, 2026-11-30): the same gate, overridden for a single customer without
+      // touching the plan. Writes `tenant_plans.feature_overrides` — resolution step 1, which wins
+      // over the plan — so the button and the door cannot disagree.
+      card('One workspace — grant or refuse a feature',
+        '<p class="form-hint" style="margin-top:0">Use this when one customer needs a capability their plan does not sell, or must lose one their plan does. It writes the per-workspace override the app checks before the plan, and it changes no other workspace.</p>' +
+        '<div class="form-group"><label for="entTenant">Workspace</label><select id="entTenant" data-ops="entitlement-tenant" onchange="loadEntitlements()"></select></div>' +
+        '<div id="entList" data-ops="entitlement-list" class="form-hint">Pick a workspace to see what it is entitled to.</div>') +
+      '<br>' +
+      card('Per-plan feature map (reference)',
+        '<p class="form-hint" style="margin-top:0">Every registered key as the resolver answers it for this workspace, with the source of the answer (override beats plan; no plan grants everything).</p>' +
+        '<div id="entResolved" class="form-hint"></div>');
     // A RENDERER RUNS BEFORE ITS HTML IS INSERTED (`renderTab` assigns `container.innerHTML = fn()`,
     // so `#fpWrap` does not exist while this function is still returning). Calling the loader directly
     // here found no element, returned early, and the panel said "Loading feature registry..." for ever
     // on the FIRST visit to the screen (measured 2026-11-18; a second visit only worked because the
     // previous render's node was still in the DOM). Defer one tick so the node exists.
     setTimeout(loadFeatureMatrix, 0);
+    setTimeout(loadEntTenantOptions, 0);
     return html;
   },
   'configuration': () => {
@@ -11608,29 +11755,44 @@ function currentAid() {
 }
 
 TAB_RENDERERS['branding'] = () => {
-  return pageHeader('Email Branding', 'Your logo and display name on every transactional email this account sends') +
+  return pageHeader('Branding', 'Set it once — this record is what the client portal, the booking page, every email and every invoice read') +
   card('Brand identity', '' +
-    '<div class="form-group"><label>Brand display name</label>' +
-      '<input type="text" id="brandName" maxlength="60" placeholder="e.g. Giraudy Capital">' +
-      '<span class="form-hint">Up to 60 characters. Printed above the message, and used as the logo\u2019s alt text so a blocked image still says whose mail it is.</span></div>' +
-    '<div class="form-group"><label for="brandColor">Brand colour</label> ' +
-      '<input type="color" id="brandColor" value="#4f46e5" style="width:64px;height:34px;padding:2px;vertical-align:middle">' +
-      '<span class="form-hint">The rule painted under the logo. Default #4f46e5.</span></div>',
+    '<div class="form-group"><label for="brandName">Business display name</label>' +
+      '<input type="text" id="brandName" maxlength="60" placeholder="e.g. Giraudy Capital" oninput="markBrandingUnsaved();paintBrandPreview()">' +
+      '<span class="form-hint">Up to 60 characters. The name your customers see, and the alt text on your logo so a blocked image still says whose page this is.</span></div>' +
+    '<div class="form-group"><label for="brandSupportName">Support / portal name</label>' +
+      '<input type="text" id="brandSupportName" maxlength="80" placeholder="e.g. Giraudy Capital Support" oninput="markBrandingUnsaved();paintBrandPreview()">' +
+      '<span class="form-hint">What your desk and portal call themselves. Leave it blank to use the business display name.</span></div>' +
+    '<div class="form-group"><label for="brandEmailFrom">Email &ldquo;from&rdquo; name</label>' +
+      '<input type="text" id="brandEmailFrom" maxlength="80" placeholder="e.g. Giraudy Capital" oninput="markBrandingUnsaved()">' +
+      '<span class="form-hint">The friendly name on the messages your customers receive. The sending address stays the one this app has verified, so mail keeps arriving.</span></div>' +
+    '<div class="form-group"><label for="brandColor">Accent colour</label> ' +
+      '<input type="color" id="brandColor" value="#4f46e5" style="width:64px;height:34px;padding:2px;vertical-align:middle" oninput="syncBrandColourFromPicker();markBrandingUnsaved();paintBrandPreview()"> ' +
+      '<input type="text" id="brandColorHex" maxlength="7" placeholder="#4f46e5" style="width:96px;font-family:ui-monospace,monospace" oninput="syncBrandColourFromHex();markBrandingUnsaved();paintBrandPreview()">' +
+      '<span class="form-hint">Six-digit hex such as #4f46e5. Anything else is refused: this value is painted into the page, so a stray rule would become a broken page.</span></div>',
     '<button class="btn btn-primary" data-ops="branding-save" onclick="saveBranding()">Save branding</button>') +
   '<br>' +
   card('Logo', '' +
     '<div class="form-group"><label for="brandLogoFile">Logo image</label>' +
       '<input type="file" id="brandLogoFile" accept="image/png,image/jpeg,image/gif,image/webp">' +
-      '<span class="form-hint">PNG, JPEG, GIF or WebP, up to 2 MB. The app resizes it for email automatically \u2014 you do not choose a size, and it stays sharp on a phone and on a desktop.</span></div>' +
-    '<div id="brandLogoPreviewWrap" style="margin-top:12px"></div>',
+      '<span class="form-hint">PNG, JPEG, GIF or WebP, up to 2 MB. Resized for you, so it stays sharp on a phone and on a desktop. SVG is refused — it can run code.</span></div>' +
+    '<div id="brandLogoPreviewWrap" style="margin-top:12px"></div>' +
+    '<p class="form-hint" style="margin-top:10px">No logo? Everything falls back to your name in plain text — never a broken image.</p>',
     '<button class="btn btn-secondary" data-ops="branding-upload" onclick="uploadBrandingLogo()">Upload logo</button> ' +
     '<button class="btn btn-ghost" data-ops="branding-remove" onclick="removeBrandingLogo()">Remove logo</button>') +
   '<br>' +
-  // THE SIGNATURE (kanban t_b671a0f7). The workspace default: printed under the logo on every
-  // message, and each address can override it in the mail client. One writer per field — this card
-  // owns the default, the mail client owns the per-address choice.
+  card('Portal address', '' +
+    '<p class="form-hint" style="margin-top:0">The address your clients sign in at. One address per workspace; it is the same one the portal is served on.</p>' +
+    '<div class="form-group"><label for="portalDomain">Your domain</label>' +
+      '<input type="text" id="portalDomain" maxlength="253" placeholder="yourbusiness.com">' +
+      '<span class="form-hint">We serve the portal at <code>portal.yourbusiness.com</code>. A DNS record pointing <code>portal</code> at this service is the only other step.</span></div>' +
+    '<div id="portalAddressNote" class="form-hint"></div>',
+    '<button class="btn btn-secondary" data-ops="branding-portal-save" onclick="savePortalAddress()">Save portal address</button>') +
+  '<br>' +
+  // THE SIGNATURE (kanban t_b671a0f7). One row per workspace, EDITED here rather than copied into
+  // the branding columns: one store, one screen.
   card('Signature (workspace default)', '' +
-    '<p class="form-hint" style="margin-top:0">This sits under your logo on every message. An address can use its own wording instead, in the mail client\u2019s Signature button.</p>' +
+    '<p class="form-hint" style="margin-top:0">This sits under your logo on every message. An address can use its own wording instead, in the mail client&rsquo;s Signature button.</p>' +
     '<div class="form-group"><label>Name</label><input type="text" id="sigName" maxlength="120" placeholder="e.g. David Giraudy"></div>' +
     '<div class="form-group"><label>Title</label><input type="text" id="sigTitle" maxlength="120" placeholder="e.g. Managing Partner"></div>' +
     '<div class="form-group"><label>Company</label><input type="text" id="sigCompany" maxlength="120" placeholder="e.g. Giraudy Capital"></div>' +
@@ -11639,7 +11801,13 @@ TAB_RENDERERS['branding'] = () => {
     '<div id="sigPreview" style="margin-top:12px"></div>',
     '<button class="btn btn-primary" data-ops="signature-save" onclick="saveSignature()">Save signature</button>') +
   '<br>' +
-  card('Preview', '' +
+  card('What it looks like', '' +
+    '<p class="form-hint" style="margin-top:0">Your client portal sign-in page, drawn from the values above. Changes appear here as you type; press <strong>Save branding</strong> to publish them.</p>' +
+    '<div id="brandLivePreview" style="border:1px solid var(--border,#e5e7eb);border-radius:10px;overflow:hidden;background:#fff"></div>' +
+    '<div class="form-hint" style="margin-top:10px">Where this shows, the moment you save:</div>' +
+    '<ul id="brandWhereList" class="form-hint" style="margin:6px 0 0 18px;padding:0"></ul>') +
+  '<br>' +
+  card('Preview the email', '' +
     '<p class="form-hint" style="margin-top:0">The message a new customer receives, rendered by the mailer itself &mdash; your logo, display name and colour included. It shows your <strong>saved</strong> branding: press <strong>Save branding</strong> to see a change here.</p>' +
     '<div id="brandPreviewSubject" style="font-weight:600;font-size:13.5px;color:var(--text-primary);margin:12px 0 8px"></div>' +
     '<iframe id="brandPreviewFrame" sandbox="" title="Email preview" style="width:100%;height:440px;border:1px solid var(--border,#e5e7eb);border-radius:8px;background:#fff"></iframe>' +
@@ -11653,26 +11821,77 @@ TAB_LOADERS['branding'] = loadBrandingTab;
 async function loadBrandingTab() {
   const status = document.getElementById('brandingStatus');
   try {
-    const d = await API.get('/account/' + currentAid() + '/settings');
-    const b = (d && d.settings && d.settings.email_branding) || {};
-    const nameEl = document.getElementById('brandName');
-    const colorEl = document.getElementById('brandColor');
-    // The SERVER's stored values, not the last thing typed: the panel renders what is in the row.
-    if (nameEl) nameEl.value = b.brand_name || '';
-    if (colorEl && /^#[0-9a-fA-F]{6}$/.test(b.brand_color || '')) colorEl.value = b.brand_color;
-    renderBrandLogoPreview(b.logo_url || '');
-    // oninput (not addEventListener): loadBrandingTab runs on every tab entry, and a stacked
-    // listener would repaint the preview N times for one keystroke.
-    const nameIn = document.getElementById('brandName');
-    const colourIn = document.getElementById('brandColor');
-    if (nameIn) nameIn.oninput = markBrandingUnsaved;
-    if (colourIn) colourIn.oninput = markBrandingUnsaved;
+    // ONE record: name, support name, email from-name, colour, logo, signature and the portal
+    // address arrive together, so the screen can never show half of one store and half of another.
+    const d = await API.get('/account/branding');
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+    set('brandName', d.brand_name);
+    set('brandSupportName', d.support_name);
+    set('brandEmailFrom', d.email_from);
+    const colour = /^#[0-9a-fA-F]{6}$/.test(d.brand_color || '') ? d.brand_color : '#4f46e5';
+    set('brandColor', colour);
+    set('brandColorHex', colour);
+    renderBrandLogoPreview(d.logo_url || '');
+    // The portal address, and WHY the card is inert when the feature is not sold to this workspace.
+    set('portalDomain', (d.portal && d.portal.domain) || '');
+    const pn = document.getElementById('portalAddressNote');
+    if (pn) {
+      pn.textContent = d.portal_entitled
+        ? ((d.portal && d.portal.url) ? ('Live now at ' + d.portal.url) : 'Not set yet — your clients have no portal address.')
+        : 'The client portal is not included in this workspace\u2019s plan, so an address would not open. Ask your provider to add it.';
+    }
+    const where = document.getElementById('brandWhereList');
+    if (where) {
+      where.innerHTML = (d.where_it_shows || []).map(function (w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('');
+    }
+    paintBrandPreview(d);
     loadBrandPreview();
     loadSignatureFields();
     if (status) status.textContent = '';
   } catch (e) {
     if (status) status.textContent = 'Could not load branding: ' + e.message;
   }
+}
+
+// The picker and the hex box are two views of ONE value; whichever the operator touches drives the
+// other. The hex box is the authority (the server refuses anything but #rrggbb), and an invalid 7th
+// keystroke does not repaint the preview with a broken colour.
+function syncBrandColourFromPicker() {
+  const picker = document.getElementById('brandColor');
+  const hex = document.getElementById('brandColorHex');
+  if (picker && hex) hex.value = (picker.value || '').toLowerCase();
+}
+function syncBrandColourFromHex() {
+  const picker = document.getElementById('brandColor');
+  const hex = document.getElementById('brandColorHex');
+  if (picker && hex && /^#[0-9a-fA-F]{6}$/.test(hex.value || '')) picker.value = hex.value.toLowerCase();
+}
+
+// The sign-in page, drawn from what is on screen NOW. A rendering of the same three values the server
+// paints, not a second copy of the page: no logo means the name in text, never a broken <img>.
+function paintBrandPreview(fromServer) {
+  const box = document.getElementById('brandLivePreview');
+  if (!box) return;
+  const val = (id) => {
+    const el = document.getElementById(id);
+    return (el && el.value) ? el.value.trim() : '';
+  };
+  const name = val('brandName') || (fromServer && fromServer.brand_name) || 'Your Business';
+  const support = val('brandSupportName') || name;
+  let colour = val('brandColorHex') || (fromServer && fromServer.brand_color) || '#4f46e5';
+  if (!/^#[0-9a-fA-F]{6}$/.test(colour)) colour = '#4f46e5';
+  const logo = (fromServer && fromServer.logo_url) || '';
+  const logoBox = logo
+    ? '<img src="' + escapeHtml(logo) + '" alt="' + escapeHtml(name) + '" style="max-height:56px;max-width:240px;display:block;margin:0 auto">'
+    : '<div style="font:700 22px/1.3 -apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827">' + escapeHtml(name) + '</div>';
+  box.innerHTML =
+    '<div style="padding:34px 22px 26px;text-align:center">' +
+      logoBox +
+      '<div style="border-top:3px solid ' + colour + ';margin:18px 0 18px"></div>' +
+      '<div style="font:600 16px/1.4 -apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827">Sign in to ' + escapeHtml(support) + '</div>' +
+      '<div style="font:13.5px/1.6 -apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#6b7280;margin-top:6px">Enter your email and we will send you a sign-in link.</div>' +
+      '<div style="margin-top:16px"><span style="display:inline-block;background:' + colour + ';color:#fff;border-radius:8px;padding:11px 20px;font:600 14px -apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif">Email me a link</span></div>' +
+    '</div>';
 }
 
 // The email this account REALLY sends, fetched from the mail path — never redrawn here.
@@ -11806,44 +12025,43 @@ async function saveSignature() {
 
 async function saveBranding() {
   const status = document.getElementById('brandingStatus');
-  const name = (document.getElementById('brandName') || {}).value || '';
-  const color = (document.getElementById('brandColor') || {}).value || '';
+  const val = (id) => ((document.getElementById(id) || {}).value || '').trim();
+  const payload = {
+    brand_name: val('brandName'),
+    support_name: val('brandSupportName'),
+    email_from: val('brandEmailFrom'),
+    brand_color: val('brandColorHex'),
+  };
+  // The SAME rule the server applies, checked here first so the operator is told before a round trip:
+  // a colour is written into a stylesheet, so it must be exactly #rrggbb.
+  if (payload.brand_color && !/^#[0-9a-fA-F]{6}$/.test(payload.brand_color)) {
+    if (status) status.textContent = 'The accent colour must be a six-digit hex value such as #4f46e5.';
+    return;
+  }
   try {
-    // Full-document read-modify-write so no other setting of this account is lost. `logo_url` is
-    // ECHOED from the stored document — the logo endpoints are its only writer, and the server
-    // inherits the stored value anyway when the key is omitted (one writer per field).
-    const cur = await API.get('/account/' + currentAid() + '/settings');
-    const settings = Object.assign({}, (cur && cur.settings) || {});
-    const prev = settings.email_branding || {};
-    settings.email_branding = { brand_name: name, brand_color: color, logo_url: prev.logo_url || '' };
-    // The workspace settings route is PATCH /api/account/:id/settings — a PUT answers 405 (measured
-    // in a real browser on the live console, kanban t_feab8aff).
-    await API.patch('/account/' + currentAid() + '/settings', settings);
-    if (status) status.textContent = 'Branding saved.';
-    loadBrandPreview();
+    const d = await API.put('/account/branding', payload);
+    if (status) status.textContent = (d && d.detail) || 'Branding saved.';
+    await loadBrandingTab();
   } catch (e) {
     if (status) status.textContent = 'Could not save: ' + e.message;
   }
 }
 
-// The logo endpoints write `logo_url` with jsonb_set, and jsonb_set cannot CREATE a missing
-// intermediate key: on an account whose settings have no `email_branding` object yet — i.e. anyone
-// who uploads a logo before ever saving a name or colour — the pointer was silently dropped. The
-// tab then re-read "No logo uploaded" after a reload, and Branding::load (which reads only that
-// document) put NO header at all in the workspace's mail. Persist the pointer through the settings
-// write, which stores the whole document, so the logo survives a reload and reaches every email.
-// Name and colour come from the STORED document, never from the inputs, so an upload cannot save a
-// half-typed brand name the customer has not pressed Save on.
-async function persistLogoUrl(logoUrl) {
-  const cur = await API.get('/account/' + currentAid() + '/settings');
-  const settings = Object.assign({}, (cur && cur.settings) || {});
-  const prev = settings.email_branding || {};
-  settings.email_branding = {
-    brand_name: prev.brand_name || '',
-    brand_color: prev.brand_color || '',
-    logo_url: logoUrl,
-  };
-  await API.patch('/account/' + currentAid() + '/settings', settings);
+// The portal address — `portal_hosts`, one row per workspace, the same row the portal is served on.
+// The server's sentence is printed verbatim, so the console cannot claim an address it did not store.
+async function savePortalAddress() {
+  const status = document.getElementById('brandingStatus');
+  const domain = ((document.getElementById('portalDomain') || {}).value || '').trim().toLowerCase();
+  if (!domain) { if (status) status.textContent = 'Type your domain first, for example yourbusiness.com.'; return; }
+  try {
+    const d = await API.put('/portal-admin/settings', { domain: domain });
+    if (status) status.textContent = (d && d.portal_url)
+      ? ('Portal address saved: ' + d.portal_url + '. ' + ((d && d.dns) || ''))
+      : 'Portal address saved.';
+    await loadBrandingTab();
+  } catch (e) {
+    if (status) status.textContent = 'Could not save the portal address: ' + e.message;
+  }
 }
 
 async function uploadBrandingLogo() {
@@ -11864,8 +12082,9 @@ async function uploadBrandingLogo() {
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const d = await res.json();
-    await persistLogoUrl(d.logo_url || '');
-    renderBrandLogoPreview(d.logo_url);
+    // The server wrote `tenants.logo_url` itself: reload the ONE record instead of echoing a pointer
+    // back through the settings document (that two-step write is what the old jsonb path needed).
+    await loadBrandingTab();
     if (status) status.textContent = 'Logo uploaded.';
   } catch (e) { if (status) status.textContent = 'Upload failed: ' + e.message; }
 }
@@ -11877,8 +12096,7 @@ async function removeBrandingLogo() {
       method: 'DELETE', headers: { 'Authorization': 'Bearer ' + STATE.token },
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    await persistLogoUrl('');
-    renderBrandLogoPreview('');
+    await loadBrandingTab();
     if (status) status.textContent = 'Logo removed. Your name and colour were kept.';
   } catch (e) { if (status) status.textContent = 'Remove failed: ' + e.message; }
 }
@@ -15308,7 +15526,7 @@ window.appGuidePages = {
   notifications:   { title: "Notifications", desc: "Alerts about activity in your account that needs your attention.", actions: ["Read an alert", "Clear one you have handled"] },
   telnyx:          { requires: ["A Telnyx number connected to this account."], title: "Telnyx SMS/Voice", desc: "Send texts and place calls through your connected Telnyx number.", actions: ["Connect your Telnyx account", "Send a text", "Check the message log"] },
   tickets:         { requires: ["A list for tickets to land on: create one on the Lists screen, then choose it here.", "Inbound mail set up, if customers should be able to raise tickets by email."], title: "Support Tickets", desc: "Support requests raised in your account and their status. Only mail a person wrote opens a ticket — server reports (DMARC, bounces), newsletters and marketing blasts stay in the Shared Inbox, and any message can be turned into a ticket by hand.", actions: ["Open a ticket", "Reply and change its status"] },
-  branding:        { title: "Email Branding", desc: "One logo and one signature for every message this account sends. Upload the logo once — the app resizes it so it renders in Gmail, Outlook and Apple Mail on a phone or a desktop — then fill in the signature (name, title, company, phone and a short line) and press Save signature. Compose and every reply then open with both already in place; an individual address can use its own wording from the mail client's Signature button.", actions: ["Upload the company logo (PNG, JPEG, GIF or WebP — no size to choose)", "Fill in the signature and press Save signature", "Read the preview: it is the message the mailer really produces", "Send yourself a test email to see it in your own inbox"] },
+  branding:        { title: "Branding", desc: "ONE page and one record: your business display name, logo, accent colour, support name, email from-name and signature. Everything a customer sees is painted from it \u2014 the client portal sign-in page, every page inside the portal, your public booking page, the customer support portal, the header and footer of every email you send, and the signature under every message. Upload the logo once (PNG, JPEG, GIF or WebP, up to 2 MB \u2014 the app resizes it, so it is sharp on a phone and on a desktop) and the app refuses anything a browser could not safely draw: no SVG, and a colour must be a six-digit hex value such as #4f46e5. With no logo set, every page falls back to your name in plain text \u2014 never a broken image. The portal address field names the host your clients sign in at; the site only opens for a workspace whose plan includes the client portal.", actions: ["Type the business display name, support name and email from-name", "Pick the accent colour (the picker and the hex box are the same value)", "Upload the logo, or remove it to fall back to plain text", "Set the portal address your clients sign in at", "Fill in the signature and press Save signature", "Read the preview: it is the message the mailer really produces, and the sign-in page drawn from your values", "Send yourself a test email to see it in your own inbox"] },
   inbox:           { requires: ["A domain or subdomain with its DNS records, added on Email Domains and Sending. Until then this box can neither receive a reply nor send one."], title: "Shared Inbox", desc: "Your mail in one place: every message that arrived at your account's addresses. CoreSwift does not host your mail \u2014 you bring your own domain, and sending and receiving are TWO separate choices: send through your own Mailgun account or any SMTP service (Amazon SES, SendGrid, Postmark, Google Workspace), and receive through Mailgun or SendGrid. The setup page is three steps: the domain plus the keys those choices need, the mail records (MX, SPF/DKIM) each with a Copy button and a live Active / Waiting / Needs attention badge, then the inbox itself. The API key is the sending key (Mailgun \u2192 Settings \u2192 API Keys \u2192 Private API key, it starts key-) and the webhook signing key is the receiving key (Mailgun \u2192 Send \u2192 Domains \u2192 your domain \u2192 Webhook signing key); without the second one the domain can only send. One extra CNAME makes inbox.yourbusiness.com open your mail, and it is the only record that must be Proxied (orange cloud) \u2014 the mail records stay grey. Nothing is charged and no mailbox exists until the records verify, and the 30-day clock starts at your first verified inbox. When it ends the address still receives and only sending pauses: Keep inbox \u2014 $1/mo or Upgrade CRM brings sending back on the spot, and nothing is ever deleted. The meter at the bottom of the left column is your storage, with a banner and one email at 50, 75 and 99 per cent. Machine mail \u2014 bounce reports, disposable mailboxes, our own notifications and bulk advertising \u2014 stays in the inbox without creating a contact; a person writing in still does.", actions: ["Pick an address to narrow the list", "Open a message, star it, or file it under a label", "Received files: press a file's chip to open it in place (a picture or PDF draws on screen, with Download beside it), or press the ↓ arrow to save a copy", "Follow the three setup steps and press Check again when the records show Active", "LOG IN on an inbox row opens your branded address once it is live", "Receive-only? Use Keep inbox \u2014 $1/mo or Upgrade CRM to restore sending", "Catch-all is switched on Email Domains & Sending, not here", "Change how a domain RECEIVES (Mailgun, SendGrid, or nowhere) under the domain on the setup page \u2014 sending is untouched by it"] },
   "email-settings":{ title: "Email Domains & Sending", requires: ["A domain you control, with the DNS records this screen gives you."], desc: "The sending half of your mail: the domains you send from with their Catch-all switch and their keys, the mailboxes on each domain, auto-replies and a form to send from a mailbox. The Catch-all column accepts mail for addresses that do not exist on the domain and files it under Everything else (MISC); it is sold by the plan \u2014 on this ladder from Professional ($79) upward \u2014 and the plan is checked when mail arrives, so an account moved down keeps the setting remembered while unmatched mail is refused: the cell then reads \u201coff \u2014 not on your plan\u201d with a Clear button. Mailboxes are counted per plan, and at the ceiling the answer names the plan that adds more and charges nothing.", actions: ["Enable or disable catch-all on a domain", "Add a domain, choose how it sends and how it receives, and paste only the keys those choices need; Check again after the records go Active", "DNS records shows the exact MX, SPF and DKIM values a domain needs, with a Copy button, for any domain \u2014 not just while the account has no inbox", "Remove this domain deletes a domain you no longer want (and the inboxes on it; mail already received stays) after you type its name to confirm", "Create a mailbox \u2014 the button stays disabled until receiving and sending both verify"] },
   calendar:        { requires: ["A booking calendar with at least one position and its opening hours."], title: "Calendar", desc: "Your public calendar address, the booking calendars it shows, and the Google Calendar each one mirrors into. The card at the top is your address \u2014 <your-workspace>.coreswiftcrm.com \u2014 and it works the moment your account exists: anyone with it sees your open booking calendars and can reserve a place without an account. Change the name in front of the domain, or point a domain you own at the same calendar; the system address keeps answering either way, so a DNS mistake can never take your calendar away. Below it are your booking calendars with the Google Calendar each one pushes bookings into. Each calendar is also its own page under your address (for example acme.coreswiftcrm.com/consultations), and Give it its own address gives one calendar its own subdomain; a name already taken is refused with a plain sentence plus a suggested free one.", actions: ["Copy your calendar address, or open it to see what a visitor sees", "Change the calendar address name and press Save name", "To use your own domain: type it, press Save domain, point a CNAME at the address shown, then press Check now", "Open or create a booking calendar below, and connect Google Calendar to push its bookings into", "Give one calendar its own address (or remove it)"] },

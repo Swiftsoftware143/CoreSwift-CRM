@@ -39,12 +39,19 @@ pub async fn feature_registry(
     // admin. Authority is now the real flag, resolved server-side.
     crate::auth::platform_admin::require_platform_admin(&s.db, &c.sub).await?;
 
-    // Explicit columns rather than `SELECT *`: the old `Plan` model declared columns this table
-    // does not have, so a star-select failed to map and the endpoint 500ed.
+    // THE PER-PLAN STATE COMES FROM THE TABLE THE GATE READS (David, 2026-11-30). It used to come
+    // from `plans.features`, a legacy jsonb blob the resolver stopped reading when the module
+    // registry landed — so the console's checkbox and the gate's answer were two different facts,
+    // and ticking a feature on a plan changed nothing. `plan_module_features` is what
+    // `module_registry::resolve` reads, so the box and the door cannot disagree.
     let rows: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT slug, name, COALESCE(features, '{}'::jsonb) AS features
-           FROM plans
-          ORDER BY sort_order ASC NULLS LAST, name ASC",
+        "SELECT p.slug, p.name, \
+                COALESCE((SELECT jsonb_object_agg(f.key, pf.enabled) \
+                            FROM plan_module_features pf \
+                            JOIN module_features f ON f.id = pf.module_feature_id \
+                           WHERE pf.plan_id = p.id), '{}'::jsonb) AS features \
+           FROM plans p \
+          ORDER BY p.sort_order ASC NULLS LAST, p.name ASC",
     )
     .fetch_all(&s.db)
     .await?;
@@ -58,6 +65,21 @@ pub async fn feature_registry(
     .fetch_all(&s.db)
     .await?;
 
+    // WHOLE MODULES TOO (David, 2026-11-30: "as the admin I should be able to assign this feature to
+    // whatever plan that I want"). A capability can be sold as a MODULE (`plan_modules.enabled`, e.g.
+    // `client_portal`) and the feature-only matrix could not show it at all, so the one capability he
+    // asked to assign had no box. Both levels are returned, each with the state the resolver reads.
+    let mods: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT m.key, m.name, \
+                COALESCE((SELECT jsonb_object_agg(p.slug, pm.enabled) \
+                            FROM plan_modules pm JOIN plans p ON p.id = pm.plan_id \
+                           WHERE pm.module_id = m.id), '{}'::jsonb) AS plans \
+           FROM modules m WHERE m.is_active \
+          ORDER BY m.sort_order, m.key",
+    )
+    .fetch_all(&s.db)
+    .await?;
+
     Ok(Json(json!({
         "features": feats
             .into_iter()
@@ -67,6 +89,14 @@ pub async fn feature_registry(
                 "module": module,
                 "note": note.unwrap_or_default(),
                 "is_active": is_active,
+            }))
+            .collect::<Vec<_>>(),
+        "modules": mods
+            .into_iter()
+            .map(|(key, label, plans)| json!({
+                "key": key,
+                "label": label,
+                "plans": plans,
             }))
             .collect::<Vec<_>>(),
         "plans": rows

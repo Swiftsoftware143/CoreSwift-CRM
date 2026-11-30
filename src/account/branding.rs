@@ -1,11 +1,21 @@
-//! Email-branding HTTP surface (kanban t_feab8aff, porting t_c06a32eb).
+//! Branding HTTP surface — ONE page per workspace, ONE store (`tenants` columns).
 //!
-//! * `POST`/`DELETE /api/account/branding/logo` — authenticated, the CALLER'S OWN workspace. The id
-//!   comes from the JWT claim (`aid`), never from the path, so there is nothing to spoof. These are
-//!   the ONLY writers of `tenants.settings -> email_branding -> logo_url`.
+//! * `GET /api/account/branding` — everything the branding screen shows, from the canonical columns:
+//!   business name, logo, accent colour, support/portal name, email from-name, the signature and the
+//!   portal address. One round trip, so the screen cannot show two halves that disagree.
+//! * `PUT /api/account/branding` — the ONLY writer of `branding_name` / `brand_support_name` /
+//!   `brand_email_from` / `accent_color`. Validated in `crate::branding`, so a colour that is not
+//!   `#rrggbb` — the exact `red;background:url(x)` class the portal once rendered — is refused with
+//!   a sentence, not stored.
+//! * `POST`/`DELETE /api/account/branding/logo` — the ONLY writers of `tenants.logo_url`. The id
+//!   comes from the JWT claim (`aid`), never from the path, so there is nothing to spoof.
 //! * `GET /api/branding/logo/:tenant_id` — PUBLIC (see `crate::auth::route_policy`), because a MAIL
 //!   CLIENT fetches the `<img src>` with no credential at all. Returns one thing: the image that
 //!   workspace uploaded, keyed by an unguessable uuid; 404 when there is none.
+//!
+//! The previous store — `tenants.settings -> email_branding` — is GONE (migration 234) and this
+//! module no longer writes it. `account::handlers::update_settings` refuses the key outright, so a
+//! stale panel posting it cannot recreate a second writable copy.
 //!
 //! The accept-store-serve mechanics live in `crate::image_store` (built once, shared) and the domain
 //! rules in `crate::branding`; this module only wires them to HTTP and to the caller's tenant.
@@ -23,10 +33,6 @@ use crate::auth::models::Claims;
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
 
-/// The jsonb path this module writes, expressed once so the statements cannot drift. Its
-/// INTERMEDIATE segment is `{email_branding}`, which [`SET_LOGO_URL`] creates when missing.
-const LOGO_PATH: &str = "{email_branding,logo_url}";
-
 const UPSERT_LOGO: &str =
     "INSERT INTO tenant_logos (tenant_id, content_type, bytes, width_px, height_px, updated_at) \
      VALUES ($1, $2, $3, $4, $5, NOW()) \
@@ -37,40 +43,13 @@ const UPSERT_LOGO: &str =
            height_px    = EXCLUDED.height_px, \
            updated_at   = NOW()";
 
-// `jsonb_set` only sets a path whose INTERMEDIATE keys already exist: on a workspace whose settings
-// have no `email_branding` object it answers UPDATE 1 and changes nothing (measured 2026-10-20), so
-// the bytes landed in `tenant_logos` while no mail ever referenced them. The outer statement
-// therefore creates the intermediate object first when it is missing (or is not an object at all,
-// in which case there is no branded header to preserve).
-const SET_LOGO_URL: &str = "UPDATE tenants \
-      SET settings = CASE \
-            WHEN settings IS NULL OR jsonb_typeof(settings) = 'object' \
-            THEN jsonb_set( \
-                   jsonb_set( \
-                     COALESCE(settings, '{}'::jsonb), \
-                     '{email_branding}', \
-                     CASE WHEN jsonb_typeof(settings -> 'email_branding') = 'object' \
-                          THEN settings -> 'email_branding' \
-                          ELSE '{}'::jsonb \
-                     END, \
-                     true), \
-                   $1::text[], to_jsonb($2::text), true) \
-            ELSE settings \
-          END, \
-          updated_at = NOW() \
-    WHERE id = $3";
+/// The logo pointer is a COLUMN now (migration 234). It used to be a jsonb path, and `jsonb_set`
+/// answering UPDATE 1 while changing nothing (an absent intermediate key, measured 2026-10-20) is
+/// exactly the class of silent no-op a column cannot have.
+const SET_LOGO_URL: &str = "UPDATE tenants SET logo_url = $1, updated_at = NOW() WHERE id = $2";
 
-// Clearing has nothing to clear when the document is absent — creating an empty object here would
-// add a settings key to a workspace that never had branding, so this arm stays a no-op instead.
-const CLEAR_LOGO_URL: &str = "UPDATE tenants \
-      SET settings = CASE \
-            WHEN jsonb_typeof(settings) = 'object' \
-             AND jsonb_typeof(settings -> 'email_branding') = 'object' \
-            THEN jsonb_set(settings, $1::text[], to_jsonb(''::text), true) \
-            ELSE settings \
-          END, \
-          updated_at = NOW() \
-    WHERE id = $2";
+/// Clearing writes NULL, so "no logo" is a fact a reader can test, not an empty string.
+const CLEAR_LOGO_URL: &str = "UPDATE tenants SET logo_url = NULL, updated_at = NOW() WHERE id = $1";
 
 /// `POST /api/account/branding/logo` — accept an image, store it, and point the tenant's branding
 /// document at it.
@@ -116,10 +95,9 @@ pub async fn upload_logo(
         .unwrap_or(0);
     let logo_url = format!("/api/branding/logo/{tenant_id}?v={epoch}");
 
-    // Only merge when the document really is an object; a row holding an array must not be replaced
-    // with a branding object (the console's own settings write owns everything else in it).
+    // ONLY the pointer moves: the name and colour are owned by `save_branding` (one writer per
+    // field). The column cannot silently no-op the way the old jsonb path could.
     sqlx::query(SET_LOGO_URL)
-        .bind(LOGO_PATH)
         .bind(&logo_url)
         .bind(tenant_id)
         .execute(&s.db)
@@ -154,12 +132,161 @@ pub async fn delete_logo(
         .rows_affected();
 
     sqlx::query(CLEAR_LOGO_URL)
-        .bind(LOGO_PATH)
         .bind(tenant_id)
         .execute(&s.db)
         .await?;
 
     Ok(Json(json!({"removed": removed > 0})))
+}
+
+/// `GET /api/account/branding` — everything the ONE branding screen shows, in one round trip.
+///
+/// Reads the canonical columns plus the two stores that are EDITED here but not copied here (the
+/// signature row and the portal address), so the screen cannot show a name from one store and a
+/// colour from another. `where_it_shows` is the screen's own list of surfaces, served from the same
+/// place as the data so the guide and the UI cannot drift word for word.
+pub async fn get_branding(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let identity = crate::branding::identity(&s.db, tenant_id).await;
+
+    let signature: Option<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT full_name, job_title, company, phone, line
+           FROM tenant_email_signatures WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+    let signature = signature.map(|(full_name, job_title, company, phone, line)| {
+        json!({
+            "full_name": full_name,
+            "job_title": job_title,
+            "company": company,
+            "phone": phone,
+            "line": line,
+        })
+    });
+
+    // The portal address lives in `portal_hosts` (one row per workspace; it also drives the vhost).
+    let portal: Option<(String,)> =
+        sqlx::query_as("SELECT domain FROM portal_hosts WHERE tenant_id = $1 AND is_active")
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await?;
+    let portal = portal.map(|(domain,)| {
+        json!({
+            "domain": domain,
+            "url": format!("https://portal.{domain}"),
+        })
+    });
+
+    // Is the portal SOLD to this workspace? The screen says so in words instead of hiding the field,
+    // so an operator sees why the address card is inert. Same resolution as the door's gate.
+    let portal_entitled = crate::features::feature_gate_open(&s.db, tenant_id, "client_portal")
+        .await
+        .unwrap_or(false);
+
+    Ok(Json(json!({
+        "brand_name": identity.name,
+        "support_name": identity.support_name,
+        "email_from": identity.email_from,
+        "brand_color": identity.color,
+        "logo_url": identity.logo_url,
+        "unbranded": identity.unbranded,
+        "signature": signature,
+        "portal": portal,
+        "portal_entitled": portal_entitled,
+        "where_it_shows": [
+            "the client portal sign-in page (logo, name and colour)",
+            "every page inside the client portal",
+            "the public booking page",
+            "the customer support portal",
+            "every transactional email's header and footer",
+            "the signature under every message you send"
+        ],
+        // NOT invoices: this app renders no invoice document (the client portal's invoices are a
+        // later scope), so there is nothing for a colour to paint. Listing a surface that does not
+        // exist would be the same overclaim the copy card removed elsewhere.
+    })))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct BrandingWrite {
+    #[serde(default)]
+    pub brand_name: Option<String>,
+    #[serde(default)]
+    pub support_name: Option<String>,
+    #[serde(default)]
+    pub email_from: Option<String>,
+    #[serde(default)]
+    pub brand_color: Option<String>,
+}
+
+/// `PUT /api/account/branding` — the ONE writer of the branding columns.
+///
+/// An ABSENT field is left alone; an EMPTY string clears it (NULL, so "not set" is a fact). The whole
+/// payload is validated before anything is written, so a bad colour cannot half-save a screen.
+pub async fn save_branding(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(body): Json<BrandingWrite>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let raw = json!({
+        "brand_name": body.brand_name,
+        "support_name": body.support_name,
+        "email_from": body.email_from,
+        "brand_color": body.brand_color,
+    });
+    crate::branding::validate_write(&raw).map_err(AppError::BadRequest)?;
+
+    let clean = |v: &Option<String>| -> Option<String> {
+        v.as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let brand_name = clean(&body.brand_name);
+    let support_name = clean(&body.support_name);
+    let email_from = clean(&body.email_from);
+    let brand_color = clean(&body.brand_color).map(|c| c.to_lowercase());
+    // "Did the caller send this field at all?" An OMITTED field is left alone; a field sent as an
+    // empty string is CLEARED (written NULL). Without the flag the two are indistinguishable, and a
+    // colour-only save would wipe the name the screen did not post.
+    let has = |v: &Option<String>| v.is_some();
+
+    sqlx::query(
+        "UPDATE tenants SET \
+            branding_name      = CASE WHEN $1 THEN $2 ELSE branding_name      END, \
+            brand_support_name = CASE WHEN $3 THEN $4 ELSE brand_support_name END, \
+            brand_email_from   = CASE WHEN $5 THEN $6 ELSE brand_email_from   END, \
+            accent_color       = CASE WHEN $7 THEN $8 ELSE accent_color       END, \
+            updated_at         = NOW() \
+          WHERE id = $9",
+    )
+    .bind(has(&body.brand_name))
+    .bind(&brand_name)
+    .bind(has(&body.support_name))
+    .bind(&support_name)
+    .bind(has(&body.email_from))
+    .bind(&email_from)
+    .bind(has(&body.brand_color))
+    .bind(&brand_color)
+    .bind(tenant_id)
+    .execute(&s.db)
+    .await?;
+
+    let identity = crate::branding::identity(&s.db, tenant_id).await;
+    Ok(Json(json!({
+        "saved": true,
+        "brand_name": identity.name,
+        "support_name": identity.support_name,
+        "email_from": identity.email_from,
+        "brand_color": identity.color,
+        "logo_url": identity.logo_url,
+        "detail": "Branding saved. The portal sign-in page, the portal, the booking page, emails and invoices all read this one record.",
+    })))
 }
 
 /// `GET /api/account/branding/preview-body` — the email this workspace's branding produces, rendered

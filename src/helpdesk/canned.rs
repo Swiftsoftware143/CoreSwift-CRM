@@ -312,13 +312,17 @@ pub async fn render_handler(
         .filter(|n| !n.trim().is_empty())
         .and_then(|n| n.split_whitespace().next().map(str::to_string));
 
-    let site_name =
-        sqlx::query_scalar::<_, String>("SELECT name FROM helpdesk_sites WHERE tenant_id = $1")
-            .bind(tid)
-            .fetch_optional(&s.db)
-            .await
-            .ok()
-            .flatten();
+    // ONE branding record (David, 2026-11-30): the support name, else the business name, else the
+    // desk's own site row — the same order every other client-facing surface uses.
+    let site_name = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(NULLIF(btrim(t.brand_support_name), ''), NULLIF(btrim(t.branding_name), ''), hs.name) \
+           FROM helpdesk_sites hs JOIN tenants t ON t.id = hs.tenant_id WHERE hs.tenant_id = $1",
+    )
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await
+    .ok()
+    .flatten();
 
     let contact_first = contact_name
         .as_deref()

@@ -24,8 +24,14 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/:id/settings",
             axum::routing::patch(handlers::update_settings),
         )
-        // Per-tenant email branding (kanban t_feab8aff). The id comes from the JWT claim, NOT the
-        // path, so there is nothing to spoof; these are the only writers of `logo_url`.
+        // THE ONE BRANDING RECORD (David, 2026-11-30): one screen, one store. The id comes from the
+        // JWT claim, never from the path, so a workspace cannot write another's brand.
+        .route(
+            "/branding",
+            axum::routing::get(branding::get_branding).put(branding::save_branding),
+        )
+        // Per-tenant logo. These are the ONLY writers of `tenants.logo_url`, and the bytes live in
+        // `tenant_logos`, served by the PUBLIC GET /api/branding/logo/:id a mail client fetches.
         .route(
             "/branding/logo",
             axum::routing::post(branding::upload_logo).delete(branding::delete_logo),

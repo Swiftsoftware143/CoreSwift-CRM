@@ -2237,20 +2237,50 @@ PATCH /api/account/:id — Update name</pre>
 </section>
 
 
-<h2>Email branding</h2>
-<p><strong>Settings &rarr; Email Branding</strong> puts this account's own logo, display name and
-colour on every transactional email it sends — the welcome/credentials mail, password resets and
-purchase confirmations. The branding is this account's; nothing is shared with another account.</p>
+<section id="branding">
+<h2 class="sec-title"><span class="sec-num">🎨</span> Branding &mdash; set it once</h2>
+<p><strong>Settings &rarr; Branding</strong> is the only place to set brand. It saves ONE record, and
+every customer-facing surface is painted from it, so you never have to go looking through the
+software for a second copy of your logo or colour.</p>
+
+<h3>What changes where, the moment you save</h3>
 <ul>
-<li><strong>Brand display name</strong> — up to 60 characters. Printed above the message, and used as
-the logo's <code>alt</code> text so a blocked image still says whose mail it is.</li>
-<li><strong>Brand colour</strong> — a hex colour, painted as the rule under the logo. Default
-<code>#4f46e5</code>.</li>
-<li><strong>Logo</strong> — PNG, JPEG, GIF or WebP, up to 2 MB, with a live preview, <em>Upload logo</em>
-and <em>Remove logo</em>. Uploads are checked against the same size limit the server enforces.</li>
+<li><strong>the client portal sign-in page</strong> &mdash; your logo, your support name and your accent colour.</li>
+<li><strong>every page inside the client portal</strong> &mdash; the same header, colour and logo.</li>
+<li><strong>the public booking page</strong> &mdash; your name, colour and logo on the page a visitor books from.</li>
+<li><strong>the customer support portal</strong> &mdash; the same header and colour your customers see when they raise a request.</li>
+<li><strong>every transactional email&rsquo;s header and footer</strong> &mdash; logo, display name, the colour rule, the from-name and your signature.</li>
 </ul>
-<p>An account with neither a name nor a logo gets exactly the mail it got before this feature
-existed. Removing the logo keeps the name and the colour.</p>
+
+<h3>The fields on the screen</h3>
+<ul>
+<li><strong>Business display name</strong> &mdash; up to 60 characters. The name your customers see, and
+the logo&rsquo;s <code>alt</code> text so a blocked image still says whose page it is.</li>
+<li><strong>Support / portal name</strong> &mdash; what your desk and portal call themselves, for example
+&ldquo;Giraudy Capital Support&rdquo;. Leave it blank to use the business display name.</li>
+<li><strong>Email &ldquo;from&rdquo; name</strong> &mdash; the friendly name on the messages your customers
+receive. The sending address stays the one this app has verified, so mail keeps arriving.</li>
+<li><strong>Accent colour</strong> &mdash; six-digit hex such as <code>#4f46e5</code>. The colour picker and
+the hex box are the same value. Anything that is not a six-digit hex is refused, because this value is
+painted into the page.</li>
+<li><strong>Logo</strong> &mdash; PNG, JPEG, GIF or WebP, up to 2 MB, with <em>Upload logo</em> and
+<em>Remove logo</em>. It is resized for you, so it stays sharp on a phone and on a desktop. SVG is
+refused &mdash; it can run code. No logo means your name in plain text, never a broken image.</li>
+<li><strong>Portal address</strong> &mdash; your domain. The portal is served at
+<code>portal.yourbusiness.com</code>; point a DNS record for <code>portal</code> at this service. The
+card tells you when the client portal is not included in your plan, in words, instead of hiding the box.</li>
+<li><strong>Signature (workspace default)</strong> &mdash; name, title, company, phone and one short line,
+printed under your logo on every message. An individual address can use its own wording instead, in
+the mail client&rsquo;s Signature button.</li>
+<li><strong>What it looks like</strong> &mdash; your portal sign-in page drawn from the values above, and
+the list of surfaces it reaches. It updates as you type; press <em>Save branding</em> to publish.</li>
+<li><strong>Preview the email</strong> &mdash; the message a new customer receives, rendered by the mailer
+itself from your <em>saved</em> branding. <em>Send me a test email</em> mails that same message to your
+own address.</li>
+</ul>
+<p>An account that has never set any branding keeps the look it had before: the app&rsquo;s own header on
+mail, and the default colour everywhere. Removing the logo keeps the name and the colour.</p>
+</section>
 
 <h2>Accounts</h2>
 <p><strong>Sidebar &rarr; Accounts</strong> (in the Settings group) lists this account&rsquo;s accounts. A account is a name &mdash; a label you give a part of the business, such as &ldquo;Miami office&rdquo; or &ldquo;Wholesale&rdquo; &mdash; and the one marked <em>Default</em> is the account a new session is meant to open.</p>
@@ -2354,9 +2384,11 @@ once.</p>
 <p><strong>What catch-all is not.</strong> It does not create addresses. A catch-all message is not a mailbox, cannot be signed into, and does not start a trial &mdash; it is one bucket inside the inbox you already have.</p>
 
 <p><strong>Which mail opens a ticket.</strong> Mail from a <em>person</em> opens a ticket. Reports from mail servers (DMARC, bounces, delivery failures), newsletters and marketing blasts still arrive in your inbox, but they do not open a ticket &mdash; so the work queue holds only mail somebody wrote. If one of those really needs an answer, open it and press <strong>Turn into a ticket</strong>.</p>
-<h2>Your logo and signature on outgoing mail</h2>
-<p><strong>One logo and one account signature, both applied automatically.</strong> Open <strong>Email Branding</strong> in the account menu: upload the company logo, then fill in the signature &mdash; name, title, company, phone and one short line &mdash; and press <strong>Save signature</strong>. From then on every new message and every reply opens with the logo and the signature already in place under the text you type, so you type only the subject and the message.</p>
-<p><strong>You never size the logo.</strong> Any PNG, JPEG, GIF or WebP up to 2 MB is accepted and the app resizes it for email, so it looks sharp and the right size in Gmail, Outlook and Apple Mail on a phone as well as on a desktop. The preview on the Email Branding screen shows what your customers will see.</p>
+<h2>Your logo, colour and signature on everything a customer sees</h2>
+<p><strong>One place, one record.</strong> Open <strong>Branding</strong> in the account menu. That screen is the only place to set brand, and what you save there paints every customer-facing surface: the client portal sign-in page, every page inside the portal, your public booking page, the header and footer of every email you send, and your invoices.</p>
+<p><strong>What you fill in.</strong> The business display name (up to 60 characters), the support or portal name (what your desk and portal call themselves), the email &ldquo;from&rdquo; name, the accent colour (a six-digit hex such as <code>#4f46e5</code> &mdash; the picker and the hex box are the same value), the logo, your portal address and the signature. Press <strong>Save branding</strong> once; the screen&rsquo;s <strong>What it looks like</strong> card draws your portal sign-in page from the values you typed.</p>
+<p><strong>You never size the logo.</strong> Any PNG, JPEG, GIF or WebP up to 2 MB is accepted and the app resizes it for email and for the page, so it looks sharp in Gmail, Outlook and Apple Mail on a phone as well as on a desktop. SVG is refused because it can run code. With no logo set, every page falls back to your name in plain text &mdash; never a broken image. Removing the logo keeps the name and the colour.</p>
+<p><strong>The colour is checked twice.</strong> A value that is not a six-digit hex is refused when you save, and ignored when a page draws it &mdash; so a stray rule can never become a broken page.</p>
 <p><strong>Per address, if you want.</strong> In the mail client press <strong>Signature</strong> and choose, for one address: use the account signature, write its own wording (a blank field falls back to the account value for that field), or send without a signature &mdash; useful for a no-reply address. Every other address keeps following the account signature.</p>
 <p><strong>Leave it off one message.</strong> The compose window shows the signature under the message with an <strong>Include the signature on this message</strong> box already ticked. Untick it and that one message &mdash; or that one reply &mdash; goes without the signature. Nothing is saved, so the next message starts signed again.</p>
 <p><strong>Changing or deleting the logo never breaks mail you already sent.</strong> The logo travels inside each message rather than being fetched from a link, so a message sent last month still shows the logo it was sent with even after the logo is replaced or removed. New messages use the new logo immediately.</p>

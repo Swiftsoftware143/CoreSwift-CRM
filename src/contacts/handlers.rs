@@ -421,6 +421,35 @@ pub async fn delete(
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
     let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
 
+    // THE CLIENT'S DOCUMENTS ARE OBJECTS, NOT ROWS (kanban t_adec685a). Deleting a client must take
+    // their portal files out of the bucket, not only off the contact — the erasure standard promises
+    // the data is gone. Purged BEFORE the transaction: if the bucket cannot be reached the delete is
+    // refused, because "client removed" must not be a claim while their documents still exist.
+    if let Some(r2) = state.r2.as_ref() {
+        let _ = r2; // the presence of the bucket is what makes the purge possible at all
+        match crate::client_portal::purge_contact(&state, account_id, id).await {
+            Ok(_) => {}
+            Err(e) => {
+                return Err(AppError::Internal(format!(
+                    "this client's portal documents could not be purged, so the client was not deleted: {e}"
+                )))
+            }
+        }
+    } else if let Ok(n) = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM portal_files WHERE tenant_id = $1 AND contact_id = $2",
+    )
+    .bind(account_id)
+    .bind(id)
+    .fetch_one(&state.db)
+    .await
+    {
+        if n > 0 {
+            return Err(AppError::Internal(
+                "this client has portal documents but file storage is not configured, so they cannot be purged and the client was not deleted".into(),
+            ));
+        }
+    }
+
     let mut tx = state.db.begin().await?;
 
     // WHICH contact went, read BEFORE the row does: once the row is gone there is nothing left to

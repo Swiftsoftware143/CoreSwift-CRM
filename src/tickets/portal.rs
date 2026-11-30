@@ -148,43 +148,25 @@ fn esc(s: &str) -> String {
 /// mail and the page a customer opens from it cannot disagree. Every value is HTML-escaped: this is
 /// user-supplied text being written into markup.
 pub async fn page(State(s): State<AppState>, Path(tenant_id): Path<Uuid>) -> Response {
-    let branding = crate::branding::load(&s.db, tenant_id).await;
-    let tenant_name: Option<String> = sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
-        .bind(tenant_id)
-        .fetch_optional(&s.db)
-        .await
-        .ok()
-        .flatten();
-
-    let brand_name = branding
-        .as_ref()
-        .map(|b| b.brand_name.clone())
-        .filter(|n| !n.trim().is_empty())
-        .or(tenant_name)
-        .unwrap_or_else(|| "Support".to_string());
-    // A COLOUR GOES INTO A STYLESHEET, WHERE HTML-ESCAPING PROTECTS NOTHING. Measured live
-    // 2026-11-20: a brand_color of `red;background:url(x)` was written straight into the <style> block
-    // and the page carried `background:url(x)` twice. The settings write already validates the hex, but
-    // this page must not depend on another door having done so — a stored value that is not a plain
-    // #rgb/#rrggbb/#rrggbbaa colour is ignored here and the default is used.
-    let brand_colour = branding
-        .as_ref()
-        .map(|b| b.brand_color.trim().to_string())
-        .filter(|c| {
-            let hex = c.strip_prefix('#').unwrap_or("");
-            !hex.is_empty()
-                && hex.chars().all(|ch| ch.is_ascii_hexdigit())
-                && matches!(hex.len(), 3 | 6 | 8)
-        })
-        .unwrap_or_else(|| crate::branding::DEFAULT_BRAND_COLOR.to_string());
-    let logo = match branding.as_ref() {
-        Some(b) if !b.logo_url.trim().is_empty() => format!(
+    // ONE STORE (David, 2026-11-30): the support portal paints the SAME branding record the client
+    // portal, the booking page and every email read. `identity` already falls back to the workspace
+    // name and to the default colour, and it re-validates a stored colour at RENDER time.
+    let brand = crate::branding::identity(&s.db, tenant_id).await;
+    let brand_name = if brand.name.trim().is_empty() {
+        "Support".to_string()
+    } else {
+        brand.name.clone()
+    };
+    let brand_colour = brand.color.clone();
+    let logo = if brand.logo_url.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
             "<img src=\"{src}\" alt=\"{name}\" style=\"max-height:40px;max-width:220px; \
              display:block\">",
-            src = esc(&b.logo_url),
+            src = esc(&brand.logo_url),
             name = esc(&brand_name)
-        ),
-        _ => String::new(),
+        )
     };
 
     let html = PORTAL_HTML

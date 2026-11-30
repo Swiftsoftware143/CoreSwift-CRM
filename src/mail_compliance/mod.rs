@@ -99,6 +99,33 @@ pub fn unsubscribe_url(tenant_id: Uuid, address: &str, mail_class: &str) -> Stri
     )
 }
 
+/// The same opt-out link, hosted on the BUSINESS'S OWN portal host when it has one
+/// (David, 2026-11-30, white-label): every link in a client's mail must belong to the tenant, so
+/// "Stop these emails" cannot send a client to the platform's domain. The token is host-independent
+/// (it signs tenant + address + class), so the app serves it identically on either host.
+pub async fn unsubscribe_url_for(
+    db: &PgPool,
+    tenant_id: Uuid,
+    address: &str,
+    mail_class: &str,
+) -> String {
+    let domain: Option<String> = sqlx::query_scalar(
+        "SELECT domain FROM portal_hosts WHERE tenant_id = $1 AND is_active LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    match domain {
+        Some(d) => format!(
+            "https://portal.{d}/api/public/unsubscribe/{}",
+            token_for(tenant_id, address, mail_class)
+        ),
+        None => unsubscribe_url(tenant_id, address, mail_class),
+    }
+}
+
 /// Which stored suppression rows stop a message of this class.
 fn blocking_classes(mail_class: &str) -> &'static [&'static str] {
     match mail_class {
@@ -425,7 +452,7 @@ pub async fn gate(db: &PgPool, tenant_id: Uuid, address: &str, mail_class: &str)
     let mut footer_text = String::new();
 
     if mail_class != CLASS_TRANSACTIONAL {
-        let url = unsubscribe_url(tenant_id, &addr, mail_class);
+        let url = unsubscribe_url_for(db, tenant_id, &addr, mail_class).await;
         headers.push(("h:List-Unsubscribe".to_string(), format!("<{url}>")));
         // RFC 8058: lets Gmail/Yahoo render their own unsubscribe button and post it with no human.
         headers.push((

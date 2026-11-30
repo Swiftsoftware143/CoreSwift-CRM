@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+__FAVICON__
+<title>__BRAND_NAME__ · Client portal</title>
+<style>
+  :root{--bg:#f4f6fb;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:__BRAND_COLOR__;
+        --ok:#059669;--warn:#b45309;--err:#dc2626;--soft:#eef2ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+  header{background:var(--brand);color:#fff;padding:18px 20px}
+  header .wrap{max-width:900px;margin:0 auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+  header h1{margin:0;font-size:19px;font-weight:650}
+  header p{margin:3px 0 0;opacity:.92;font-size:13px}
+  main{max-width:900px;margin:0 auto;padding:20px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px;
+        margin-bottom:16px;box-shadow:0 1px 3px rgba(15,23,42,.06)}
+  .card h2{margin:0 0 4px;font-size:16.5px}
+  .hint{margin:0 0 14px;color:var(--muted);font-size:13px}
+  label{display:block;font-size:13px;font-weight:600;margin-bottom:5px}
+  input[type=email],input[type=text],textarea{width:100%;padding:10px 12px;border:1px solid var(--line);
+        border-radius:9px;font:inherit;background:#fff;color:inherit}
+  input:focus,textarea:focus{outline:none;border-color:var(--brand);box-shadow:0 0 0 3px rgba(79,70,229,.14)}
+  textarea{min-height:96px;resize:vertical}
+  button{font:inherit;border:none;border-radius:9px;padding:10px 16px;cursor:pointer;
+         background:var(--brand);color:#fff;font-weight:650}
+  button:disabled{opacity:.55;cursor:default}
+  button.ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
+  button.ghost:hover{background:var(--bg);color:var(--ink)}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  .spread{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
+  .tabs{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
+  .tab{padding:8px 16px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--muted);
+       font-weight:600;font-size:13.5px;cursor:pointer}
+  .tab.active{background:var(--brand);border-color:var(--brand);color:#fff}
+  .list{border:1px solid var(--line);border-radius:11px;overflow:hidden}
+  .item{display:flex;justify-content:space-between;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);
+        align-items:center;flex-wrap:wrap}
+  .item:last-child{border-bottom:none}
+  .item .t{font-weight:600}
+  .meta{color:var(--muted);font-size:12.5px;display:flex;gap:12px;flex-wrap:wrap;margin-top:2px}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:700;
+        letter-spacing:.03em;text-transform:uppercase;background:var(--soft);color:var(--brand)}
+  .pill.ok{background:#ecfdf5;color:var(--ok)}
+  .pill.off{background:#f1f5f9;color:var(--muted)}
+  .pill.warn{background:#fffbeb;color:var(--warn)}
+  .msg{border-left:3px solid var(--line);padding:6px 12px;margin-bottom:12px}
+  .msg.client{border-left-color:var(--brand)}
+  .msg .who{font-size:12px;color:var(--muted);margin-bottom:2px}
+  .msg .body{white-space:pre-wrap}
+  .err{background:#fef2f2;color:var(--err);border:1px solid #fecaca;border-radius:9px;padding:10px 12px;
+       font-size:13.5px;margin-bottom:12px}
+  .ok{background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;border-radius:9px;padding:10px 12px;
+      font-size:13.5px;margin-bottom:12px}
+  .empty{color:var(--muted);font-size:14px;text-align:center;padding:24px 12px}
+  .foot{color:var(--muted);font-size:12px;text-align:center;padding:6px 0 34px}
+  .hide{display:none!important}
+  .drop{border:2px dashed var(--line);border-radius:12px;padding:20px;text-align:center;color:var(--muted);
+        font-size:13.5px;margin-top:10px}
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    __BRAND_LOGO__
+    <div>
+      <h1>__BRAND_NAME__</h1>
+      <p id="brandLine">Your projects, your files and your messages — in one place.</p>
+    </div>
+  </div>
+</header>
+<main>
+  <div id="error" class="err hide"></div>
+  <div id="notice" class="ok hide"></div>
+
+  <!-- 1. Sign in by emailed link -->
+  <section id="loginView" class="card">
+    <h2>Open your portal</h2>
+    <p class="hint">Enter the email address this business knows you by. We will send you a sign-in
+      link — it works once and expires in 30 minutes.</p>
+    <div class="row" style="align-items:flex-end">
+      <div style="flex:1;min-width:240px">
+        <label for="email">Your email</label>
+        <input id="email" type="email" autocomplete="email" placeholder="you@example.com">
+      </div>
+      <button id="linkBtn" type="button">Email me a sign-in link</button>
+    </div>
+    <p class="hint" style="margin:14px 0 0">Already have a link? Open it from your inbox — it brings
+      you back here, signed in.</p>
+  </section>
+
+  <!-- 2. The portal -->
+  <section id="portalView" class="hide">
+    <div class="spread" style="margin-bottom:14px">
+      <div>
+        <h2 style="margin:0" id="hello">Hello</h2>
+        <p class="hint" style="margin:2px 0 0" id="whoLine"></p>
+      </div>
+      <button id="outBtn" class="ghost" type="button">Sign out</button>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" data-tab="deals" type="button">Projects</button>
+      <button class="tab" data-tab="files" type="button">Files</button>
+      <button class="tab" data-tab="messages" type="button">Messages</button>
+    </div>
+
+    <!-- Projects -->
+    <section id="tab-deals" class="card">
+      <h2>Your projects</h2>
+      <p class="hint">Everything the team is working on for you, newest first.</p>
+      <div id="dealsBody"><div class="empty">Loading…</div></div>
+    </section>
+
+    <!-- Files -->
+    <section id="tab-files" class="card hide">
+      <h2>Your files</h2>
+      <p class="hint">Upload a document and the team can see it immediately. Downloads link is private
+        and expires after five minutes.</p>
+      <div class="row">
+        <input id="fileInput" type="file" style="font:inherit">
+        <button id="uploadBtn" type="button">Upload</button>
+        <span id="uploadState" style="font-size:13px;color:var(--muted)"></span>
+      </div>
+      <div class="drop">Documents up to 25 MB — PDF, Word, Excel, PowerPoint, images, text, CSV or zip.</div>
+      <div id="filesBody" style="margin-top:16px"><div class="empty">Loading…</div></div>
+    </section>
+
+    <!-- Messages -->
+    <section id="tab-messages" class="hide">
+      <div class="card">
+        <div class="spread">
+          <div>
+            <h2>Messages</h2>
+            <p class="hint" style="margin-bottom:0">Your conversations with the team — and only yours.</p>
+          </div>
+          <button id="newThreadBtn" type="button">+ New message</button>
+        </div>
+      </div>
+      <div id="threadsBody"><div class="empty">Loading…</div></div>
+      <div id="threadView" class="hide">
+        <div class="card">
+          <div class="spread">
+            <div>
+              <h2 id="threadSubject">Conversation</h2>
+              <div class="meta" id="threadMeta"></div>
+            </div>
+            <button id="backBtn" class="ghost" type="button">← Back</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Conversation</h2>
+          <div id="threadMessages"></div>
+          <div style="margin-top:12px">
+            <label for="replyBox">Reply</label>
+            <textarea id="replyBox" placeholder="Write your reply…"></textarea>
+            <div class="row" style="margin-top:10px"><button id="replyBtn" type="button">Send reply</button></div>
+          </div>
+        </div>
+      </div>
+      <div id="newThreadView" class="card hide">
+        <div class="spread">
+          <h2>New message</h2>
+          <button id="cancelThreadBtn" class="ghost" type="button">← Back</button>
+        </div>
+        <div style="margin:12px 0">
+          <label for="ntSubject">Subject</label>
+          <input id="ntSubject" type="text" placeholder="What is this about?">
+        </div>
+        <div style="margin:12px 0">
+          <label for="ntBody">Message</label>
+          <textarea id="ntBody" placeholder="Tell us what you need…"></textarea>
+        </div>
+        <button id="ntSend" type="button">Send</button>
+      </div>
+    </section>
+  </section>
+
+  <div class="foot">This portal belongs to __BRAND_NAME__ · it shows only your own projects, files and messages.</div>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var STORE = 'cs_client_portal';
+  var state = { token: null, email: null, tab: 'deals', thread: null };
+
+  function $(id) { return document.getElementById(id); }
+  function show(el, on) { if (el) el.classList.toggle('hide', !on); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function sayError(msg) {
+    var el = $('error');
+    el.textContent = msg;
+    show(el, true);
+    setTimeout(function () { show(el, false); }, 7000);
+  }
+  function sayOk(msg) {
+    var el = $('notice');
+    el.textContent = msg;
+    show(el, true);
+    setTimeout(function () { show(el, false); }, 6000);
+  }
+  function bytes(n) {
+    if (n == null) return '';
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+  function when(iso) {
+    try { return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
+    catch (e) { return ''; }
+  }
+
+  // The grant lives in sessionStorage (per origin, gone when the tab closes) and travels in the
+  // x-portal-token HEADER. It is never a cookie and never a query parameter, so nothing sent to
+  // app.<domain> and no access log can carry it.
+  function save() {
+    try { sessionStorage.setItem(STORE, JSON.stringify({ token: state.token, email: state.email })); } catch (e) {}
+  }
+  function load() {
+    try {
+      var raw = sessionStorage.getItem(STORE);
+      if (!raw) return false;
+      var d = JSON.parse(raw);
+      if (!d || !d.token) return false;
+      state.token = d.token;
+      state.email = d.email;
+      return true;
+    } catch (e) { return false; }
+  }
+  function signOut() {
+    state.token = null; state.email = null;
+    try { sessionStorage.removeItem(STORE); } catch (e) {}
+    show($('portalView'), false);
+    show($('loginView'), true);
+  }
+
+  function api(method, path, body) {
+    var headers = { 'Content-Type': 'application/json' };
+    if (state.token) headers['x-portal-token'] = state.token;
+    var opts = { method: method, headers: headers };
+    if (body) opts.body = JSON.stringify(body);
+    return fetch('/api/portal' + path, opts).then(function (r) {
+      return r.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+        if (!r.ok) {
+          var msg = (data && (data.message || data.error)) || ('Request failed (' + r.status + ')');
+          if (r.status === 401) { signOut(); msg = 'Please open a fresh sign-in link.'; }
+          var err = new Error(msg);
+          err.status = r.status;
+          throw err;
+        }
+        return data;
+      });
+    });
+  }
+
+  // ── Sign in ────────────────────────────────────────────────────────────
+  $('linkBtn').addEventListener('click', function () {
+    var email = ($('email').value || '').trim();
+    if (!email || email.indexOf('@') < 0) { sayError('Enter the email address this business knows you by.'); return; }
+    var btn = $('linkBtn');
+    btn.disabled = true;
+    api('POST', '/link', { email: email }).then(function (d) {
+      sayOk((d && d.detail) || 'Check your inbox for the sign-in link.');
+    }).catch(function (e) { sayError(e.message); })
+      .then(function () { btn.disabled = false; });
+  });
+
+  function enterPortal() {
+    show($('loginView'), false);
+    show($('portalView'), true);
+    api('GET', '/me').then(function (me) {
+      $('hello').textContent = 'Hello, ' + (me.name || 'there');
+      $('whoLine').textContent = (me.business ? me.business + ' · ' : '') + (me.email || '');
+      loadDeals();
+      loadFiles();
+      loadThreads();
+    }).catch(function (e) { if (e.status === 401) signOut(); else sayError(e.message); });
+  }
+
+  // A link opens as /#t=<token>. The fragment never reaches a server; the page strips it from the
+  // address bar before it can be copied or screenshotted.
+  (function consumeFragment() {
+    var m = (window.location.hash || '').match(/[#&]t=([^&]+)/);
+    if (!m) return;
+    var token = decodeURIComponent(m[1]);
+    try { history.replaceState(null, '', window.location.pathname); } catch (e) {}
+    api('POST', '/link/consume', { token: token }).then(function (d) {
+      state.token = d.token;
+      state.email = d.email;
+      save();
+      enterPortal();
+    }).catch(function () {
+      sayError('That sign-in link has already been used or has expired. Ask for a fresh one.');
+      show($('loginView'), true);
+    });
+  })();
+
+  if (load()) enterPortal();
+
+  $('outBtn').addEventListener('click', signOut);
+
+  // ── Tabs ───────────────────────────────────────────────────────────────
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (btn) {
+    btn.addEventListener('click', function () {
+      state.tab = btn.getAttribute('data-tab');
+      Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      ['deals', 'files', 'messages'].forEach(function (t) {
+        show($('tab-' + t), t === state.tab);
+      });
+    });
+  });
+
+  // ── Projects ───────────────────────────────────────────────────────────
+  function loadDeals() {
+    api('GET', '/deals').then(function (d) {
+      var body = $('dealsBody');
+      if (!d.deals || !d.deals.length) {
+        body.innerHTML = '<div class="empty">Nothing is open for you right now. The team will add a project here when there is one.</div>';
+        return;
+      }
+      var h = '<div class="list">';
+      d.deals.forEach(function (deal) {
+        var pill = deal.is_won ? '<span class="pill ok">Complete</span>'
+          : deal.is_lost ? '<span class="pill off">Closed</span>'
+          : '<span class="pill">In progress</span>';
+        var amount = deal.value != null ? (deal.currency || '') + ' ' + Number(deal.value).toFixed(2) : '';
+        h += '<div class="item"><div><div class="t">' + esc(deal.name) + '</div>' +
+          '<div class="meta">' + (deal.stage ? '<span>' + esc(deal.stage) + '</span>' : '') +
+          (amount ? '<span>' + esc(amount) + '</span>' : '') +
+          (deal.expected_close_date ? '<span>Target ' + esc(deal.expected_close_date) + '</span>' : '') +
+          '<span>Updated ' + esc(when(deal.updated_at)) + '</span></div></div>' + pill + '</div>';
+      });
+      body.innerHTML = h + '</div>';
+    }).catch(function (e) {
+      $('dealsBody').innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+    });
+  }
+
+  // ── Files ──────────────────────────────────────────────────────────────
+  function loadFiles() {
+    api('GET', '/files').then(function (d) {
+      var body = $('filesBody');
+      if (!d.files || !d.files.length) {
+        body.innerHTML = '<div class="empty">No files yet. Upload the first one above.</div>';
+        return;
+      }
+      var h = '<div class="list">';
+      d.files.forEach(function (f) {
+        h += '<div class="item"><div><div class="t">' + esc(f.filename) + '</div>' +
+          '<div class="meta"><span>' + esc(bytes(f.size_bytes)) + '</span>' +
+          '<span>' + esc(when(f.created_at)) + '</span>' +
+          (f.sha256 ? '<span title="' + esc(f.sha256) + '">fingerprint ' + esc(f.sha256.slice(0, 12)) + '…</span>' : '') +
+          '</div></div>' +
+          '<div class="row"><button class="ghost" type="button" data-dl="' + esc(f.id) + '">Download</button>' +
+          '<button class="ghost" type="button" data-del="' + esc(f.id) + '">Remove</button></div></div>';
+      });
+      body.innerHTML = h + '</div>';
+      Array.prototype.forEach.call(body.querySelectorAll('[data-dl]'), function (b) {
+        b.addEventListener('click', function () { downloadFile(b.getAttribute('data-dl')); });
+      });
+      Array.prototype.forEach.call(body.querySelectorAll('[data-del]'), function (b) {
+        b.addEventListener('click', function () { removeFile(b.getAttribute('data-del')); });
+      });
+    }).catch(function (e) {
+      $('filesBody').innerHTML = '<div class="empty">' + esc(e.message) + '</div>';
+    });
+  }
+
+  function downloadFile(id) {
+    api('GET', '/files/' + encodeURIComponent(id) + '/download').then(function (d) {
+      window.location.href = d.url;
+    }).catch(function (e) { sayError(e.message); });
+  }
+
+  function removeFile(id) {
+    if (!window.confirm('Remove this file? The team will no longer be able to see it either.')) return;
+    api('DELETE', '/files/' + encodeURIComponent(id)).then(function () {
+      sayOk('File removed.');
+      loadFiles();
+    }).catch(function (e) { sayError(e.message); });
+  }
+
+  $('uploadBtn').addEventListener('click', function () {
+    var input = $('fileInput');
+    var file = input.files && input.files[0];
+    var st = $('uploadState');
+    if (!file) { sayError('Choose a file first.'); return; }
+    var btn = $('uploadBtn');
+    btn.disabled = true;
+    st.textContent = 'Preparing…';
+    api('POST', '/files/sign', {
+      filename: file.name,
+      content_type: (file.type || 'application/octet-stream'),
+      size_bytes: file.size
+    }).then(function (d) {
+      st.textContent = 'Uploading…';
+      // THE BYTES GO STRAIGHT TO THE BUCKET. The signed URL covers this one object and this one
+      // method, and the app never sees the file on the way in.
+      return fetch(d.upload_url, {
+        method: 'PUT',
+        body: file,
+        headers: { 'Content-Type': file.type || 'application/octet-stream' }
+      }).then(function (r) {
+        if (!r.ok) throw new Error('The storage service refused the upload (' + r.status + ').');
+        st.textContent = 'Checking…';
+        return api('POST', '/files/' + encodeURIComponent(d.file_id) + '/complete', {});
+      });
+    }).then(function (d) {
+      st.textContent = '';
+      input.value = '';
+      sayOk('Uploaded. Fingerprint ' + String(d.sha256).slice(0, 12) + '…');
+      loadFiles();
+    }).catch(function (e) {
+      st.textContent = '';
+      sayError(e.message);
+    }).then(function () { btn.disabled = false; });
+  });
+
+  // ── Messages ───────────────────────────────────────────────────────────
+  function loadThreads() {
+    show($('threadView'), false);
+    show($('newThreadView'), false);
+    show($('threadsBody'), true);
+    api('GET', '/messages').then(function (d) {
+      var body = $('threadsBody');
+      if (!d.threads || !d.threads.length) {
+        body.innerHTML = '<div class="card"><div class="empty">No messages yet. Start one whenever you need us.</div></div>';
+        return;
+      }
+      var h = '<div class="card"><div class="list">';
+      d.threads.forEach(function (t) {
+        h += '<div class="item" style="cursor:pointer" data-thread="' + esc(t.id) + '">' +
+          '<div><div class="t">' + esc(t.subject) + '</div>' +
+          '<div class="meta"><span>' + esc(t.status) + '</span><span>' + esc(t.message_count) + ' messages</span>' +
+          '<span>Updated ' + esc(when(t.updated_at)) + '</span></div></div>' +
+          '<span class="pill' + (t.status === 'resolved' || t.status === 'closed' ? ' ok' : '') + '">' +
+          esc(t.status) + '</span></div>';
+      });
+      body.innerHTML = h + '</div></div>';
+      Array.prototype.forEach.call(body.querySelectorAll('[data-thread]'), function (el) {
+        el.addEventListener('click', function () { openThread(el.getAttribute('data-thread')); });
+      });
+    }).catch(function (e) {
+      $('threadsBody').innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>';
+    });
+  }
+
+  function openThread(id) {
+    api('GET', '/messages/' + encodeURIComponent(id)).then(function (d) {
+      state.thread = d.thread;
+      show($('threadsBody'), false);
+      show($('newThreadView'), false);
+      show($('threadView'), true);
+      $('threadSubject').textContent = d.thread.subject;
+      $('threadMeta').innerHTML = '<span class="pill">' + esc(d.thread.status) + '</span>';
+      var h = '';
+      d.messages.forEach(function (m) {
+        var mine = m.sender === 'contact';
+        h += '<div class="msg' + (mine ? ' client' : '') + '"><div class="who">' +
+          (mine ? 'You' : 'The team') + ' · ' + esc(when(m.created_at)) + '</div>' +
+          '<div class="body">' + esc(m.message) + '</div></div>';
+      });
+      $('threadMessages').innerHTML = h || '<div class="empty">No messages yet.</div>';
+      $('replyBox').value = '';
+    }).catch(function (e) { sayError(e.message); });
+  }
+
+  $('backBtn').addEventListener('click', loadThreads);
+  $('newThreadBtn').addEventListener('click', function () {
+    show($('threadsBody'), false);
+    show($('threadView'), false);
+    show($('newThreadView'), true);
+  });
+  $('cancelThreadBtn').addEventListener('click', loadThreads);
+
+  $('ntSend').addEventListener('click', function () {
+    var subject = ($('ntSubject').value || '').trim();
+    if (!subject) { sayError('Give this message a subject.'); return; }
+    var btn = $('ntSend');
+    btn.disabled = true;
+    api('POST', '/messages', { subject: subject, message: $('ntBody').value || '' }).then(function () {
+      $('ntSubject').value = '';
+      $('ntBody').value = '';
+      sayOk('Message sent. The team can see it now.');
+      loadThreads();
+    }).catch(function (e) { sayError(e.message); })
+      .then(function () { btn.disabled = false; });
+  });
+
+  $('replyBtn').addEventListener('click', function () {
+    var text = ($('replyBox').value || '').trim();
+    if (!text) { sayError('Write a reply first.'); return; }
+    if (!state.thread) return;
+    var btn = $('replyBtn');
+    btn.disabled = true;
+    api('POST', '/messages/' + encodeURIComponent(state.thread.id) + '/reply', { message: text })
+      .then(function () {
+        $('replyBox').value = '';
+        openThread(state.thread.id);
+      })
+      .catch(function (e) { sayError(e.message); })
+      .then(function () { btn.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>
