@@ -2289,6 +2289,21 @@ async function loadPlanRequestsTab() {
           '" onclick="setPlanRequestState(\'' + escapeHtmlAttr(r.id) + '\',\'' + s.key +
           '\',this)">Mark ' + escapeHtml(s.label) + '</button>';
       }).join(' ');
+      // ONE PRESS FROM "a workspace asked to buy" TO THE PLAN SEATED (2026-11-30).
+      // This queue is the money path on an install with no self-serve checkout: the customer's own
+      // plan ask lands here, and until now the row could only be MARKED (open / contacted / closed).
+      // Closing a request applies nothing, so an operator could tick "Closed" and leave a paying
+      // customer on Free — the sibling tickets queue already carries this action (seatPlanFromTicket),
+      // this one did not. The plan and the workspace come from the ROW itself; the write is the same
+      // PUT /api/admin/tenants/{id}/plan the tenant-plan panel uses, so this button can never seat a
+      // plan that panel could not, and it refuses to move a workspace DOWN: an ask for a tier the
+      // account has already reached is closed neutrally, with no plan write at all.
+      const seatBtn = (r.tenant_id && r.plan_slug && r.plan_on_sale !== false && state !== 'closed')
+        ? '<button class="btn btn-primary btn-xs" data-ops="plan-request-seat" onclick="seatPlanRequest(\''
+          + escapeHtmlAttr(r.id) + '\',\'' + escapeHtmlAttr(r.tenant_id) + '\',\''
+          + escapeHtmlAttr(r.plan_slug) + '\',this)">Seat this plan</button> '
+        : '';
+      const actions = seatBtn + buttons;
       return [
         escapeHtml(r.tenant_name || 'Signup \u2014 no workspace yet'),
         escapeHtml(r.requested_by || '\u2014'),
@@ -2307,7 +2322,7 @@ async function loadPlanRequestsTab() {
             : ''),
         '<span class="badge ' + planRequestBadgeClass(state) + '">' + escapeHtml(planRequestStateLabel(state)) + '</span>',
         escapeHtml(r.created_at ? new Date(r.created_at).toLocaleString() : '\u2014'),
-        buttons
+        actions
       ];
     });
     wrap.innerHTML = summary + dataTable(
@@ -2332,6 +2347,62 @@ async function setPlanRequestState(id, state, btn) {
     toast('Could not change it: ' + planGateText(e), 'error');
   }
   await loadPlanRequestsTab();
+}
+
+// SEAT THE PLAN THE REQUEST ASKS FOR, then close the request — one press, one decision.
+// Every value is taken from the ROW (the workspace it was filed from and the plan it names); the
+// operator still confirms, because a plan change is a sale. The guard that matters is the
+// downgrade guard: the queue carries no price, so the workspace's CURRENT plan is read from the
+// server's own resolution (`GET /api/admin/tenants/{id}/entitlements`) and compared on the price
+// the catalogue carries. A workspace already at or above the asked tier is closed with a neutral
+// status and its plan is NOT touched — closing a stale request must never demote a customer who
+// has since moved higher.
+async function seatPlanRequest(id, tenantId, planSlug, btn) {
+  if (!id || !tenantId || !planSlug) return;
+  if (btn) { btn.disabled = true; btn.textContent = 'Seating\u2026'; }
+  try {
+    const plans = famList(await API.get('/billing/plans'), 'plans');
+    const priceOf = function (slug) {
+      const p = plans.find(function (x) { return String(x.slug) === String(slug); });
+      return p ? Number(p.price_monthly || 0) : null;
+    };
+    const wanted = plans.find(function (x) { return String(x.slug) === String(planSlug); });
+    const wantedName = wanted ? (wanted.name || wanted.slug) : planSlug;
+
+    let current = null;
+    try {
+      const e = await API.get('/admin/tenants/' + encodeURIComponent(tenantId) + '/entitlements');
+      current = (e && e.plan) || null;
+    } catch (_) { current = null; }
+
+    if (current && String(current.slug || '') === String(planSlug)) {
+      await API.patch('/v1/admin/plan-requests/' + encodeURIComponent(id), { status: 'closed' });
+      toast('That workspace is already on ' + (current.name || wantedName) + ' — closed the request, plan unchanged.', 'success');
+      await loadPlanRequestsTab();
+      return;
+    }
+    const curPrice = current ? priceOf(current.slug) : null;
+    const wantPrice = priceOf(planSlug);
+    if (curPrice !== null && wantPrice !== null && wantPrice <= curPrice) {
+      await API.patch('/v1/admin/plan-requests/' + encodeURIComponent(id), { status: 'closed' });
+      toast('That workspace is already on ' + (current.name || current.slug) + ', which is at or above ' +
+        wantedName + ' — closed the request without changing its plan.', 'success');
+      await loadPlanRequestsTab();
+      return;
+    }
+    if (!window.confirm('Seat the ' + wantedName + ' plan on this workspace?\n\nNothing is charged here — this only changes the plan the account is on, and it closes the request.')) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Seat this plan'; }
+      return;
+    }
+    const r = await API.put('/admin/tenants/' + encodeURIComponent(tenantId) + '/plan', { plan_slug: planSlug });
+    const got = (r && r.plan && (r.plan.name || r.plan.slug)) || wantedName;
+    await API.patch('/v1/admin/plan-requests/' + encodeURIComponent(id), { status: 'closed' });
+    toast('Seated on ' + got + ' — the request is closed.', 'success');
+    await loadPlanRequestsTab();
+  } catch (e) {
+    toast('Could not seat the plan: ' + planGateText(e), 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Seat this plan'; }
+  }
 }
 
 const TAB_RENDERERS = {
