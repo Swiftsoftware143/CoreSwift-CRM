@@ -985,7 +985,14 @@ async function assignPlanToTenant() {
     const p = (r && r.plan) || {};
     const name = p.name || p.slug || slug;
     if (st) st.textContent = 'Applied: ' + name + ' · ' + ((r && r.billing_cycle) || cycle) +
-      (r && r.created_row ? ' · plan row created' : ' · existing row updated');
+      (r && r.created_row ? ' · plan row created' : ' · existing row updated') +
+      // DID THE CUSTOMER LEARN? The server writes an in-console notice and (when the address is a
+      // real one) an email, and reports which happened. Printing it here is the difference between
+      // an operator knowing the buyer was told and assuming it.
+      (r && r.notification_id ? ' · notice in their console' : '') +
+      (r && r.notified_email === true
+        ? ' · customer emailed'
+        : ' · no email' + ((r && r.notified_reason) ? ' (' + r.notified_reason + ')' : ''));
     toast('Account moved to ' + name, 'success');
     // The workspace list's PLAN column caches each account's label; drop the one this call moved so
     // the list cannot keep showing the tier the account just left. Its plain-text twin (the plan-mix

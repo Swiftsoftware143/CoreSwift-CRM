@@ -857,6 +857,140 @@ pub async fn assign_tenant_plan(
     // Same contract as the two writers above: a PAID assignment tells the referring affiliate.
     attribute_plan_upgrade(&s, tenant_id, plan_id).await;
 
+    // ── AND TELL THE PEOPLE WHO ASKED (2026-11-30) ─────────────────────────────────────────────
+    // The guide promises a customer who requests a plan that "nothing is charged and your plan does
+    // not change until the team switches it on AND TELLS YOU". Only the seating half existed: this
+    // handler wrote `tenant_plans` and returned, so a buyer's workspace changed silently and the
+    // person who asked never learned their plan was live. Both arms live here, after the write and
+    // the audit row, and NEITHER may fail the request — a plan already seated must not answer a
+    // failure because a notification did not send.
+    //
+    // WHO is told: the workspace's first admin-ish user, because that is the person who files a
+    // plan request. WHAT stops the mail is the same two gates the operator alerts use — a synthetic
+    // (harness/probe) identity, and the operator's own account — so a proof run can never page a
+    // human, and David is never mailed about his own workspace's plan.
+    let mut notified_email = false;
+    let mut notified_reason: Option<String> = None;
+    let mut notification_id: Option<Uuid> = None;
+    // A re-seat of the tier it is already on is not news; only a real move is worth a message.
+    let plan_changed = previous_plan
+        .as_ref()
+        .map(|p| p.0 != plan_slug)
+        .unwrap_or(true);
+    if plan_changed {
+        let owner: Option<(Uuid, String, String, bool)> = sqlx::query_as(
+            r#"SELECT id, email,
+                      COALESCE(NULLIF(first_name, ''), NULLIF(name, ''), email),
+                      COALESCE(is_platform_admin, false)
+                 FROM users
+                WHERE tenant_id = $1
+                  AND role::text IN ('owner', 'admin', 'account_owner', 'agency_admin')
+                ORDER BY created_at ASC, id ASC
+                LIMIT 1"#,
+        )
+        .bind(tenant_id)
+        .fetch_optional(&s.db)
+        .await
+        .unwrap_or(None);
+
+        match owner {
+            None => {
+                notified_reason =
+                    Some("this workspace has no owner address to write to".to_string());
+            }
+            Some((owner_id, owner_email, owner_name, owner_is_operator)) => {
+                let price = price_monthly.to_f64();
+                let cost_clause = match price {
+                    Some(p) if p > 0.0 => format!(
+                        "${:.2} a {}",
+                        p,
+                        if cycle == "yearly" { "year" } else { "month" }
+                    ),
+                    _ => "there is nothing to pay today".to_string(),
+                };
+                // The in-app notice: the console's Notifications screen is where a customer
+                // actually notices, and it survives a mailbox that bounces.
+                let nid = Uuid::new_v4();
+                let title = format!("Your plan is now {}", plan_name);
+                let message = format!(
+                    "Our team switched this workspace onto the {} plan — {}. Everything else about \
+                     the workspace is unchanged.",
+                    plan_name, cost_clause
+                );
+                match sqlx::query(
+                    "INSERT INTO notifications (id, tenant_id, user_id, title, message, body, \
+                     notification_type, read) VALUES ($1, $2, $3, $4, $5, $5, 'plan', false)",
+                )
+                .bind(nid)
+                .bind(tenant_id)
+                .bind(owner_id)
+                .bind(&title)
+                .bind(&message)
+                .execute(&s.db)
+                .await
+                {
+                    Ok(_) => notification_id = Some(nid),
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        tenant = %tenant_id,
+                        "the plan change was written but its in-app notice was not"
+                    ),
+                }
+
+                // The email arm, gated exactly like the operator alerts.
+                if let Some(reason) =
+                    crate::security::probe_addr::synthetic_requester(&owner_email, &owner_name)
+                {
+                    tracing::info!(
+                        reason = reason,
+                        recipient = %owner_email,
+                        tenant = %tenant_id,
+                        "plan-activated email WITHHELD: the recipient is a synthetic (harness) identity"
+                    );
+                    notified_reason =
+                        Some("this workspace's address is a test identity".to_string());
+                } else if owner_is_operator {
+                    tracing::info!(
+                        recipient = %owner_email,
+                        tenant = %tenant_id,
+                        "plan-activated email WITHHELD: the owner is a platform operator"
+                    );
+                    notified_reason =
+                        Some("the workspace belongs to a platform operator".to_string());
+                } else {
+                    let vars = json!({
+                        "name": owner_name,
+                        "email": owner_email,
+                        "plan_name": plan_name.clone(),
+                        "plan_cost": cost_clause,
+                    });
+                    match crate::email::send_template_email(
+                        &s.db,
+                        tenant_id,
+                        &owner_email,
+                        "plan_activated",
+                        &vars,
+                    )
+                    .await
+                    {
+                        Ok(()) => notified_email = true,
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                recipient = %owner_email,
+                                tenant = %tenant_id,
+                                "the plan change was written but its email was not queued"
+                            );
+                            notified_reason = Some(format!("the mail transport refused: {e}"));
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        notified_reason = Some("the workspace was already on this plan".to_string());
+    }
+
     tracing::info!(
         tenant = %tenant_id,
         plan = %plan_slug,
@@ -872,6 +1006,12 @@ pub async fn assign_tenant_plan(
         "plan": { "id": plan_id, "slug": plan_slug, "name": plan_name },
         "billing_cycle": cycle,
         "created_row": created_row,
+        // Whether the customer was actually told, and — when they were not — why. The admin
+        // console prints this, so an operator pressing Assign learns in the same breath whether the
+        // person who asked for the plan has been written to, instead of assuming a message went out.
+        "notified_email": notified_email,
+        "notified_reason": notified_reason,
+        "notification_id": notification_id,
         "subscription": sub,
     })))
 }

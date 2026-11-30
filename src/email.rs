@@ -84,6 +84,9 @@ pub fn get_merge_fields(template_type: &str) -> Vec<&'static str> {
         // act on it. Registry-authored rows can use these; the inline arm below is what is emitted
         // while `email_templates` has no `email_change` row.
         "email_change" => vec!["name", "new_email", "link", "token", "app_url", "app_name"],
+        // The operator has seated a plan the customer asked for. The guide promises the team
+        // "switches it on and tells you" — this type is that telling.
+        "plan_activated" => vec!["name", "plan_name", "plan_cost", "app_url", "app_name"],
         _ => vec![
             "name",
             "email",
@@ -410,6 +413,7 @@ fn get_default_subject(template_type: &str, app_name: &str) -> String {
         "purchase_confirmed" => "Payment Received — Thank You!".to_string(),
         "password_reset" => "Password Reset Request".to_string(),
         "email_change" => "Confirm your new sign-in email".to_string(),
+        "plan_activated" => "Your workspace is on its new plan".to_string(),
         _ => format!("{} Notification", app_name),
     }
 }
@@ -643,6 +647,37 @@ fn inline_bodies(
             let body = format!(
                 "Hi {},\n\nYour payment for {} has been confirmed. Thank you!\n\nLogin at: {}/login\n\nThank you for your business!\n- {} Team",
                 name, plan_name_val, app_url, app_name
+            );
+            (subject, body, String::new(), false)
+        }
+        // THE PLAN WE SWITCHED ON (2026-11-30). The guide tells a customer who asks for a plan
+        // that "nothing is charged and your plan does not change until the team switches it on and
+        // tells you". The seating half existed (`PUT /api/admin/tenants/:id/plan`); the TELLING
+        // half did not, so a buyer's workspace changed silently and the person who asked never
+        // learned their plan was live. Plain text, and it prints the plan the operator actually
+        // seated (name + the price the plan row carries) rather than a copy of the price list.
+        "plan_activated" => {
+            // `plan_cost` is a WHOLE clause supplied by the caller ("$29.00 a month", "there is
+            // nothing to pay today"), because a price+cycle pair renders as "$29.00 per monthly".
+            let cost = vars
+                .get("plan_cost")
+                .and_then(|v| v.as_str())
+                .unwrap_or("nothing is charged by this email");
+            let subject = format!(
+                "Your {} workspace is now on the {} plan",
+                app_name, plan_name_val
+            );
+            let body = format!(
+                "Hi {name},\n\n\
+                 Our team has switched your {app_name} workspace onto the {plan_name_val} plan — \
+                 this is the plan you asked for. {cost}.\n\n\
+                 Nothing else about your workspace changed: your contacts, mail, bookings and \
+                 team are exactly where they were. The features that come with the plan are open \
+                 the next time you sign in.\n\n\
+                 Open your workspace: {app_url}/login\n\n\
+                 If this is not the plan you wanted, reply to this message and we will put it \
+                 right.\n\n\
+                 - The {app_name} Team"
             );
             (subject, body, String::new(), false)
         }
@@ -1753,6 +1788,49 @@ mod branding_fields_tests {
             let f = get_merge_fields(t);
             assert!(f.contains(&"brand_name"), "{t} is missing brand_name");
             assert!(f.contains(&"logo_url"), "{t} is missing logo_url");
+        }
+    }
+}
+
+#[cfg(test)]
+mod plan_activated_tests {
+    use super::{get_merge_fields, inline_bodies};
+
+    /// The only COMPOSED content of the plan-change mail. It has to name the plan the operator
+    /// seated, the person, the money in the caller's own words, and the door back in — a mail that
+    /// says "your plan changed" without naming it is worse than silence.
+    #[test]
+    fn the_plan_message_names_the_plan_the_person_and_the_cost() {
+        let vars = serde_json::json!({
+            "name": "Ada",
+            "plan_name": "Starter",
+            "plan_cost": "$29.00 a month",
+        });
+        let (subject, body, html, is_html) = inline_bodies(
+            "plan_activated",
+            &vars,
+            "CoreSwift CRM",
+            "https://app.coreswiftcrm.com",
+        );
+        assert!(!is_html, "this message is plain text on purpose");
+        assert!(html.is_empty());
+        assert!(subject.contains("Starter"), "{subject}");
+        assert!(body.contains("Ada"), "{body}");
+        assert!(body.contains("Starter"), "{body}");
+        assert!(body.contains("$29.00 a month"), "{body}");
+        assert!(
+            body.contains("https://app.coreswiftcrm.com/login"),
+            "{body}"
+        );
+    }
+
+    /// The registry surface (`GET /api/email-templates/merge-fields`) advertises exactly these
+    /// names, so an admin-authored `plan_activated` row can use them.
+    #[test]
+    fn the_type_advertises_its_own_fields() {
+        let f = get_merge_fields("plan_activated");
+        for name in ["name", "plan_name", "plan_cost"] {
+            assert!(f.contains(&name), "plan_activated is missing {name}");
         }
     }
 }
