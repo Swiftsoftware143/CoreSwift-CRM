@@ -1576,8 +1576,9 @@ mod tests {
             "normal name (1).pdf",
         ] {
             let leaf = safe_leaf(hostile);
-            let key = format!("tenants/{}/deadbeef/{leaf}", Uuid::nil());
-            assert!(key.starts_with("tenants/00000000-0000-0000-0000-000000000000/"));
+            let tenant = Uuid::nil();
+            let key = format!("tenants/{tenant}/deadbeef/{leaf}");
+            assert!(key.starts_with(&format!("tenants/{tenant}/")));
             assert!(!key.contains(".."), "{hostile} produced {key}");
             assert!(!leaf.contains('/'));
             assert!(!leaf.contains('\\'));
