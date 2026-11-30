@@ -4468,7 +4468,9 @@ function icSecretMasks(s) {
 function icPaymentCard() {
   const p = IC.payment;
   if (!p) return '';
-  const slots = p.slots || [];
+  // GET /api/payment-processors answers its three slots under `items`; accept `slots` too so the
+  // console never renders an empty list and a false "none chosen" (measured live 2026-11-30).
+  const slots = p.slots || p.items || [];
   const active = slots.find(s => s.provider === p.active);
   let body = '<p style="color:var(--text-secondary);margin:0 0 10px">One processor takes the money; the ' +
     'others stay saved and idle. <strong>Active now: ' + escapeHtml(active ? active.name : 'none chosen') +
