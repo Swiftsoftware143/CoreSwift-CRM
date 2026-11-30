@@ -64,8 +64,10 @@ pub async fn update_current_tenant(
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
 
-    // Only owner/admin can update tenant settings
-    if claims.role != "owner" && claims.role != "admin" {
+    // Only a workspace admin can update tenant settings — the canonical test, so `owner`,
+    // `account_owner`, `admin` AND `agency_admin` all reach it (the literal pair refused every
+    // real owner and the platform operator).
+    if !crate::auth::middleware::is_account_admin(&claims.role) {
         return Err(AppError::Forbidden);
     }
 

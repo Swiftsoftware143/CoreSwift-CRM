@@ -475,7 +475,11 @@ pub async fn create_invite(
     Extension(claims): Extension<Claims>,
     Json(req): Json<CreateInviteRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    if claims.role != "owner" && claims.role != "admin" {
+    // The SAME workspace-admin test the rest of the platform uses (`owner`, `account_owner`,
+    // `admin`, `agency_admin`). A literal pair here 403'd every real account owner and the
+    // platform operator, which is how the Team screen and the workspace write were unreachable
+    //.
+    if !middleware::is_account_admin(&claims.role) {
         return Err(AppError::Forbidden);
     }
 
@@ -523,7 +527,11 @@ pub async fn list_invites(
     // (kanban t_53fcb666) and the session must not predate a password change (t_80787a0f), or a
     // revoked token could still enumerate the workspace's open invites.
     middleware::refuse_revoked_session(&state.db, &claims).await?;
-    if claims.role != "owner" && claims.role != "admin" {
+    // The SAME workspace-admin test the rest of the platform uses (`owner`, `account_owner`,
+    // `admin`, `agency_admin`). A literal pair here 403'd every real account owner and the
+    // platform operator, which is how the Team screen and the workspace write were unreachable
+    //.
+    if !middleware::is_account_admin(&claims.role) {
         return Err(AppError::Forbidden);
     }
 

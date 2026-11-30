@@ -1520,7 +1520,10 @@ const SETTINGS_MENU = [
   { id:'bookings', icon:'🗂', label:'Bookings taken' },
   // Tenant-side team management. roles[] hides the nav entry from a 'member': the API
   // answers 403 for any non-owner/admin token, so offering it would only dead-end.
-  { id:'team', icon:'👥', label:'Team & Invites', roles:['owner','admin'] },
+  // The SAME four workspace-admin roles the API's `is_account_admin` accepts — a bare
+  // ['owner','admin'] pair hid this screen from every `agency_admin`/`owner`-variant token and
+  // named a role the vocabulary does not carry.
+  { id:'team', icon:'👥', label:'Team & Invites', roles:['owner','account_owner','admin','agency_admin'] },
   // Webhooks (kanban t_c6049ec8). The nav entry used to sit in ADMIN_MENU's Platform group, but
   // GET/POST/PATCH/DELETE /api/integrations/webhooks are scoped to the SIGNED-IN workspace's own
   // claims.aid (src/integrations/handlers.rs) and gated by the Enterprise-only `webhooks` module —
@@ -7410,7 +7413,12 @@ window.loadTeamMembers = loadTeamMembers;
 // owner/admin. canManageTeam() only decides whether the controls are rendered at all, so a
 // member never sees a button that would dead-end on an error.
 function canManageTeam() {
-  return !!(STATE.user && (STATE.user.role === 'owner' || STATE.user.role === 'admin'));
+  // The SAME four workspace-admin roles the API's `is_account_admin` accepts. A literal
+  // owner/admin pair here told an `agency_admin` (the platform operator) that the API
+  // refused them, while the API had already been fixed to admit them — the screen and the
+  // route must agree, or the sentence it renders is a lie.
+  const r = STATE.user && STATE.user.role;
+  return !!(r === 'owner' || r === 'account_owner' || r === 'admin' || r === 'agency_admin');
 }
 
 async function createInvite() {
