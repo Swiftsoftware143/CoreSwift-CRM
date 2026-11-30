@@ -3018,7 +3018,16 @@ function csIsTestIdentity(email) {
   const at = e.lastIndexOf('@');
   const local = e.slice(0, at);
   const domain = e.slice(at + 1);
-  if (domain === 'swiftsoftware.dev' || domain.endsWith('.swiftsoftware.dev')) return local.indexOf('probe') === 0;
+  // OUR OWN DOMAIN IS NOT A CUSTOMER DOMAIN (measured live 2026-11-30): the fleet's harnesses mint
+  // fixtures on `swiftsoftware.dev` and this screen listed `verify-fixture-…@swiftsoftware.dev`
+  // ("Console Boot Verify") among the people as if it had signed up, while the note below claimed
+  // only probe* rows were hidden. The local-part prefixes here are the same set the fleet's own
+  // probe predicate uses (probe/canary/verify/bounce+/smoke/synthetic/fixture/test), so a fixture
+  // cannot reappear as a customer under a name another harness invents tomorrow.
+  if (domain === 'swiftsoftware.dev' || domain.endsWith('.swiftsoftware.dev')) {
+    return /^(probe|canary|verify|bounce\+|smoke|synthetic|fixture|test)[-._+]?/.test(local)
+      || local.indexOf('fixture') !== -1;
+  }
   if (domain === 'example.com' || domain === 'example.net' || domain === 'example.org') return true;
   return /\.(invalid|test|example|localhost)$/.test(domain);
 }
