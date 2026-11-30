@@ -383,8 +383,9 @@ pub async fn add_step(
     let order = r.step_order.unwrap_or(max_order + 1);
 
     let step = sqlx::query_as::<_, CampaignStep>(
-        r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days)
-           VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#,
+        r#"INSERT INTO email_campaign_steps
+             (id, campaign_id, step_order, template_name, subject, body, delay_days, branch_wait_hours)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#,
     )
     .bind(Uuid::new_v4())
     .bind(r.campaign_id)
@@ -393,6 +394,7 @@ pub async fn add_step(
     .bind(&r.subject)
     .bind(&r.body)
     .bind(r.delay_days.unwrap_or(0))
+    .bind(r.branch_wait_hours.filter(|h| *h > 0))
     .fetch_one(&s.db)
     .await?;
 
@@ -417,7 +419,11 @@ pub async fn update_step(
             subject = COALESCE($2, subject),
             body = COALESCE($3, body),
             delay_days = COALESCE($4, delay_days),
-            step_order = COALESCE($5, step_order)
+            step_order = COALESCE($5, step_order),
+            branch_wait_hours = CASE
+                WHEN $8::int IS NULL THEN branch_wait_hours
+                WHEN $8::int <= 0 THEN NULL
+                ELSE $8::int END
            FROM email_campaigns
            WHERE email_campaign_steps.id = $6
              AND email_campaigns.id = email_campaign_steps.campaign_id
@@ -431,6 +437,7 @@ pub async fn update_step(
     .bind(r.step_order)
     .bind(step_id)
     .bind(tid)
+    .bind(r.branch_wait_hours)
     .fetch_optional(&s.db)
     .await?
     .ok_or(AppError::NotFound("Step not found".into()))?;
@@ -959,6 +966,366 @@ async fn log_sync(
     )
     .bind(Uuid::new_v4()).bind(tenant_id).bind(tag_name).bind(action).bind(status).bind(error)
     .execute(db).await;
+}
+
+// ──┬─────────────────────────────────────────────
+//   │ Flawless Follow-Up — follow up on what they DID
+//   └─────────────────────────────────────────────
+
+/// Prove the campaign belongs to the caller's account, or answer the SAME 404 a missing one gives.
+async fn require_campaign(db: &PgPool, tid: Uuid, campaign_id: Uuid) -> Result<(), AppError> {
+    let owned: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM email_campaigns WHERE id = $1 AND tenant_id = $2)",
+    )
+    .bind(campaign_id)
+    .bind(tid)
+    .fetch_one(db)
+    .await?;
+    if owned {
+        Ok(())
+    } else {
+        Err(AppError::NotFound("Campaign not found".into()))
+    }
+}
+
+/// GET /api/campaigns/{id}/followup — the branch rules, the counts and the per-contact timeline.
+///
+/// One read, because the screen shows all three and a customer should never see counts from one
+/// moment beside a timeline from another.
+pub async fn followup(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    require_campaign(&s.db, tid, id).await?;
+    let body = super::branch::summary(&s.db, tid, id).await?;
+    Ok(Json(body))
+}
+
+/// PUT /api/campaigns/{id}/followup/branches — set (or replace) the branch rule for one step.
+///
+/// A branch may only point FORWARD: a target at or behind the decision step is a loop, and a loop in
+/// a mail sequence is the same message arriving again and again. The whole rule is written in one
+/// transaction, so a half-saved rule (a wait with no branches) can never exist.
+pub async fn save_branches(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(r): Json<SaveBranchesRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    require_campaign(&s.db, tid, id).await?;
+
+    if r.wait_hours < 1 || r.wait_hours > 24 * 60 {
+        return Err(AppError::Validation(
+            "Wait hours must be between 1 and 1440.".into(),
+        ));
+    }
+    if r.branches.is_empty() {
+        return Err(AppError::Validation(
+            "A decision step needs at least one branch.".into(),
+        ));
+    }
+
+    // The step must exist in THIS campaign.
+    let step_exists: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM email_campaign_steps WHERE campaign_id = $1 AND step_order = $2)",
+    )
+    .bind(id)
+    .bind(r.step_order)
+    .fetch_one(&s.db)
+    .await?;
+    if !step_exists {
+        return Err(AppError::Validation(format!(
+            "Step {} does not exist in this campaign.",
+            r.step_order
+        )));
+    }
+
+    for b in &r.branches {
+        match b.condition.as_str() {
+            "clicked" | "opened" | "no_open" => {
+                let Some(next) = b.next_step_order else {
+                    return Err(AppError::Validation(format!(
+                        "The '{}' branch needs a step to send next.",
+                        b.condition
+                    )));
+                };
+                if next <= r.step_order {
+                    return Err(AppError::Validation(format!(
+                        "The '{}' branch points back to step {next}. A branch may only move forward.",
+                        b.condition
+                    )));
+                }
+                let exists: bool = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM email_campaign_steps WHERE campaign_id = $1 AND step_order = $2)",
+                )
+                .bind(id)
+                .bind(next)
+                .fetch_one(&s.db)
+                .await?;
+                if !exists {
+                    return Err(AppError::Validation(format!(
+                        "The '{}' branch sends step {next}, which does not exist in this campaign.",
+                        b.condition
+                    )));
+                }
+            }
+            "replied" => {
+                // A reply always stops the sequence; a target here would be advice we never follow.
+                if b.next_step_order.is_some() {
+                    return Err(AppError::Validation(
+                        "A reply stops the sequence — it cannot send another step.".into(),
+                    ));
+                }
+            }
+            other => {
+                return Err(AppError::Validation(format!(
+                    "'{other}' is not a branch condition. Use clicked, opened, no_open or replied."
+                )))
+            }
+        }
+    }
+
+    let mut tx = s.db.begin().await?;
+    sqlx::query(
+        "UPDATE email_campaign_steps SET branch_wait_hours = $1
+          WHERE campaign_id = $2 AND step_order = $3",
+    )
+    .bind(r.wait_hours)
+    .bind(id)
+    .bind(r.step_order)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM email_campaign_step_branches WHERE campaign_id = $1 AND step_order = $2",
+    )
+    .bind(id)
+    .bind(r.step_order)
+    .execute(&mut *tx)
+    .await?;
+    for b in &r.branches {
+        sqlx::query(
+            "INSERT INTO email_campaign_step_branches
+                 (campaign_id, step_order, condition, next_step_order, label)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(id)
+        .bind(r.step_order)
+        .bind(&b.condition)
+        .bind(b.next_step_order)
+        .bind(&b.label)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
+    let body = super::branch::summary(&s.db, tid, id).await?;
+    Ok(Json(body))
+}
+
+/// DELETE /api/campaigns/{id}/followup/branches/{step_order} — make a step fixed-schedule again.
+pub async fn clear_branches(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((id, step_order)): Path<(Uuid, i32)>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    require_campaign(&s.db, tid, id).await?;
+    sqlx::query(
+        "UPDATE email_campaign_steps SET branch_wait_hours = NULL
+          WHERE campaign_id = $1 AND step_order = $2",
+    )
+    .bind(id)
+    .bind(step_order)
+    .execute(&s.db)
+    .await?;
+    sqlx::query(
+        "DELETE FROM email_campaign_step_branches WHERE campaign_id = $1 AND step_order = $2",
+    )
+    .bind(id)
+    .bind(step_order)
+    .execute(&s.db)
+    .await?;
+    Ok(Json(
+        json!({ "message": "Branch removed — this step runs on its delay again." }),
+    ))
+}
+
+/// POST /api/campaigns/{id}/followup/run-now — stop waiting on the clock and decide on the next tick.
+///
+/// A control for the screen, not a second engine: it only brings the due time forward. The runner
+/// still makes every decision, so pressing it twice cannot double-send.
+pub async fn run_now(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    require_campaign(&s.db, tid, id).await?;
+    let moved = sqlx::query(
+        "UPDATE email_campaign_enrollments
+            SET next_send_at = now()
+          WHERE campaign_id = $1 AND status = 'active' AND branch_from_step IS NOT NULL",
+    )
+    .bind(id)
+    .execute(&s.db)
+    .await?;
+    // Also run this campaign's silence rule now, so "did not open within N hours" can be seen
+    // working without waiting for the ten-minute pass. Idempotent: the enrolment writer refuses a
+    // second row for the same contact.
+    let silent = super::branch::scan_silence_for_campaign(&s.db, tid, id)
+        .await
+        .unwrap_or(0);
+    Ok(Json(json!({
+        "decisions_due": moved.rows_affected(),
+        "silence_enrolled": silent,
+        "message": "Any contact waiting on what they did will be decided on the runner's next pass."
+    })))
+}
+
+// ──┬─────────────────────────────────────────────
+//   │ Engagement triggers — an open/click/reply/silence starts a campaign
+//   └─────────────────────────────────────────────
+
+const ENGAGEMENT_TYPES: [&str; 4] = ["opened", "clicked", "replied", "no_open_within"];
+
+/// GET /api/campaigns/{id}/engagement-triggers
+pub async fn list_engagement_triggers(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    require_campaign(&s.db, tid, id).await?;
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            Option<String>,
+            Option<i32>,
+            bool,
+            chrono::DateTime<chrono::Utc>,
+        ),
+    >(
+        "SELECT id, trigger_type, link_contains, wait_hours, is_active, created_at
+           FROM email_campaign_engagement_triggers
+          WHERE campaign_id = $1 AND tenant_id = $2
+          ORDER BY created_at",
+    )
+    .bind(id)
+    .bind(tid)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Json(json!({
+        "triggers": rows.into_iter().map(|(id, trigger_type, link_contains, wait_hours, is_active, created_at)| json!({
+            "id": id,
+            "trigger_type": trigger_type,
+            "link_contains": link_contains,
+            "wait_hours": wait_hours,
+            "is_active": is_active,
+            "created_at": created_at,
+        })).collect::<Vec<_>>()
+    })))
+}
+
+/// POST /api/campaigns/{id}/engagement-triggers
+pub async fn add_engagement_trigger(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(r): Json<CreateEngagementTriggerRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    require_campaign(&s.db, tid, id).await?;
+
+    if !ENGAGEMENT_TYPES.contains(&r.trigger_type.as_str()) {
+        return Err(AppError::Validation(format!(
+            "'{}' is not an engagement trigger. Use opened, clicked, replied or no_open_within.",
+            r.trigger_type
+        )));
+    }
+    let link = match r.trigger_type.as_str() {
+        "clicked" => r
+            .link_contains
+            .map(|s| crate::security::free_text::strip_nul(&s).trim().to_string())
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    };
+    let wait = if r.trigger_type == "no_open_within" {
+        let h = r.wait_hours.unwrap_or(24);
+        if !(1..=24 * 60).contains(&h) {
+            return Err(AppError::Validation(
+                "Wait hours must be between 1 and 1440.".into(),
+            ));
+        }
+        Some(h)
+    } else {
+        None
+    };
+
+    // The campaign must be able to send: enrolling into a campaign with no steps is a no-op that
+    // looks like a rule and does nothing.
+    let steps: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM email_campaign_steps WHERE campaign_id = $1")
+            .bind(id)
+            .fetch_one(&s.db)
+            .await?;
+    if steps == 0 {
+        return Err(AppError::Validation(
+            "This campaign has no steps yet, so an engagement trigger would enrol nobody.".into(),
+        ));
+    }
+
+    let trigger_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO email_campaign_engagement_triggers
+             (tenant_id, campaign_id, trigger_type, link_contains, wait_hours)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT DO NOTHING
+         RETURNING id",
+    )
+    .bind(tid)
+    .bind(id)
+    .bind(&r.trigger_type)
+    .bind(&link)
+    .bind(wait)
+    .fetch_optional(&s.db)
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": trigger_id,
+            "message": if trigger_id.is_some() {
+                "Trigger added."
+            } else {
+                "That trigger is already on this campaign."
+            }
+        })),
+    ))
+}
+
+/// DELETE /api/campaigns/engagement-triggers/{trigger_id}
+pub async fn remove_engagement_trigger(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(trigger_id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    let deleted = sqlx::query(
+        "DELETE FROM email_campaign_engagement_triggers
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(trigger_id)
+    .bind(tid)
+    .execute(&s.db)
+    .await?;
+    if deleted.rows_affected() == 0 {
+        return Err(AppError::NotFound("Trigger not found".into()));
+    }
+    Ok(Json(json!({ "message": "Trigger removed" })))
 }
 
 fn parse_tenant(c: &Claims) -> Result<Uuid, AppError> {

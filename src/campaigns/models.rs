@@ -23,6 +23,9 @@ pub struct CampaignStep {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: i32,
+    /// How long a decision point waits after this step is sent before reading what the person did.
+    /// NULL = the step is not a decision point and the sequence continues in order.
+    pub branch_wait_hours: Option<i32>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -45,6 +48,10 @@ pub struct CampaignEnrollment {
     pub total_steps: i32,
     pub status: String,
     pub next_send_at: Option<DateTime<Utc>>,
+    /// The step just sent whose branch decision is due; NULL on the ordinary sequential path.
+    pub branch_from_step: Option<i32>,
+    /// Why a sequence stopped instead of completing (`replied`, …).
+    pub stop_reason: Option<String>,
     pub started_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
@@ -87,6 +94,9 @@ pub struct AddStepRequest {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: Option<i32>,
+    /// Set this step as a DECISION POINT: after it is sent, wait this long, then read what the person
+    /// did (opened / clicked / neither) and follow the branch rules. Omitted = fixed schedule.
+    pub branch_wait_hours: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +106,35 @@ pub struct UpdateStepRequest {
     pub body: Option<String>,
     pub delay_days: Option<i32>,
     pub step_order: Option<i32>,
+    pub branch_wait_hours: Option<i32>,
+}
+
+/// One branch rule for a decision step ("if clicked -> send step 4").
+#[derive(Debug, Deserialize)]
+pub struct BranchRule {
+    /// `clicked` | `opened` | `no_open` | `replied`
+    pub condition: String,
+    /// The step to send next; omitted with `replied` (a reply always stops the sequence).
+    pub next_step_order: Option<i32>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveBranchesRequest {
+    pub step_order: i32,
+    /// How long to wait after the step is sent before deciding.
+    pub wait_hours: i32,
+    pub branches: Vec<BranchRule>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateEngagementTriggerRequest {
+    /// `opened` | `clicked` | `replied` | `no_open_within`
+    pub trigger_type: String,
+    /// For `clicked`: only count a click on a link whose URL contains this text.
+    pub link_contains: Option<String>,
+    /// For `no_open_within`: how many hours of silence counts.
+    pub wait_hours: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]

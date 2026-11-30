@@ -58,19 +58,8 @@ pub async fn enrol_for_tag(
         return Ok(0);
     }
 
-    // RULE 2: the person, this account's row, with an address mail could actually reach.
-    let address = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
-    )
-    .bind(entity_id)
-    .bind(tenant_id)
-    .fetch_optional(db)
-    .await?
-    .flatten();
-
-    let Some(address) = address.filter(|a| a.contains('@')) else {
-        return Ok(0);
-    };
+    // RULE 2 is checked inside `enrol_into_campaign` (the single writer), so every door — this one
+    // and the engagement triggers — refuses an address mail could not reach.
 
     // RULE 3: the campaigns that name this tag and are live.
     let campaigns = sqlx::query_scalar::<_, Uuid>(
@@ -90,82 +79,126 @@ pub async fn enrol_for_tag(
     let mut created = 0usize;
 
     for campaign_id in campaigns {
-        // RULE 4a: this campaign's own opt-out.
-        if mail_compliance::campaign_opted_out(db, tenant_id, &address, campaign_id).await {
-            continue;
-        }
-        // RULE 4b: the account-wide suppression list, for the class a campaign sends in.
-        if mail_compliance::suppression(db, tenant_id, &address, mail_compliance::CLASS_BULK)
-            .await
-            .is_some()
-        {
-            continue;
-        }
-
-        // RULE 5, first half: the row that already exists is the answer (any status — a completed or
-        // unsubscribed enrolment must not be restarted by re-assigning the tag).
-        let already: bool = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (
-                 SELECT 1 FROM email_campaign_enrollments
-                  WHERE campaign_id = $1 AND entity_type = 'contact' AND entity_id = $2
-             )",
-        )
-        .bind(campaign_id)
-        .bind(entity_id)
-        .fetch_one(db)
-        .await?;
-        if already {
-            continue;
-        }
-
-        // A campaign with no steps has nothing to send; the manual door refuses this too.
-        let total_steps: i64 = sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM email_campaign_steps WHERE campaign_id = $1",
-        )
-        .bind(campaign_id)
-        .fetch_one(db)
-        .await?;
-        if total_steps == 0 {
-            continue;
-        }
-
-        // The manual door's own arithmetic: `current_step` counts the steps ALREADY SENT, so a new
-        // enrolment starts at 0 and the FIRST step's delay schedules the first send.
-        let first_delay: Option<i32> = sqlx::query_scalar::<_, i32>(
-            "SELECT delay_days FROM email_campaign_steps
-              WHERE campaign_id = $1 ORDER BY step_order LIMIT 1",
-        )
-        .bind(campaign_id)
-        .fetch_optional(db)
-        .await?;
-        let next_send = Utc::now() + Duration::days(first_delay.unwrap_or(0).max(0) as i64);
-
-        // RULE 5, second half: the database refuses a second row even if two assignments race.
-        let inserted = sqlx::query_scalar::<_, Uuid>(
-            r#"INSERT INTO email_campaign_enrollments
-                 (id, campaign_id, entity_type, entity_id, current_step, total_steps, status, next_send_at)
-               VALUES ($1, $2, 'contact', $3, 0, $4, 'active', $5)
-               ON CONFLICT DO NOTHING
-               RETURNING id"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(campaign_id)
-        .bind(entity_id)
-        .bind(total_steps as i32)
-        .bind(next_send)
-        .fetch_optional(db)
-        .await?;
-
-        if inserted.is_some() {
+        if enrol_into_campaign(db, tenant_id, entity_id, campaign_id).await? {
             created += 1;
-            tracing::info!(
-                campaign = %campaign_id,
-                contact = %entity_id,
-                tag = %tag_id,
-                "tag assigned: contact enrolled into a campaign"
-            );
         }
     }
 
     Ok(created)
+}
+
+/// Enrol ONE contact into ONE campaign, or answer `false` when the rules say no.
+///
+/// This is the single writer the tag trigger and the engagement triggers (open / click / reply /
+/// silence) both go through, so a sequence started by "they opened the mail" cannot disagree with
+/// the same campaign started by a tag. Rules 2, 4 and 5 of `enrol_for_tag`, in the same order.
+pub async fn enrol_into_campaign(
+    db: &PgPool,
+    tenant_id: Uuid,
+    entity_id: Uuid,
+    campaign_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    // RULE 2: the person, this account's row, with an address mail could actually reach.
+    let address = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(entity_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+
+    let Some(address) = address.filter(|a| a.contains('@')) else {
+        return Ok(false);
+    };
+
+    // RULE 3: only an ACTIVE campaign of THIS account enrols.
+    let live: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM email_campaigns
+              WHERE id = $1 AND tenant_id = $2 AND status = 'active'
+         )",
+    )
+    .bind(campaign_id)
+    .bind(tenant_id)
+    .fetch_one(db)
+    .await?;
+    if !live {
+        return Ok(false);
+    }
+
+    // RULE 4a: this campaign's own opt-out.
+    if mail_compliance::campaign_opted_out(db, tenant_id, &address, campaign_id).await {
+        return Ok(false);
+    }
+    // RULE 4b: the account-wide suppression list, for the class a campaign sends in.
+    if mail_compliance::suppression(db, tenant_id, &address, mail_compliance::CLASS_BULK)
+        .await
+        .is_some()
+    {
+        return Ok(false);
+    }
+
+    // RULE 5, first half: the row that already exists is the answer (any status — a completed,
+    // stopped or unsubscribed enrolment must not be restarted by a second trigger).
+    let already: bool = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+             SELECT 1 FROM email_campaign_enrollments
+              WHERE campaign_id = $1 AND entity_type = 'contact' AND entity_id = $2
+         )",
+    )
+    .bind(campaign_id)
+    .bind(entity_id)
+    .fetch_one(db)
+    .await?;
+    if already {
+        return Ok(false);
+    }
+
+    // A campaign with no steps has nothing to send; the manual door refuses this too.
+    let total_steps: i64 = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM email_campaign_steps WHERE campaign_id = $1",
+    )
+    .bind(campaign_id)
+    .fetch_one(db)
+    .await?;
+    if total_steps == 0 {
+        return Ok(false);
+    }
+
+    // The manual door's own arithmetic: `current_step` counts the steps ALREADY SENT, so a new
+    // enrolment starts at 0 and the FIRST step's delay schedules the first send.
+    let first_delay: Option<i32> = sqlx::query_scalar::<_, i32>(
+        "SELECT delay_days FROM email_campaign_steps
+          WHERE campaign_id = $1 ORDER BY step_order LIMIT 1",
+    )
+    .bind(campaign_id)
+    .fetch_optional(db)
+    .await?;
+    let next_send = Utc::now() + Duration::days(first_delay.unwrap_or(0).max(0) as i64);
+
+    // RULE 5, second half: the database refuses a second row even if two triggers race.
+    let inserted = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO email_campaign_enrollments
+             (id, campaign_id, entity_type, entity_id, current_step, total_steps, status, next_send_at)
+           VALUES ($1, $2, 'contact', $3, 0, $4, 'active', $5)
+           ON CONFLICT DO NOTHING
+           RETURNING id"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(campaign_id)
+    .bind(entity_id)
+    .bind(total_steps as i32)
+    .bind(next_send)
+    .fetch_optional(db)
+    .await?;
+
+    if inserted.is_some() {
+        tracing::info!(
+            campaign = %campaign_id,
+            contact = %entity_id,
+            "contact enrolled into a campaign"
+        );
+    }
+    Ok(inserted.is_some())
 }

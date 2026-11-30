@@ -79,6 +79,27 @@ pub async fn start_worker(db: PgPool) -> Result<(), Box<dyn std::error::Error + 
     })?;
     sched.add(job_scan).await?;
 
+    // Job 2c: Every 10 minutes — the CLOCK arm of Flawless Follow-Up: "did NOT open or click within
+    // N hours". It reads the messages this account actually sent, keeps the ones a person had the
+    // stated window to react to and did not open or click, and enrols those contacts into the
+    // campaign that names the rule. The one-enrolment-per-contact unique index is the idempotency
+    // guard, so a contact is enrolled once however many silent messages they have.
+    let dbsilence = db.clone();
+    let job_silence = Job::new_async("0 3/10 * * * *", move |_uuid, _lock| {
+        let db = dbsilence.clone();
+        Box::pin(async move {
+            match crate::campaigns::branch::scan_silence_triggers(&db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    enrolled = n,
+                    "follow-up silence triggers: contacts enrolled"
+                ),
+                Err(e) => tracing::error!(error = %e, "follow-up silence scan failed this tick"),
+            }
+        })
+    })?;
+    sched.add(job_silence).await?;
+
     // Job 3: Every hour — run health score recalculation for all active tenants
     let db3 = db.clone();
     let job3 = Job::new_async("0 0 * * * *", move |_uuid, _lock| {

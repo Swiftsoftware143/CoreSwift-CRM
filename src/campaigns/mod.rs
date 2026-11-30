@@ -5,6 +5,7 @@
 //!
 //! Access: Tenant-scoped (all authenticated users)
 
+pub mod branch;
 pub mod enrol;
 pub mod handlers;
 pub mod models;
@@ -43,6 +44,30 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/:id/enrollments",
             axum::routing::get(handlers::list_enrollments),
+        )
+        // Flawless Follow-Up: branch the sequence on what the person actually did
+        .route("/:id/followup", axum::routing::get(handlers::followup))
+        .route(
+            "/:id/followup/branches",
+            axum::routing::put(handlers::save_branches),
+        )
+        .route(
+            "/:id/followup/branches/:step_order",
+            axum::routing::delete(handlers::clear_branches),
+        )
+        .route(
+            "/:id/followup/run-now",
+            axum::routing::post(handlers::run_now),
+        )
+        // An open / click / reply / silence can itself start a campaign
+        .route(
+            "/:id/engagement-triggers",
+            axum::routing::get(handlers::list_engagement_triggers)
+                .post(handlers::add_engagement_trigger),
+        )
+        .route(
+            "/engagement-triggers/:trigger_id",
+            axum::routing::delete(handlers::remove_engagement_trigger),
         )
         .route("/:id/enroll", axum::routing::post(handlers::enroll_contact))
         .route(

@@ -45,6 +45,8 @@ struct DueEnrolment {
     entity_type: String,
     entity_id: Uuid,
     current_step: i32,
+    /// The step just sent whose Flawless Follow-Up decision is due; `None` = fixed schedule.
+    branch_from_step: Option<i32>,
 }
 
 /// What one tick did — returned so the caller can log a real number rather than a guess.
@@ -78,8 +80,9 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         refused: 0,
     };
 
-    let due = sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, String, Uuid, i32)>(
-        "SELECT e.id, e.campaign_id, c.tenant_id, c.name, e.entity_type, e.entity_id, e.current_step
+    let due = sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, String, Uuid, i32, Option<i32>)>(
+        "SELECT e.id, e.campaign_id, c.tenant_id, c.name, e.entity_type, e.entity_id, e.current_step,
+                e.branch_from_step
            FROM email_campaign_enrollments e
            JOIN email_campaigns c ON c.id = e.campaign_id
           WHERE e.status = 'active'
@@ -93,8 +96,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
     .await
     .unwrap_or_default()
     .into_iter()
-    .map(|(enrolment_id, campaign_id, tenant_id, campaign_name, entity_type, entity_id, current_step)| {
-        DueEnrolment {
+    .map(
+        |(
             enrolment_id,
             campaign_id,
             tenant_id,
@@ -102,8 +105,18 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             entity_type,
             entity_id,
             current_step,
-        }
-    })
+            branch_from_step,
+        )| DueEnrolment {
+            enrolment_id,
+            campaign_id,
+            tenant_id,
+            campaign_name,
+            entity_type,
+            entity_id,
+            current_step,
+            branch_from_step,
+        },
+    )
     .collect::<Vec<_>>();
 
     for d in due {
@@ -127,7 +140,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             // The contact was deleted: nothing to send, and the enrolment should not sit forever.
             let _ = sqlx::query(
                 "UPDATE email_campaign_enrollments
-                    SET status = 'completed', completed_at = now()
+                    SET status = 'completed', completed_at = now(), branch_from_step = NULL
                   WHERE id = $1",
             )
             .bind(d.enrolment_id)
@@ -144,7 +157,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         if mail_compliance::campaign_opted_out(db, d.tenant_id, &email, d.campaign_id).await {
             let _ = sqlx::query(
                 "UPDATE email_campaign_enrollments
-                    SET status = 'unsubscribed', completed_at = now()
+                    SET status = 'unsubscribed', completed_at = now(), branch_from_step = NULL
                   WHERE id = $1",
             )
             .bind(d.enrolment_id)
@@ -158,23 +171,86 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             continue;
         }
 
+        // ── FLAWLESS FOLLOW-UP: is this enrolment waiting on what the person DID?
+        //
+        // The decision is made (and recorded) HERE, by the same runner that sends, so there is no
+        // second engine to keep honest. A branch that points at an earlier step cannot exist (the
+        // writer refuses one), so a decision always moves the sequence forward or ends it.
+        let mut current_step = d.current_step;
+        if let Some(decision_step) = d.branch_from_step {
+            match super::branch::decide(
+                db,
+                d.tenant_id,
+                d.campaign_id,
+                d.enrolment_id,
+                d.entity_id,
+                decision_step,
+            )
+            .await
+            {
+                Ok(super::branch::Decision::Next(next)) => {
+                    current_step = next - 1;
+                    let _ = sqlx::query(
+                        "UPDATE email_campaign_enrollments SET branch_from_step = NULL WHERE id = $1",
+                    )
+                    .bind(d.enrolment_id)
+                    .execute(db)
+                    .await;
+                }
+                Ok(super::branch::Decision::Complete(reason)) => {
+                    let _ = sqlx::query(
+                        "UPDATE email_campaign_enrollments
+                            SET status = 'completed', completed_at = now(), branch_from_step = NULL,
+                                stop_reason = $2
+                          WHERE id = $1",
+                    )
+                    .bind(d.enrolment_id)
+                    .bind(&reason)
+                    .execute(db)
+                    .await;
+                    report.completed += 1;
+                    continue;
+                }
+                Err(e) => {
+                    // Leave the enrolment where it is: a database that cannot answer must not be
+                    // read as "no engagement" and push somebody down the silence branch.
+                    tracing::warn!(
+                        campaign = %d.campaign_name,
+                        enrolment = %d.enrolment_id,
+                        error = %e,
+                        "follow-up decision could not be read; the enrolment waits for the next tick"
+                    );
+                    continue;
+                }
+            }
+        }
+
         // ── which step is due?
-        let step = sqlx::query_as::<_, (i32, Option<String>, Option<String>, Option<i32>)>(
-            "SELECT step_order, subject, body, delay_days
+        let step = sqlx::query_as::<
+            _,
+            (
+                i32,
+                Option<String>,
+                Option<String>,
+                Option<i32>,
+                Option<i32>,
+            ),
+        >(
+            "SELECT step_order, subject, body, delay_days, branch_wait_hours
                FROM email_campaign_steps
               WHERE campaign_id = $1 AND step_order = $2",
         )
         .bind(d.campaign_id)
-        .bind(d.current_step + 1)
+        .bind(current_step + 1)
         .fetch_optional(db)
         .await
         .ok()
         .flatten();
 
-        let Some((step_order, subject, body, delay_days)) = step else {
+        let Some((step_order, subject, body, delay_days, branch_wait_hours)) = step else {
             let _ = sqlx::query(
                 "UPDATE email_campaign_enrollments
-                    SET status = 'completed', completed_at = now()
+                    SET status = 'completed', completed_at = now(), branch_from_step = NULL
                   WHERE id = $1",
             )
             .bind(d.enrolment_id)
@@ -266,8 +342,42 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             );
         }
 
-        // ── advance. A failed step still advances: retrying a campaign into a dead address is how a
-        // domain loses its reputation, and the failure is already recorded on the outbound row.
+        // ── ADVANCE — or WAIT AND BRANCH.
+        //
+        // A failed step still advances: retrying a campaign into a dead address is how a domain loses
+        // its reputation, and the failure is already recorded on the outbound row.
+        //
+        // A step with a wait window AND at least one branch rule is a DECISION POINT: the next step is
+        // chosen by what the person did, so nothing is scheduled yet. The enrolment is parked at this
+        // step with `branch_from_step` set, and the decision becomes due when the window closes.
+        let wait_hours = branch_wait_hours.unwrap_or(0);
+        let branch_rules: i64 = if wait_hours > 0 {
+            sqlx::query_scalar(
+                "SELECT count(*) FROM email_campaign_step_branches
+                  WHERE campaign_id = $1 AND step_order = $2",
+            )
+            .bind(d.campaign_id)
+            .bind(step_order)
+            .fetch_one(db)
+            .await
+            .unwrap_or(0)
+        } else {
+            0
+        };
+        if wait_hours > 0 && branch_rules > 0 {
+            let _ = sqlx::query(
+                "UPDATE email_campaign_enrollments
+                    SET current_step = $2, branch_from_step = $2, next_send_at = $3
+                  WHERE id = $1",
+            )
+            .bind(d.enrolment_id)
+            .bind(step_order)
+            .bind(Utc::now() + super::branch::wait_window(wait_hours))
+            .execute(db)
+            .await;
+            continue;
+        }
+
         let next_delay = sqlx::query_scalar::<_, Option<i32>>(
             "SELECT delay_days FROM email_campaign_steps
               WHERE campaign_id = $1 AND step_order = $2",

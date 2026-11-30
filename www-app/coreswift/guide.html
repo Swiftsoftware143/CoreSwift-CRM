@@ -1071,6 +1071,22 @@ GET /api/campaigns/:id/enrollments   (view enrolled contacts)</pre>
   </div>
 
   <div class="card">
+    <h3>Flawless Follow-Up &mdash; follow up on what the person did</h3>
+    <p>Most sequences send the same next email on a clock. <strong>Flawless Follow-Up</strong> is the opposite: after a step is sent, wait a set number of hours, then look at what the person actually did with <em>that</em> message &mdash; clicked a link, opened it but did not click, or did neither &mdash; and send the next step that fits. It is the way a good salesperson follows up: the second message answers what the first one got, not what the calendar said.</p>
+    <p>On <strong>Marketing &gt; Campaigns &gt; Details</strong>, press <strong>Flawless Follow-Up</strong> beside a step and set the wait and where each outcome goes. For example: after step 1, wait 48 hours. Clicked a link &rarr; send step 3 (they are interested, keep the momentum). Opened but did not click &rarr; send step 4, two days later, with a different angle &mdash; a short case study instead of the offer. Nothing at all &rarr; send step 2, a plainer &ldquo;did you see this?&rdquo;. A contact is only ever in one branch of one step.</p>
+    <p>Two rules override every branch, by design. <strong>A reply stops the sequence</strong>: when a person answers, the sequence stops so a human can answer them properly, and the timeline says so. <strong>An opt-out always wins</strong>: a campaign or account-level unsubscribe stops the sequence before anything else is considered, exactly as it does for a fixed schedule.</p>
+    <p>The <strong>Flawless Follow-Up</strong> card also shows the counts that matter &mdash; decisions made, still running, completed, stopped by a reply, opted out &mdash; and <strong>Who went where, and why</strong>: one line per contact, naming the step, what they did, where they went, and the evidence behind the decision (for example &ldquo;Opened the email 2 time(s) but did not click a link&rdquo;). <strong>Check now</strong> brings a waiting decision forward; the send still happens on the sequence runner&rsquo;s next pass, so pressing it twice cannot send twice.</p>
+    <p><strong>An open, a click, a reply or silence can also start a campaign.</strong> Under <strong>Start this campaign when they act</strong> add a trigger: when a contact opens an email, clicks a link (optionally one specific link, by text it contains), replies, or does not open for a number of hours, they are enrolled in this campaign. The enrolment respects every rule a tag does &mdash; one enrolment per contact per campaign, and an opt-out is checked before anybody is added.</p>
+    <pre>GET  /api/campaigns/:id/followup
+PUT  /api/campaigns/:id/followup/branches     (step_order, wait_hours, branches)
+DELETE /api/campaigns/:id/followup/branches/:step_order
+POST /api/campaigns/:id/followup/run-now
+GET  /api/campaigns/:id/engagement-triggers
+POST /api/campaigns/:id/engagement-triggers
+DELETE /api/campaigns/engagement-triggers/:id</pre>
+  </div>
+
+  <div class="card">
     <h3>Automation Rules</h3>
     <p>Create trigger-based automation rules. A rule is four things: <strong>when</strong> it fires, an optional
        <strong>wait</strong>, an optional <strong>condition</strong> checked when the wait ends, and <strong>what it does</strong>.

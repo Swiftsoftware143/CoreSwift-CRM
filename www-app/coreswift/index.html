@@ -9614,6 +9614,7 @@ function cmDelete(id) {
 async function cmDetails(id) {
   const el = document.getElementById('cmDetail');
   if (!el) return;
+  CM_CURRENT = id;
   el.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading campaign detail...</div>';
   try {
     const d = await API.get('/campaigns/' + id);
@@ -9623,13 +9624,15 @@ async function cmDetails(id) {
     const enrolls = famList(await API.get('/campaigns/' + id + '/enrollments'), 'enrollments');
     let h = card('📢 ' + fh(camp.name) + ' — steps',
       '<div style="margin-bottom:10px"><button class="btn btn-primary btn-sm" onclick="cmNewStep(\'' + id + '\')">Add step</button></div>' +
-      dataTable(['#', 'Template', 'Subject', 'Delay (days)', 'Actions'],
+      dataTable(['#', 'Template', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
         steps.map(function (s) {
           return [
             s.step_order,
             fh(s.template_name),
             fh(s.subject),
             s.delay_days,
+            (s.branch_wait_hours ? '⏱ wait ' + s.branch_wait_hours + 'h, then branch' : 'fixed delay') +
+              '<div style="margin-top:4px"><button class="btn btn-ghost btn-xs" data-cm-branch="' + s.step_order + '" onclick="cmBranchFromButton(this)">Flawless Follow-Up</button></div>',
             '<button class="btn btn-ghost btn-xs" onclick="cmEditStep(\'' + s.id + '\',\'' + escapeHtml(s.subject || '') + '\',' +
               (s.delay_days || 0) + ')">Edit</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="cmDeleteStep(\'' + id + '\',\'' + s.id + '\')">Delete</button>'
@@ -9658,6 +9661,18 @@ async function cmDetails(id) {
           '<option value="manual">Manual</option></select></div>' +
         '<button class="btn btn-primary btn-sm" onclick="cmAddTrigger(\'' + id + '\')">Add trigger</button>' +
       '</div>', '');
+    // ── FLAWLESS FOLLOW-UP (David, 2026-11-30) ────────────────────────────────────────────────
+    // The rule list, the counts and the per-contact timeline all come from ONE read, so the screen
+    // can never show counts from one moment beside a timeline from another.
+    try {
+      const fu = await API.get('/campaigns/' + id + '/followup');
+      h += '<br>' + cmFollowupHtml(id, fu, steps);
+      h += '<br>' + cmActivityHtml(fu);
+      h += '<br>' + (await cmEngagementHtml(id));
+    } catch (e) {
+      h += '<br>' + card('🔀 Flawless Follow-Up',
+        '<p class="config-desc">The follow-up rules could not be read: ' + fh(e.message) + '</p>', '');
+    }
     h += '<br>' + card('Enrollments',
       dataTable(['Entity', 'Status', 'Step', 'Started', 'Actions'],
         enrolls.map(function (e2) {
@@ -9718,6 +9733,206 @@ function cmSetEnrollment(cid, enrollmentId, status) {
   API.patch('/campaigns/enrollments/' + enrollmentId, { status: status })
     .then(function () { toast('Enrollment ' + status, 'success'); cmDetails(cid); })
     .catch(function (e) { toast('Update failed: ' + e.message, 'error'); });
+}
+
+// ── FLAWLESS FOLLOW-UP (David, 2026-11-30) ────────────────────────────────────────────────────
+// Follow up differently depending on what the person actually did. The console reads ONE endpoint
+// (GET /api/campaigns/{id}/followup) for the rules, the counts and the per-contact timeline, and
+// writes the rule as a whole (PUT .../followup/branches), so a half-saved rule cannot exist.
+let CM_CURRENT = null;
+
+function cmBranchLabel(c) {
+  return ({ clicked: 'Clicked a link', opened: 'Opened but did not click',
+            no_open: 'No open and no click', replied: 'Replied', no_open_within: 'Did not open' })[c] || c;
+}
+
+function cmStepName(steps, n) {
+  const s = (steps || []).find(function (x) { return x.step_order === n; });
+  return 'Step ' + n + (s && s.subject ? ' — ' + s.subject : '');
+}
+
+function cmFollowupHtml(cid, fu, steps) {
+  const counts = fu.counts || {};
+  const rules = fu.rules || [];
+  const rows = rules.map(function (r) {
+    return [
+      cmStepName(steps, r.step_order),
+      (r.wait_hours || 0) + ' hours',
+      (r.branches || []).map(function (b) {
+        return cmBranchLabel(b.condition) + ' &rarr; ' +
+          (b.next_step_order ? cmStepName(steps, b.next_step_order) : 'stop the sequence');
+      }).join('<br>'),
+      '<button class="btn btn-ghost btn-xs" data-cm-branch="' + r.step_order + '" onclick="cmBranchFromButton(this)">Change</button>' +
+      '<button class="btn btn-ghost btn-xs" data-cm-clear="' + r.step_order + '" onclick="cmClearBranchFromButton(this)">Remove</button>'
+    ];
+  });
+  return card('🔀 Flawless Follow-Up',
+    '<p class="config-desc">Follow up differently depending on what the person actually did. After a step is sent, wait the window you set, then read what they did with THAT message: a click, an open, or silence. The next step follows the branch that fits — so somebody who opened but did not click gets a different angle two days later, and somebody who never opened gets a plainer nudge. A reply stops the sequence so a person can answer, and an opt-out always wins.</p>' +
+    '<div style="display:flex;gap:20px;flex-wrap:wrap;margin:8px 0 12px;font-size:.9rem">' +
+      '<div><strong>' + (counts.entered || 0) + '</strong> decisions made</div>' +
+      '<div><strong>' + (counts.active || 0) + '</strong> still running</div>' +
+      '<div><strong>' + (counts.completed || 0) + '</strong> completed</div>' +
+      '<div><strong>' + (counts.stopped || 0) + '</strong> stopped by a reply</div>' +
+      '<div><strong>' + (counts.unsubscribed || 0) + '</strong> opted out</div>' +
+    '</div>' +
+    dataTable(['Decision point', 'Wait', 'Then', 'Actions'], rows,
+      'No branches yet. Use the Flawless Follow-Up button on a step — for example: opened but did not click, two days later a different angle.') +
+    '<div style="margin-top:10px"><button class="btn btn-secondary btn-sm" data-cm-branch="0" onclick="cmBranchFromButton(this)">+ Add branch</button> ' +
+    '<button class="btn btn-ghost btn-sm" data-cm-runnow="1" onclick="cmRunNowFromButton(this)">Check now</button></div>', '');
+}
+
+function cmActivityHtml(fu) {
+  const rows = (fu.activity || []).map(function (a) {
+    return [
+      fh(a.contact_name),
+      fh(a.contact_email || '—'),
+      'Step ' + a.decision_step,
+      fh(cmBranchLabel(a.condition)),
+      a.next_step_order ? ('Step ' + a.next_step_order) : 'Stopped',
+      fh(a.reason || ''),
+      a.at ? new Date(a.at).toLocaleString() : '—'
+    ];
+  });
+  return card('Who went where, and why',
+    dataTable(['Contact', 'Email', 'After step', 'What they did', 'Next', 'Why', 'When'], rows,
+      'Nobody has reached a decision point yet.'), '');
+}
+
+async function cmEngagementHtml(cid) {
+  let list = [];
+  try { list = famList(await API.get('/campaigns/' + cid + '/engagement-triggers'), 'triggers'); } catch (_) { list = []; }
+  const rows = list.map(function (t) {
+    return [
+      fh(cmBranchLabel(t.trigger_type)),
+      t.link_contains ? fh(t.link_contains) : '—',
+      t.wait_hours ? (t.wait_hours + ' hours') : '—',
+      '<button class="btn btn-ghost btn-xs" data-cm-ei="' + t.id + '" onclick="cmDeleteEngagementFromButton(this)">Remove</button>'
+    ];
+  });
+  return card('Start this campaign when they act',
+    '<p class="config-desc">Enrol a contact into this campaign when they open an email, click a link (optionally one specific link), reply, or stay silent for a number of hours. The enrolment writer is the same one a tag uses, so an opt-out is honoured before anybody is added.</p>' +
+    dataTable(['When they', 'Link contains', 'Silence'], rows, 'No engagement triggers on this campaign.') +
+    '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:12px">' +
+      '<div><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">When they</label>' +
+      '<select id="ceType" style="padding:8px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)">' +
+        '<option value="opened">Open an email</option><option value="clicked">Click a link</option>' +
+        '<option value="replied">Reply</option><option value="no_open_within">Do not open for…</option></select></div>' +
+      '<div><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Link contains (optional)</label>' +
+      '<input id="ceLink" placeholder="pricing" style="padding:8px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)"></div>' +
+      '<div><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Hours (silence)</label>' +
+      '<input type="number" id="ceHours" value="24" min="1" style="width:90px;padding:8px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)"></div>' +
+      '<button class="btn btn-primary btn-sm" data-cm-ea="1" onclick="cmAddEngagementFromButton(this)">Add trigger</button>' +
+    '</div>', '');
+}
+
+function cmBranchFromButton(el) {
+  const n = parseInt(el.getAttribute('data-cm-branch'), 10) || 0;
+  cmBranch(CM_CURRENT, n);
+}
+function cmClearBranchFromButton(el) {
+  cmClearBranch(CM_CURRENT, parseInt(el.getAttribute('data-cm-clear'), 10) || 1);
+}
+function cmRunNowFromButton() { cmRunNow(CM_CURRENT); }
+function cmDeleteEngagementFromButton(el) {
+  cmDeleteEngagement(CM_CURRENT, el.getAttribute('data-cm-ei'));
+}
+function cmAddEngagementFromButton() { cmAddEngagement(CM_CURRENT); }
+
+async function cmBranch(cid, stepOrder) {
+  try {
+    const d = await API.get('/campaigns/' + cid);
+    const steps = famList(d, 'steps');
+    if (!steps.length) { toast('Add a step first — a branch needs a step to send.', 'error'); return; }
+    const orders = steps.map(function (s) { return s.step_order; }).sort(function (a, b) { return a - b; });
+    const from = (stepOrder && stepOrder > 0) ? stepOrder : orders[0];
+    const later = orders.filter(function (n) { return n > from; });
+    if (!later.length) { toast('This needs a later step to branch to. Add another step first.', 'error'); return; }
+    let existing = {};
+    try {
+      const fu = await API.get('/campaigns/' + cid + '/followup');
+      existing = (fu.rules || []).find(function (r) { return r.step_order === from; }) || {};
+    } catch (_) { existing = {}; }
+    const cur = {};
+    (existing.branches || []).forEach(function (b) { cur[b.condition] = b.next_step_order; });
+    const opts = function (sel) {
+      return later.map(function (n) {
+        return '<option value="' + n + '"' + (sel === n ? ' selected' : '') + '>' + escapeHtml(cmStepName(steps, n)) + '</option>';
+      }).join('');
+    };
+    showModal('Flawless Follow-Up — after step ' + from,
+      '<p class="config-desc">Wait after this step is sent, then choose the next step from what the person did with it. Leave an outcome empty to ignore it.</p>' +
+      '<div class="form-group"><label>Wait (hours)</label><input type="number" id="fuWait" min="1" max="1440" value="' + (existing.wait_hours || 48) + '"></div>' +
+      '<div class="form-group"><label>If they clicked a link, send</label><select id="fuClicked"><option value="">— do not branch on clicks —</option>' + opts(cur.clicked) + '</select></div>' +
+      '<div class="form-group"><label>If they opened it but did not click, send</label><select id="fuOpened"><option value="">— do not branch on opens —</option>' + opts(cur.opened) + '</select></div>' +
+      '<div class="form-group"><label>If they did neither (silence), send</label><select id="fuSilent"><option value="">— end the sequence on silence —</option>' + opts(cur.no_open) + '</select></div>' +
+      '<p class="form-hint">A reply always stops the sequence. An opt-out always wins. A contact is only ever in one branch of one step.</p>',
+      '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+      '<button class="btn btn-primary" data-cm-save="' + from + '" onclick="cmSaveBranchFromButton(this)">Save branch</button>');
+  } catch (e) { toast('Could not open the branch editor: ' + e.message, 'error'); }
+}
+
+function cmSaveBranchFromButton(el) {
+  cmSaveBranch(CM_CURRENT, parseInt(el.getAttribute('data-cm-save'), 10) || 1);
+}
+
+async function cmSaveBranch(cid, from) {
+  const wait = parseInt((document.getElementById('fuWait') || {}).value, 10) || 0;
+  const pick = function (id) {
+    const v = (document.getElementById(id) || {}).value;
+    return v ? parseInt(v, 10) : null;
+  };
+  const clicked = pick('fuClicked'), opened = pick('fuOpened'), silent = pick('fuSilent');
+  if (!clicked && !opened && !silent) { toast('Pick at least one outcome to follow up on.', 'error'); return; }
+  const branches = [];
+  if (clicked) branches.push({ condition: 'clicked', next_step_order: clicked, label: 'Clicked a link' });
+  if (opened) branches.push({ condition: 'opened', next_step_order: opened, label: 'Opened, did not click' });
+  if (silent) branches.push({ condition: 'no_open', next_step_order: silent, label: 'No open or click' });
+  branches.push({ condition: 'replied', next_step_order: null, label: 'Replied — stop the sequence' });
+  try {
+    await API.put('/campaigns/' + cid + '/followup/branches',
+      { step_order: from, wait_hours: wait, branches: branches });
+    closeModal(); toast('Branch saved', 'success'); cmDetails(cid);
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+
+function cmClearBranch(cid, step) {
+  confirmThen('Remove the branch after step ' + step + '?', function () {
+    API.del('/campaigns/' + cid + '/followup/branches/' + step)
+      .then(function () { toast('Branch removed', 'success'); cmDetails(cid); })
+      .catch(function (e) { toast('Remove failed: ' + e.message, 'error'); });
+  });
+}
+
+function cmRunNow(cid) {
+  API.post('/campaigns/' + cid + '/followup/run-now', {})
+    .then(function (r) {
+      const n = (r && r.decisions_due) || 0;
+      toast(n + ' waiting contact(s) will be decided within a minute', 'success');
+    })
+    .catch(function (e) { toast('Could not queue the check: ' + e.message, 'error'); });
+}
+
+function cmAddEngagement(cid) {
+  const type = (document.getElementById('ceType') || {}).value || 'opened';
+  const link = ((document.getElementById('ceLink') || {}).value || '').trim();
+  const hours = parseInt((document.getElementById('ceHours') || {}).value, 10) || 24;
+  const body = { trigger_type: type };
+  if (type === 'clicked' && link) body.link_contains = link;
+  if (type === 'no_open_within') body.wait_hours = hours;
+  API.post('/campaigns/' + cid + '/engagement-triggers', body)
+    .then(function (r) {
+      toast((r && r.message) || 'Trigger added', 'success');
+      cmDetails(cid);
+    })
+    .catch(function (e) { toast('Add failed: ' + e.message, 'error'); });
+}
+
+function cmDeleteEngagement(cid, triggerId) {
+  confirmThen('Remove this engagement trigger?', function () {
+    API.del('/campaigns/engagement-triggers/' + triggerId)
+      .then(function () { toast('Trigger removed', 'success'); cmDetails(cid); })
+      .catch(function (e) { toast('Remove failed: ' + e.message, 'error'); });
+  });
 }
 function cmSyncTag() {
   showModal('Sync a tag from FunnelSwift',

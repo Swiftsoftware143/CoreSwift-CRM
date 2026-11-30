@@ -1884,20 +1884,26 @@ mod tests {
     /// `POST /api/account-match/merge` (dry run + confirm) and `GET /api/account-match/merges` (the
     /// merge log) — two leaves on `/api**`, both private by default and both behind the module's own
     /// plan gate, so the 14 root-level mounts are unchanged.
+    /// 614 mounted / 600 on `/api**` (2026-11-30, David, 2026-11-30, Flawless Follow-Up): six leaves,
+    /// all on `/api**` and all behind the campaigns module gate — `GET/PUT
+    /// /api/campaigns/{id}/followup`, `PUT /api/campaigns/{id}/followup/branches`, `DELETE
+    /// /api/campaigns/{id}/followup/branches/{step}`, `POST /api/campaigns/{id}/followup/run-now`,
+    /// `GET|POST /api/campaigns/{id}/engagement-triggers` (one path, two methods) and `DELETE
+    /// /api/campaigns/engagement-triggers/{id}`. The 14 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            608,
+            614,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 594,
+            api, 600,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 14 root-level mounts are the served surfaces plus the inbound receivers.

@@ -1048,6 +1048,53 @@ async fn ingest(state: &AppState, d: Delivery) -> ApiResult<Json<serde_json::Val
     // a multi-byte character (an accented name in the first paragraph is enough). `chars().take`
     // cannot.
     if message_created {
+        // ── FLAWLESS FOLLOW-UP: a human answered, so STOP selling ─────────────────────────────────
+        // Only on a genuinely NEW message (a provider retry is deduped by `store_inbound`, and
+        // re-stopping on a retry would also re-run the reply trigger), and never for a machine
+        // sender or an out-of-office auto-reply — those are not a person answering, and treating a
+        // bounce report as a reply would silently end a real follow-up.
+        let looks_automated = {
+            let local = inbound
+                .from
+                .split('@')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let subject = inbound.subject.to_lowercase();
+            matches!(
+                local.as_str(),
+                "mailer-daemon"
+                    | "postmaster"
+                    | "noreply"
+                    | "no-reply"
+                    | "donotreply"
+                    | "do-not-reply"
+                    | "bounces"
+                    | "notifications"
+            ) || subject.contains("out of office")
+                || subject.contains("auto-reply")
+                || subject.contains("automatic reply")
+                || subject.contains("undeliverable")
+                || subject.contains("delivery status notification")
+        };
+        if !looks_automated && inbound.from.contains('@') {
+            match crate::campaigns::branch::stop_for_reply(&state.db, tenant_id, &inbound.from)
+                .await
+            {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    tenant = %tenant_id,
+                    stopped = n,
+                    "inbound reply: live campaign sequences stopped"
+                ),
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "inbound reply could not stop campaign sequences"
+                ),
+            }
+        }
+
         // No contact → no contact-keyed event (kanban t_a48c8797). The stored message is the
         // record; the auto-reply arm below keeps behaving exactly as it did for machine senders.
         if let Some(contact_id) = contact_id {

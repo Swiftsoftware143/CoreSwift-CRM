@@ -280,7 +280,25 @@ pub async fn mailgun_events(
     )
     .await;
 
-    // ── HARM CONTROL: a dead or hostile address is suppressed for that account immediately ──────
+    // ── FLAWLESS FOLLOW-UP: an open or a click can start a campaign or move one down a branch ─────
+    // Best-effort on purpose: the event is already stored, so a campaign lookup that fails must never
+    // turn a provider delivery into an error the provider would retry. The decision itself is made by
+    // the campaign runner reading this same event row, not from this call.
+    if matches!(event.as_str(), "opened" | "clicked") {
+        if let Some(addr) = address.as_deref() {
+            let url = data.get("url").and_then(|v| v.as_str()).or_else(|| {
+                data.get("client-info")
+                    .and_then(|c| c.get("url"))
+                    .and_then(|v| v.as_str())
+            });
+            if let Err(e) =
+                crate::campaigns::branch::on_engagement(&state.db, tenant_id, addr, &event, url)
+                    .await
+            {
+                tracing::warn!(error = %e, "follow-up engagement trigger could not be evaluated");
+            }
+        }
+    }
     // Both rows are written on purpose: the 'transactional' row stops even receipts and resets (the
     // provider has told us the mailbox does not exist, so continuing is pure reputation damage),
     // and the 'all' row stops the stoppable classes.
