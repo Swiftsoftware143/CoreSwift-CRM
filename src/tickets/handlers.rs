@@ -840,10 +840,20 @@ pub async fn public_support_request(
 /// request the Upgrade card files, filed one step earlier — the operator reads it in the same queue,
 /// labelled "Website visitor", with the signup address as the reply-to.
 ///
-/// Nothing is charged and no plan changes here. An unknown slug, `free`, an inactive tier
-/// (`inbox` ships inactive until a payment page exists) or a zero-price row files NOTHING and says so
-/// in the log: the account is already real, so a bad slug must never turn a finished signup into an
-/// error page.
+/// Nothing is charged and no plan changes here. An unknown slug, `free` or a zero-price row files
+/// NOTHING and says so in the log: the account is already real, so a bad slug must never turn a
+/// finished signup into an error page.
+///
+/// A REAL priced plan may be requested even when it is not on sale yet — the same rule the
+/// SIGNED-IN door applies (`POST /api/v1/plan-requests`: *"A plan may be REQUESTED even when it is not
+/// on sale yet … what a request must name is a REAL plan with a price"*). Until 2026-11-30 this door
+/// also required `is_active`, so a visitor who came from the $1 Inbox page to `/login?plan=inbox` had
+/// their pick dropped: the register response carried `plan_request: null`, no row reached the
+/// operator's plan-request queue, and the only trace was a generic support ticket the PAGE filed
+/// itself when it saw the null (measured: `plan_slug=inbox` → null, `plan_slug=starter` → filed).
+/// Selling and requesting are different questions: `is_active` governs the catalogue and the
+/// checkout, never the demand queue. The row names the plan plus a waiting-list sentence, so the
+/// operator reads a request for a plan that has no payment page yet and nothing can be charged.
 pub async fn file_signup_plan_request(
     db: &sqlx::PgPool,
     email: &str,
@@ -854,28 +864,34 @@ pub async fn file_signup_plan_request(
     if slug.is_empty() || slug == "free" {
         return Ok(None);
     }
-    let plan: Option<(String, String)> = sqlx::query_as(
-        "SELECT slug, name FROM plans \
-          WHERE slug = $1 AND COALESCE(is_active, true) = true AND COALESCE(price_monthly, 0) > 0",
+    let plan: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT slug, name, COALESCE(is_active, true) FROM plans \
+          WHERE slug = $1 AND COALESCE(price_monthly, 0) > 0",
     )
     .bind(&slug)
     .fetch_optional(db)
     .await?;
-    let Some((plan_slug, plan_name)) = plan else {
+    let Some((plan_slug, plan_name, on_sale)) = plan else {
         tracing::warn!(
             plan = %slug,
-            "signup named a plan that is not on sale — no plan request filed"
+            "signup named a plan this installation does not price — no plan request filed"
         );
         return Ok(None);
     };
 
     let subject = format!("Plan request at signup: {plan_name} plan");
-    let message = format!(
+    let mut message = format!(
         "This workspace picked the {plan_name} plan on the price list and then created the account. \
          Self-serve checkout is not open on this installation, so the switch has to be made by the \
          CoreSwift team. Nothing was charged.\n\nPlan: {plan_name} ({plan_slug})\n\
          Signed up as: {email}"
     );
+    if !on_sale {
+        message.push_str(
+            "\n\nThe plan is not on sale yet: this is a waiting-list ask. There is no payment page \
+             for it, so nothing can be charged until the team publishes one.",
+        );
+    }
     // Idempotent on (address, subject, still open) — the same dedupe the public form uses. A dropped
     // connection on the signup page is retried by real people, and a second ask for the same tier is
     // noise the operator has to work twice.
