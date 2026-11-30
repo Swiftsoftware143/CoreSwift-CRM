@@ -25,6 +25,10 @@
 //!
 //! Nothing here retries a failed send: an enrolment that failed stays put with the failure on the
 //! outbound row, because re-sending a campaign step into a hard bounce is exactly how a domain dies.
+//! A PERMANENT refusal (no sending identity for the account, or a destination that can never exist)
+//! stops the enrolment on the spot with the refusal's own text in `stop_reason` — it does not walk the
+//! remaining steps. Only a transient failure advances, which is why a campaign that could not send
+//! can never report itself as `completed` with nothing delivered.
 
 use chrono::{Duration, Utc};
 use serde_json::Value;
@@ -56,6 +60,9 @@ pub struct TickReport {
     pub opted_out: usize,
     pub completed: usize,
     pub refused: usize,
+    /// Enrolments stopped because a step was refused PERMANENTLY — they keep the refusal's own
+    /// reason on the row, so a campaign that could not send never reports itself as completed.
+    pub stopped: usize,
 }
 
 /// Merge a campaign step's body for one recipient. Deliberately tiny: three fields, and anything else
@@ -78,6 +85,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         opted_out: 0,
         completed: 0,
         refused: 0,
+        stopped: 0,
     };
 
     let due = sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, String, Uuid, i32, Option<i32>)>(
@@ -332,6 +340,37 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         let _ = crate::communications::providers::record_attempt(db, msg_id, &outcome).await;
         if outcome.ok {
             report.sent += 1;
+        } else if outcome.permanent {
+            // ── A PERMANENT refusal can never succeed on a retry, and this is what used to make a
+            // campaign LIE. Measured 2026-11-30: an enrolment on an account with no verified sending
+            // domain walked every remaining step, one permanent refusal per step, and the campaign
+            // ended `completed` with nothing delivered — the operator saw a finished sequence that
+            // never sent a message. A permanent refusal (no sending identity, or a destination that
+            // cannot exist) therefore STOPS this enrolment where it stands, with the reason on the
+            // row, so the console can show it instead of inventing a success.
+            let reason = outcome
+                .error
+                .clone()
+                .unwrap_or_else(|| "the campaign step could not be delivered".into());
+            let _ = sqlx::query(
+                "UPDATE email_campaign_enrollments
+                    SET status = 'stopped', stop_reason = $2, completed_at = now(),
+                        branch_from_step = NULL
+                  WHERE id = $1",
+            )
+            .bind(d.enrolment_id)
+            .bind(&reason)
+            .execute(db)
+            .await;
+            report.stopped += 1;
+            tracing::warn!(
+                campaign = %d.campaign_name,
+                msg = %msg_id,
+                enrolment = %d.enrolment_id,
+                error = %reason,
+                "campaign step refused permanently — the enrolment is stopped, not advanced"
+            );
+            continue;
         } else {
             report.refused += 1;
             tracing::warn!(
@@ -344,8 +383,11 @@ pub async fn run_due(db: &PgPool) -> TickReport {
 
         // ── ADVANCE — or WAIT AND BRANCH.
         //
-        // A failed step still advances: retrying a campaign into a dead address is how a domain loses
-        // its reputation, and the failure is already recorded on the outbound row.
+        // ONLY a transient failure reaches this point: a PERMANENT refusal has already stopped the
+        // enrolment above with its reason, because walking the rest of a sequence that can never send
+        // is what made a dead campaign read as a completed one. A transient step still advances, for
+        // the reason it always did: retrying a campaign into one address is how a domain loses its
+        // reputation, and the failure is already recorded on the outbound row.
         //
         // A step with a wait window AND at least one branch rule is a DECISION POINT: the next step is
         // chosen by what the person did, so nothing is scheduled yet. The enrolment is parked at this

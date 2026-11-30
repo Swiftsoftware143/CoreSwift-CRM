@@ -1238,6 +1238,7 @@ async fn main() -> anyhow::Result<()> {
                     opted_out = report.opted_out,
                     completed = report.completed,
                     refused = report.refused,
+                    stopped = report.stopped,
                     "campaign runner tick"
                 );
             }

@@ -4,7 +4,7 @@ use axum::{
     response::IntoResponse,
 };
 use chrono::{TimeDelta, Utc};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::str::FromStr;
 use uuid::Uuid;
@@ -566,7 +566,54 @@ pub async fn list_enrollments(
     .bind(tid)
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(json!({"enrollments": enrollments})))
+
+    // ── WHO is enrolled, in words the operator can act on ───────────────────────────────────────
+    // The row carries only `entity_id`, so the console used to print "contact 1a2b3c4d" — a truncated
+    // UUID nobody can act on, beside a status with no reason. One tenant-scoped query resolves the
+    // people, and each row is answered with `contact_name` / `contact_email` beside the enrolment's own
+    // `stop_reason`, so a stopped sequence reads "Stopped — <why>" against a person's name.
+    let contact_ids: Vec<Uuid> = enrollments
+        .iter()
+        .filter(|e| e.entity_type == "contact")
+        .map(|e| e.entity_id)
+        .collect();
+    let mut people: std::collections::HashMap<Uuid, (String, Option<String>)> =
+        std::collections::HashMap::new();
+    if !contact_ids.is_empty() {
+        let rows: Vec<(Uuid, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT id, first_name, last_name, email FROM contacts
+                  WHERE tenant_id = $1 AND id = ANY($2)",
+        )
+        .bind(tid)
+        .bind(&contact_ids)
+        .fetch_all(&s.db)
+        .await
+        .unwrap_or_default();
+        for (cid, first, last, email) in rows {
+            let name = format!("{} {}", first.unwrap_or_default(), last.unwrap_or_default())
+                .trim()
+                .to_string();
+            people.insert(cid, (name, email));
+        }
+    }
+
+    let items: Vec<Value> = enrollments
+        .iter()
+        .map(|e| {
+            let (name, email) = people
+                .get(&e.entity_id)
+                .cloned()
+                .unwrap_or((String::new(), None));
+            let mut v = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
+            if let Some(o) = v.as_object_mut() {
+                o.insert("contact_name".into(), json!(name));
+                o.insert("contact_email".into(), json!(email));
+            }
+            v
+        })
+        .collect();
+
+    Ok(Json(json!({ "enrollments": items })))
 }
 
 /// POST /api/campaigns/{id}/enroll — Enroll a contact in a campaign
