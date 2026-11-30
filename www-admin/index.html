@@ -2320,7 +2320,18 @@ async function loadPlanRequestsTab() {
         escapeHtml(r.tenant_name || 'Signup \u2014 no workspace yet'),
         escapeHtml(r.requested_by || '\u2014'),
         '<strong>' + escapeHtml(r.plan_name || r.plan_slug || '\u2014') + '</strong>' +
-          (r.plan_slug ? '<div style="font-size:11px;color:var(--text-muted)">' + escapeHtml(r.plan_slug) + '</div>' : ''),
+          (r.plan_slug ? '<div style="font-size:11px;color:var(--text-muted)">' + escapeHtml(r.plan_slug) + '</div>' : '') +
+          // A request for a plan NOT on sale yet cannot be seated and cannot be charged; say so on
+          // the row instead of letting the operator discover it at the seat step.
+          (r.plan_on_sale === false
+            ? '<div style="font-size:11px;color:#f59e0b;font-weight:600">Not on sale yet, waiting list</div>'
+            : '') +
+          // The requester's own words, collapsed so a long body cannot swamp the table.
+          (r.note
+            ? '<details style="margin-top:4px"><summary style="cursor:pointer;font-size:11px;color:var(--text-secondary)">the request in their words</summary>' +
+              '<div style="font-size:11px;color:var(--text-secondary);max-width:380px;white-space:pre-wrap;margin-top:4px">' +
+              escapeHtml(String(r.note)) + '</div></details>'
+            : ''),
         '<span class="badge ' + planRequestBadgeClass(state) + '">' + escapeHtml(planRequestStateLabel(state)) + '</span>',
         escapeHtml(r.created_at ? new Date(r.created_at).toLocaleString() : '\u2014'),
         buttons

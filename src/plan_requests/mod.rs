@@ -86,6 +86,13 @@ pub struct PlanRequestRow {
     pub requested_by: Option<String>,
     pub plan_slug: Option<String>,
     pub plan_name: Option<String>,
+    /// Is the requested plan on sale right now (`plans.is_active`)? A request for a plan that is not
+    /// on sale yet (the $1 Inbox ships that way) is a WAITING-LIST ask: the operator cannot seat it
+    /// and nothing can be charged. The queue screen says so on the row instead of leaving the
+    /// operator to discover it when the plan seat is refused as "not on sale". `true` for a row
+    /// whose plan_slug names no plan (an older row), because such a row is not blocked by a
+    /// catalogue flag.
+    pub plan_on_sale: bool,
     pub note: String,
     /// The stored ticket status, verbatim — never rewritten.
     pub status: String,
@@ -105,6 +112,7 @@ const LIST_SQL: &str = r#"
            COALESCE(NULLIF(t.contact_name, ''), NULLIF(t.contact_email, '')) AS requested_by,
            t.plan_slug,
            p.name AS plan_name,
+           COALESCE(p.is_active, true) AS plan_on_sale,
            t.description AS note,
            t.status,
            t.created_at,
@@ -125,6 +133,7 @@ const ONE_SQL: &str = r#"
            COALESCE(NULLIF(t.contact_name, ''), NULLIF(t.contact_email, '')) AS requested_by,
            t.plan_slug,
            p.name AS plan_name,
+           COALESCE(p.is_active, true) AS plan_on_sale,
            t.description AS note,
            t.status,
            t.created_at,
@@ -283,14 +292,14 @@ pub async fn create_plan_request(
     // A plan may be REQUESTED even when it is not on sale yet (the console shows the $1 Inbox door
     // with a request path on purpose); what a request must name is a REAL plan with a price. `free`
     // is not a purchase and is refused above.
-    let plan: Option<(String, String)> = sqlx::query_as(
-        "SELECT slug, name FROM plans \
+    let plan: Option<(String, String, bool)> = sqlx::query_as(
+        "SELECT slug, name, COALESCE(is_active, true) FROM plans \
           WHERE slug = $1 AND COALESCE(price_monthly, 0) > 0",
     )
     .bind(&slug)
     .fetch_optional(&s.db)
     .await?;
-    let Some((plan_slug, plan_name)) = plan else {
+    let Some((plan_slug, plan_name, plan_on_sale)) = plan else {
         return Err(AppError::Validation(
             "That is not a plan this installation sells. Ask for one from the plan list in your console.".into(),
         ));
@@ -369,6 +378,7 @@ pub async fn create_plan_request(
                 "id": existing,
                 "plan_slug": plan_slug,
                 "plan_name": plan_name,
+                "plan_on_sale": plan_on_sale,
                 "queue_status": "open"
             })),
         ));
@@ -402,6 +412,7 @@ pub async fn create_plan_request(
             "id": ticket_id,
             "plan_slug": plan_slug,
             "plan_name": plan_name,
+            "plan_on_sale": plan_on_sale,
             "queue_status": "open",
             "notified": notified,
             "notified_reason": notified_reason
