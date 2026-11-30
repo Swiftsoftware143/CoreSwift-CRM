@@ -709,6 +709,17 @@ Content-Type: application/json
     </div>
   </div>
   <div class="card">
+    <h3>Buying a product tags the buyer &mdash; once, not twice</h3>
+    <p>When a purchase is sent to your CRM &mdash; from a funnel or card, a connected app, a paid booking, or your own system through the Contacts API &mdash; the buyer is matched by <strong>email address</strong> inside this account:</p>
+    <ul>
+      <li><strong>New buyer</strong> &mdash; a contact is created, carrying that product's tag.</li>
+      <li><strong>Already a contact</strong> &mdash; that contact is <strong>updated</strong>, not duplicated, and carries the product's tag alongside the tags already on the card.</li>
+    </ul>
+    <p><strong>Tags stack, and a repeat purchase never creates a second contact.</strong> A customer who buys one product this month and another next month has one card with both product tags. One contact per email address is a rule of the account, enforced where contacts are stored, so the same buyer cannot be doubled.</p>
+    <div class="callout info"><strong>Who sends the purchase:</strong> the app or system that made the sale pushes it to your CRM. CoreSwift records what arrives; it does not go and read a payment provider on its own.</div>
+    <p><strong>To see who bought what:</strong> open <strong>Contacts</strong>, use the tag filter and pick the product's tag. That filtered list is your buyer list, and each card shows every product that person has bought as tags.</p>
+  </div>
+  <div class="card">
     <h3>Lead Scoring</h3>
     <p>Score rules fire automatically:</p>
     <div class="twrap">
@@ -1672,6 +1683,16 @@ GET  /api/telnyx/available</pre>
     </div>
   </div>
   <div class="card">
+    <h3>Product tags &mdash; how buyers get tagged</h3>
+    <p>A purchase sent into your CRM applies the tag for the product that was bought. The sending side is the app or system that made the sale &mdash; a funnel, a connected app, a booking, or your own code through the Contacts API. The CRM is the side that records it.</p>
+    <ul>
+      <li><strong>Tags stack.</strong> Every product a person buys adds its tag and leaves the earlier ones in place: two products bought two months apart means two tags on one contact.</li>
+      <li><strong>The buyer is not duplicated.</strong> People are matched by email inside this account, so a returning buyer is the same card, updated &mdash; one contact per email is the account's rule.</li>
+      <li><strong>A repeat push is quiet.</strong> Sending the same purchase again adds no second copy of the tag and does not re-fire automations that run when a tag is added.</li>
+    </ul>
+    <p>Count the buyers of a product by filtering <strong>Contacts</strong> on its tag. The one exception is a tag category set to allow only one tag at a time (the lead-temperature rule): a product tag belongs in a category that allows several, so stacking keeps working.</p>
+  </div>
+  <div class="card">
     <h3>Managing Tags</h3>
     <div class="steps">
       <div class="step"><strong>Go to Tags</strong><p>Click <strong>Tags</strong> in the sidebar.</p></div>
@@ -2235,6 +2256,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
     </ul>
     <p>Each connector can be connected/disconnected and synced per tenant, and is gated by the
        <code>native_apps</code> flag above. Each connected app stores one sync setting: the tags you choose are applied on every push.</p>
+    <p><strong>A product tag travels with the buyer.</strong> When a connected app sends a sale, the buyer is tagged with the product, and an existing contact is updated instead of being created a second time. Tags from different products stack on the same contact.</p>
     <h3>Private Email</h3>
     <p>Bring your own domain (Mailgun, SMTP, SES or Postmark), provision mailboxes such as
        <code>info&#64;yourcompany.com</code>, send through your provider's DKIM/SPF signing (the provider
