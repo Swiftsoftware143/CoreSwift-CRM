@@ -21,6 +21,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::engine::{self, Identity};
+use super::merge::{self, MergeRequest};
 use crate::auth::models::Claims;
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
@@ -28,6 +29,12 @@ use crate::AppState;
 #[derive(Debug, Deserialize)]
 pub struct DuplicatesQuery {
     /// Clamped to `1..=500` by the engine; defaults to 100.
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MergeLogQuery {
+    /// Clamped to `1..=200` by the engine; defaults to 50.
     pub limit: Option<i64>,
 }
 
@@ -74,5 +81,47 @@ pub async fn duplicates(
         "groups": groups,
         "total_groups": groups.len(),
         "contacts_in_groups": contacts_in_groups,
+    })))
+}
+
+/// POST /api/account-match/merge
+///
+/// Body: `{ "survivor_id": "<uuid>", "loser_id": "<uuid>", "dry_run": true, "confirm": false }`.
+///
+/// Folds ONE contact (the loser) into ANOTHER (the survivor) of the caller's own workspace. `dry_run`
+/// defaults to TRUE and changes nothing — it answers what would move, by running the very same
+/// transaction and rolling it back. A real merge requires `dry_run: false` AND `confirm: true`.
+///
+/// Refusals: 422 for the same contact twice; 404 for a contact outside this workspace (the same answer
+/// a nonexistent id gets, so a foreign row is never confirmed to exist); 409 for a deactivated or
+/// already-merged loser; 400 for a mutation that was not explicitly confirmed.
+pub async fn merge(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Json(req): Json<MergeRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+    let user_id = Uuid::parse_str(&claims.sub).ok();
+
+    let outcome = merge::merge(&state.db, tenant_id, user_id, &req).await?;
+    Ok(Json(json!(outcome)))
+}
+
+/// GET /api/account-match/merges?limit=50
+///
+/// The merge log of the caller's own workspace, newest first: which records were joined, by whom and
+/// when, and what moved. This is the audit trail a merge leaves — the reason a merge is "recorded"
+/// even though the folded values cannot all be put back with one press.
+pub async fn merges(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Query(params): Query<MergeLogQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+    let rows = merge::merge_log(&state.db, tenant_id, params.limit).await?;
+
+    Ok(Json(json!({
+        "merges": rows,
+        "total": rows.len(),
     })))
 }

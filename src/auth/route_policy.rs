@@ -1567,6 +1567,10 @@ mod tests {
             // (it is on no allowlist) and the module's own plan gate must answer, not this list.
             "/api/account-match/resolve",
             "/api/account-match/duplicates",
+            // The merge arm writes a customer's contact records, so it is the one that must never be
+            // reachable anonymously; its log is a read of the same tenant's merge history.
+            "/api/account-match/merge",
+            "/api/account-match/merges",
             "/api/companies",
             "/api/pipelines",
             "/api/deals",
@@ -1873,20 +1877,27 @@ mod tests {
     /// card checkout minted in commit 0ba5c17 (kanban t_da0e10b9). That commit added the leaf and left
     /// this pin at 604, so `cargo test` was RED on a shipped, unrelated feature until this entry: the
     /// count below is the number the walk itself reports, and the 14 root-level mounts are unchanged.
+    /// 608 mounted / 594 on /api** (2026-11-30, kanban t_766caf1a, the real duplicate merge).
+    /// The walk reported 608 for the tree this card started on, so the pin below had already fallen
+    /// one behind a leaf some earlier commit mounted without moving it; this card's two leaves took
+    /// the count from 606 to 608:
+    /// `POST /api/account-match/merge` (dry run + confirm) and `GET /api/account-match/merges` (the
+    /// merge log) — two leaves on `/api**`, both private by default and both behind the module's own
+    /// plan gate, so the 14 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            605,
+            608,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 591,
+            api, 594,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 14 root-level mounts are the served surfaces plus the inbound receivers.

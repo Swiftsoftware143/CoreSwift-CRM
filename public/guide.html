@@ -733,6 +733,20 @@ Content-Type: application/json
     sidebar, directly under <strong>Contacts</strong>) shows you every set of records that look like
     the same person so you can decide what to keep.</p>
     <p>What is true: duplicates are detected and grouped, and a lead arriving twice by email merges into one contact. Everything else is left for you to decide.</p>
+    <p><strong>Merging two records.</strong> When you are sure two rows are one person, press
+    <strong>Merge two of these</strong> on the group. Choose the record you keep, press
+    <strong>Preview what moves</strong>, and the screen lists exactly what will change before
+    anything does: the other record's tags, list memberships, custom field values and notes move
+    to the one you keep, its timeline and score history move with them, and every deal, booking
+    order and paid booking that pointed at it is repointed — never deleted. What you already hold
+    on the kept record wins: a tag in the same status category stays yours, and a custom field you
+    have already filled keeps its value (the other value is written into the merge record). Press
+    <strong>Merge records</strong> to do it. The record you did not keep is retired, not deleted:
+    it keeps its own row, deactivated and marked with the record it merged into, and its email
+    address is released so the next lead arriving with that address lands on the record you kept.
+    Every merge is listed under <strong>Recently merged</strong> on the same screen with what moved,
+    so you can see what happened later. Two contacts in different accounts can never be merged,
+    and a merge is refused if it would join a record to itself.</p>
     <p>It compares two things:</p>
     <ul>
       <li><strong>The same phone number</strong>, once punctuation and spacing are ignored —
@@ -742,10 +756,10 @@ Content-Type: application/json
     <p>Email addresses are deliberately <em>not</em> compared: a account can never hold two active
     contacts with the same email address, so a report on email could only ever come back empty.</p>
     <p><strong>Nothing is merged automatically.</strong> Each row has an <strong>Edit</strong> button
-    that opens that contact in the normal editor, so you decide which record survives and what it
-    says. If a group names a record you cannot see in the list above it, the record is still there —
-    the name lookup stops after 500 contacts, and the screen says so rather than pretending the
-    contact is missing.</p>
+    that opens that contact in the normal editor, and a group of two or more carries a
+    <strong>Merge two of these</strong> button — a merge is always your decision. If a group names a
+    record you cannot see in the list above it, the record is still there — the name lookup stops
+    after 500 contacts, and the screen says so rather than pretending the contact is missing.</p>
     <p>If you see <em>"Account matching is not available on your current plan"</em>, the report is
     switched on for paid plans only. The screen tells you that instead of showing an empty list,
     because "you have no duplicates" and "you are not allowed to look" are different answers.</p>
@@ -760,6 +774,27 @@ Authorization: Bearer ***
   "total_groups": 1,
   "contacts_in_groups": 2
 }</pre>
+    <p>The merge takes two steps, so nothing happens by accident. A <strong>dry run</strong> asks what
+    would move and changes nothing; <code>dry_run</code> is the default when the field is absent. The
+    merge itself needs <code>"dry_run": false</code> <em>and</em> <code>"confirm": true</code>; without
+    the confirm flag the server answers <strong>400</strong> and writes nothing.</p>
+    <pre>POST /api/account-match/merge
+Authorization: Bearer ***
+
+{
+  "survivor_id": "6b5f8ccc-…",
+  "loser_id": "cd67aebd-…",
+  "dry_run": true
+}
+
+GET /api/account-match/merges?limit=20</pre>
+    <p>The answer names the survivor and the retired record, and lists what moved or was kept: tags,
+    lists, custom-field values, notes, the identity columns filled from the other record, and a count
+    per table of the rows repointed. A refused merge says why: <strong>422</strong> for the same contact
+    twice, <strong>404</strong> for a contact outside this account (the same answer a missing id gets),
+    <strong>409</strong> for a record that is already deactivated or merged, and <strong>400</strong>
+    for a merge that was not explicitly confirmed. The merge log (<code>GET /api/account-match/merges</code>)
+    is the audit trail: which records were joined, when, and everything that moved.</p>
   </div>
 </section>
 

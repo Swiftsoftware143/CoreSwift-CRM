@@ -35,6 +35,7 @@
 
 pub mod engine;
 pub mod handlers;
+pub mod merge;
 
 use crate::AppState;
 use axum::{middleware, Router};
@@ -43,6 +44,11 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/resolve", axum::routing::post(handlers::resolve))
         .route("/duplicates", axum::routing::get(handlers::duplicates))
+        // The real merge (kanban t_766caf1a): pick a survivor, preview what moves, then confirm. Both
+        // arms are session-authenticated and tenant-scoped from `Claims::aid`, behind this module's own
+        // plan flag — no allowlist entry, so an anonymous caller is refused at the boundary.
+        .route("/merge", axum::routing::post(handlers::merge))
+        .route("/merges", axum::routing::get(handlers::merges))
         .layer(axum::middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,
