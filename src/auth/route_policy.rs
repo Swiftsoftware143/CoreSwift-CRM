@@ -583,6 +583,10 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // `booking::handlers::public_payment_notice`, which also refuses a wrong amount or an unknown
     // reference. Declared here so the door is measurable rather than an accident of the path.
     "/api/public/booking/payments/:provider",
+    // The booking DEPOSIT (kanban t_d1a19cf8): a buyer holding the order id asks for a card page on the
+    // workspace's own processor. Public by the same rule as the order read beside it — the buyer has no
+    // account — and the row itself decides whether a charge already exists.
+    "/api/public/booking/orders/:id/deposit",
     "/api/public/booking/orders/:id",
     "/api/public/booking/orders/:order_id/bookings/:booking_id/creative",
     // The manage link a confirmation carries. The 64-character token IS the credential, so these

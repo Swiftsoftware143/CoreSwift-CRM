@@ -200,28 +200,37 @@ pub async fn after_verified(
     let txn = transaction_id(provider, payload);
 
     // ── A PLAN PURCHASE ─────────────────────────────────────────────────────────────────────────
-    let paid: Option<(Uuid, Uuid, String, i64)> = sqlx::query_as(
+    // THE TENANT IS RESOLVED FROM OUR OWN ROW, never from the workspace whose signing secret happened to
+    // verify the body. The operator's processor charges for a BUYER's workspace, so the two are different
+    // tenants by design; matching on the processor's own handle (unique per provider) and then reading the
+    // row's tenant is the only correct — and the only tenancy-safe — way round.
+    let paid: Option<(Uuid, Uuid, Uuid, String, i64)> = sqlx::query_as(
         "UPDATE plan_checkout_sessions \
             SET status = 'paid', paid_at = NOW(), \
-                provider_transaction_id = COALESCE($4, provider_transaction_id) \
-          WHERE tenant_id = $1 AND provider = $2 AND status = 'pending' \
-            AND (provider_session_id = ANY($3) OR id::text = ANY($3)) \
-          RETURNING id, plan_id, billing_interval, amount_cents",
+                provider_transaction_id = COALESCE($3, provider_transaction_id) \
+          WHERE provider = $1 AND status = 'pending' \
+            AND (provider_session_id = ANY($2) OR id::text = ANY($2)) \
+          RETURNING id, tenant_id, plan_id, billing_interval, amount_cents",
     )
-    .bind(tenant_id)
     .bind(provider)
     .bind(&ids)
     .bind(txn.as_deref())
     .fetch_optional(db)
     .await?;
 
-    if let Some((session_id, plan_id, interval, amount_cents)) = paid {
-        crate::billing::checkout::seat_paid_plan(state, tenant_id, plan_id, &interval, session_id)
-            .await?;
+    if let Some((session_id, buyer_tenant, plan_id, interval, amount_cents)) = paid {
+        crate::billing::checkout::seat_paid_plan(
+            state,
+            buyer_tenant,
+            plan_id,
+            &interval,
+            session_id,
+        )
+        .await?;
         // Same contract as the operator's own plan assignment: a PAID plan tells the referrer.
         crate::billing::handlers::attribute_plan_upgrade(state, tenant_id, plan_id).await;
         tracing::info!(
-            tenant = %tenant_id,
+            tenant = %buyer_tenant,
             provider,
             plan_id = %plan_id,
             interval = %interval,
@@ -249,23 +258,22 @@ pub async fn after_verified(
     }
 
     // ── A BOOKING DEPOSIT ───────────────────────────────────────────────────────────────────────
-    let booking: Option<(Uuid,)> = sqlx::query_as(
+    let booking: Option<(Uuid, Uuid)> = sqlx::query_as(
         "UPDATE booking_orders \
             SET payment_status = 'paid', paid_at = NOW(), \
                 status = CASE WHEN status = 'cancelled' THEN status ELSE 'confirmed' END, \
-                payment_reference = COALESCE($3, payment_reference) \
-          WHERE tenant_id = $1 AND processor_session_id = ANY($2) AND payment_status = 'unpaid' \
-          RETURNING id",
+                payment_reference = COALESCE($2, payment_reference) \
+          WHERE processor_session_id = ANY($1) AND payment_status = 'unpaid' \
+          RETURNING id, tenant_id",
     )
-    .bind(tenant_id)
     .bind(&ids)
     .bind(txn.as_deref())
     .fetch_optional(db)
     .await?;
 
-    if let Some((order_id,)) = booking {
+    if let Some((order_id, booking_tenant)) = booking {
         tracing::info!(
-            tenant = %tenant_id,
+            tenant = %booking_tenant,
             provider,
             order = %order_id,
             txn = txn.as_deref().unwrap_or("(none)"),

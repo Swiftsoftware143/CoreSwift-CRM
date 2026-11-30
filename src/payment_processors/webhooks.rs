@@ -272,24 +272,27 @@ async fn receive(
         );
     };
 
-    // WHICH RECEIVER IS CONSULTED. A processor that is not the active one may not record events for
-    // this workspace: switching the selector changes this answer, and the 409 names the active one.
-    let active = slots::active_for(&state.db, tenant_id).await;
-    let active_provider = active.as_ref().map(|(p, _)| p.as_str());
-    if active_provider != Some(provider) {
-        let named = active_provider
-            .map(slots::provider_name)
-            .unwrap_or("no processor");
+    // WHICH RECEIVER IS CONSULTED. Since t_d1a19cf8 a workspace may charge on MORE THAN ONE processor at
+    // the same time (each plan carries its own), so "the active processor" is no longer the gate: a
+    // verified delivery is accepted for any processor whose slot is LIVE here. The signature check above
+    // already proved this workspace holds that processor's signing secret; what remains is the operator's
+    // own switch — a slot switched OFF may not take money.
+    let slot_live = slots::load(&state.db, tenant_id, provider)
+        .await
+        .ok()
+        .flatten()
+        .map(|slot| slot.is_active)
+        .unwrap_or(false);
+    if !slot_live {
         return refuse(
             StatusCode::CONFLICT,
             provider,
             &format!(
-                "{} is configured on this workspace but it is not the active payment processor ({} is \
-                 active). This event was refused and nothing was recorded.",
-                slots::provider_name(provider),
-                named
+                "{} is switched off on this workspace, so its payment events are refused. Turn the \
+                 processor back on under Integration Center → Payment processors. Nothing was recorded.",
+                slots::provider_name(provider)
             ),
-            "not_active",
+            "processor_off",
         );
     }
 
