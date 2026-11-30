@@ -203,7 +203,10 @@ async fn nmi_test(slot: &Slot) -> Result<TestOutcome, AppError> {
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     let code = xml_tag(&body, "response");
+    // NMI answers a bad key with `<error_response>Specified API key not found …</error_response>`
+    // (measured live 2026-11-30), so that tag is the refusal sentence — not "HTTP 200".
     let text = xml_tag(&body, "responsetext")
+        .or_else(|| xml_tag(&body, "error_response"))
         .or_else(|| xml_tag(&body, "error"))
         .unwrap_or_else(|| format!("NMI answered HTTP {}", status.as_u16()));
 
@@ -366,6 +369,12 @@ mod tests {
             Some("Invalid Security Key")
         );
         assert_eq!(xml_tag(body, "missing"), None);
+        // The shape NMI really answers a bad key with (measured live 2026-11-30).
+        let refused = "<?xml version=\"1.0\"?><nm_response><error_response>Specified API key not found REFID:1</error_response></nm_response>";
+        assert_eq!(
+            xml_tag(refused, "error_response").as_deref(),
+            Some("Specified API key not found REFID:1")
+        );
     }
 
     #[test]
