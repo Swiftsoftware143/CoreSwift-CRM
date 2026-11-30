@@ -594,12 +594,17 @@ pub async fn summary(
         }
     }
 
-    let counts = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+    // `stopped` is what the console labels "stopped by a reply", so it must count REPLIES only. A
+    // refusal-stopped enrolment (a step that can never be delivered — see runner::run_due) is a
+    // different fact and gets its own count, or the screen would tell a customer that people replied
+    // when in truth their mail could not go out.
+    let counts = sqlx::query_as::<_, (i64, i64, i64, i64, i64)>(
         "SELECT
             count(*) FILTER (WHERE status = 'active'),
             count(*) FILTER (WHERE status = 'completed'),
-            count(*) FILTER (WHERE status = 'stopped'),
-            count(*) FILTER (WHERE status = 'unsubscribed')
+            count(*) FILTER (WHERE status = 'stopped' AND coalesce(stop_reason, '') = 'replied'),
+            count(*) FILTER (WHERE status = 'unsubscribed'),
+            count(*) FILTER (WHERE status = 'stopped' AND coalesce(stop_reason, '') <> 'replied')
            FROM email_campaign_enrollments
           WHERE campaign_id = $1
             AND entity_type = 'contact'
@@ -609,7 +614,7 @@ pub async fn summary(
     .bind(tenant_id)
     .fetch_one(db)
     .await
-    .unwrap_or((0, 0, 0, 0));
+    .unwrap_or((0, 0, 0, 0, 0));
 
     let entered: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM email_campaign_branch_log
@@ -656,6 +661,7 @@ pub async fn summary(
             "active": counts.0,
             "completed": counts.1,
             "stopped": counts.2,
+            "stopped_refused": counts.4,
             "unsubscribed": counts.3,
             "by_condition": by_condition.into_iter().collect::<std::collections::BTreeMap<String, i64>>(),
         },
