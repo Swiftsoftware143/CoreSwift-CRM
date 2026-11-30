@@ -4231,6 +4231,14 @@ async function loadPaymentGap() {
   const missing = of('no_link');
   const unusable = of('not_https');
   const dead = of('dead');
+  // The app has a card checkout of its OWN (kanban t_da0e10b9, `src/billing/checkout.rs`): the buyer
+  // pays in Stripe from the plan modal and the workspace is switched on when the money lands. It
+  // needs ONE thing from the operator — a Stripe secret key pasted in the PLATFORM workspace
+  // (`swiftsoftware`) Integration Center — and until this sentence existed the card never said so,
+  // so the only fix it named was a hosted payment page. Measured 2026-11-29: readiness answers
+  // `stripe_configured: false, card_checkout: false` with 4 of 4 paid plans `no_link`, while
+  // `available-providers` already lists `stripe` and the checkout route exists.
+  const noCardCheckout = r.card_checkout !== true;
   // Definitive blockers only. An unknown link is not proof of a dead till.
   if (missing.length + unusable.length + dead.length === 0) { box.innerHTML = ''; return; }
   const parts = [];
@@ -4243,15 +4251,23 @@ async function loadPaymentGap() {
   if (dead.length) {
     parts.push('These payment pages answer a dead page: ' + dead.join(', ') + '. A buyer who picks one lands on nothing and nothing is charged.');
   }
+  if (noCardCheckout) {
+    parts.push('Card payments inside the app are not set up: paste your Stripe secret key under Integration Center → provider keys (in your own SwiftSoftware workspace) and every active plan can be bought with a card — no hosted page needed.');
+  }
   const why = parts.join(' ');
   box.innerHTML = '<div class="card" data-console="payments-closed" data-payment-provider-missing="1" style="border-left:4px solid #dc2626">'
     + '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">'
     + '<div><div style="font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em">' + (dead.length || unusable.length || missing.length === paid ? 'Checkout is switched off' : 'Some plans cannot be bought yet') + '</div>'
     + '<div style="font-size:20px;font-weight:800">' + (missing.length === paid ? 'Buyers cannot pay' : 'Not every plan can be bought') + '</div>'
     + '<div style="color:#475569;font-size:13px;margin-top:2px">' + escapeHtml(why) + '</div></div>'
-    + '<button type="button" class="btn btn-primary" data-open-plans="1">Open Plans &amp; Billing</button></div></div>';
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
+    + '<button type="button" class="btn btn-primary" data-open-plans="1">Open Plans &amp; Billing</button>'
+    + (noCardCheckout ? '<button type="button" class="btn btn-secondary" data-open-stripe="1">Set up card payments</button>' : '')
+    + '</div></div></div>';
   const btn = box.querySelector('[data-open-plans]');
   if (btn) btn.onclick = () => switchTab('billing');
+  const sbtn = box.querySelector('[data-open-stripe]');
+  if (sbtn) sbtn.onclick = () => switchTab('integrations');
 }
 
 /* The promise stamped on a ticket, in plain language.
