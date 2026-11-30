@@ -5,6 +5,7 @@
 //!
 //! Access: Tenant-scoped (all authenticated users)
 
+pub mod enrol;
 pub mod handlers;
 pub mod models;
 pub mod runner;

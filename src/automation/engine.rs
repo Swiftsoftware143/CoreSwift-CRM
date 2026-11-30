@@ -190,6 +190,31 @@ pub async fn fire_tag_trigger(
     {
         tracing::error!("Tag trigger eval error: {e:?}");
     }
+
+    // A TAG ASSIGNMENT ALSO STARTS THE CAMPAIGNS THAT NAME THE TAG (kanban t_e4e903cf).
+    //
+    // `email_campaign_triggers` used to be read by nothing, so "tag a lead and the sequence starts"
+    // was false. This is the single fan-out point every caller-requested tag assignment already goes
+    // through, so the campaigns are served here rather than in each writer. It is NOT the automation
+    // evaluator: `campaigns::enrol` writes one enrolment row and never re-enters a rule, so it cannot
+    // chain the way a TagAdded -> AddTag rule can, and the no-fire sites below may call it directly.
+    if trigger_type == "TagAdded" {
+        match crate::campaigns::enrol::enrol_for_tag(db, tenant_id, entity_type, entity_id, tag_id)
+            .await
+        {
+            Ok(created) if created > 0 => tracing::info!(
+                tenant = %tenant_id, entity = %entity_id, tag = %tag_id, enrolments = created,
+                "tag assignment enrolled the contact into a campaign"
+            ),
+            Ok(_) => {}
+            // A failed enrolment is LOUD. This feature shipped dead once because nothing read the
+            // trigger rows; an error folded into `0` would be the same silence with better manners.
+            Err(e) => tracing::error!(
+                tenant = %tenant_id, entity = %entity_id, tag = %tag_id,
+                error = %e, "tag assignment could not enrol the contact into its campaigns"
+            ),
+        }
+    }
 }
 
 /// Does this account's plan include automations at all?

@@ -62,6 +62,16 @@ async fn exec_add_tag(
     // AddTag would chain. The tag triggers are fired by the surfaces a CALLER asked for — the full
     // rule (fire/no-fire) is documented on `crate::automation::engine::fire_tag_trigger`.
     sqlx::query("INSERT INTO tag_assignments(id,tag_id,entity_type,entity_id,tenant_id) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(tag_id).bind(entity_type).bind(entity_id).bind(tenant_id).execute(db).await?;
+    // A CAMPAIGN ENROLMENT IS NOT THE AUTOMATION EVALUATOR (kanban t_e4e903cf). The no-fan-out rule
+    // above exists so a TagAdded -> AddTag rule cannot chain; enrolling a contact writes one
+    // `email_campaign_enrollments` row and re-enters nothing, so a tag applied by a rule still starts
+    // the sequences that tag names.
+    if let Err(e) =
+        crate::campaigns::enrol::enrol_for_tag(db, tenant_id, entity_type, entity_id, tag_id).await
+    {
+        tracing::error!(tenant = %tenant_id, tag = %tag_id, error = %e,
+            "a rule's AddTag could not enrol the contact into its campaigns");
+    }
     // A tag can be the ONLY thing that decides list membership, so the dynamic lists are refreshed
     // here — otherwise a "self-maintaining" list waits for somebody to press Evaluate (2026-11-21).
     // Boxed because this is one edge of a real cycle: an action adds a tag -> the lists are re-evaluated ->

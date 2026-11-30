@@ -165,6 +165,28 @@ async fn execute_action(
                 .bind(tag_name)
                 .execute(db)
                 .await;
+                // A campaign enrolment is not this evaluator (kanban t_e4e903cf): it writes one
+                // enrolment row and re-enters nothing, so the tag this action adds still starts the
+                // sequences that name it.
+                let tag_id: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM tags WHERE tenant_id = $1 AND name = $2 LIMIT 1",
+                )
+                .bind(tenant_id)
+                .bind(tag_name)
+                .fetch_optional(db)
+                .await
+                .ok()
+                .flatten();
+                if let Some(tag_id) = tag_id {
+                    if let Err(e) = crate::campaigns::enrol::enrol_for_tag(
+                        db, tenant_id, "contact", eid, tag_id,
+                    )
+                    .await
+                    {
+                        tracing::error!(tenant = %tenant_id, tag = %tag_id, error = %e,
+                            "a rule's tag action could not enrol the contact into its campaigns");
+                    }
+                }
             }
         }
         "send_email" => {

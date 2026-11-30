@@ -140,15 +140,7 @@ pub async fn predict(
         - (negative as f64 * 0.1))
         .clamp(0.0, 1.0);
 
-    let rec = if risk.as_deref() == Some("critical") {
-        "escalate"
-    } else if win_prob < 0.3 {
-        "nurture"
-    } else if win_prob < 0.7 {
-        "discount"
-    } else {
-        "paused"
-    };
+    let rec = recommendation(win_prob, risk.as_deref());
 
     Ok(Json(json!({
         "contact_id": r.contact_id,
@@ -156,6 +148,90 @@ pub async fn predict(
         "key_signals": json!({"positive_signals": positive, "negative_signals": negative}),
         "recommendation": rec
     })))
+}
+
+/// The recommendation ladder — one scale, read from the BOTTOM of the probability up.
+///
+/// It was inverted until kanban t_e4e903cf: `win_prob >= 0.7` answered **"paused"**, so the leads most
+/// likely to convert were told to stop, and 0.3–0.7 answered "discount", so the middle of the book was
+/// asked to cut its price. The confident action now belongs to the best lead and the cautious one to
+/// the weakest:
+///
+/// | win probability | recommendation | what it means |
+/// |-----------------|----------------|---------------|
+/// | `>= 0.70`       | `close`        | best leads: ask for the decision |
+/// | `0.40 .. 0.70`  | `advance`      | keep the next step moving |
+/// | `< 0.40`        | `nurture`      | stay in touch, ask for nothing |
+///
+/// `escalate` is an OVERRIDE, not a rung on the ladder: a contact in critical account health is handed
+/// to a human instead of being worked automatically. It applies only BELOW the top band, so the ladder
+/// stays monotone where a person reads it — a red-health lead at 0.9 win probability still gets the
+/// confident action, because "the best lead is a pause" is the exact defect this function replaces.
+fn recommendation(win_prob: f64, risk: Option<&str>) -> &'static str {
+    if risk == Some("critical") && win_prob < 0.70 {
+        return "escalate";
+    }
+    if win_prob >= 0.70 {
+        "close"
+    } else if win_prob >= 0.40 {
+        "advance"
+    } else {
+        "nurture"
+    }
+}
+
+#[cfg(test)]
+mod ladder_tests {
+    use super::recommendation;
+
+    /// The 0.69 / 0.70 / 0.71 boundaries, named in kanban t_e4e903cf: the best leads must never be
+    /// told to pause, and the top of the middle band must not read as the top of the ladder.
+    #[test]
+    fn the_ladder_is_never_inverted_at_the_top_boundary() {
+        assert_eq!(recommendation(0.69, Some("unknown")), "advance");
+        assert_eq!(recommendation(0.70, Some("unknown")), "close");
+        assert_eq!(recommendation(0.71, Some("unknown")), "close");
+        // A lead that is better than another can never get the more cautious action.
+        assert_ne!(recommendation(0.71, Some("unknown")), "paused");
+        assert_ne!(recommendation(0.71, Some("unknown")), "nurture");
+    }
+
+    #[test]
+    fn the_ladder_is_monotone_across_its_whole_range() {
+        let rungs = ["nurture", "advance", "close"];
+        let rank = |p: f64| {
+            rungs
+                .iter()
+                .position(|r| *r == recommendation(p, Some("unknown")))
+                .expect("every probability answers a rung on the ladder")
+        };
+        let mut previous = 0usize;
+        for step in 0..=100 {
+            let current = rank(step as f64 / 100.0);
+            assert!(
+                current >= previous,
+                "the ladder went backwards at {:.2}: a better lead got the more cautious action",
+                step as f64 / 100.0
+            );
+            previous = current;
+        }
+        assert_eq!(recommendation(0.0, Some("unknown")), "nurture");
+        assert_eq!(recommendation(1.0, Some("unknown")), "close");
+    }
+
+    #[test]
+    fn the_lower_boundary_of_the_middle_band_is_exact() {
+        assert_eq!(recommendation(0.39, Some("unknown")), "nurture");
+        assert_eq!(recommendation(0.40, Some("unknown")), "advance");
+    }
+
+    #[test]
+    fn critical_health_escalates_below_the_top_band_only() {
+        assert_eq!(recommendation(0.2, Some("critical")), "escalate");
+        assert_eq!(recommendation(0.69, Some("critical")), "escalate");
+        assert_eq!(recommendation(0.70, Some("critical")), "close");
+        assert_eq!(recommendation(0.9, Some("critical")), "close");
+    }
 }
 
 /// POST /api/ai/recommend — Get segmentation and campaign recommendations

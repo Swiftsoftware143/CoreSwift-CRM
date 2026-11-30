@@ -192,6 +192,17 @@ pub async fn apply_thresholds(
                         .bind(tenant_id)
                         .execute(db)
                         .await;
+                        // A campaign enrolment is not this evaluator (kanban t_e4e903cf): one
+                        // enrolment row, no re-entry, so a tag applied by a score threshold starts
+                        // the sequences that name it.
+                        if let Err(e) = crate::campaigns::enrol::enrol_for_tag(
+                            db, tenant_id, "contact", contact_id, tag_id,
+                        )
+                        .await
+                        {
+                            tracing::error!(tenant = %tenant_id, tag = %tag_id, error = %e,
+                                "a score threshold's tag could not enrol the contact into its campaigns");
+                        }
                     }
                 }
             }
