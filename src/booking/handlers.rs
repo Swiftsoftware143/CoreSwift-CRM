@@ -1093,6 +1093,13 @@ pub async fn manage_reschedule(
         body.end_date,
     )
     .await?;
+    // THE PAGE PROMISES THE CUSTOMER AN EMAIL (2026-11-30). "Moved. Your confirmation email has the
+    // new date." was false: this route changed the row and sent nothing, so the customer had no
+    // written record of the new time and the calendar's notification list was never told. Spawned
+    // after the transaction committed, like every other notify arm in this module.
+    let pool2 = pool.clone();
+    let oid = res.order.id;
+    tokio::spawn(async move { super::notify::on_rescheduled(&pool2, oid).await });
     Ok(Json(
         json!({ "ok": true, "order": res.order, "bookings": res.bookings }),
     ))
@@ -1103,6 +1110,30 @@ pub async fn manage_rebook(
     Path(token): Path<String>,
 ) -> Result<Json<Value>> {
     let res = service::manage_rebook(&pool, &token).await?;
+    // "A fresh confirmation is on its way" is the page's sentence (2026-11-30) and this route used to
+    // send NOTHING. A rebook mints a new order; a free one confirms at once (the same rule the public
+    // create path applies), anything else is only HELD until it is paid — and it must say so rather
+    // than read like a confirmation.
+    let pool2 = pool.clone();
+    let oid = res.order.id;
+    let free = res.order.total_cents == 0;
+    tokio::spawn(async move {
+        if free {
+            match super::service::confirm_order(&pool2, oid, None, None).await {
+                Ok(_) => super::notify::on_confirmed(&pool2, oid).await,
+                Err(e) => {
+                    tracing::warn!(
+                        order = %oid,
+                        error = %e,
+                        "booking rebook: the free order could not be confirmed; sending the held notice instead"
+                    );
+                    super::notify::on_held(&pool2, oid).await;
+                }
+            }
+        } else {
+            super::notify::on_held(&pool2, oid).await;
+        }
+    });
     Ok(Json(
         json!({ "ok": true, "order": res.order, "bookings": res.bookings }),
     ))

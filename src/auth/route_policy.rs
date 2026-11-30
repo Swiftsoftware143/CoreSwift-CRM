@@ -1861,20 +1861,24 @@ mod tests {
     /// `GET`+`PATCH /api/v1/admin/plan-requests[/:id]` (the cross-tenant operator queue) and
     /// `POST /api/v1/plan-requests` (the signed-in customer door) — three leaves, all on `/api**`,
     /// so the 14 root-level mounts are unchanged.
+    /// 605 mounted / 591 on /api** (2026-11-30): `POST /api/billing/checkout/session` — the in-app
+    /// card checkout minted in commit 0ba5c17 (kanban t_da0e10b9). That commit added the leaf and left
+    /// this pin at 604, so `cargo test` was RED on a shipped, unrelated feature until this entry: the
+    /// count below is the number the walk itself reports, and the 14 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            604,
+            605,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 590,
+            api, 591,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 14 root-level mounts are the served surfaces plus the inbound receivers.

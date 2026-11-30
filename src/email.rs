@@ -405,6 +405,8 @@ fn get_default_subject(template_type: &str, app_name: &str) -> String {
         "booking_pending" => "Your slots are held — payment is the last step".to_string(),
         "booking_team_heads_up" => "New booking on your calendar".to_string(),
         "booking_team_pending" => "A booking is waiting for payment".to_string(),
+        "booking_rescheduled" => "Your booking has moved — here is the new time".to_string(),
+        "booking_team_rescheduled" => "A customer moved a booking on your calendar".to_string(),
         "purchase_confirmed" => "Payment Received — Thank You!".to_string(),
         "password_reset" => "Password Reset Request".to_string(),
         "email_change" => "Confirm your new sign-in email".to_string(),
@@ -572,6 +574,67 @@ fn inline_bodies(
                  {items}\n\nTotal: {total}\n\n                 Nothing has been charged. The customer \
                  has been emailed that the slots are held; the booking confirms once the payment is \
                  in, and the hold releases by itself if nobody pays.\n\n- {app_name}"
+            );
+            (subject, body, String::new(), false)
+        }
+        // A BOOKING THE CUSTOMER MOVED THEMSELVES (2026-11-30). The manage page says "Moved. Your
+        // confirmation email has the new date." and that sentence was FALSE until this arm existed:
+        // `manage_reschedule` changed the row and sent nothing, so the customer had no written record
+        // of the new time and the calendar's notification list was never told the office diary had
+        // changed. Measured on this install: the only way a move reached a human was a support
+        // ticket ("Can I move my consultation?").
+        "booking_rescheduled" => {
+            let who = vars
+                .get("customer_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("there");
+            let what = vars
+                .get("calendar_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("booking");
+            let items = vars.get("items").and_then(|v| v.as_str()).unwrap_or("");
+            let manage = vars
+                .get("manage_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let pending = vars
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(|s| s != "confirmed")
+                .unwrap_or(false);
+            let payment = if pending {
+                "This booking is still waiting for payment — the new time is held for you until the \
+                 payment lands.\n\n"
+            } else {
+                ""
+            };
+            let subject = format!("Your booking has moved — {what}");
+            let body = format!(
+                "Hi {who},\n\n                 Your booking with {what} has been moved. Nothing else is needed from you.\n\n                 YOUR NEW TIME\n{items}\n\n{payment}\
+                 If you need to change it again or cancel:\n    {manage}\n\n- {} Team",
+                app_name
+            );
+            (subject, body, String::new(), false)
+        }
+        "booking_team_rescheduled" => {
+            let who = vars
+                .get("customer_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("A customer");
+            let what = vars
+                .get("calendar_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("a calendar");
+            let email = vars
+                .get("customer_email")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let items = vars.get("items").and_then(|v| v.as_str()).unwrap_or("");
+            let subject = format!("A booking moved — {who} — {what}");
+            let body = format!(
+                "{who} ({email}) moved their booking on {what}.\n\nTHE NEW TIME\n{items}\n\n\
+                 The customer has been sent the same new time. This message goes to the addresses on \
+                 the calendar's notification list.\n\n- {app_name}"
             );
             (subject, body, String::new(), false)
         }
@@ -1261,6 +1324,76 @@ mod tests {
             "html arm carries them too"
         );
         assert!(html.contains("Upgrade request: Starter plan"));
+    }
+
+    #[test]
+    fn a_moved_booking_message_names_the_new_time_and_the_manage_link() {
+        // The manage page promises "Moved. Your confirmation email has the new date." This is the arm
+        // that has to make that sentence true, so pin the three facts a customer needs: the calendar,
+        // the NEW time as rendered, and the way to move it again.
+        let vars = json!({
+            "customer_name": "Dana",
+            "customer_email": "dana@example.com",
+            "calendar_name": "Giraudy Capital Consultation",
+            "items": "- Giraudy Capital Consultation — Fri 04 Dec 2026, 15:00 — $0.00",
+            "manage_url": "https://booking.coreswiftcrm.com/book/manage/tok123",
+            "status": "confirmed",
+        });
+        let (subject, text, _html, is_html) =
+            inline_bodies("booking_rescheduled", &vars, APP_NAME, APP_URL);
+        assert!(
+            subject.contains("has moved"),
+            "subject names the move: {subject}"
+        );
+        assert!(text.contains("Hi Dana"), "greets the customer");
+        assert!(
+            text.contains("Fri 04 Dec 2026, 15:00"),
+            "carries the NEW time: {text}"
+        );
+        assert!(
+            text.contains("https://booking.coreswiftcrm.com/book/manage/tok123"),
+            "carries the way to move it again"
+        );
+        assert!(
+            !text.contains("waiting for payment"),
+            "a confirmed booking must not read as unpaid"
+        );
+        assert!(!is_html, "plain text, like every booking arm");
+
+        // The pending arm must SAY it is still unpaid rather than read like a paid confirmation.
+        let pending = json!({
+            "customer_name": "Dana",
+            "calendar_name": "Giraudy Capital Consultation",
+            "items": "- Giraudy Capital Consultation — Fri 04 Dec 2026, 15:00 — $68.00",
+            "manage_url": "https://booking.coreswiftcrm.com/book/manage/tok123",
+            "status": "pending",
+        });
+        let (_s, ptext, _h, _i) = inline_bodies("booking_rescheduled", &pending, APP_NAME, APP_URL);
+        assert!(
+            ptext.contains("still waiting for payment"),
+            "a held booking says why nothing is settled: {ptext}"
+        );
+    }
+
+    #[test]
+    fn the_office_is_told_which_booking_moved() {
+        let vars = json!({
+            "customer_name": "Dana Whitfield",
+            "customer_email": "dana@example.com",
+            "calendar_name": "Giraudy Capital Consultation",
+            "items": "- Giraudy Capital Consultation — Fri 04 Dec 2026, 15:00 — $0.00",
+        });
+        let (subject, text, _html, _is_html) =
+            inline_bodies("booking_team_rescheduled", &vars, APP_NAME, APP_URL);
+        assert!(
+            subject.contains("Dana Whitfield"),
+            "names the customer: {subject}"
+        );
+        assert!(
+            text.contains("Fri 04 Dec 2026, 15:00"),
+            "carries the new time"
+        );
+        assert!(text.contains("dana@example.com"), "carries the reply-to");
     }
 
     #[test]

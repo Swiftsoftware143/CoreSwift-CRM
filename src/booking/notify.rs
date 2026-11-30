@@ -33,6 +33,9 @@ struct Context {
     customer_email: String,
     total_cents: i64,
     manage_token: String,
+    /// The order's own status (`confirmed` / `pending` / …). A message about a MOVED booking has to
+    /// say whether the new time is paid for or still held, so the status travels with the rest.
+    status: String,
     /// What the buyer typed, if anything, and whether they ticked the text consent.
     phone: Option<String>,
     sms_opt_in: bool,
@@ -51,12 +54,13 @@ async fn load(pool: &PgPool, order_id: Uuid) -> Option<Context> {
             String,
             i64,
             String,
+            String,
             Option<String>,
             bool,
         ),
     >(
         "SELECT o.tenant_id, o.calendar_id, c.name, c.timezone,
-                o.customer_name, o.customer_email, o.total_cents, o.manage_token,
+                o.customer_name, o.customer_email, o.total_cents, o.manage_token, o.status,
                 o.phone, COALESCE(o.sms_opt_in, false)
            FROM booking_orders o
            JOIN booking_calendars c ON c.id = o.calendar_id
@@ -104,8 +108,9 @@ async fn load(pool: &PgPool, order_id: Uuid) -> Option<Context> {
         customer_email: row.5,
         total_cents: row.6,
         manage_token: row.7,
-        phone: row.8.clone(),
-        sms_opt_in: row.9,
+        status: row.8,
+        phone: row.9.clone(),
+        sms_opt_in: row.10,
         lines,
     })
 }
@@ -194,6 +199,7 @@ fn vars(ctx: &Context) -> serde_json::Value {
         "artwork_block": artwork_block(ctx),
         "payment_url": ctx.lines.iter().find_map(|l| l.checkout_url.clone()).unwrap_or_default(),
         "total": money(ctx.total_cents),
+        "status": ctx.status,
         "manage_url": manage_url(ctx),
     })
 }
@@ -373,6 +379,67 @@ pub async fn on_held(pool: &PgPool, order_id: Uuid) {
 pub async fn on_cancelled(pool: &PgPool, order_id: Uuid) {
     if let Some(ctx) = load(pool, order_id).await {
         apply_tags(pool, &ctx, "cancel").await;
+    }
+}
+
+/// A booking was MOVED — by the customer from their manage link (2026-11-30).
+///
+/// WHY THIS EXISTS. `manage_reschedule` writes the new time and sends nothing, while the page that
+/// calls it tells the customer "Moved. Your confirmation email has the new date." Measured on this
+/// install: the sentence was false, the customer had no written record of the move, and the
+/// addresses on the calendar's notification list were never told — so the only way a moved
+/// consultation reached the office was a support ticket asking to move it.
+///
+/// Two messages, same try/catch discipline as the rest of this module: the customer's record of the
+/// new time (skipped when the calendar has confirmations switched off) and the office heads-up.
+/// `status` travels into the copy so a booking that is still waiting for payment says so instead of
+/// reading like a paid confirmation.
+///
+/// The office recipients go through [`office_recipients`], which is what keeps a proof run from
+/// paging a human: a synthetic identity suppresses the alert while the row itself stays.
+pub async fn on_rescheduled(pool: &PgPool, order_id: Uuid) {
+    let Some(ctx) = load(pool, order_id).await else {
+        tracing::warn!(order = %order_id, "booking notify: moved order not found, nothing sent");
+        return;
+    };
+
+    let send = sqlx::query_scalar::<_, bool>(
+        "SELECT send_confirmation FROM booking_calendars WHERE id = $1",
+    )
+    .bind(ctx.calendar_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(true);
+
+    if send {
+        if let Err(e) = crate::email::send_template_email(
+            pool,
+            ctx.tenant_id,
+            &ctx.customer_email,
+            "booking_rescheduled",
+            &vars(&ctx),
+        )
+        .await
+        {
+            tracing::warn!(order = %order_id, error = %e, "booking notify: moved-booking customer mail failed");
+        }
+    }
+
+    for address in office_recipients(pool, &ctx, order_id, "booking_team_rescheduled").await {
+        if let Err(e) = crate::email::send_template_email(
+            pool,
+            ctx.tenant_id,
+            &address,
+            "booking_team_rescheduled",
+            &vars(&ctx),
+        )
+        .await
+        {
+            tracing::warn!(order = %order_id, to = %address, error = %e,
+                "booking notify: moved-booking office alert failed");
+        }
     }
 }
 
