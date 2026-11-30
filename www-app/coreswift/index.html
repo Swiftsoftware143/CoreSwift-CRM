@@ -983,6 +983,10 @@ function closeModal() { document.getElementById('modalContainer').innerHTML = ''
  * stay in one place. */
 function lsRulesModal() {
   showModal('Membership rules',
+    // The list's own name, written by lsRules() once the read lands. This element was referenced
+    // but never defined (found 2026-11-29 in the served bytes: the write threw, so the rules the
+    // server returned were never painted AND Save rules posted an empty set over them).
+    '<h3 id="lsRulesTitle" style="margin:0 0 6px;font-size:15px"></h3>' +
     '<p style="color:var(--text-secondary);font-size:13px;margin-top:0">Every rule must match. Membership is ' +
       'recomputed whenever a deal or a tag changes, so the list maintains itself.</p>' +
     '<div id="lsRulesBody"></div>' +
@@ -9713,16 +9717,23 @@ var LS_WINDOWS = [
 var LS_RULES = [];
 var LS_LIST_ID = null;
 
+// Whether the rules on screen are the ones the SERVER sent. Save rules posts LS_RULES, so with a
+// failed read that array is empty and saving would overwrite real rules with nothing — the read
+// failure must therefore block the save, not just show a toast (2026-11-29).
+var LS_LOADED = false;
 async function lsRules(listId) {
   LS_LIST_ID = listId;
   LS_RULES = [];
+  LS_LOADED = false;
   lsRulesModal();
   try {
     const l = await API.get('/lists/' + listId);
-    document.getElementById('lsRulesTitle').textContent = (l.name || 'List') + ' — membership rules';
+    var titleEl = document.getElementById('lsRulesTitle');
+    if (titleEl) titleEl.textContent = (l.name || 'List') + ' — membership rules';
     LS_RULES = (l.rules || []).map(function (r) {
       return { field: r.field, operator: r.operator, value: r.value };
     });
+    LS_LOADED = true;
     lsPaintRules();
   } catch (e) { toast('Could not read the rules: ' + e.message, 'error'); }
 }
@@ -9806,6 +9817,9 @@ function lsDropRule(i) {
 }
 
 async function lsSaveRules() {
+  // Nothing was read, so nothing may be written: an empty array here is not "no rules", it is a
+  // read that failed, and posting it would wipe the list's real rules.
+  if (!LS_LOADED) { toast('The rules could not be read, so nothing was saved. Close this and open the list again.', 'error'); return; }
   var bad = LS_RULES.filter(function (r) {
     if (r.field === 'contact_field') {
       var o = (r.value && typeof r.value === 'object') ? r.value : {};
