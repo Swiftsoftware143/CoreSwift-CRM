@@ -231,12 +231,20 @@ async fn handle_create_tenant_account(
 
     if let Some((plan_id,)) = free_plan {
         let _ = sqlx::query(
-            "INSERT INTO tenant_plans (id, tenant_id, plan_id, status, billing_cycle) VALUES ($1, $2, $3, 'active', 'monthly') ON CONFLICT (tenant_id) DO NOTHING"
+            r#"INSERT INTO tenant_plans
+                   (id, tenant_id, plan_id, status, billing_cycle,
+                    current_period_starts_at, current_period_ends_at)
+               SELECT $1, $2, p.id, 'active', 'monthly', NOW(),
+                      NOW() + CASE WHEN p.price_monthly = 0
+                                   THEN INTERVAL '100 years' ELSE INTERVAL '1 month' END
+                 FROM plans p WHERE p.id = $3
+               ON CONFLICT (tenant_id) DO NOTHING"#,
         )
         .bind(Uuid::new_v4())
         .bind(tenant_id)
         .bind(plan_id)
-        .execute(&mut *tx).await;
+        .execute(&mut *tx)
+        .await;
     }
 
     // The account's own key, in the SAME transaction (plan §6 rule 5): an operator-created account

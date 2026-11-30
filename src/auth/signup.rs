@@ -493,10 +493,25 @@ pub async fn seat_entry_plan(
         )));
     };
 
+    // The entry plan is free by definition (ENTRY_PLAN_SQL), and a free seat is perpetual — the
+    // same convention `cancel_subscription` writes. The table's `now()/now()` defaults used to
+    // leave a zero-length period behind, which the bill panel and the export read as "the period
+    // this plan was paid for ended" on the day the workspace was created.
+    //
+    // The conflict arm repairs a DEGENERATE period on the same plan (ends <= starts) so a
+    // re-seat fixes a row written by the old default; it never overwrites a live paid period and
+    // never changes the plan (a workspace that since moved up keeps its plan).
     sqlx::query(
-        r#"INSERT INTO tenant_plans (tenant_id, plan_id, status, billing_cycle)
-           VALUES ($1, $2, 'active', 'monthly')
-           ON CONFLICT (tenant_id) DO NOTHING"#,
+        r#"INSERT INTO tenant_plans
+               (tenant_id, plan_id, status, billing_cycle,
+                current_period_starts_at, current_period_ends_at)
+           VALUES ($1, $2, 'active', 'monthly', NOW(), NOW() + INTERVAL '100 years')
+           ON CONFLICT (tenant_id) DO UPDATE
+               SET current_period_starts_at = EXCLUDED.current_period_starts_at,
+                   current_period_ends_at = EXCLUDED.current_period_ends_at,
+                   updated_at = NOW()
+             WHERE tenant_plans.plan_id = EXCLUDED.plan_id
+               AND tenant_plans.current_period_ends_at <= tenant_plans.current_period_starts_at"#,
     )
     .bind(tenant_id)
     .bind(plan_id)

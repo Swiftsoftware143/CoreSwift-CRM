@@ -178,13 +178,31 @@ pub async fn seat_plan(
     tenant_id: uuid::Uuid,
     plan_id: uuid::Uuid,
 ) -> Result<(), crate::errors::AppError> {
+    // The seat writes a REAL billing period, not the table's `now()/now()` default. Every seat
+    // used to omit the two columns, so `current_period_ends_at = current_period_starts_at` — a
+    // zero-length period that reads as "the period this plan was paid for ended the moment it
+    // began" on the bill panel and in the account export / MCP subscription read.
+    //
+    // The conventions are the ones this app already writes elsewhere: a FREE plan is perpetual
+    // (`cancel_subscription` seats free with `NOW() + INTERVAL '100 years'`) and a paid plan runs
+    // one monthly cycle (`create_subscription` seats `NOW() + INTERVAL '1 month'`).
+    let free = sqlx::query_scalar::<_, bool>("SELECT price_monthly = 0 FROM plans WHERE id = $1")
+        .bind(plan_id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| crate::errors::AppError::NotFound("Plan not found".to_string()))?;
+
     sqlx::query(
-        r#"INSERT INTO tenant_plans (tenant_id, plan_id, status, billing_cycle)
-           VALUES ($1, $2, 'active', 'monthly')
+        r#"INSERT INTO tenant_plans
+               (tenant_id, plan_id, status, billing_cycle,
+                current_period_starts_at, current_period_ends_at)
+           VALUES ($1, $2, 'active', 'monthly', NOW(),
+                   NOW() + CASE WHEN $3 THEN INTERVAL '100 years' ELSE INTERVAL '1 month' END)
            ON CONFLICT (tenant_id) DO NOTHING"#,
     )
     .bind(tenant_id)
     .bind(plan_id)
+    .bind(free)
     .execute(&mut *conn)
     .await?;
 
