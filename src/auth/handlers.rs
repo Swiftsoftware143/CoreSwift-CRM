@@ -104,6 +104,33 @@ pub async fn register(
         .as_deref()
         .map(str::trim)
         .is_some_and(|t| !t.is_empty());
+
+    // ── THE OPERATOR'S SIGNUP SWITCH, HONOURED (2026-11-30) ─────────────────────────────────
+    // The Site Configuration panel has drawn "Enable Signups — Allow new users to register"
+    // since the console existed and saved it to `admin_settings.coreswift_site`, but nothing
+    // read the key: an operator who unticked it still had every self-serve signup minted, and
+    // live carried `false` on a door that was wide open. Read the SAME merged settings the
+    // panel serves, so the switch and the door can never disagree again.
+    //
+    // ONLY the fresh self-serve arm is gated. `joining_existing` (accepting an invite) is a
+    // person joining a workspace that already exists and was named for them; the machine door
+    // (`POST /api/v1/internal/provision-free-account`) calls `signup::create_account` directly
+    // and never reaches this handler — a tag-provisioned account is not a public signup.
+    if !joining_existing {
+        let settings = crate::admin_actions::site_handler::load_settings(&state.db).await?;
+        let open = settings
+            .get("enable_signups")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !open {
+            return Err(AppError::ForbiddenReason(
+                "New signups are closed right now: this workspace's operator has turned them off. \
+                 If you were invited, open the invite link from your email to join."
+                    .to_string(),
+            ));
+        }
+    }
+
     if !joining_existing
         && req
             .account_name

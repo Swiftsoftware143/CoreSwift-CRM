@@ -575,6 +575,15 @@ fn default_site_settings() -> serde_json::Value {
         "og_description": "Automated follow-ups, smart pipelines, and integrated workflows for growing businesses.",
         "og_image_url": "", "favicon_url": "", "canonical_url": "https://coreswiftcrm.com/",
         "ga_id": "", "gtm_id": "", "head_scripts": "", "body_scripts": "",
+        // THE OPERATOR'S SIGNUP SWITCH IS READ (kanban 2026-11-30). The console has always drawn an
+        // "Enable Signups — Allow new users to register" toggle and saved it to this row, but NO
+        // code ever read the key: an operator who unticked it kept taking signups, and the stored
+        // value on live was `false` while `POST /auth/register` happily minted workspaces. The
+        // door now refuses a fresh self-serve signup when the value is explicitly false (an
+        // invite acceptance and the machine provisioning door are NOT gated — see
+        // `auth::handlers::register`). A default of `true` keeps the app open when the key was
+        // never set, which is the state every app ships in.
+        "enable_signups": true,
         "schema_json": "{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareApplication\",\"name\":\"CoreSwift CRM\",\"applicationCategory\":\"BusinessApplication\",\"description\":\"All-in-one CRM platform with automated follow-ups, smart pipelines, and built-in calendar.\"}",
         "legal_tos": "", "legal_privacy": "", "legal_refunds": "",
         // The hero copy is the SERVED page's own bytes, entity and markup included: the shipped
