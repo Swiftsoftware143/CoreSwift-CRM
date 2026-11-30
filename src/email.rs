@@ -1843,6 +1843,7 @@ mod branding_header_tests {
             brand_name: "Acme Plumbing".into(),
             brand_color: "#0ea5e9".into(),
             logo_url: "/api/branding/logo/abc?v=7".into(),
+            ..Default::default()
         };
         let (text, html, _) = apply_branding(Some(&own), "Hi there", "<p>Hi there</p>", true);
         assert!(text.starts_with("Acme Plumbing\n\n"), "{text}");

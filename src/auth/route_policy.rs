@@ -1938,24 +1938,30 @@ mod tests {
     /// other two are the page itself (`/portal` and its slash twin), which are root-level served
     /// surfaces like `/s/:tenant_id/support` — so the root-level count moves from 14 to 16, not because
     /// the API grew but because the portal page is a document the app renders.
+    /// 635 mounted / 619 on `/api**` (2026-11-30, kanban t_77b0289a, ONE BRANDING RECORD): +2, both on
+    /// `/api**` and both the branding screen's own arm — `GET|PUT /api/account/branding` (one path, two
+    /// methods, read and its ONE writer). The 16 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            633,
+            635,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 617,
+            api, 618,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 16 root-level mounts are the served surfaces plus the inbound receivers.
-        assert_eq!(mounted.len() - api, 16);
+        // ...and the 17 root-level mounts are the served surfaces plus the inbound receivers. The
+        // 17th is `/portal/logo` (kanban t_adec685a): the workspace's own logo served on the
+        // workspace's own host, and now the favicon of the portal tab — a root route because the
+        // host names the account, so the path cannot carry an id.
+        assert_eq!(mounted.len() - api, 17);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are
