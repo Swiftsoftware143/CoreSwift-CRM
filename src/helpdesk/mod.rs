@@ -12,6 +12,7 @@ pub mod junk;
 pub mod kb;
 pub mod learn;
 pub mod merge;
+pub mod notify;
 pub mod reports;
 pub mod sentiment;
 pub mod sla;

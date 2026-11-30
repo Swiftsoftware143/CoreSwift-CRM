@@ -195,6 +195,28 @@ pub async fn ingest_inbound(
                     .map_err(AppError::Database)?;
             }
 
+            // Tell the people who work this queue that the customer answered (`helpdesk::notify`).
+            // Best effort: the message is already on the timeline, so a notice failure is logged
+            // and never undoes the reply.
+            if let Err(e) = super::notify::notify_ticket_activity(
+                &mut **tx,
+                tenant_id,
+                ticket_id,
+                super::notify::TicketNotice::Replied {
+                    number,
+                    subject: &inbound.subject,
+                    from: &inbound.from,
+                },
+            )
+            .await
+            {
+                tracing::warn!(
+                    ticket = %ticket_id,
+                    error = %e,
+                    "customer reply filed, but the workspace notice was not written"
+                );
+            }
+
             return Ok(IngestOutcome::Appended { ticket_id, number });
         }
         // Older than the window: fall through and open a fresh ticket for the new question.
@@ -239,7 +261,30 @@ pub async fn ingest_inbound(
     // How they sounded, recorded in the same transaction that filed the message.
     crate::helpdesk::sentiment::apply_tx(tx, ticket_id, &inbound.body_plain).await;
 
-    tracing::info!(ticket = %ticket_id, number, tenant = %tenant_id, "opened a ticket from inbound mail");
+    tracing::info!(ticket = %ticket_id, number = %number, tenant = %tenant_id, "opened a ticket from inbound mail");
+
+    // A customer's first email is the one nobody is watching for (`helpdesk::notify`, 2026-11-30).
+    // Same transaction as the ticket: the row and its notice commit together. A notice failure is
+    // logged and does not lose the mail.
+    if let Err(e) = super::notify::notify_ticket_activity(
+        &mut **tx,
+        tenant_id,
+        ticket_id,
+        super::notify::TicketNotice::Opened {
+            number,
+            subject: &subject,
+            from: &inbound.from,
+        },
+    )
+    .await
+    {
+        tracing::warn!(
+            ticket = %ticket_id,
+            error = %e,
+            "ticket opened from inbound mail, but the workspace notice was not written"
+        );
+    }
+
     Ok(IngestOutcome::Created { ticket_id, number })
 }
 
