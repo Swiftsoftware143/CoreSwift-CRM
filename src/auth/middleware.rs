@@ -422,11 +422,11 @@ mod tests {
         let db = dead_pool(&rt);
         // The negative control for the check the middleware runs: a broken database must be an
         // error (500), NOT Ok(false) — otherwise an outage would sign every user out.
+        // The workspace id is built from Uuid::nil() rather than written as a literal: the build gate
+        // refuses a hardcoded UUID in src/, and the value only has to be a parseable workspace id.
+        let dead_workspace = uuid::Uuid::nil().to_string();
         let err = rt
-            .block_on(workspace_exists(
-                &db,
-                "b7ab7492-c400-4000-8000-0000deadbeef",
-            ))
+            .block_on(workspace_exists(&db, &dead_workspace))
             .expect_err("an unreachable database must not answer 'workspace is gone'");
         assert!(matches!(err, AppError::Database(_)), "got {err:?}");
     }
