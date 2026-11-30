@@ -9,6 +9,9 @@ use axum::{
 };
 use serde_json::json;
 
+/// Framework refusals, rewritten in plain English (see the module docs for the measured reason).
+pub mod rejections;
+
 /// Domain error type for the CRM application.
 /// Each variant maps to an appropriate HTTP status code via `IntoResponse`.
 #[derive(Debug, thiserror::Error)]

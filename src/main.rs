@@ -1185,6 +1185,13 @@ async fn main() -> anyhow::Result<()> {
         .merge(client_portal::admin_router(state.clone()))
         .merge(mail_compliance::public_router(state.clone()))
         // Layer stack (inner to outer = last to first in call order)
+        // Plain-English refusals (2026-11-30): INSIDE every other top-level layer so it sees the
+        // route's own answer before headers/compression are applied, and OUTSIDE the nest layer so
+        // it covers every module. Only axum's `text/plain` extractor refusals are rewritten; the
+        // app's own JSON answers pass through untouched.
+        .layer(axum::middleware::from_fn(
+            crate::errors::rejections::plain_english_rejections,
+        ))
         .layer(CompressionLayer::new())
         .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(request_id_middleware)
