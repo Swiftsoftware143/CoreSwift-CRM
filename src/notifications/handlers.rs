@@ -26,6 +26,12 @@ pub struct Notification {
     /// `created_at` is NULLABLE with DEFAULT now(). No writer produces the NULL today, but
     /// `ORDER BY created_at DESC` puts one first, so it decodes as data instead of failing the list.
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// What the notice is ABOUT, for the surface that renders it. A support notice carries
+    /// `{ticket_id, ticket_number}` (written by `helpdesk::notify`), and until this field existed the
+    /// feed could only print the sentence "open ticket #12" and offer no way to do it — the caller had
+    /// to leave Notifications and find the ticket by number. The feed emits `{}` for a row written
+    /// before the column or without metadata, so the client always decodes an object.
+    pub metadata: Option<Value>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -84,7 +90,7 @@ pub async fn list(
             // (the alert writer's own rows) failed the decode and 500'd the entire feed. A `SELECT *`
             // cannot carry the coalesce — two columns named `message`, and sqlx takes the raw first.
             let n = sqlx::query_as::<_, Notification>(
-                "SELECT id, tenant_id, user_id, COALESCE(message, body, title, '') AS message, read, created_at \
+                "SELECT id, tenant_id, user_id, COALESCE(message, body, title, '') AS message, read, created_at, COALESCE(metadata, '{}'::jsonb) AS metadata \
                  FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND read=true ORDER BY created_at DESC LIMIT $3 OFFSET $4",
             )
             .bind(tid)
@@ -99,7 +105,7 @@ pub async fn list(
         }
         Some("false") => {
             let n = sqlx::query_as::<_, Notification>(
-                "SELECT id, tenant_id, user_id, COALESCE(message, body, title, '') AS message, read, created_at \
+                "SELECT id, tenant_id, user_id, COALESCE(message, body, title, '') AS message, read, created_at, COALESCE(metadata, '{}'::jsonb) AS metadata \
                  FROM notifications WHERE tenant_id=$1 AND user_id=$2 AND read=false ORDER BY created_at DESC LIMIT $3 OFFSET $4",
             )
             .bind(tid)
@@ -114,7 +120,7 @@ pub async fn list(
         }
         _ => {
             let n = sqlx::query_as::<_, Notification>(
-                "SELECT id, tenant_id, user_id, COALESCE(message, body, title, '') AS message, read, created_at \
+                "SELECT id, tenant_id, user_id, COALESCE(message, body, title, '') AS message, read, created_at, COALESCE(metadata, '{}'::jsonb) AS metadata \
                  FROM notifications WHERE tenant_id=$1 AND user_id=$2 ORDER BY created_at DESC LIMIT $3 OFFSET $4",
             )
             .bind(tid)

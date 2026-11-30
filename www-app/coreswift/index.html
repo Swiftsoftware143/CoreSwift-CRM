@@ -7925,6 +7925,17 @@ async function loadNotifications() {
         const unread = (n.read === false);
         const title = n.title || n.message || '(notification)';
         const body = (n.title && n.message) ? n.message : '';
+        // WHAT THE NOTICE IS ABOUT. A support notice carries its ticket in `metadata`
+        // ({ticket_id, ticket_number}); before this the row said "open ticket #12" and offered no
+        // way to do it, so the reader had to leave the feed and hunt the ticket by number.
+        const meta = (n.metadata && typeof n.metadata === 'object') ? n.metadata : {};
+        const noticeTicketId = meta.ticket_id ? String(meta.ticket_id) : '';
+        const noticeTicketNo = meta.ticket_number ? String(meta.ticket_number) : '';
+        const openBtn = noticeTicketId
+          ? '<button class="btn btn-ghost btn-xs" data-notice-ticket="' + escapeHtml(noticeTicketId) + '" ' +
+            'onclick="event.stopPropagation();openTicketFromNotice(\'' + escapeHtml(String(n.id)) + '\',\'' + escapeHtml(noticeTicketId) + '\')">' +
+            'Open ticket' + (noticeTicketNo ? ' #' + escapeHtml(noticeTicketNo) : '') + '</button> '
+          : '';
         h += '<div class="config-item"' + (unread ? ' style="cursor:pointer" onclick="markNotificationRead(\'' + n.id + '\')"' : '') + '>' +
           '<div class="config-info">' +
             '<div class="config-label">' + escapeHtml(title) +
@@ -7932,7 +7943,9 @@ async function loadNotifications() {
             (body ? '<div class="config-desc">' + escapeHtml(body) + '</div>' : '') +
             (n.created_at ? '<div class="config-desc">' + new Date(n.created_at).toLocaleString() + '</div>' : '') +
           '</div>' +
-          (unread ? '<span class="config-desc">Mark read</span>' : '<span class="badge badge-muted">read</span>') +
+          '<div style="display:flex;gap:8px;align-items:center">' + openBtn +
+            (unread ? '<span class="config-desc">Mark read</span>' : '<span class="badge badge-muted">read</span>') +
+          '</div>' +
         '</div>';
       });
       h += '</div></div></div>';
@@ -7942,6 +7955,15 @@ async function loadNotifications() {
     el.innerHTML = card('Inbox', '<p style="color:var(--text-secondary)">' + escapeHtml(readFailed('your notifications')) + '</p>');
   }
   loadNotifCount();
+}
+
+// A notice that names an object opens it. Marks the notice read (the badge drops) and then opens
+// the ticket exactly as the Tickets screen does, so the feed is a way INTO the work, not a list of
+// sentences about it.
+async function openTicketFromNotice(notificationId, ticketId) {
+  try { await API.post('/notifications/' + encodeURIComponent(notificationId) + '/read'); } catch (e) {}
+  if (STATE.activeTab === 'notifications') loadNotifications(); else loadNotifCount();
+  await openTicket(ticketId);
 }
 
 async function markNotificationRead(id) {
