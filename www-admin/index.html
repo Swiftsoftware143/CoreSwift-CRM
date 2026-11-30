@@ -7989,16 +7989,73 @@ function aiShow(action, d) {
   const titles = { risk: '🛑 Churn risk', predict: '📈 Win probability', timing: '⏰ Best send time',
                    channel: '📣 Suggested channel', message: '✍️ Drafted follow-up',
                    recommend: '🎯 Campaign recommendation' };
-  let body = '<pre style="white-space:pre-wrap;word-break:break-word;font-size:.82rem;margin:0">' +
-    escapeHtml(JSON.stringify(d, null, 1)) + '</pre>';
+  // The answer is written as SENTENCES for the person reading it (2026-11-29). This used to print
+  // the route's JSON verbatim, so an operator was handed `{"churn_probability":0.37,...}` instead of
+  // "37% chance they cancel". The raw answer stays one click away under the panel, for support.
+  let body = aiSentences(action, d);
   if (d && d.subject && d.body) {
     body = '<div class="form-group"><label>Subject</label><input type="text" readonly value="' +
       escapeHtmlAttr(d.subject) + '"></div>' +
       '<div class="form-group"><label>Body</label><textarea rows="8" readonly>' + escapeHtml(d.body) + '</textarea></div>' +
-      '<p style="color:var(--text-secondary)">Saved to templates as <code>' + escapeHtml(d.template_slug || '') + '</code> ' +
-      '(message id ' + escapeHtml(String(d.message_id || '')) + ').</p>' + body;
+      '<p style="color:var(--text-secondary)">Saved to Email Templates as <code>' + escapeHtml(d.template_slug || '') + '</code>, ' +
+      'ready to send from there.</p>';
   }
-  out.innerHTML = card(titles[action] || action, body, '');
+  const raw = '<details style="margin-top:10px"><summary style="cursor:pointer;color:var(--text-secondary);font-size:.8rem">Show the raw answer</summary>' +
+    '<pre style="white-space:pre-wrap;word-break:break-word;font-size:.78rem;margin:6px 0 0">' +
+    escapeHtml(JSON.stringify(d, null, 1)) + '</pre></details>';
+  out.innerHTML = card(titles[action] || action, body + raw, '');
+}
+
+function aiPct(v) {
+  if (v == null || isNaN(Number(v))) return 'unknown';
+  return Math.round(Number(v) * 100) + '%';
+}
+
+function aiSentences(action, d) {
+  d = d || {};
+  const p = function (t) { return '<p style="margin:0 0 8px">' + t + '</p>'; };
+  const num = function (v, suffix) { return v == null ? 'unknown' : escapeHtml(String(v)) + (suffix || ''); };
+  if (action === 'risk') {
+    return p('<strong>Risk: ' + escapeHtml(d.risk_tier || 'unknown') + '</strong> — about ' + aiPct(d.churn_probability) + ' chance they cancel.') +
+      p('The account is ' + num(d.age_days, ' days') + ' old, idle for ' + num(d.inactivity_days, ' days') +
+        ', with ' + num(d.signals_count == null ? 0 : d.signals_count) + ' warning signals.') +
+      p('<strong>What to do:</strong> ' + escapeHtml(d.intervention || d.priority || 'nothing yet'));
+  }
+  if (action === 'predict') {
+    const ks = d.key_signals || {};
+    return p('<strong>Win probability: ' + aiPct(d.win_probability) + '</strong>') +
+      p('Signals seen: ' + num(ks.positive_signals == null ? 0 : ks.positive_signals) + ' positive, ' +
+        num(ks.negative_signals == null ? 0 : ks.negative_signals) + ' negative.') +
+      p('<strong>Suggested move:</strong> ' + escapeHtml(d.recommendation || 'keep working the deal'));
+  }
+  if (action === 'timing') {
+    const h = d.recommended_hour;
+    return p('<strong>Best time: ' + escapeHtml(d.recommended_day || 'a weekday') + ', around ' +
+        escapeHtml(h == null ? 'unknown' : String(h) + ':00') + ' (' + escapeHtml(d.best_window || '') + ')</strong>') +
+      p('Why: ' + escapeHtml(d.reason || 'not enough data yet')) +
+      p('Confidence: ' + aiPct(d.confidence));
+  }
+  if (action === 'channel') {
+    return p('<strong>Use ' + escapeHtml(d.recommended_channel || 'email') + '</strong> (confidence ' + aiPct(d.confidence) + ')') +
+      p('Why: ' + escapeHtml(d.reason || 'not enough data yet'));
+  }
+  if (action === 'recommend') {
+    let s = p('<strong>' + escapeHtml(d.ai_message || 'Recommendation ready.') + '</strong>');
+    if (d.recommended_template) {
+      s += p('Template to use: <code>' + escapeHtml(d.recommended_template) + '</code>');
+    }
+    const segs = d.segments || [];
+    if (segs.length) {
+      s += '<div class="table-wrap"><table><thead><tr><th>Segment</th><th>Contacts</th><th>Average health</th><th>Offer</th></tr></thead><tbody>' +
+        segs.map(function (x) {
+          return '<tr><td>' + escapeHtml(x.name || '—') + '</td><td>' + num(x.count == null ? 0 : x.count) +
+            '</td><td>' + num(x.avg_health_score == null ? '—' : Math.round(Number(x.avg_health_score))) +
+            '</td><td>' + escapeHtml(x.recommended_offer || '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    }
+    return s;
+  }
+  return p('The assistant answered; open the raw answer below for the details.');
 }
 
 // Contact/company filters
