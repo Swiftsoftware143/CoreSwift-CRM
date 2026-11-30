@@ -196,6 +196,33 @@ button:disabled{opacity:.6;cursor:not-allowed}
     planNote.textContent = 'You picked the ' + planLabel() + ' plan. Create your free account here — '
       + 'nothing is charged today, and your workspace starts on the free tier.';
     planNote.style.display = 'block';
+    // The price the note names is read from the app's own plan record, so the sentence and the
+    // price list cannot disagree. A tier that is not on sale is absent from the list, so its note
+    // stays exactly as it was; a failed read leaves the tier named and no number invented.
+    (function () {
+      if (!window.fetch) return;
+      fetch('/api/v1/public/plans', { headers: { 'Accept': 'application/json' } })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (d) {
+          var p = ((d && d.plans) || []).filter(function (x) { return x && x.slug === PLAN; })[0];
+          if (!p) return;
+          function money(v) {
+            var n = parseFloat(v);
+            if (!isFinite(n)) return null;
+            var whole = Math.round(n * 100) % 100 === 0;
+            var str = whole ? n.toFixed(0) : n.toFixed(2);
+            var parts = str.split('.');
+            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+            return '$' + parts.join('.');
+          }
+          var m = money(p.price_monthly), y = money(p.price_yearly);
+          if (m === null || parseFloat(p.price_monthly) <= 0) return;
+          var line = ' It costs ' + m + ' per month';
+          if (y !== null && parseFloat(p.price_yearly) > 0) line += ' (or ' + y + ' a year)';
+          planNote.textContent += line + ' once the workspace is on that plan.';
+        })
+        .catch(function () { /* the note still names the tier */ });
+    })();
   }
 
   if (INVITE) {
