@@ -12004,13 +12004,13 @@ async function dupLoadMergeLog(el) {
     return '<tr><td>' + escapeHtml(new Date(r.merged_at).toLocaleString()) + '</td>' +
       '<td>' + escapeHtml(r.survivor_name || '—') + '</td>' +
       '<td>' + escapeHtml(r.loser_name || '—') + '</td>' +
-      '<td style="text-align:right">' + String(total) + '</td></tr>';
+      '<td style="text-align:right">' + (total ? String(total) : '—') + '</td></tr>';
   }).join('');
   const wrap = document.createElement('div');
   wrap.innerHTML = '<br>' + card('Recently merged',
     '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 8px">Each merge is recorded with the records and values it moved. ' +
     'A merged-away record is deactivated, not deleted: it keeps its own row, and its history now belongs to the record that was kept.</p>' +
-    '<div class="table-wrap"><table><thead><tr><th>When</th><th>Kept</th><th>Folded in</th><th style="text-align:right">Rows moved</th></tr></thead>' +
+    '<div class="table-wrap"><table><thead><tr><th>When</th><th>Kept</th><th>Folded in</th><th style="text-align:right" title="History, click and money rows repointed to the record that was kept">Records repointed</th></tr></thead>' +
     '<tbody>' + body + '</tbody></table></div>');
   el.appendChild(wrap);
 }
