@@ -2551,6 +2551,7 @@ const TAB_RENDERERS = {
 
   'tickets': () => {
     return pageHeader('Support Tickets', 'Manage customer support tickets',
+      '<button class="btn btn-secondary btn-sm" onclick="showCannedAnswers()">\uD83D\uDCAC Saved answers</button> ' +
       '<button class="btn btn-primary btn-sm" onclick="showAddTicketModal()">+ New Ticket</button>') +
     '<div id="ticketsTable"><div class="loading-wrap"><div class="spinner"></div> Loading tickets...</div></div>';
   },
@@ -7108,6 +7109,96 @@ async function closeAutomatedTickets(kind) {
   if (TAB_LOADERS && typeof TAB_LOADERS['tickets'] === 'function') await TAB_LOADERS['tickets']();
 }
 
+// ── Saved answers (helpdesk canned replies) ───────────────────────────────────────────────
+// Backed by routes that shipped with NO screen: GET/POST /api/helpdesk/canned,
+// PATCH/DELETE /api/helpdesk/canned/:id and POST /api/helpdesk/canned/:id/render
+// (src/helpdesk/canned.rs). An agent could neither write a saved answer nor use one while
+// replying — the only door was curl. Everything below reads and writes those routes; the
+// placeholder list is the renderer's own vocabulary, filled on the SERVER for the ticket in
+// front of the agent, so the text they send is the text they were shown.
+async function showCannedAnswers() {
+  let html = '<p style="color:var(--text-secondary);margin-bottom:10px">Replies you send often. ' +
+    'Placeholders are filled when you insert one: <code>{{contact.first_name}}</code> ' +
+    '<code>{{ticket.number}}</code> <code>{{agent.first_name}}</code> <code>{{site.name}}</code></p>';
+  html += '<div id="cannedListWrap"><div class="loading-wrap"><div class="spinner"></div> Loading saved answers...</div></div>';
+  html += '<div class="card" style="margin-top:12px"><div class="card-header">New saved answer</div><div class="card-body">' +
+    '<div class="form-group"><label>Title</label><input type="text" id="cnTitle" placeholder="Refund approved"></div>' +
+    '<div class="form-group"><label>Shortcut (optional)</label><input type="text" id="cnShortcut" placeholder="refund"></div>' +
+    '<div class="form-group"><label>Answer</label><textarea rows="4" id="cnBody" placeholder="Hi {{contact.first_name}}, we have approved your refund on ticket {{ticket.number}}."></textarea></div>' +
+    '<button class="btn btn-primary" id="cnSave" onclick="saveCannedAnswer()">Save answer</button>' +
+    '</div></div>';
+  showModal('\uD83D\uDCAC Saved answers', html, '<button class="btn btn-ghost" onclick="closeModal()">Close</button>', true);
+  await loadCannedAnswers();
+}
+async function loadCannedAnswers() {
+  const wrap = document.getElementById('cannedListWrap');
+  if (!wrap) return;
+  try {
+    const d = await API.get('/helpdesk/canned');
+    const rows = (d && d.replies) || [];
+    if (!rows.length) {
+      wrap.innerHTML = '<p style="color:var(--text-secondary)">No saved answers yet. Create the first one below.</p>';
+      return;
+    }
+    wrap.innerHTML = '<div class="config-list">' + rows.map(r =>
+      '<div class="config-item"><div class="config-info"><div class="config-label">' + escapeHtml(String(r.title || '')) +
+      (r.shortcut ? ' <span class="badge badge-muted">/' + escapeHtml(String(r.shortcut)) + '</span>' : '') +
+      ' <span class="badge badge-muted">used ' + Number(r.use_count || 0) + '\u00d7</span></div>' +
+      '<div class="config-desc" style="white-space:pre-wrap">' + escapeHtml(String(r.body_md || '').slice(0, 180)) + '</div></div>' +
+      '<button class="btn btn-ghost btn-sm" onclick="deleteCannedAnswer(\'' + escapeHtmlAttr(String(r.id)) + '\')">Delete</button></div>'
+    ).join('') + '</div>';
+  } catch (e) {
+    wrap.innerHTML = '<p style="color:var(--error)">Could not load saved answers: ' + escapeHtml(String((e && e.message) || e)) + '</p>';
+  }
+}
+async function saveCannedAnswer() {
+  const title = ((document.getElementById('cnTitle') || {}).value || '').trim();
+  const shortcut = ((document.getElementById('cnShortcut') || {}).value || '').trim();
+  const body = ((document.getElementById('cnBody') || {}).value || '').trim();
+  if (!title) { toast('A saved answer needs a title', 'error'); return; }
+  if (!body) { toast('A saved answer needs some text', 'error'); return; }
+  const btn = document.getElementById('cnSave');
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  try {
+    await API.post('/helpdesk/canned', { title: title, shortcut: shortcut || null, body_md: body });
+    toast('Saved answer created', 'success');
+    ['cnTitle', 'cnShortcut', 'cnBody'].forEach(function (i) { const el = document.getElementById(i); if (el) el.value = ''; });
+    await loadCannedAnswers();
+  } catch (e) {
+    toast('Could not save the answer: ' + ((e && e.message) || e), 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Save answer'; }
+  }
+}
+async function deleteCannedAnswer(id) {
+  if (!confirm('Delete this saved answer? Replies already sent are not affected.')) return;
+  try {
+    await API.del('/helpdesk/canned/' + encodeURIComponent(id));
+    toast('Saved answer deleted', 'success');
+    await loadCannedAnswers();
+  } catch (e) {
+    toast('Could not delete the answer: ' + ((e && e.message) || e), 'error');
+  }
+}
+// Insert one into the reply box of the ticket on screen. The SERVER fills the placeholders for
+// THIS ticket (POST /api/helpdesk/canned/:id/render {ticket_id}) so no braces can reach a
+// customer, and the insert APPENDS: an agent who has already typed a line keeps it.
+async function insertCannedAnswer(ticketId) {
+  const sel = document.getElementById('tkCannedPick');
+  const box = document.getElementById('tkReplyBox');
+  if (!sel || !box || !sel.value) return;
+  try {
+    const r = await API.post('/helpdesk/canned/' + encodeURIComponent(sel.value) + '/render', { ticket_id: ticketId });
+    const text = (r && r.text) || '';
+    box.value = box.value.trim() ? (box.value.replace(/\s+$/, '') + '\n\n' + text) : text;
+    box.focus();
+    toast('Saved answer inserted', 'success');
+  } catch (e) {
+    toast('Could not insert the saved answer: ' + ((e && e.message) || e), 'error');
+  } finally {
+    sel.value = '';
+  }
+}
 async function openTicket(id) {
   try {
     const data = await API.get('/tickets/' + id);
@@ -7134,6 +7225,22 @@ async function openTicket(id) {
           '<div style="white-space:pre-wrap">' + escapeHtml(m.message || '') + '</div></div>';
       });
     }
+    // The saved-answer picker only appears when this workspace has some — an empty select is a
+    // control that can only do nothing. A failed read never removes the reply box itself.
+    let cannedPick = '';
+    try {
+      const canned = await API.get('/helpdesk/canned');
+      const saved = (canned && canned.replies) || [];
+      if (saved.length) {
+        cannedPick = '<div class="form-group"><label>Insert a saved answer</label>' +
+          '<select id="tkCannedPick" onchange="insertCannedAnswer(\'' + escapeHtmlAttr(String(id)) + '\')">' +
+          '<option value="">Choose a saved answer\u2026</option>' +
+          saved.map(r => '<option value="' + escapeHtmlAttr(String(r.id)) + '">' + escapeHtml(String(r.title || '')) +
+            (r.shortcut ? ' (/' + escapeHtml(String(r.shortcut)) + ')' : '') + '</option>').join('') +
+          '</select></div>';
+      }
+    } catch (e) { /* the reply box still works without the picker */ }
+    html += cannedPick;
     html += '<div class="form-group"><label>Reply</label><textarea rows="3" id="tkReplyBox"></textarea></div>';
     html += '</div></div>';
     showModal('🎫 ' + escapeHtml(t.subject || 'Ticket'), html,
@@ -8569,7 +8676,7 @@ window.appGuidePages = {
   telnyx: { title: 'Telnyx SMS/Voice', desc: 'Your SMS and voice line for texting and calling contacts.', actions: ['Connect your Telnyx number', 'Text a contact from its record'] },
   'comm-log': { title: 'Communications Log', desc: 'A record of every email, SMS and call sent or received.', actions: ['Filter by contact or date'] },
   'plan-requests': { title: 'Plan Requests', desc: 'Every workspace asking for a plan \u2014 filed at signup or from the customer console \u2014 in one cross-tenant queue with the plan it asked for. The three states are Open, Contacted and Closed; closing one changes only the request, never the workspace\u2019s plan.', actions: ['Press Contacted once a person has spoken to the customer', 'Seat the plan from Billing & Plans, then press Closed', 'A row without a workspace is a signup that asked before its account existed'] },
-  tickets: { title: 'Support Tickets', desc: 'Inbound support requests and their status. Only mail a person wrote opens a ticket: DMARC/bounce reports, no-reply and marketing mail stay in the inbox and can be promoted by hand.', actions: ['Open a ticket and reply', 'Change its status'] },
+  tickets: { title: 'Support Tickets', desc: 'Inbound support requests and their status. Only mail a person wrote opens a ticket: DMARC/bounce reports, no-reply and marketing mail stay in the inbox and can be promoted by hand.', actions: ['Open a ticket and reply', 'Change its status', 'Save a reply you send often under Saved answers, then insert it into any ticket'] },
   inbox: { title: 'Private Email', desc: 'The platform view of private email: every customer brings their own domain, and sending and receiving are TWO separate choices: Mailgun or any SMTP service (Amazon SES, SendGrid, Postmark, Google Workspace) for sending, Mailgun or SendGrid for receiving \u2014 so no customer mail passes through a CoreSwift domain. The two keys are the customer\u2019s: the API key sends (Mailgun \u2192 Settings \u2192 API Keys \u2192 Private API key) and the webhook signing key receives (Mailgun \u2192 Send \u2192 Domains \u2192 the domain \u2192 Webhook signing key); without the second the domain is send-only. Catch-all is sold by the plan and checked when mail arrives \u2014 Professional ($79) and upward here \u2014 so a downgraded workspace shows \u201coff \u2014 not on your plan\u201d while its switch is remembered. Seats: Free 1, Starter 3, Pro 5 (not on sale), Professional 15, Enterprise 20, Agency 100. Storage \u2014 never a clock \u2014 is the bound: 2 GB on Free up to 250 GB on Agency, with one email per rung at 50, 75 and 99 per cent per month. After 30 days from the first verified mailbox the address still receives and stops sending; nothing is deleted and a plan move restores sending on the next request.', actions: ['Read a customer\u2019s limits, overrides and catch-all state on Private Email Admin', 'A bounce on an unknown address is the plan, not the domain: check sells_catch_all and catch_all_domains_off_plan', 'A domain reading Needs attention means Mailgun refused the key \u2014 nothing else in the app is affected', 'Trial expiry is receive-only, not deletion \u2014 Upgrade CRM restores sending (the $1 Keep-inbox line is not on sale yet)'] },
   calendar: { title: 'Calendar', desc: 'Booking calendars for this workspace and the Google Calendar each one mirrors into. The card at the top is the public address every workspace gets automatically, with the name in front of the domain, the optional custom domain and its live verified / waiting-for-DNS state. An address another workspace already holds is refused by the database, and the system address keeps answering when a custom domain is added or removed. Each calendar is also its own page under the account address, and the owner can give one calendar its own subdomain (the account then becomes the first path segment); a name another workspace or calendar already holds is refused with a plain sentence plus a suggested free name.', actions: ['Read the public calendar address and its custom-domain state', 'Check a custom domain once its CNAME is in place', 'Open or create the booking calendars below'] },
   bookings: { title: 'Bookings', desc: 'Appointments booked through your public booking links.', actions: ['Share a booking link', 'Review upcoming bookings'] },
