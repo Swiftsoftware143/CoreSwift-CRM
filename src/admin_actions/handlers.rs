@@ -780,11 +780,25 @@ fn warn_decode(col: &'static str, e: &sqlx::Error) {
 }
 
 /// GET /api/admin/tenants — list ALL tenants (agency_admin)
+///
+/// Deliberate test workspaces (`tenants.probe_harness IS NOT NULL`) are LEFT OUT unless the caller
+/// asks for them with `include_probe=1`. Measured 2026-11-30: the console-boot gate's own fixture
+/// (`verify-fixture-<nonce>` — the account that proves a signed-in console paints) is the NEWEST
+/// tenant row, so it opened the operator's tenants screen as the first workspace in the list. That
+/// is the exact false positive this fleet keeps paying for: a test account left behind shows up in
+/// tenant lists and counts, and the operator asks "who is this?". The row stays (the gate needs it);
+/// only the operator's default view stops presenting it as a customer.
 pub async fn list_all_tenants(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    Query(p): Query<Value>,
 ) -> ApiResult<impl IntoResponse> {
     crate::auth::platform_admin::require_platform_admin(&s.db, &c.sub).await?;
+
+    let include_probe = matches!(
+        p.get("include_probe").and_then(|v| v.as_str()),
+        Some("1") | Some("true")
+    );
 
     use sqlx::Row;
     // id / created_at are cast to ::text on purpose (they are decoded as &str below), which is
@@ -807,8 +821,9 @@ pub async fn list_all_tenants(
     // the cast keeps the literal list from ever being resolved against the enum, which would fail
     // the WHOLE read rather than one row.
     let rows = sqlx::query(
-        r#"SELECT t.id::text, t.name, t.slug, (SELECT u.email FROM users u WHERE u.tenant_id = t.id ORDER BY CASE WHEN u.role::text IN ('owner', 'account_owner', 'admin', 'agency_admin', 'company_admin', 'client_admin') THEN 0 ELSE 1 END, u.created_at ASC, u.id ASC LIMIT 1) AS owner_email, t.is_active, t.created_at::text as created_at FROM tenants t ORDER BY t.created_at DESC"#,
+        r#"SELECT t.id::text, t.name, t.slug, (SELECT u.email FROM users u WHERE u.tenant_id = t.id ORDER BY CASE WHEN u.role::text IN ('owner', 'account_owner', 'admin', 'agency_admin', 'company_admin', 'client_admin') THEN 0 ELSE 1 END, u.created_at ASC, u.id ASC LIMIT 1) AS owner_email, t.is_active, t.created_at::text as created_at FROM tenants t WHERE ($1::bool OR t.probe_harness IS NULL) ORDER BY t.created_at DESC"#,
     )
+    .bind(include_probe)
     .fetch_all(&s.db)
     .await?;
 
