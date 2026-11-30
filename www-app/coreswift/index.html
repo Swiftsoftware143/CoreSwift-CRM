@@ -11755,7 +11755,7 @@ function currentAid() {
 }
 
 TAB_RENDERERS['branding'] = () => {
-  return pageHeader('Branding', 'Set it once — this record is what the client portal, the booking page, every email and every invoice read') +
+  return pageHeader('Branding', 'Set it once — this record is what the client portal sign-in page, the portal, the booking page, the support portal and every email read') +
   card('Brand identity', '' +
     '<div class="form-group"><label for="brandName">Business display name</label>' +
       '<input type="text" id="brandName" maxlength="60" placeholder="e.g. Giraudy Capital" oninput="markBrandingUnsaved();paintBrandPreview()">' +
