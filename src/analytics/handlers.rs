@@ -17,8 +17,19 @@ pub async fn pipeline_stats(
         .bind(t).fetch_all(&s.db).await?;
     let mut data = Vec::new();
     for (id, name, total) in &pipelines {
-        let won: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM opportunities WHERE pipeline_id=$1 AND status='won' AND tenant_id=$2").bind(id).bind(t).fetch_one(&s.db).await.unwrap_or(0);
-        let lost: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM opportunities WHERE pipeline_id=$1 AND status='lost' AND tenant_id=$2").bind(id).bind(t).fetch_one(&s.db).await.unwrap_or(0);
+        // `opportunities` HAS NO `status` COLUMN — the won/lost facts are the booleans `is_won`
+        // and `is_lost`, the pair the Pipelines screen counts (`pipelines::handlers`). The old SQL
+        // named a column that does not exist, so PostgreSQL refused the statement on EVERY call and
+        // `unwrap_or(0)` turned the refusal into a confident zero: the Analytics tab showed won=0 /
+        // lost=0 for every pipeline and reported a won deal as still open. One query, its error
+        // propagated (a failed count is a 500 the caller can see, never a fabricated 0).
+        let (won, lost): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE is_won)::bigint, COUNT(*) FILTER (WHERE is_lost)::bigint FROM opportunities WHERE pipeline_id=$1 AND tenant_id=$2",
+        )
+        .bind(id)
+        .bind(t)
+        .fetch_one(&s.db)
+        .await?;
         data.push(json!({"pipeline_id": id, "pipeline_name": name, "total": total, "won": won, "lost": lost, "open": total - won - lost}));
     }
     Ok(Json(json!({"pipelines": data})))
