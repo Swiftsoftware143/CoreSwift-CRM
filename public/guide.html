@@ -806,6 +806,38 @@ GET /api/account-match/merges?limit=20</pre>
     <strong>409</strong> for a record that is already deactivated or merged, and <strong>400</strong>
     for a merge that was not explicitly confirmed. The merge log (<code>GET /api/account-match/merges</code>)
     is the audit trail: which records were joined, when, and everything that moved.</p>
+    <h3>Your contacts in Apple Contacts, Thunderbird or Outlook</h3>
+    <p>Your address book can live in the app you already use, and stay in step with this one. Open
+    <strong>Profile</strong> in the console and find the card
+    <strong>Contacts in your address book (Apple Contacts, Thunderbird, Outlook)</strong>. It gives
+    you the two things a contacts app asks for: the <strong>server address</strong>
+    <code>https://app.coreswiftcrm.com/dav/</code> and your <strong>user name</strong>, which is the
+    email address you sign in with. The password is not your console password &mdash; press
+    <strong>Create app password</strong>, give it the name of the device (for example
+    &ldquo;iPhone Contacts&rdquo;), and copy the password while it is on screen: it is shown once
+    and can never be read again.</p>
+    <p>Then add the account in the app itself. The protocol is called CardDAV, and this is how the
+    three common apps take it:</p>
+    <ul>
+      <li><strong>Apple Contacts (iPhone, iPad, Mac)</strong> &mdash; Settings &rarr; Contacts
+        &rarr; Accounts &rarr; Add Account &rarr; Other &rarr; <em>Add CardDAV Account</em>. Server:
+        the address above. User Name: your email. Password: the app password.</li>
+      <li><strong>Thunderbird</strong> &mdash; Address Book &rarr; New &rarr; <em>CardDAV</em>. Paste
+        the address, then your email and the app password.</li>
+      <li><strong>Outlook</strong> &mdash; Microsoft Outlook itself offers no CardDAV account type,
+        so it cannot be pointed at this address directly. Beside it on the same machine, Apple
+        Contacts or Thunderbird can be &mdash; both read this same server, so the contacts are on the
+        desktop and Outlook can use them from there. (Any other app that speaks CardDAV works the
+        same way: the address, your email, the app password.)</li>
+    </ul>
+    <p>It works both ways. A card someone types on their phone appears in <strong>Contacts</strong>
+    here, and a contact you add, import or receive here appears on their device. Two edits to the
+    same card are not merged: the second app to save is told the card has changed since it was read
+    and offers the newer version, so an edit is never silently overwritten.</p>
+    <p>Every app password is listed under the card with the date it was made and when it last
+    worked. Press <strong>Revoke</strong> when a device is lost, replaced or handed on &mdash; that
+    device stops syncing and nothing else is affected. Deleting and re-adding the account in the app
+    is not needed; a new app password is enough.</p>
   </div>
 </section>
 

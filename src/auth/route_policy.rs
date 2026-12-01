@@ -1436,6 +1436,22 @@ mod tests {
             src: include_str!("../client_portal/mod.rs"),
             func: "admin_router",
         },
+        // CardDAV (kanban t_c335f8fa). Two rows because there are two mounts and two credential
+        // shapes: the DAV tree itself (root-level, HTTP Basic with an app password, `src/dav/mod.rs`
+        // `router`) and the console's Profile → App passwords surface (`/api/dav`, a session door,
+        // `console_router`). The first row is merged at the ROOT by `main.rs`, so its prefix is
+        // empty and the census reads its full `/dav…` paths — a mount this table cannot see is a
+        // surface nobody reviews, and this one is a credential-minting door.
+        Nest {
+            prefix: "",
+            src: include_str!("../dav/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/dav",
+            src: include_str!("../dav/mod.rs"),
+            func: "console_router",
+        },
     ];
 
     /// The body of `fn <func>`, assuming rustfmt puts the closing brace at column 0.
@@ -2033,27 +2049,44 @@ mod tests {
     /// dry-run-first purge of rows that prove themselves test rows. It is mounted as a nest on its
     /// full path (like `/api/v1/admin/plan-requests`) and carries the platform-admin gate on the
     /// router itself, so it can never be reached by a customer session or an API key.
+    /// 660 mounted / 639 on `/api**` / 21 root-level (2026-12-01, kanban t_c335f8fa, CARDDAV): +8
+    /// since the 652 pin. SIX are this card's, in two credential shapes. Three are the DAV tree
+    /// itself at the ROOT — `/dav` (the bare URL, 301 to its slash), `/dav/` (the discovery root) and
+    /// `/dav/*path` (every principal, address book and card) — read from `src/dav/mod.rs` through a
+    /// `NESTS` row with an empty prefix because `main.rs` MERGES that router; it sits OUTSIDE the
+    /// `/api**` boundary on purpose (a DAV client cannot send a bearer token, so the dispatcher
+    /// answers its own 401 Basic challenge). Two are the console half on `/api**` —
+    /// `GET|POST /api/dav/app-passwords` and `DELETE /api/dav/app-passwords/:id` — on NO allowlist
+    /// (session only: minting a credential that reads the whole address book must not be reachable
+    /// with an issued key). The third root mount is `/.well-known/carddav`, a bare `.route(..)` in
+    /// `main.rs` because RFC 6764 fixes that path. The SEVENTH is not this card's: it arrived in
+    /// f95dcc5 ("an operator can create a customer workspace from the console") without moving this
+    /// pin, so HEAD was already one over before this card opened — the walk's `left:` is the count,
+    /// and the root-level tally moves 17 -> 21 (3 DAV + 1 well-known). The EIGHTH arrived after
+    /// this card opened — one more `/api` mount from the money/positions work that landed in
+    /// e059f23/e8fef5b — so the `api` pin moves 638 -> 639 and the total 659 -> 660.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            652,
+            660,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 635,
+            api, 639,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 17 root-level mounts are the served surfaces plus the inbound receivers. The
-        // 17th is `/portal/logo` (kanban t_adec685a): the workspace's own logo served on the
-        // workspace's own host, and now the favicon of the portal tab — a root route because the
-        // host names the account, so the path cannot carry an id.
-        assert_eq!(mounted.len() - api, 17);
+        // ...and the 21 root-level mounts are the served surfaces plus the inbound receivers plus
+        // the DAV tree. `/portal/logo` (kanban t_adec685a) is the workspace's own logo served on
+        // the workspace's own host, and the favicon of the portal tab — a root route because the
+        // host names the account, so the path cannot carry an id. The three `/dav…` mounts and
+        // `/.well-known/carddav` are the CardDAV surface (kanban t_c335f8fa).
+        assert_eq!(mounted.len() - api, 21);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

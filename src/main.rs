@@ -38,6 +38,9 @@ pub mod csv_handler;
 pub mod custom_objects;
 pub mod dashboard;
 pub mod data_mapping;
+/// CardDAV (kanban t_c335f8fa) — Apple Contacts / Thunderbird / Outlook sync, and the app passwords
+/// that let them sign in. The shared DAV framework the CalDAV card extends.
+pub mod dav;
 mod db;
 pub mod deals;
 mod docs_serve;
@@ -971,6 +974,18 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/v1/admin/test-rows", test_rows::router(state.clone()))
         .nest("/api/widgets", support_widgets::router(state.clone()))
         .nest("/api/private-email", private_email::router(state.clone()))
+        // CardDAV (kanban t_c335f8fa) — the address book Apple Contacts, Thunderbird and Outlook
+        // subscribe to, plus `/.well-known/carddav`, the entry every one of them probes first.
+        // Root-level by necessity: the URL a customer pastes is
+        // `https://app.coreswiftcrm.com/dav/`, and a DAV client cannot attach a bearer token, so
+        // this surface answers its own Basic-auth refusal (see `src/dav/auth.rs`). The console
+        // half — Profile → App passwords — is an ordinary session door under `/api/dav`.
+        .route(
+            "/.well-known/carddav",
+            axum::routing::any(crate::dav::well_known),
+        )
+        .merge(crate::dav::router(state.clone()))
+        .nest("/api/dav", crate::dav::console_router(state.clone()))
         .nest("/api/workspaces", workspaces::router(state.clone()))
         .nest("/api/feedback", feedback::router(state.clone()))
         // Public redirect for tracked links (no auth)
