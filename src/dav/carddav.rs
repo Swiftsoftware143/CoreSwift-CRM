@@ -122,8 +122,11 @@ async fn handle(state: &AppState, path: &str, req: Request) -> Response {
     // CalDAV (kanban t_06fe2335) lives in the same tree and under the same credential. The path is
     // handed over here, AFTER authentication and body read, so there is exactly one auth path and
     // one body limit for every DAV request; a second dispatcher would need a second copy of both.
-    if path == "calendars" || path.starts_with("calendars/") {
-        return super::caldav::dispatch(state, &user, path, &method, &headers, &text, depth).await;
+    // `*path` keeps its leading slash on some axum versions, so compare without it.
+    let normalized = path.trim_start_matches('/');
+    if normalized == "calendars" || normalized.starts_with("calendars/") {
+        return super::caldav::dispatch(state, &user, normalized, &method, &headers, &text, depth)
+            .await;
     }
 
     match method.as_str() {
