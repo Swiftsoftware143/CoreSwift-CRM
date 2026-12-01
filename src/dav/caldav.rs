@@ -581,7 +581,7 @@ async fn put_item(
     let Some(uid) = uid_from_file(&file) else {
         return plain(
             StatusCode::BAD_REQUEST,
-            "An event's file name must end in .ics — for example 3f2b1c9e-6a1d-4f0e-9c3b-1a2b3c4d5e6f.ics.",
+            "An event's file name must end in .ics — for example my-meeting.ics or a UID from your calendar app.",
         );
     };
 
