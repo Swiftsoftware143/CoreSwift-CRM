@@ -76,6 +76,7 @@ pub mod plan_requests;
 pub mod plans;
 pub mod portfolio;
 pub mod private_email;
+pub mod products;
 pub mod profile;
 pub mod provider_keys;
 pub mod rate_limiter;
@@ -717,6 +718,7 @@ async fn main() -> anyhow::Result<()> {
             )),
         )
         // Unified Inbox — protected CRUD for messages
+        .nest("/api/products", products::router())
         .nest("/api/messages", messages::router(state.clone()))
         .nest(
             "/api/mail-compliance",

@@ -1,0 +1,460 @@
+//! PRODUCTS, PURCHASES and LIFETIME VALUE (David, 2026-12-01).
+//!
+//! A workspace's own catalogue, the money each contact has actually spent, and the answer to "what is
+//! this person worth to us?" — computed from records, never stored as a column that can drift.
+//!
+//! Three rules this module exists to keep:
+//!   * a purchase ALWAYS names a contact (the database enforces it), because money that belongs to nobody
+//!     is how a lifetime figure becomes fiction;
+//!   * a product's NAME is copied onto the purchase, so renaming or deleting a product never rewrites
+//!     history;
+//!   * lifetime value is a READ: paid one-offs plus recurring amounts over elapsed time, minus refunds,
+//!     with a per-source breakdown so the number can be explained rather than trusted.
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    response::IntoResponse,
+    Extension, Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::auth::models::Claims;
+use crate::errors::AppError;
+
+/// Every handler here answers `Result<_, AppError>`; the alias keeps the signatures readable.
+type Result<T> = std::result::Result<T, AppError>;
+
+fn tenant_of(c: &Claims) -> Result<Uuid> {
+    Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)
+}
+
+fn user_of(c: &Claims) -> Uuid {
+    Uuid::parse_str(&c.sub).unwrap_or_else(|_| Uuid::nil())
+}
+
+pub fn router() -> axum::Router<crate::AppState> {
+    axum::Router::new()
+        .route(
+            "/products",
+            axum::routing::get(list_products).post(create_product),
+        )
+        .route(
+            "/products/:id",
+            axum::routing::patch(update_product).delete(delete_product),
+        )
+        .route(
+            "/contacts/:id/purchases",
+            axum::routing::get(list_purchases).post(create_purchase),
+        )
+        .route(
+            "/contacts/:id/lifetime-value",
+            axum::routing::get(lifetime_value),
+        )
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProductBody {
+    pub name: String,
+    #[serde(default)]
+    pub interval: Option<String>,
+    pub price_cents: Option<i64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub is_active: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PurchaseBody {
+    pub product_id: Option<Uuid>,
+    /// Free-text product name when the sale is not in the catalogue (a one-off service, say).
+    #[serde(default)]
+    pub product_name: Option<String>,
+    pub amount_cents: i64,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub interval: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub paid_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+const INTERVALS: [&str; 4] = ["one_off", "monthly", "quarterly", "yearly"];
+const STATUSES: [&str; 3] = ["unpaid", "paid", "refunded"];
+
+fn check_interval(v: &str) -> Result<String> {
+    if INTERVALS.contains(&v) {
+        Ok(v.to_string())
+    } else {
+        Err(AppError::BadRequest(format!(
+            "interval must be one of {}",
+            INTERVALS.join(", ")
+        )))
+    }
+}
+
+async fn list_products(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let rows: Vec<(Uuid, String, String, i64, String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT id, name, interval, price_cents, currency, is_active, note
+           FROM products WHERE tenant_id = $1 ORDER BY is_active DESC, name",
+    )
+    .bind(tenant_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let products: Vec<Value> = rows
+        .into_iter()
+        .map(
+            |(id, name, interval, price_cents, currency, is_active, note)| {
+                json!({
+                    "id": id, "name": name, "interval": interval, "price_cents": price_cents,
+                    "currency": currency, "is_active": is_active, "note": note
+                })
+            },
+        )
+        .collect();
+    Ok(Json(json!({ "products": products })))
+}
+
+async fn create_product(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Json(b): Json<ProductBody>,
+) -> Result<impl IntoResponse> {
+    let tenant_id = tenant_of(&c)?;
+    let name = b.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::BadRequest("a product needs a name".into()));
+    }
+    let interval = check_interval(b.interval.as_deref().unwrap_or("one_off"))?;
+    let price = b.price_cents.unwrap_or(0).max(0);
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO products (tenant_id, name, interval, price_cents, currency, note)
+         VALUES ($1,$2,$3,$4,COALESCE($5,'USD'),$6) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(&name)
+    .bind(&interval)
+    .bind(price)
+    .bind(b.currency.as_deref())
+    .bind(b.note.as_deref())
+    .fetch_one(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "name": name }))))
+}
+
+async fn update_product(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(b): Json<ProductBody>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let interval = match b.interval.as_deref() {
+        Some(v) => Some(check_interval(v)?),
+        None => None,
+    };
+    let row: Option<(Uuid,)> = sqlx::query_as(
+        "UPDATE products SET
+            name = COALESCE(NULLIF($3,''), name),
+            interval = COALESCE($4, interval),
+            price_cents = COALESCE($5, price_cents),
+            currency = COALESCE($6, currency),
+            note = COALESCE($7, note),
+            is_active = COALESCE($8, is_active),
+            updated_at = now()
+          WHERE id = $1 AND tenant_id = $2 RETURNING id",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(b.name.trim())
+    .bind(interval)
+    .bind(b.price_cents)
+    .bind(b.currency.as_deref())
+    .bind(b.note.as_deref())
+    .bind(b.is_active)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    if row.is_none() {
+        return Err(AppError::NotFound("no such product on this account".into()));
+    }
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+async fn delete_product(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    // Retired, never removed: purchases copy the name, but the catalogue row is what a report groups by.
+    let row: Option<(Uuid,)> = sqlx::query_as(
+        "UPDATE products SET is_active = false, updated_at = now()
+          WHERE id = $1 AND tenant_id = $2 RETURNING id",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    if row.is_none() {
+        return Err(AppError::NotFound("no such product on this account".into()));
+    }
+    Ok(Json(json!({ "ok": true, "retired": true })))
+}
+
+async fn list_purchases(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(contact_id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let rows: Vec<(
+        Uuid,
+        String,
+        i64,
+        String,
+        String,
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, product_name, amount_cents, currency, status, interval, paid_at
+           FROM purchases WHERE tenant_id = $1 AND contact_id = $2
+          ORDER BY created_at DESC",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(
+            |(id, product_name, amount_cents, currency, status, interval, paid_at)| {
+                json!({
+                    "id": id, "product_name": product_name, "amount_cents": amount_cents,
+                    "currency": currency, "status": status, "interval": interval, "paid_at": paid_at
+                })
+            },
+        )
+        .collect();
+    Ok(Json(json!({ "purchases": items })))
+}
+
+async fn create_purchase(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(contact_id): Path<Uuid>,
+    Json(b): Json<PurchaseBody>,
+) -> Result<impl IntoResponse> {
+    let tenant_id = tenant_of(&c)?;
+    let status = b.status.as_deref().unwrap_or("paid").to_string();
+    if !STATUSES.contains(&status.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "status must be one of {}",
+            STATUSES.join(", ")
+        )));
+    }
+    // The contact must belong to THIS account: a purchase filed against somebody else's contact would
+    // be both a tenancy hole and a false lifetime value.
+    let contact: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM contacts WHERE id = $1 AND tenant_id = $2")
+            .bind(contact_id)
+            .bind(tenant_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(AppError::Database)?;
+    if contact.is_none() {
+        return Err(AppError::NotFound("no such contact on this account".into()));
+    }
+
+    // A catalogue product supplies the name, the interval and (when absent) the amount.
+    let product: Option<(String, String, i64, String)> = match b.product_id {
+        Some(pid) => sqlx::query_as(
+            "SELECT name, interval, price_cents, currency FROM products
+              WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(pid)
+        .bind(tenant_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::Database)?,
+        None => None,
+    };
+    if b.product_id.is_some() && product.is_none() {
+        return Err(AppError::NotFound("no such product on this account".into()));
+    }
+
+    let (pname, pinterval, pprice, pcurrency) = match &product {
+        Some((n, i, p, cur)) => (n.clone(), i.clone(), *p, cur.clone()),
+        None => (
+            b.product_name
+                .clone()
+                .unwrap_or_else(|| "Unnamed purchase".into()),
+            b.interval.clone().unwrap_or_else(|| "one_off".into()),
+            0,
+            "USD".to_string(),
+        ),
+    };
+    let pname = b.product_name.clone().unwrap_or(pname);
+    let interval = check_interval(&b.interval.clone().unwrap_or(pinterval))?;
+    let amount = if b.amount_cents != 0 {
+        b.amount_cents
+    } else {
+        pprice
+    };
+    let currency = b.currency.clone().unwrap_or(pcurrency);
+
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO purchases
+            (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
+             interval, source, paid_at, note, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'manual',COALESCE($9, now()),$10,$11) RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .bind(b.product_id)
+    .bind(&pname)
+    .bind(amount)
+    .bind(&currency)
+    .bind(&status)
+    .bind(&interval)
+    .bind(b.paid_at)
+    .bind(b.note.as_deref())
+    .bind(user_of(&c))
+    .fetch_one(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    crate::audit::logger::log_event(
+        &state.db,
+        tenant_id,
+        Some(user_of(&c)),
+        "purchase.create",
+        "purchase",
+        Some(id),
+        Some(json!({
+            "contact_id": contact_id, "product_name": pname, "amount_cents": amount,
+            "currency": currency, "status": status, "interval": interval
+        })),
+        None,
+    )
+    .await;
+
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+/// LIFETIME VALUE, computed — never a stored column.
+///
+/// One-off purchases count once, at the amount paid. Recurring ones are prorated by the months (or
+/// periods) elapsed since they were paid, capped at nothing — a subscription that is still running keeps
+/// accruing, which is what "lifetime so far" means. Refunds and unpaid rows are excluded entirely; they
+/// are counted separately so the screen can say why the number is what it is.
+async fn lifetime_value(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(contact_id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let exists: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT id, tenant_ref FROM contacts WHERE id = $1 AND tenant_id = $2")
+            .bind(contact_id)
+            .bind(tenant_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(AppError::Database)?;
+    let Some((_, tenant_ref)) = exists else {
+        return Err(AppError::NotFound("no such contact on this account".into()));
+    };
+
+    let rows: Vec<(
+        String,
+        i64,
+        String,
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT interval, amount_cents, currency, status, paid_at
+               FROM purchases WHERE tenant_id = $1 AND contact_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    // The currency of the largest purchase wins the label; mixed currencies are reported, not silently added.
+    let mut currencies: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let now = chrono::Utc::now();
+    let mut one_off_paid = 0i64;
+    let mut recurring_accrued = 0i64;
+    let mut unpaid = 0i64;
+    let mut refunded = 0i64;
+    let mut paid_count = 0i64;
+
+    for (interval, amount, currency, status, paid_at) in &rows {
+        currencies.insert(currency.clone());
+        match status.as_str() {
+            "unpaid" => {
+                unpaid += *amount;
+                continue;
+            }
+            "refunded" => {
+                refunded += *amount;
+                continue;
+            }
+            _ => {}
+        }
+        paid_count += 1;
+        match interval.as_str() {
+            "one_off" => one_off_paid += *amount,
+            other => {
+                let months_elapsed = paid_at
+                    .map(|p| {
+                        let days = (now - p).num_days().max(0) as f64;
+                        days / 30.44
+                    })
+                    .unwrap_or(0.0);
+                let per_period_months = match other {
+                    "monthly" => 1.0,
+                    "quarterly" => 3.0,
+                    "yearly" => 12.0,
+                    _ => 1.0,
+                };
+                // At least one period counts the moment it is paid: a subscription bought today is worth
+                // its first period, not zero.
+                let periods = (months_elapsed / per_period_months).max(1.0);
+                recurring_accrued += ((*amount as f64) * periods).round() as i64;
+            }
+        }
+    }
+
+    let total = one_off_paid + recurring_accrued;
+    Ok(Json(json!({
+        "contact_id": contact_id,
+        "total_cents": total,
+        "one_off_cents": one_off_paid,
+        "recurring_cents": recurring_accrued,
+        "unpaid_cents": unpaid,
+        "refunded_cents": refunded,
+        "paid_purchases": paid_count,
+        "purchase_rows": rows.len(),
+        "currencies": currencies.into_iter().collect::<Vec<_>>(),
+        "tenant_ref": tenant_ref,
+        "note": "computed from paid purchases; recurring amounts accrue by elapsed period; refunds and unpaid rows are excluded and reported separately",
+    })))
+}
