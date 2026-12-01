@@ -718,7 +718,7 @@ async fn main() -> anyhow::Result<()> {
             )),
         )
         // Unified Inbox — protected CRUD for messages
-        .nest("/api/products", products::router())
+        .nest("/api/products", products::router(state.clone()))
         .nest("/api/messages", messages::router(state.clone()))
         .nest(
             "/api/mail-compliance",

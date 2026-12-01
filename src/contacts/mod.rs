@@ -71,6 +71,20 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/:id/timeline",
             axum::routing::get(crate::communications::handlers::contact_timeline),
         )
+        // What this person has BOUGHT, and what they are worth so far (migration 246). The handlers
+        // live in `products` because they own the `purchases` ledger, but the ADDRESS a reader
+        // expects is the contact's own — and the console calls exactly this path
+        // (`/api/contacts/<id>/lifetime-value`, `/api/contacts/<id>/purchases`). Registered inside
+        // this router so it inherits the same auth + body-deadline layers as every contact route.
+        .route(
+            "/:id/purchases",
+            axum::routing::get(crate::products::list_purchases)
+                .post(crate::products::create_purchase),
+        )
+        .route(
+            "/:id/lifetime-value",
+            axum::routing::get(crate::products::lifetime_value),
+        )
         .route("/:id", axum::routing::patch(handlers::update))
         .route("/:id", axum::routing::delete(handlers::delete))
         .layer(axum::middleware::from_fn_with_state(

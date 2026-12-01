@@ -34,24 +34,25 @@ fn user_of(c: &Claims) -> Uuid {
     Uuid::parse_str(&c.sub).unwrap_or_else(|_| Uuid::nil())
 }
 
-pub fn router() -> axum::Router<crate::AppState> {
+/// The CATALOGUE routes, mounted by `main.rs` at `/api/products` — the addresses the customer
+/// console actually calls (`/api/products` and `/api/products/<id>`). The purchase and lifetime-value
+/// routes hang off a CONTACT and are registered in `contacts::router` instead, so the console's
+/// `/api/contacts/<id>/purchases` and `/api/contacts/<id>/lifetime-value` resolve.
+///
+/// The `auth_middleware` layer belongs HERE. Without it no `Claims` extension is inserted and every
+/// handler above answers 500 "Missing request extension: Claims" to a genuinely signed-in caller
+/// (measured live 2026-12-01 before this fix).
+pub fn router(state: crate::AppState) -> axum::Router<crate::AppState> {
     axum::Router::new()
+        .route("/", axum::routing::get(list_products).post(create_product))
         .route(
-            "/products",
-            axum::routing::get(list_products).post(create_product),
-        )
-        .route(
-            "/products/:id",
+            "/:id",
             axum::routing::patch(update_product).delete(delete_product),
         )
-        .route(
-            "/contacts/:id/purchases",
-            axum::routing::get(list_purchases).post(create_purchase),
-        )
-        .route(
-            "/contacts/:id/lifetime-value",
-            axum::routing::get(lifetime_value),
-        )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::middleware::auth_middleware,
+        ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,7 +218,7 @@ async fn delete_product(
     Ok(Json(json!({ "ok": true, "retired": true })))
 }
 
-async fn list_purchases(
+pub async fn list_purchases(
     State(state): State<crate::AppState>,
     Extension(c): Extension<Claims>,
     Path(contact_id): Path<Uuid>,
@@ -255,7 +256,7 @@ async fn list_purchases(
     Ok(Json(json!({ "purchases": items })))
 }
 
-async fn create_purchase(
+pub async fn create_purchase(
     State(state): State<crate::AppState>,
     Extension(c): Extension<Claims>,
     Path(contact_id): Path<Uuid>,
@@ -364,7 +365,7 @@ async fn create_purchase(
 /// periods) elapsed since they were paid, capped at nothing — a subscription that is still running keeps
 /// accruing, which is what "lifetime so far" means. Refunds and unpaid rows are excluded entirely; they
 /// are counted separately so the screen can say why the number is what it is.
-async fn lifetime_value(
+pub async fn lifetime_value(
     State(state): State<crate::AppState>,
     Extension(c): Extension<Claims>,
     Path(contact_id): Path<Uuid>,
