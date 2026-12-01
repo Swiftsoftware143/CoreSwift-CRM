@@ -215,7 +215,7 @@ impl EraseReport {
 ///
 /// Extracted so the self-service `erase_tenant` and the operator/fleet `delete_tenant` cannot
 /// drift apart — `guarded-destructive-actions`: a guard on one door is not a guard.
-async fn guarded_workspace(db: &PgPool, id: Uuid) -> Result<(String, String), AppError> {
+pub(crate) async fn guarded_workspace(db: &PgPool, id: Uuid) -> Result<(String, String), AppError> {
     let (name, slug, is_portfolio) = sqlx::query_as::<_, (String, String, Option<bool>)>(
         "SELECT name, slug, is_portfolio FROM tenants WHERE id = $1",
     )

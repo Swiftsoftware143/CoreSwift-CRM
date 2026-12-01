@@ -87,6 +87,7 @@ pub mod tags;
 pub mod telnyx;
 pub mod tenant_purge;
 pub mod tenants_internal;
+pub mod test_rows;
 pub mod tickets;
 pub mod tracked_links;
 pub mod webhook;
@@ -963,6 +964,11 @@ async fn main() -> anyhow::Result<()> {
             "/api/v1/admin/plan-requests",
             plan_requests::admin_router(state.clone()),
         )
+        // THE STANDING "REMOVE TEST ROWS" CONTROL (kanban t_dcd01365). Dry run is the default and
+        // the only way to get a listing; the commit call deletes exactly the ids a dry run named,
+        // re-derives every tier with the rows locked, and refuses the whole request on any row that
+        // no longer proves itself a test row. Platform-admin gated on the router itself.
+        .nest("/api/v1/admin/test-rows", test_rows::router(state.clone()))
         .nest("/api/widgets", support_widgets::router(state.clone()))
         .nest("/api/private-email", private_email::router(state.clone()))
         .nest("/api/workspaces", workspaces::router(state.clone()))

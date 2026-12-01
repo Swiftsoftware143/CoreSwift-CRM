@@ -1196,6 +1196,11 @@ mod tests {
             func: "router",
         },
         Nest {
+            prefix: "/api/v1/admin/test-rows",
+            src: include_str!("../test_rows/mod.rs"),
+            func: "router",
+        },
+        Nest {
             prefix: "/api/checklists",
             src: include_str!("../checklists/mod.rs"),
             func: "router",
@@ -2000,20 +2005,25 @@ mod tests {
     /// the 17 root-level mounts unchanged — `POST /api/v1/webhooks/purchase`, the door a selling app
     /// posts to on payment success. It rides the shared internal key (named in `INTERNAL_ROUTES`) and
     /// the handler verifies it again, fail-closed, exactly like its tag-sync sibling.
+    /// 647 mounted / 630 on `/api**` (2026-11-30, kanban t_dcd01365, REMOVE TEST ROWS): +1 on
+    /// `/api**`, the 17 root-level mounts unchanged — `POST /api/v1/admin/test-rows`, the operator's
+    /// dry-run-first purge of rows that prove themselves test rows. It is mounted as a nest on its
+    /// full path (like `/api/v1/admin/plan-requests`) and carries the platform-admin gate on the
+    /// router itself, so it can never be reached by a customer session or an API key.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            646,
+            647,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 629,
+            api, 630,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 17 root-level mounts are the served surfaces plus the inbound receivers. The
