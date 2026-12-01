@@ -930,13 +930,13 @@ async function loadEntitlements() {
     });
     box.innerHTML =
       '<div class="form-hint" style="margin-bottom:8px">Plan: <strong>' +
-        escapeHtml((d.plan && (d.plan.name + ' (' + d.plan.slug + ', ' + d.plan.status + ')')) || (d.no_plan ? 'no plan — every feature is granted' : 'none')) +
+        escapeHtml(planLine(d)) +
       '</strong></div>' +
       '<table style="width:100%;border-collapse:collapse">' +
       rows.map(function (e) {
         return '<tr><td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a)">' +
-            '<strong>' + escapeHtml(e.key) + '</strong>' +
-            '<span style="color:var(--text-muted);font-size:12px"> &middot; ' + escapeHtml(e.source) + '</span></td>' +
+            '<strong title="' + escapeHtmlAttr(e.key) + '">' + escapeHtml(plainKey(e.key)) + '</strong>' +
+            '<span style="color:var(--text-muted);font-size:12px"> &middot; ' + escapeHtml(plainSource(e.source)) + '</span></td>' +
           '<td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a);text-align:right">' +
             (e.enabled ? '<span style="color:#16a34a">granted</span>' : '<span style="color:#dc2626">refused</span>') + '</td>' +
           '<td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a);text-align:right">' +
@@ -960,6 +960,51 @@ async function loadEntitlements() {
 
 // `enabled === null` clears the override (the plan decides again). The server answers with the
 // RESOLVED state, which is printed verbatim — the console never claims a grant it did not write.
+// Operator-facing words, not schema words (David reads these panels).
+function plainKey(key) {
+  return String(key || '').replace(/_/g, ' ').replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
+}
+function plainSource(source) {
+  switch (source) {
+    case 'tenant_override': return 'set for this workspace';
+    case 'plan_module': return 'included in the plan';
+    case 'plan_feature': return 'included in the plan';
+    case 'no_plan': return 'no plan on this workspace';
+    case 'unassigned': return 'not included in this plan';
+    default: return String(source || '?');
+  }
+}
+function plainStatus(status) {
+  switch (status) {
+    case 'active': return 'active';
+    case 'trialing': return 'on trial';
+    case 'past_due': return 'payment past due';
+    case 'canceled': return 'cancelled';
+    default: return String(status || '');
+  }
+}
+function plainCycle(cycle) {
+  switch (cycle) {
+    case 'monthly': return 'billed monthly';
+    case 'yearly': case 'annual': case 'annually': return 'billed yearly';
+    default: return '';
+  }
+}
+// What the operator reads: the plan by NAME, its state and how it is billed — never the slug.
+function planLine(d) {
+  if (!d) return 'none';
+  if (d.plan) {
+    const bits = [d.plan.name || plainKey(d.plan.slug)];
+    const st = plainStatus(d.plan.status);
+    if (st) bits.push(st);
+    // A free plan is not billed, whatever cycle the row carries.
+    const free = (d.plan.slug || '') === 'free' || /free/i.test(d.plan.name || '');
+    const cycle = free ? '' : plainCycle(d.plan.billing_cycle);
+    const line = bits.join(' · ');
+    return cycle ? line + ' — ' + cycle : line;
+  }
+  return d.no_plan ? 'no plan — every feature is granted' : 'none';
+}
 async function setOverride(tenantId, key, enabled) {
   try {
     // `enabled === null` is the CLEAR arm: the override is deleted and the plan decides again.
@@ -967,7 +1012,7 @@ async function setOverride(tenantId, key, enabled) {
     if (enabled === null) body.clear = true;
     const d = await API.post('/admin/tenants/' + encodeURIComponent(tenantId) + '/overrides', body);
     const r = (d && d.resolved) || {};
-    toast(key + ' ' + (r.enabled ? 'granted' : 'refused') + ' for this workspace (source: ' + (r.source || '?') + ')', 'success');
+    toast(plainKey(key) + ' ' + (r.enabled ? 'granted' : 'refused') + ' for this workspace (' + plainSource(r.source) + ')', 'success');
     await loadEntitlements();
   } catch (e) {
     toast('Override failed: ' + e.message, 'error');
