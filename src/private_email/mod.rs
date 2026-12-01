@@ -15,6 +15,9 @@ pub mod providers;
 pub mod purge;
 pub mod send_handler;
 pub mod signature;
+/// Account-level anti-spam rules (kanban t_c38041bf): the ONE verdict for "what does this account
+/// want done with a sender", read once per inbound delivery.
+pub mod spam_rules;
 pub mod storage;
 pub mod trial;
 pub mod webhook_handler;
@@ -163,6 +166,17 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/labels/:id/apply",
             axum::routing::post(messages_handler::apply_label)
                 .delete(messages_handler::remove_label),
+        )
+        // ── Anti-spam: the account's OWN block/allow rules (kanban t_c38041bf) ───────────────────
+        // A member may read them (the inbox shows why a message is in Spam); only an owner/admin
+        // may change one, the same rule the mail infrastructure routes beside these enforce.
+        .route(
+            "/spam-rules",
+            axum::routing::get(spam_rules::list_rules).post(spam_rules::create_rule),
+        )
+        .route(
+            "/spam-rules/:id",
+            axum::routing::patch(spam_rules::update_rule).delete(spam_rules::delete_rule),
         )
         // Send email
         // SENDING A FILE (kanban t_f919924f). The composer posts base64 parts in the JSON body, so

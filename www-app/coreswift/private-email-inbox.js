@@ -50,8 +50,23 @@
     // Per-domain records answers, keyed by domain id (kanban t_54b5d21b). ONE source for "can this
     // domain carry an inbox": the setup sentence, the setup control, the Mail tab's button and the
     // create modal all read it, so no surface can invite an action another one refuses.
-    ready: {}, readyErr: {}
+    ready: {}, readyErr: {},
+    // The account's own anti-spam rules (kanban t_c38041bf). The list panel and the "Block sender"
+    // action both read this array, so the rule a button just minted is visible in the panel and the
+    // panel can never show a rule the server does not have.
+    rules: []
   };
+
+  // A member works inside the inbox but does not manage the account's mail infrastructure; the
+  // server refuses those writes with a sentence. Hide the CONTROLS for a session we positively know
+  // is a member (the cached sign-in carries the role) — the enforcement is the server's, this is
+  // only so a member is not offered a button that will be refused.
+  function isKnownMember() {
+    try {
+      var u = JSON.parse(localStorage.getItem('crm_user') || '{}') || {};
+      return String(u.role || '') === 'member';
+    } catch (e) { return false; }
+  }
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
@@ -451,6 +466,59 @@
     return html + '</div>';
   }
 
+  // ─────────────────────────────────────────────────────────────────────────────────────────────
+  // Anti-spam rules (kanban t_c38041bf)
+  //
+  // The provider already tags what IT considers junk and the app already files it in Spam; and
+  // machine mail already opens no ticket. What a customer could not do was tell the app about a
+  // sender it does not know: block one that keeps getting through, or rescue a good one the
+  // provider scored as spam. Server applies every rule at INBOUND, before the message is filed, so
+  // this panel never filters anything itself — it lists exactly the rows the delivery path reads.
+  // ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  var RULE_LABELS = {
+    block_sender: 'Blocks this sender',
+    block_domain: 'Blocks this whole domain',
+    allow_sender: 'Always lets this sender through',
+    allow_domain: 'Always lets this domain through'
+  };
+
+  function spamRulesPanelHtml() {
+    var rules = S.rules || [];
+    var manage = !isKnownMember();
+    var rows = rules.length
+      ? rules.map(function (r) {
+        return '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid rgba(128,128,128,.2)">'
+          + '<div><strong>' + esc(r.value) + '</strong>'
+          + ' <span style="font-size:12px;opacity:.75">' + esc(RULE_LABELS[r.kind] || r.kind)
+          + (r.is_active ? '' : ' · switched off') + '</span>'
+          + (r.note ? '<div style="font-size:12px;opacity:.7">' + esc(r.note) + '</div>' : '')
+          + '</div>'
+          + (manage
+            ? '<button class="btn btn-ghost btn-xs" onclick="peDeleteSpamRule(\'' + esc(r.id) + '\',\'' + esc(r.value) + '\')">Remove</button>'
+            : '')
+          + '</div>';
+      }).join('')
+      : '<div style="font-size:13px;opacity:.7">No rule yet. The provider&rsquo;s own spam judgement is the only filter on incoming mail.</div>';
+    return '<div style="padding:14px;border:1px solid rgba(128,128,128,.3);border-radius:8px;margin-bottom:16px">'
+      + '<h4 style="margin:0 0 6px">Spam rules</h4>'
+      + '<div style="font-size:12.5px;opacity:.75;margin-bottom:8px">Applied to every message as it arrives. A blocked message is still stored — it lands in <strong>Spam</strong> and is never deleted. An allow rule beats the provider&rsquo;s spam verdict and any block rule.</div>'
+      + rows
+      + (manage
+        ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;align-items:center">'
+          + '<select id="peRuleKind" style="padding:6px">'
+          + '<option value="block_sender">Block a sender</option>'
+          + '<option value="block_domain">Block a domain</option>'
+          + '<option value="allow_sender">Always allow a sender</option>'
+          + '<option value="allow_domain">Always allow a domain</option>'
+          + '</select>'
+          + '<input id="peRuleValue" placeholder="bob@example.com &mdash; or example.com for a domain" style="flex:1;min-width:240px;padding:6px">'
+          + '<button class="btn btn-secondary btn-sm" onclick="peAddSpamRule()">Add rule</button>'
+          + '</div>'
+        : '<div style="font-size:12px;opacity:.7;margin-top:8px">Only an account owner or admin can change these rules.</div>')
+      + '</div>';
+  }
+
   function messagesHtml() {
     var m = (S.messages || []).slice();
     if (S.sort === 'alpha') {
@@ -601,6 +669,7 @@
       + storagePanelHtml()
       + '<div style="padding:14px;border:1px solid rgba(128,128,128,.3);border-radius:8px;margin-bottom:16px">'
       + '<h4 style="margin:0 0 10px">Your inboxes</h4>' + inboxesHtml() + '</div>'
+      + spamRulesPanelHtml()
       + '<div style="padding:14px;border:1px solid rgba(128,128,128,.3);border-radius:8px">'
       + railHtml()
       + '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">'
@@ -648,7 +717,10 @@
         api().get('/private-email/labels').catch(function () { return { labels: [] }; }),
         // WHO WORK CAN BE HANDED TO (kanban t_5f314e9a). Active members of this account only — the
         // same roster the Team screen lists, so a removed teammate disappears from every picker.
-        api().get('/private-email/members').catch(function () { return { members: [] }; })
+        api().get('/private-email/members').catch(function () { return { members: [] }; }),
+        // The account's own anti-spam rules (kanban t_c38041bf). Read once with the rest of the
+        // screen so the panel and the "Block sender" action agree with the server.
+        api().get('/private-email/spam-rules').catch(function () { return { rules: [] }; })
       ]);
       S.boxes = Array.isArray(results[0]) ? results[0] : (results[0].boxes || []);
       S.domains = Array.isArray(results[1]) ? results[1] : (results[1].domains || []);
@@ -665,6 +737,7 @@
       S.status = results[6] || null;
       S.labels = (results[7] && Array.isArray(results[7].labels)) ? results[7].labels : [];
       S.members = (results[8] && Array.isArray(results[8].members)) ? results[8].members : [];
+      S.rules = (results[9] && Array.isArray(results[9].rules)) ? results[9].rules : [];
       // A label that was deleted elsewhere (or never existed) must not keep filtering the list to
       // an empty page: drop the filter when it names a label this account no longer has.
       if (S.label && !S.labels.some(function (l) { return l.id === S.label; })) S.label = '';
@@ -979,6 +1052,50 @@
       await api().patch('/private-email/messages/' + id, { folder: folder });
       var d = document.getElementById('peDetail'); if (d) d.innerHTML = '';
       toastMsg(folder === 'spam' ? 'Moved to Spam' : folder === 'trash' ? 'Moved to Trash' : 'Moved to Inbox', 'success');
+      load();
+    } catch (e) { toastMsg(fail(e), 'error'); }
+  };
+
+  // ─────────────────────────────────────────────────────────────────────────────────────────────
+  // Spam rules: block the sender you are reading, and manage the account's own list
+  // (kanban t_c38041bf). "Block sender" MINTS a real rule the server applies to every future
+  // delivery — it is not a move of this one message — and the toast says exactly that, so nobody
+  // presses it expecting the message in front of them to vanish. A blocked message is still
+  // stored: it lands in Spam and can be read, restored or deleted like any other.
+  // ─────────────────────────────────────────────────────────────────────────────────────────────
+
+  window.peBlockSender = async function (id) {
+    var m = (S.sel && String(S.sel.id) === String(id)) ? S.sel : null;
+    var addr = m && m.from_address ? String(m.from_address) : '';
+    if (!addr) { toastMsg('This message carries no sender address to block.', 'error'); return; }
+    if (!window.confirm('Block ' + addr + '?\n\nEvery future message from this address goes straight to Spam — still stored, never deleted. Remove the rule under Spam rules.')) return;
+    try {
+      var r = await api().post('/private-email/spam-rules', { kind: 'block_sender', value: addr });
+      var saved = (r && r.rule && r.rule.value) || addr;
+      toastMsg('Blocked ' + saved + ' — future mail from it goes to Spam.', 'success');
+      load();
+    } catch (e) { toastMsg(fail(e), 'error'); }
+  };
+
+  window.peAddSpamRule = async function () {
+    var sel = document.getElementById('peRuleKind');
+    var inp = document.getElementById('peRuleValue');
+    var kind = (sel && sel.value) || 'block_sender';
+    var value = ((inp && inp.value) || '').trim();
+    if (!value) { toastMsg('Type the sender address or the domain this rule is about.', 'error'); return; }
+    try {
+      var r = await api().post('/private-email/spam-rules', { kind: kind, value: value });
+      var saved = (r && r.rule && r.rule.value) || value;
+      toastMsg('Rule saved: ' + (RULE_LABELS[kind] || kind).toLowerCase() + ' — ' + saved, 'success');
+      load();
+    } catch (e) { toastMsg(fail(e), 'error'); }
+  };
+
+  window.peDeleteSpamRule = async function (id, value) {
+    if (!window.confirm('Remove the rule for ' + value + '?\n\nMail from it goes back to the provider\'s own spam judgement from the next delivery.')) return;
+    try {
+      await api().del('/private-email/spam-rules/' + id);
+      toastMsg('Rule removed — ' + value + ' is judged by the provider again.', 'success');
       load();
     } catch (e) { toastMsg(fail(e), 'error'); }
   };
@@ -1457,6 +1574,11 @@
         + '<button class="btn btn-ghost btn-xs" onclick="peStar(\'' + esc(m.id) + '\',' + (!m.is_starred) + ')">' + (m.is_starred ? '★ Starred' : '☆ Star') + '</button> '
         + (m.folder !== 'inbox' ? '<button class="btn btn-ghost btn-xs" onclick="peMove(\'' + esc(m.id) + '\',\'inbox\')">To Inbox</button> ' : '')
         + (m.folder !== 'spam' ? '<button class="btn btn-ghost btn-xs" onclick="peMove(\'' + esc(m.id) + '\',\'spam\')">Spam</button> ' : '')
+        // Blocking is a RULE, not a move (kanban t_c38041bf): the minted rule files this sender's
+        // future mail in Spam at inbound. Offered only when the message carries a sender address.
+        + (m.from_address && !isKnownMember()
+          ? '<button class="btn btn-ghost btn-xs" onclick="peBlockSender(\'' + esc(m.id) + '\')">Block sender</button> '
+          : '')
         + '<button class="btn btn-ghost btn-xs" onclick="peArchive(\'' + esc(m.id) + '\')">Archive</button> '
         + '<button class="btn btn-ghost btn-xs" onclick="peDeleteMsg(\'' + esc(m.id) + '\',\'' + esc(m.folder || '') + '\')">'
         + ((m.folder === 'spam' || m.folder === 'trash') ? 'Delete forever' : 'Delete') + '</button>'

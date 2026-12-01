@@ -13,6 +13,7 @@ use super::feature_gate;
 use super::messages_handler::{self, InboundMessage};
 use super::providers::{self, InboundEmail};
 use super::send_handler::load_provider_config;
+use super::spam_rules;
 
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
@@ -775,7 +776,7 @@ async fn ingest(state: &AppState, d: Delivery) -> ApiResult<Json<serde_json::Val
         mailbox_id,
         recipient,
         inbound,
-        is_spam,
+        is_spam: provider_spam,
         has_attachments,
         attachment_bytes,
         mut files,
@@ -783,6 +784,36 @@ async fn ingest(state: &AppState, d: Delivery) -> ApiResult<Json<serde_json::Val
         from_display_name,
     } = d;
     let provider_name = provider;
+
+    // ── THE ACCOUNT'S OWN VERDICT (kanban t_c38041bf) ───────────────────────────────────────────
+    // Read ONCE, before the row is stored, because the folder is decided at insert time. One
+    // function answers it for both receivers and for every delivery; there is deliberately no
+    // second copy in the ticket path. Precedence: an allow rule beats the provider's spam verdict
+    // AND any block rule; a block rule files the message in Spam exactly as the provider-spam arm
+    // below does — stored, visible, never dropped.
+    let rule = spam_rules::evaluate(&state.db, tenant_id, &inbound.from).await?;
+    let (is_spam, blocked_by) = match rule {
+        spam_rules::Verdict::Allow => {
+            if provider_spam {
+                tracing::info!(
+                    tenant = %tenant_id,
+                    from = %inbound.from,
+                    "an allow rule rescued a message the provider scored as spam"
+                );
+            }
+            (false, None)
+        }
+        spam_rules::Verdict::Block(kind) => {
+            tracing::info!(
+                tenant = %tenant_id,
+                from = %inbound.from,
+                rule = kind,
+                "an account rule filed this delivery in Spam"
+            );
+            (true, Some(kind))
+        }
+        spam_rules::Verdict::Provider => (provider_spam, None),
+    };
 
     // A part the body draws in place is INLINE even when the delivery published no Content-ID:
     // Mailgun's own logo travels under the body's `cid:` reference, and that reference is the only
@@ -888,16 +919,22 @@ async fn ingest(state: &AppState, d: Delivery) -> ApiResult<Json<serde_json::Val
     }
 
     // Spam is filed, not answered: no contact, no ticket, no auto-reply. It is still a stored
-    // message the user can see, restore and delete forever.
+    // message the user can see, restore and delete forever. `blocked_by` names the ACCOUNT rule
+    // that filed it (`rule:block_sender` / `rule:block_domain`) and is absent when the provider
+    // made the call, so the answer says which of the two happened.
     if is_spam {
-        return Ok(Json(json!({
+        let mut body = json!({
             "received": true,
             "stored": message_created,
             "message_id": message_id,
             "folder": "spam",
             "provider": provider_name,
             "to": recipient,
-        })));
+        });
+        if let Some(kind) = blocked_by {
+            body["blocked_by"] = json!(format!("rule:{kind}"));
+        }
+        return Ok(Json(body));
     }
 
     // ── Step 4: find or create the contact ─────────────────────────────────────────────────────

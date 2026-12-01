@@ -250,6 +250,19 @@
 //!        514 on /api** (528 = 514 /api + the 14 root-level mounts), and those are what
 //!        `the_census_shape_is_what_the_docs_say` pins.
 //!
+//!   +2 mounts (2026-12-01, kanban t_c38041bf), ACCOUNT-LEVEL ANTI-SPAM RULES: `GET|POST
+//!        /api/private-email/spam-rules` and `PATCH|DELETE /api/private-email/spam-rules/:id` on the
+//!        private-email router, i.e. behind the same auth middleware as every sibling there, so
+//!        neither joins an allowlist (a member may read, only an owner/admin may write — enforced in
+//!        the handlers, measured anonymous answering 401). The one verdict function
+//!        (`private_email::spam_rules::evaluate`) is called once per inbound delivery, before the
+//!        message row is written, so a blocked message takes the SAME arm the provider-spam verdict
+//!        already takes. RE-MEASURED from the router, never incremented: `mounted_routes()` now
+//!        resolves 650 mounted `.route(..)` calls / 633 on /api** (650 = 633 /api + the 17
+//!        root-level mounts) — the 647 the pin carried was already one low before this card, the
+//!        drift the paragraphs above describe. Those are what
+//!        `the_census_shape_is_what_the_docs_say` pins.
+//!
 //!   live, with NO credential, against 127.0.0.1:8084:
 //!   324 of the 347 /api mounts THAT EXISTED WHEN THIS CENSUS WAS TAKEN answered 401 (or 405) —
 //!        the per-module gate was doing its job. The two /api routes added since (kanban
@@ -2016,14 +2029,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            647,
+            650,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 630,
+            api, 633,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 17 root-level mounts are the served surfaces plus the inbound receivers. The
