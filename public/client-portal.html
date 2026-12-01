@@ -71,11 +71,41 @@ __FAVICON__
       <h1>__BRAND_NAME__</h1>
       <p id="brandLine">Your projects, your files and your messages — in one place.</p>
     </div>
+    <button id="guideBtn" type="button" style="margin-left:auto;white-space:nowrap;background:rgba(255,255,255,.16);color:#fff;border:1px solid rgba(255,255,255,.55)">How this works</button>
   </div>
 </header>
 <main>
   <div id="error" class="err hide"></div>
   <div id="notice" class="ok hide"></div>
+
+  <!-- 0. The client-facing one-pager: the portal's own words for its own screens -->
+  <section id="guideView" class="card hide">
+    <div class="spread" style="margin-bottom:6px">
+      <h2 style="margin:0">How this works</h2>
+      <button id="guideClose" class="ghost" type="button">Close</button>
+    </div>
+    <p class="hint">One page, the same words the screens use. Nothing here needs a password.</p>
+    <h3 style="margin:16px 0 4px">Signing in</h3>
+    <p>Open the sign-in link in the email __BRAND_NAME__ sent you, or type the email address this
+      business knows you by and ask for a link. The link works once and lasts 30 minutes; if it runs
+      out, ask for a fresh one — every new link cancels the one before it.</p>
+    <h3 style="margin:16px 0 4px">Projects</h3>
+    <p>Every job you have with us, with the stage it has reached. It is your own list — nobody else's
+      work appears here.</p>
+    <h3 style="margin:16px 0 4px">Files</h3>
+    <p>Press <strong>Upload</strong>, pick the document and press Upload: PDF, Word, Excel,
+      PowerPoint, images, text, CSV and zip up to 25 MB. Each file shows its size and a fingerprint,
+      so you can tell it is the one you sent. <strong>Download</strong> gives you a private link that
+      works for five minutes — press Download again if it expires. <strong>Remove</strong> deletes the
+      document for good.</p>
+    <h3 style="margin:16px 0 4px">Messages</h3>
+    <p>Start a new message or add to a conversation. Your team answers here, in this portal, and the
+      whole thread stays with the job it belongs to.</p>
+    <h3 style="margin:16px 0 4px">Your privacy</h3>
+    <p>You see only your own projects, files and messages. Documents are kept in private storage and
+      are reachable only through a link that expires — never from a public web address. Signing out
+      ends the session, and a link you have used cannot be used again.</p>
+  </section>
 
   <!-- 1. Sign in by emailed link -->
   <section id="loginView" class="card">
@@ -309,6 +339,15 @@ __FAVICON__
   if (load()) enterPortal();
 
   $('outBtn').addEventListener('click', signOut);
+
+  // ── The one-pager ("How this works") ───────────────────────────────────
+  // It is the portal's own words for its own screens, reachable before and after signing in.
+  show($('guideView'), false);
+  $('guideBtn').addEventListener('click', function () {
+    show($('guideView'), true);
+    try { $('guideView').scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
+  });
+  $('guideClose').addEventListener('click', function () { show($('guideView'), false); });
 
   // ── Tabs ───────────────────────────────────────────────────────────────
   Array.prototype.forEach.call(document.querySelectorAll('.tab'), function (btn) {

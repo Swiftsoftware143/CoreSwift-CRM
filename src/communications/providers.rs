@@ -878,9 +878,23 @@ async fn deliver_via_mailgun(
     // On the platform transport `from_email` is already EMAIL_FROM (set in load_delivery_config);
     // the tenant's own identity rides along as Reply-To so replies still reach the workspace.
     let from = cfg.from_email.as_deref().unwrap_or("noreply@crm-swift.com");
+    // WHITE-LABEL (David, 2026-11-30: no vendor trace on a client-facing surface; the tenant's
+    // display name is the identity). A bare address renders in a mail client as the address alone,
+    // so the workspace's own name is composed in front of it when the caller supplied one. The
+    // address is untouched — only the display name is added, and a header that already carries a
+    // display name is left exactly as it was.
+    let from_header = match cfg
+        .from_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !n.contains('\r') && !n.contains('\n'))
+    {
+        Some(name) if !from.contains('<') => format!("{name} <{from}>"),
+        _ => from.to_string(),
+    };
 
     let mut params = std::collections::HashMap::new();
-    params.insert("from", from);
+    params.insert("from", from_header.as_str());
     params.insert("to", cfg.to.as_str());
     params.insert("subject", cfg.subject.as_deref().unwrap_or("No subject"));
     // `text` carries the body exactly as it always has. When the queued body is HTML the SAME bytes
@@ -1430,6 +1444,18 @@ pub async fn load_delivery_config(
         ),
     };
 
+    // WHITE-LABEL FROM NAME (David, 2026-11-30). On the tenant's own lane the From header carries
+    // the workspace's identity, and the mail client shows a bare address unless a display name is
+    // composed in front of it. The name comes from the ONE branding store (`email_from`, which falls
+    // back to the business name) so the portal email, the portal page and the console cannot name the
+    // business differently. The platform lane is untouched: that header is the platform's own.
+    let branding_from_name = if resolved.transport == TransportSource::Tenant {
+        let ident = crate::branding::identity(db, tenant_id).await;
+        Some(ident.email_from).filter(|n| !n.trim().is_empty())
+    } else {
+        None
+    };
+
     DeliveryConfig {
         tenant_id,
         msg_id,
@@ -1459,7 +1485,7 @@ pub async fn load_delivery_config(
         smtp_password: field("smtp_password"),
         smtp_tls: true,
         from_email: resolved.from,
-        from_name: field("from_name"),
+        from_name: field("from_name").or(branding_from_name),
     }
 }
 
