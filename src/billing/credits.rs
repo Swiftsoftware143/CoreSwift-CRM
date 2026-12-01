@@ -159,33 +159,60 @@ pub async fn get_credit_summary(
     // optionally: "no plan" must not become an error. A genuine query/decode failure is logged
     // and still reported as "no plan" — the usage query below fails with it, so the request does
     // not answer 200 in that case either.
-    let (allowance, period_start, period_end) = sqlx::query_as::<
-        _,
-        (
-            Option<i32>,
-            Option<chrono::DateTime<chrono::Utc>>,
-            Option<chrono::DateTime<chrono::Utc>>,
-        ),
-    >(
-        "SELECT p.monthly_credits, tp.current_period_starts_at, tp.current_period_ends_at
-         FROM plans p JOIN tenant_plans tp ON tp.plan_id = p.id
-         WHERE tp.tenant_id = $1 AND tp.status IN ('active', 'trialing') LIMIT 1",
-    )
-    .bind(tenant_id)
-    .fetch_optional(db)
-    .await
-    .map_err(|e| {
-        tracing::error!(
-            tenant = %tenant_id,
-            error = %e,
-            "credit summary: plan/period query failed — reporting no plan"
+    // THE PLAN'S OWN FEATURES ARE READ WITH THE ALLOWANCE (2026-12-01). `plans.monthly_credits`
+    // is 0 on every live plan, so the Billing tab told an Agency customer paying $149 that they
+    // had "0 remaining / 0 of 0 used" — while `GET /api/billing/features` reported AI included
+    // on that plan and no code path ever consumed a credit (`check_credits` has no callers).
+    // The answer now STATES which of the two situations it is instead of printing a fake zero:
+    //   `metered: true`  -> the plan really defines a credit allowance and this is it;
+    //   `metered: false` -> nothing is metered; `ai_included` says whether AI is on the plan.
+    let (allowance, period_start, period_end, plan_features, plan_slug, plan_name) =
+        sqlx::query_as::<
+            _,
+            (
+                Option<i32>,
+                Option<chrono::DateTime<chrono::Utc>>,
+                Option<chrono::DateTime<chrono::Utc>>,
+                serde_json::Value,
+                String,
+                String,
+            ),
+        >(
+            "SELECT p.monthly_credits, tp.current_period_starts_at, tp.current_period_ends_at,
+                    COALESCE(p.features, '{}'::jsonb), p.slug, p.name
+             FROM plans p JOIN tenant_plans tp ON tp.plan_id = p.id
+             WHERE tp.tenant_id = $1 AND tp.status IN ('active', 'trialing') LIMIT 1",
         )
-    })
-    .ok()
-    .flatten()
-    .unwrap_or((None, None, None));
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| {
+            tracing::error!(
+                tenant = %tenant_id,
+                error = %e,
+                "credit summary: plan/period query failed — reporting no plan"
+            )
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            (
+                None,
+                None,
+                None,
+                serde_json::json!({}),
+                String::new(),
+                String::new(),
+            )
+        });
 
-    let consumed = allowance.unwrap_or(0) - remaining;
+    let allowance_value = allowance.unwrap_or(0);
+    let ai_included = plan_features
+        .get("ai_enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let metered = allowance_value > 0;
+    let consumed = allowance_value - remaining;
 
     // Get breakdown by action type. Propagates instead of swallowing: a failed/decode-broken
     // breakdown must not be served as `breakdown: []`.
@@ -202,7 +229,11 @@ pub async fn get_credit_summary(
     .await?;
 
     Ok(serde_json::json!({
-        "allowance": allowance.unwrap_or(0),
+        "allowance": allowance_value,
+        "metered": metered,
+        "ai_included": ai_included,
+        "plan_slug": plan_slug,
+        "plan_name": plan_name,
         "consumed": consumed,
         "remaining": remaining,
         "period_start": period_start,

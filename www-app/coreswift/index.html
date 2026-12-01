@@ -8339,6 +8339,21 @@ async function loadCredits() {
     const u = await API.get('/billing/credits/usage?per_page=10');
     const allowance = b.allowance || 0, consumed = b.consumed || 0, remaining = b.remaining || 0;
     const pct = allowance > 0 ? Math.min(100, Math.round((consumed / allowance) * 100)) : 0;
+    // A fake "0 of 0" is worse than no number (2026-12-01): the server now says whether the plan
+    // actually meters credits (`metered`) and whether AI is on it (`ai_included`). An Agency
+    // workspace was shown "0 remaining / 0 of 0 used" while its plan included AI and nothing
+    // consumed a credit, so the card states the real situation instead of a zero.
+    const metered = b.metered === true;
+    const aiIncluded = b.ai_included === true;
+    const meterHtml = metered
+      ? ('<div class="stat-card accent"><div class="stat-value">' + remaining + '</div><div class="stat-label">Remaining</div></div>' +
+         '<div class="stat-card"><div class="stat-value">' + consumed + ' / ' + allowance + '</div><div class="stat-label">Used this period (' + pct + '%)</div></div>')
+      : (aiIncluded
+        ? '<div class="stat-card accent"><div class="stat-value">Included</div><div class="stat-label">AI is on your plan — no credit cap</div></div>'
+        : '<div class="stat-card"><div class="stat-value">Not included</div><div class="stat-label">AI is not on your plan</div></div>');
+    const meterDesc = metered
+      ? 'Credits are consumed by the features above. There is no self-serve purchase route: the old \u201cbuy credits\u201d route granted credits with no payment attached and was removed, and the unfinished checkout route it pointed at was retired rather than shipped (2026-09-25).'
+      : 'This plan does not meter credits, so there is no balance to run down.';
     const txns = (u && u.transactions) || [];
     let rows;
     if (txns.length) {
@@ -8362,11 +8377,8 @@ async function loadCredits() {
       rows = '<div class="empty-state" style="padding:12px"><p>No credit transactions yet.</p></div>';
     }
     el.innerHTML = card('Credits',
-      '<div class="stats-grid">' +
-        '<div class="stat-card accent"><div class="stat-value">' + remaining + '</div><div class="stat-label">Remaining</div></div>' +
-        '<div class="stat-card"><div class="stat-value">' + consumed + ' / ' + allowance + '</div><div class="stat-label">Used this period (' + pct + '%)</div></div>' +
-      '</div>' + rows +
-      '<p class="config-desc" style="margin-top:10px">Credits are consumed by the features above. There is no self-serve purchase route: the old “buy credits” route granted credits with no payment attached and was removed, and the unfinished checkout route it pointed at was retired rather than shipped (2026-09-25).</p>');
+      '<div class="stats-grid">' + meterHtml + '</div>' + rows +
+      '<p class="config-desc" style="margin-top:10px">' + meterDesc + '</p>');
   } catch (e) {
     el.innerHTML = card('Credits', '<p style="color:var(--text-secondary)">' + escapeHtml(readFailed('your credit balance')) + '</p>');
   }
