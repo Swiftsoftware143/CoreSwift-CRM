@@ -1,11 +1,12 @@
-//! The DAV module: CardDAV today, CalDAV next (kanban t_c335f8fa).
+//! The DAV module: CardDAV and CalDAV for one workspace (kanban t_c335f8fa, t_06fe2335).
 //!
-//! This is the SHARED framework, on purpose. The CalDAV card that follows extends
-//! [`auth`] (HTTP Basic against an app password), [`xml`] (the multistatus envelope and the
-//! property/href reader) and the [`carddav`] handler shape (one `any()` dispatcher per path,
-//! because `PROPFIND` and `REPORT` are methods axum's router does not name). It must not build a
-//! second DAV framework: two would answer the same URLs differently the first time one of them is
-//! fixed.
+//! This is the SHARED framework, on purpose. Both surfaces use [`auth`] (HTTP Basic against an app
+//! password), [`xml`] (the multistatus envelope and the property/href reader) and one `any()`
+//! dispatcher per path (because `PROPFIND` and `REPORT` are methods axum's router does not name).
+//! [`carddav`] serves the address book, [`caldav`] serves the calendar; `carddav`'s dispatcher
+//! authenticates once and hands a `/dav/calendars/**` path to [`caldav`], so there is one auth path
+//! and one body limit for the whole tree. Two frameworks would answer the same URLs differently the
+//! first time one of them was fixed.
 //!
 //! # Two surfaces, two credential shapes
 //!
@@ -18,6 +19,7 @@
 //!   a session door like every other console control (see [`passwords`]), never an API-key door.
 
 pub mod auth;
+pub mod caldav;
 pub mod carddav;
 pub mod passwords;
 pub mod xml;
@@ -60,7 +62,7 @@ pub fn console_router(state: AppState) -> Router<AppState> {
         ))
 }
 
-/// `/.well-known/carddav` — where every client starts (RFC 6764).
+/// `/.well-known/carddav` — where every contacts client starts (RFC 6764).
 ///
 /// With a credential it answers the principal's URL, so discovery goes straight to the person's own
 /// address books. Without one it points at `/dav/`, which is where the client will then be asked
@@ -74,6 +76,24 @@ pub async fn well_known(
         let ip = auth::client_ip(&headers);
         match auth::authenticate(&state, &headers, ip).await {
             Ok(user) => redirect(&format!("/dav/principals/{}/", user.slug)),
+            Err(refusal) => refusal,
+        }
+    } else {
+        redirect("/dav/")
+    }
+}
+
+/// `/.well-known/caldav` — the same entry for a CALENDAR client (Apple Calendar probes this one
+/// before anything else). It points into `/dav/calendars/<user>/` with a credential, and at `/dav/`
+/// without one so the client is asked for the app password it needs.
+pub async fn well_known_caldav(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    headers: HeaderMap,
+) -> Response {
+    if headers.contains_key(header::AUTHORIZATION) {
+        let ip = auth::client_ip(&headers);
+        match auth::authenticate(&state, &headers, ip).await {
+            Ok(user) => redirect(&format!("/dav/calendars/{}/", user.slug)),
             Err(refusal) => refusal,
         }
     } else {

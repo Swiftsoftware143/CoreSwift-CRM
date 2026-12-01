@@ -5064,12 +5064,16 @@ async function loadProfileTab() {
     // token, so it signs in with the person's email and an APP PASSWORD minted here — the console
     // password itself is never pasted into a mail client, and revoking a password cuts that device
     // off without touching anything else.
-    card('Contacts in your address book (Apple Contacts, Thunderbird, Outlook)',
-      '<p style="color:var(--text-secondary);margin:0 0 12px">Add this workspace&rsquo;s contacts to <strong>Apple Contacts</strong>, <strong>Thunderbird</strong> or <strong>Outlook</strong> and keep them in step both ways: a card you add on your phone appears in the console, and a contact you add here appears on the device.</p>' +
-      '<div class="form-group"><label>Server address</label>' +
+    card('Contacts and calendar in your own apps (Apple, Thunderbird, Outlook)',
+      '<p style="color:var(--text-secondary);margin:0 0 12px">Add this workspace&rsquo;s contacts <em>and</em> its calendar to <strong>Apple Contacts</strong>, <strong>Apple Calendar</strong>, <strong>Thunderbird</strong> or <strong>Outlook</strong> and keep them in step both ways: a card or an event you add on your phone appears in the console, and one you create here appears on the device. No invitations are sent from the calendar.</p>' +
+      '<div class="form-group"><label>Contacts server address</label>' +
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><code id="davServerUrl">https://app.coreswiftcrm.com/dav/</code>' +
         '<button type="button" class="btn btn-secondary" onclick="tlCopyUrl(document.getElementById(\'davServerUrl\').textContent, this)">Copy</button></div>' +
         '<span class="form-hint">Paste this where the client asks for a CardDAV or address book server.</span></div>' +
+      '<div class="form-group"><label>Calendar address</label>' +
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><code id="davCalendarUrl">https://app.coreswiftcrm.com/dav/calendars/</code>' +
+        '<button type="button" class="btn btn-secondary" onclick="tlCopyUrl(document.getElementById(\'davCalendarUrl\').textContent, this)">Copy</button></div>' +
+        '<span class="form-hint">Paste this where the client asks for a CalDAV or calendar server. It holds one calendar, named CoreSwift, with single events only.</span></div>' +
       '<div class="form-group"><label>User name</label><code id="davUserName">' + escapeHtml(p.email) + '</code>' +
         '<span class="form-hint">Your sign-in email. The password is an app password below &mdash; never your console password.</span></div>' +
       '<div id="appPwNew" role="status" style="display:none;margin:0 0 14px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary)"></div>' +
@@ -5139,6 +5143,8 @@ async function loadAppPasswords() {
   }
   const urlEl = document.getElementById('davServerUrl');
   if (urlEl && d.server_url) urlEl.textContent = d.server_url;
+  const calEl = document.getElementById('davCalendarUrl');
+  if (calEl && d.calendar_url) calEl.textContent = d.calendar_url;
   const userEl = document.getElementById('davUserName');
   if (userEl && d.username) userEl.textContent = d.username;
   APP_PW_ROWS = d.passwords || [];

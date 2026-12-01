@@ -5275,7 +5275,11 @@ const TAB_LOADERS = {
     try {
       // GET /api/calendar/events was never registered (404) — the calendar panel errors out.
       // The event store is /api/events (src/events/mod.rs), which answers {events, page, total}.
-      const eRes = await API.get('/events?limit=100');
+      // `?calendar=1` asks for CALENDAR rows only: the unfiltered list includes the webhook /
+      // activity stream (`source='private_email'` and friends), so this tab used to paint "events"
+      // that were never on anyone's calendar (kanban t_06fe2335). Calendar rows also carry the
+      // `ical_uid` migration 247 stamps, which is what an Apple Calendar / Thunderbird sync reads.
+      const eRes = await API.get('/events?calendar=1&per_page=100');
       const events = Array.isArray(eRes) ? eRes : (eRes.events || []);
       let rows = [];
       if (Array.isArray(events)) {
@@ -5283,10 +5287,12 @@ const TAB_LOADERS = {
         // event_type) because src/events/models.rs::Event maps them; the names the tab used to
         // read (date/start_date/time/type) never existed in the payload, so every cell rendered
         // as a dash for every row.
-        rows = events.slice(0, 50).map(e => [
+        rows = events.slice(0, 100).map(e => [
           escapeHtml(e.title || e.name || '—'),
           escapeHtml(e.event_date || e.date || e.start_date || '—'),
-          escapeHtml(e.start_time || e.time || '—'),
+          e.start_time || e.end_time
+            ? escapeHtml((e.start_time || '').slice(0, 5) + (e.end_time ? '–' + e.end_time.slice(0, 5) : ''))
+            : 'All day',
           `<span class="badge badge-muted">${escapeHtml(e.event_type || e.type || 'meeting')}</span>`,
           escapeHtml(e.location || '—')
         ]);
@@ -8183,6 +8189,7 @@ async function submitNewEvent(){
   const end_time=((document.getElementById('newEventEnd')||{}).value||'').trim();
   const location=((document.getElementById('newEventLocation')||{}).value||'').trim();
   if(!title){ toast('Event title is required','error'); return; }
+  if(!event_date){ toast('Pick a date for the event — an event without a date is not on the calendar.','error'); return; }
   if(start_time && end_time && end_time < start_time){ toast('End time is before start time','error'); return; }
   const btn=document.getElementById('newEventCreate');
   if(btn){ btn.disabled=true; btn.textContent='Creating...'; }

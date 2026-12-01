@@ -838,6 +838,39 @@ GET /api/account-match/merges?limit=20</pre>
     worked. Press <strong>Revoke</strong> when a device is lost, replaced or handed on &mdash; that
     device stops syncing and nothing else is affected. Deleting and re-adding the account in the app
     is not needed; a new app password is enough.</p>
+    <h3>Your calendar in Apple Calendar or Thunderbird</h3>
+    <p>The same card in <strong>Profile</strong> also gives you a <strong>calendar address</strong>:
+    <code>https://app.coreswiftcrm.com/dav/calendars/</code>. Use the same <strong>user name</strong>
+    (your sign-in email) and the same <strong>app password</strong> &mdash; one password covers both
+    contacts and calendar, and revoking it turns both off for that device.</p>
+    <ul>
+      <li><strong>Apple Calendar (iPhone, iPad, Mac)</strong> &mdash; Settings &rarr; Calendar
+        &rarr; Accounts &rarr; Add Account &rarr; Other &rarr; <em>Add CalDAV Account</em>. Server:
+        the calendar address above. User Name: your email. Password: the app password.</li>
+      <li><strong>Thunderbird</strong> &mdash; Calendar &rarr; New Calendar &rarr;
+        <em>On the Network</em> &rarr; CalDAV. Paste the address, then your email and the app
+        password. One calendar, named <strong>CoreSwift</strong>, appears in the list.</li>
+    </ul>
+    <p>It works both ways. An event you create here appears in the calendar on the device, and an
+    event you create on the device appears in the console's <strong>Calendar</strong> tab &mdash;
+    with its title, date, times and place. Times are stored in the account's own time zone
+    (<code>America/New_York</code>) and converted on the wire, so a 9:00 meeting on the 7th of March
+    and a 9:00 meeting on the 9th of March both read 9:00 on the device, across the daylight-saving
+    change.</p>
+    <p><strong>What this calendar holds, and what it does not:</strong></p>
+    <ul>
+      <li><strong>Single events.</strong> An event with a start (and an end, or a duration), or an
+        all-day event. Creating a repeating series is refused with a plain sentence: this calendar
+        stores single events, so a series would lose every occurrence after the first.</li>
+      <li><strong>No invitations.</strong> Nothing on this path sends email. Adding a guest to an
+        event on your phone does not invite them, and the person is not notified.</li>
+      <li><strong>No reminders.</strong> An alarm set on the phone stays on the phone; it is not
+        stored here and does not travel to another device.</li>
+      <li><strong>No tasks.</strong> A to-do is refused: this is a calendar, not a task list.</li>
+    </ul>
+    <p>Two edits to the same event are not merged: the second app to save is told the event has
+    changed since it was read and offered the newer version, so an edit is never silently
+    overwritten. Deleting an event on the device deletes it here, and the other way round.</p>
   </div>
 </section>
 

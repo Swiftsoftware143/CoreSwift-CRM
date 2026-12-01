@@ -10,6 +10,7 @@ pub mod dispatcher;
 pub mod handlers;
 pub mod models;
 pub mod prepopulate;
+pub mod write;
 
 use crate::AppState;
 use axum::{middleware, Router};

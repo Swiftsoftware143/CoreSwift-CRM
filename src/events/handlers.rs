@@ -1,5 +1,6 @@
 use super::dispatcher;
 use super::models::*;
+use super::write;
 use crate::auth::models::Claims;
 use crate::errors::{validate_pagination, ApiResult, AppError};
 use crate::AppState;
@@ -139,8 +140,43 @@ pub async fn list_events(
 
     let source = p.get("source").and_then(|v| v.as_str()).unwrap_or("");
     let event_type = p.get("event_type").and_then(|v| v.as_str()).unwrap_or("");
+    // `?calendar=1` is the CALENDAR list: only rows that are calendar entries (they carry an
+    // `ical_uid`, stamped by migration 247). Without it the default listing is the history view and
+    // carries the webhook/activity stream too, which is why the console's Calendar tab asked for a
+    // filtered list instead of reading 200 activity rows as "events" (kanban t_06fe2335).
+    let calendar_only = p
+        .get("calendar")
+        .map(|v| match v {
+            Value::Bool(flag) => *flag,
+            Value::String(text) => {
+                let text = text.trim().to_ascii_lowercase();
+                text == "1" || text == "true" || text == "yes"
+            }
+            Value::Number(number) => number.as_i64().unwrap_or(0) != 0,
+            _ => false,
+        })
+        .unwrap_or(false);
 
-    let (events, total): (Vec<Event>, i64) = if !source.is_empty() {
+    let (events, total): (Vec<Event>, i64) = if calendar_only {
+        let ev = sqlx::query_as::<_, Event>(
+            "SELECT * FROM events WHERE tenant_id = $1 AND ical_uid IS NOT NULL \
+             ORDER BY event_date ASC NULLS LAST, start_time ASC NULLS FIRST, created_at DESC \
+             LIMIT $2 OFFSET $3",
+        )
+        .bind(tid)
+        .bind(per_page)
+        .bind(offset)
+        .fetch_all(&s.db)
+        .await?;
+        let ct = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT COUNT(*) FROM events WHERE tenant_id = $1 AND ical_uid IS NOT NULL",
+        )
+        .bind(tid)
+        .fetch_one(&s.db)
+        .await?
+        .unwrap_or(0);
+        (ev, ct)
+    } else if !source.is_empty() {
         let ev = sqlx::query_as::<_, Event>(
             "SELECT * FROM events WHERE tenant_id = $1 AND source = $2 ORDER BY created_at DESC LIMIT $3 OFFSET $4"
         ).bind(tid).bind(source).bind(per_page).bind(offset).fetch_all(&s.db).await?;
@@ -235,26 +271,35 @@ pub async fn create_event(
     // Resolve through `users` so a subject that is not a user id becomes NULL instead of an FK
     // violation (the same shape the private-email sender resolution uses).
     let created_by: Option<Uuid> = Uuid::parse_str(&c.sub).ok();
-    let event = sqlx::query_as::<_, Event>(
-        r#"INSERT INTO events
-             (id, tenant_id, title, description, event_date, start_time, end_time, location,
-              event_type, status, created_by, source, payload)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'scheduled',
-                   (SELECT id FROM users WHERE id = $10::uuid), 'manual', '{}'::jsonb)
-           RETURNING *"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(tid)
-    .bind(title)
-    .bind(&body.description)
-    .bind(event_date)
-    .bind(start_time)
-    .bind(end_time)
-    .bind(&body.location)
-    .bind(&event_type)
-    .bind(created_by)
-    .fetch_one(&s.db)
-    .await?;
+    // ONE WRITER (kanban t_06fe2335): a CalDAV PUT calls this same function, so a phone and this
+    // console cannot save an event into different shapes. The stamp columns (ical_uid, etag,
+    // sequence, last_modified) are set by migration 247's trigger, not here.
+    let Some(event_date) = event_date else {
+        return Err(AppError::Validation(
+            "An event needs a date — it is a calendar entry.".to_string(),
+        ));
+    };
+    let input = write::CalendarEventInput {
+        title: title.to_string(),
+        description: body.description.clone(),
+        event_date,
+        start_time,
+        end_time,
+        location: body.location.clone(),
+        tzid: "America/New_York".to_string(),
+        duration_minutes: None,
+        status: Some("scheduled".to_string()),
+        event_type,
+        source: "manual".to_string(),
+        created_by,
+    };
+    let written = write::create(&s.db, tid, None, &input).await?;
+    // Answer with the row the console's list reads, so the shape of POST is unchanged.
+    let event = sqlx::query_as::<_, Event>("SELECT * FROM events WHERE id = $1 AND tenant_id = $2")
+        .bind(written.id)
+        .bind(tid)
+        .fetch_one(&s.db)
+        .await?;
     Ok((StatusCode::CREATED, Json(json!(event))))
 }
 

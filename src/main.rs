@@ -984,6 +984,12 @@ async fn main() -> anyhow::Result<()> {
             "/.well-known/carddav",
             axum::routing::any(crate::dav::well_known),
         )
+        // CalDAV's entry (kanban t_06fe2335). Apple Calendar probes `/.well-known/caldav` first;
+        // without it a customer has to type the whole calendar path by hand.
+        .route(
+            "/.well-known/caldav",
+            axum::routing::any(crate::dav::well_known_caldav),
+        )
         .merge(crate::dav::router(state.clone()))
         .nest("/api/dav", crate::dav::console_router(state.clone()))
         .nest("/api/workspaces", workspaces::router(state.clone()))

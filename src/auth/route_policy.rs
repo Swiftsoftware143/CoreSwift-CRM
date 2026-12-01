@@ -2065,13 +2065,20 @@ mod tests {
     /// and the root-level tally moves 17 -> 21 (3 DAV + 1 well-known). The EIGHTH arrived after
     /// this card opened — one more `/api` mount from the money/positions work that landed in
     /// e059f23/e8fef5b — so the `api` pin moves 638 -> 639 and the total 659 -> 660.
+    /// 661 mounted / 639 on `/api**` / 22 root-level (2026-12-01, kanban t_06fe2335, CALDAV): +1,
+    /// a ROOT-level mount — `/.well-known/caldav`, RFC 6764's entry for a calendar client, which
+    /// Apple Calendar probes before anything else. The `/dav…` mounts are unchanged in number: the
+    /// calendar tree (`/dav/calendars/**`) is served by the SAME `/dav/*path` dispatcher that was
+    /// already counted, because a second mount for the same tree would be a second auth path and a
+    /// second body limit. `api` is unchanged: no new `/api` route (the console already had
+    /// `GET /api/events`, which now also answers `?calendar=1`).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            660,
+            661,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
@@ -2081,12 +2088,13 @@ mod tests {
             api, 639,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 21 root-level mounts are the served surfaces plus the inbound receivers plus
+        // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus
         // the DAV tree. `/portal/logo` (kanban t_adec685a) is the workspace's own logo served on
         // the workspace's own host, and the favicon of the portal tab — a root route because the
-        // host names the account, so the path cannot carry an id. The three `/dav…` mounts and
-        // `/.well-known/carddav` are the CardDAV surface (kanban t_c335f8fa).
-        assert_eq!(mounted.len() - api, 21);
+        // host names the account, so the path cannot carry an id. The three `/dav…` mounts and the
+        // two `/.well-known/{carddav,caldav}` entries are the DAV surfaces (kanban t_c335f8fa,
+        // t_06fe2335).
+        assert_eq!(mounted.len() - api, 22);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

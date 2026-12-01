@@ -68,6 +68,10 @@ pub async fn list(
     Ok(Json(json!({
         "passwords": rows,
         "server_url": SERVER_URL,
+        // The same credential, the other surface: Apple Calendar and Thunderbird take a calendar
+        // address, and it is one paste. Shown here so the panel names both doors without a second
+        // credential card (kanban t_06fe2335).
+        "calendar_url": format!("{SERVER_URL}calendars/{user_id}/"),
         "username": username,
     })))
 }

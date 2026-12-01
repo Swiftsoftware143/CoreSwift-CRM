@@ -119,6 +119,13 @@ async fn handle(state: &AppState, path: &str, req: Request) -> Response {
     };
     let text = String::from_utf8_lossy(&bytes).to_string();
 
+    // CalDAV (kanban t_06fe2335) lives in the same tree and under the same credential. The path is
+    // handed over here, AFTER authentication and body read, so there is exactly one auth path and
+    // one body limit for every DAV request; a second dispatcher would need a second copy of both.
+    if path == "calendars" || path.starts_with("calendars/") {
+        return super::caldav::dispatch(state, &user, path, &method, &headers, &text, depth).await;
+    }
+
     match method.as_str() {
         "OPTIONS" => options_response(),
         "PROPFIND" => propfind(state, &user, target, depth, &text).await,
@@ -322,6 +329,12 @@ fn root_props(user: &DavUser) -> Vec<(&'static str, String)> {
         ("current-user-principal", current_user_principal(user)),
         ("principal-url", current_user_principal(user)),
         ("addressbook-home-set", addressbook_home_set(user)),
+        // A calendar client discovers its collection from the PRINCIPAL, so the property has to be
+        // here as well as on the root (kanban t_06fe2335).
+        (
+            "calendar-home-set",
+            crate::dav::caldav::calendar_home_set(user),
+        ),
         (
             "displayname",
             "<d:displayname>CoreSwift</d:displayname>".to_string(),
@@ -342,6 +355,10 @@ fn principal_props(user: &DavUser) -> Vec<(&'static str, String)> {
         ("current-user-principal", current_user_principal(user)),
         ("principal-url", current_user_principal(user)),
         ("addressbook-home-set", addressbook_home_set(user)),
+        (
+            "calendar-home-set",
+            crate::dav::caldav::calendar_home_set(user),
+        ),
     ]
 }
 

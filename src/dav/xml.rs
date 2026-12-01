@@ -63,6 +63,7 @@ pub fn multistatus(entries: &[Entry]) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
          <d:multistatus xmlns:d=\"DAV:\" xmlns:card=\"urn:ietf:params:xml:ns:carddav\" \
+         xmlns:cal=\"urn:ietf:params:xml:ns:caldav\" xmlns:ical=\"http://apple.com/ns/ical/\" \
          xmlns:cs=\"http://calendarserver.org/ns/\">\n",
     );
     for e in entries {
