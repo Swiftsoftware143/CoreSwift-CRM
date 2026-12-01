@@ -14902,7 +14902,7 @@ async function pvAddProduct() {
 }
 
 async function pvRetireProduct(id) {
-  if (!window.confirm('Retire this product? It stops appearing in the list; purchases already recorded keep their name and value.')) return;
+  if (!window.confirm('Retire this product? It is marked retired in the catalogue - it can no longer be picked for a new sale, and purchases already recorded keep their name and value.')) return;
   try { await API.del('/products/' + encodeURIComponent(id)); pvLoadProducts(); }
   catch (e) { window.alert('Could not retire it: ' + (e.message || e)); }
 }
