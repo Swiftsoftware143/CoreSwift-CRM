@@ -448,7 +448,14 @@ async fn public_site_impl(
     if let Some(cal) = resolve_calendar_subdomain(&s.db, &raw_host, &system).await? {
         // A calendar's own address answers for that calendar and nothing else, so it passes None:
         // the slug already narrows it to one row, whatever workspace it lives in.
-        let listings = calendar_listings(s, cal.tenant_id, Some(&cal.calendar_slug), None).await?;
+        let listings = calendar_listings(
+            s,
+            cal.tenant_id,
+            Some(&cal.calendar_slug),
+            None,
+            &cal.tenant_slug,
+        )
+        .await?;
         let open_slots = open_slot_count(&listings);
         return Ok(json!({
             "tenant": {
@@ -489,6 +496,7 @@ async fn public_site_impl(
             host.tenant_id,
             requested_slug.as_deref(),
             host.workspace_id,
+            &host.tenant_slug,
         )
         .await?;
         let open_slots = open_slot_count(&listings);
@@ -548,6 +556,7 @@ async fn public_site_impl(
         host.tenant_id,
         requested_slug.as_deref(),
         host.workspace_id,
+        &host.tenant_slug,
     )
     .await?;
     let open_slots = open_slot_count(&listings);
@@ -585,11 +594,14 @@ async fn calendar_listings(
     // When the address belongs to a WORKSPACE, only that workspace's calendars are listed: one
     // newsletter's address must never advertise another newsletter's slots.
     workspace_id: Option<Uuid>,
+    // The workspace's own slug, so the hand-off link can name it: two workspaces may publish the
+    // same calendar name, and the booking page disambiguates with `?w=`.
+    tenant_slug: &str,
 ) -> Result<Vec<serde_json::Value>, AppError> {
     let calendars: Vec<CalendarListing> = match only_slug {
         Some(slug) => {
             sqlx::query_as::<_, CalendarListing>(
-                r#"SELECT id, slug, name, description, calendar_type
+                r#"SELECT id, slug, name, description, calendar_type, kind::text AS kind
                FROM booking_calendars
                WHERE tenant_id = $1 AND is_active = true AND slug = $2
                  AND ($3::uuid IS NULL OR workspace_id = $3)
@@ -603,7 +615,7 @@ async fn calendar_listings(
         }
         None => {
             sqlx::query_as::<_, CalendarListing>(
-                r#"SELECT id, slug, name, description, calendar_type
+                r#"SELECT id, slug, name, description, calendar_type, kind::text AS kind
                FROM booking_calendars
                WHERE tenant_id = $1 AND is_active = true
                  AND ($2::uuid IS NULL OR workspace_id = $2)
@@ -625,6 +637,25 @@ async fn calendar_listings(
     // existed keeps working.
     let mut listings = Vec::with_capacity(calendars.len());
     for cal in calendars {
+        // AN APPOINTMENT CALENDAR HAS NO `booking_slots` ROWS. Its open dates are DERIVED from the
+        // weekly hours by the booking engine's own builder (`booking::service::availability`), so the
+        // slot-row count below reported every appointment calendar as "nothing open" on this page
+        // while its booking page was offering times — the same console/public disagreement the note
+        // above records for inventory, one kind along.
+        let appointment_dates = if cal.kind == "appointment" {
+            appointment_open_dates(&s.db, cal.id).await
+        } else {
+            Default::default()
+        };
+        if !appointment_dates.is_empty() {
+            // Positions with weekly hours but every upcoming date already taken are a real "full",
+            // so an empty map is only a fallback: the slot count then decides as before.
+            tracing::debug!(
+                calendar = %cal.slug,
+                positions = appointment_dates.len(),
+                "hosted calendar: appointment availability resolved from weekly hours"
+            );
+        }
         let positions: Vec<(Uuid, String, i64, Option<i64>, i32, i64, i64)> = sqlx::query_as(
             r#"SELECT r.id, r.name, r.price_cents, r.compare_at_price_cents, r.duration_min,
                       (SELECT count(*) FROM booking_slots bs
@@ -673,13 +704,20 @@ async fn calendar_listings(
                 .map(|(id, name, price, compare, duration_min, open_dates, taken)| {
                     // A position is bookable when it has future dates that are not all taken.
                     let capacity = 1i64; // per-dated-slot capacity is one place per date on this engine
+                    // Appointment positions are counted from the weekly hours (see above); every
+                    // other kind from its published slot rows.
+                    let open_dates = if cal.kind == "appointment" {
+                        appointment_dates.get(id).copied().unwrap_or(0)
+                    } else {
+                        *open_dates
+                    };
                     json!({
                         "id": id,
                         "name": name,
                         // The page speaks in "places" of a dated position: one per open date.
-                        "total_slots": open_dates + taken,
+                        "total_slots": open_dates + *taken,
                         "filled_slots": taken,
-                        "open": *open_dates > 0,
+                        "open": open_dates > 0,
                         "duration_days": if *duration_min >= 1440 { *duration_min / 1440 } else { 0 },
                         "duration_min": duration_min,
                         "price": format!("{:.2}", (*price as f64) / 100.0),
@@ -691,15 +729,108 @@ async fn calendar_listings(
                 .collect()
         };
 
+        // WHERE A VISITOR ACTUALLY BOOKS. This page's older inline form wrote to the
+        // first-generation `calendar_slots`/`slot_bookings` pair, while the listing above reads the
+        // engine the console writes to — so a visitor picked a real open position, filled the form,
+        // and got "Slot type not found". The workspace's booking page quotes and books on that same
+        // engine, so a position from it hands off there; the address is the console's own published
+        // shared link (`/b/<workspace>/<calendar>`), which resolves for every workspace and is not
+        // this host (whose catch-all would serve this page again). A calendar that only has legacy
+        // slot rows keeps the inline form it was built for.
+        let engine = if positions.is_empty() {
+            "legacy"
+        } else {
+            "modern"
+        };
+        let book_url = if engine == "modern" {
+            Some(format!(
+                "https://booking.{}/b/{}/{}",
+                system_domain(s),
+                tenant_slug,
+                cal.slug
+            ))
+        } else {
+            None
+        };
         listings.push(json!({
             "slug": cal.slug,
             "name": cal.name,
             "description": cal.description,
             "calendar_type": cal.calendar_type,
+            "engine": engine,
+            "book_url": book_url,
             "slots": slot_json,
         }));
     }
     Ok(listings)
+}
+
+/// Open DATES per position for an APPOINTMENT calendar, counted from the weekly hours with the same
+/// builder the booking page sells from (`booking::service::availability`).
+///
+/// An appointment calendar stores no `booking_slots` rows — the engine derives its times — so the
+/// slot-row count that answers this page for inventory calendars found nothing and the hosted page
+/// told every visitor "no open places yet" about a calendar that was taking bookings. A read failure
+/// here must not break the page: it degrades to the old count (which is what a legacy calendar needs
+/// anyway) and leaves a warning in the log.
+async fn appointment_open_dates(
+    db: &sqlx::PgPool,
+    calendar_id: Uuid,
+) -> std::collections::HashMap<Uuid, i64> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut out: HashMap<Uuid, i64> = HashMap::new();
+    let cal: Option<crate::booking::models::Calendar> = match sqlx::query_as(
+        "SELECT * FROM booking_calendars WHERE id = $1 AND is_active",
+    )
+    .bind(calendar_id)
+    .fetch_optional(db)
+    .await
+    {
+        Ok(cal) => cal,
+        Err(e) => {
+            tracing::warn!(calendar = %calendar_id, error = %e, "hosted calendar: appointment hours read failed");
+            return out;
+        }
+    };
+    let Some(cal) = cal else { return out };
+    if cal.kind != crate::booking::models::CalendarKind::Appointment {
+        return out;
+    }
+    let tz = match crate::booking::service::tz_of(&cal) {
+        Ok(tz) => tz,
+        Err(e) => {
+            tracing::warn!(calendar = %calendar_id, error = %e, "hosted calendar: bad timezone");
+            return out;
+        }
+    };
+    let (from, to) = crate::booking::service::widest_window();
+    let mut conn = match db.acquire().await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "hosted calendar: no connection for availability");
+            return out;
+        }
+    };
+    let openings = match crate::booking::service::availability(&mut conn, &cal, from, to, false)
+        .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            tracing::warn!(calendar = %calendar_id, error = %e, "hosted calendar: availability failed");
+            return out;
+        }
+    };
+    let mut days: HashMap<Uuid, HashSet<chrono::NaiveDate>> = HashMap::new();
+    for o in openings {
+        days.entry(o.resource_id)
+            .or_default()
+            .insert(o.starts_at.with_timezone(&tz).date_naive());
+    }
+    for (resource_id, set) in days {
+        out.insert(resource_id, set.len() as i64);
+    }
+    out
 }
 
 fn open_slot_count(listings: &[serde_json::Value]) -> usize {
@@ -725,6 +856,9 @@ struct CalendarListing {
     name: String,
     description: Option<String>,
     calendar_type: String,
+    /// `appointment` / `inventory` / `date_range` — the ENGINE kind, which decides where this
+    /// calendar's open dates live (weekly hours vs published slot rows).
+    kind: String,
 }
 
 #[derive(Deserialize, sqlx::FromRow)]

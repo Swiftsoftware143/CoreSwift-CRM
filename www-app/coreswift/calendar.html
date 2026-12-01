@@ -263,6 +263,11 @@
       b.addEventListener('click', function () {
         var cal = site.calendars[Number(b.getAttribute('data-cal'))];
         var slot = cal.slots[Number(b.getAttribute('data-slot'))];
+        // A position published by the current booking engine is booked on the workspace's own
+        // booking page: that page quotes, holds and confirms on the engine the console writes to.
+        // The inline form below only ever wrote to the retired slot table, so it is used for a
+        // calendar that has nothing but those older rows.
+        if (cal.book_url) { window.location.href = cal.book_url; return; }
         openBooking(cal, slot);
       });
     });
