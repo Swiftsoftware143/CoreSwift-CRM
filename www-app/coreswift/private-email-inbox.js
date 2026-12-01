@@ -1554,8 +1554,12 @@
   // same composer, unsent. Rendered lazily, so it waits for the inbox pane to exist.
   window.peOpenMessageWithDraft = async function (id, text) {
     if (typeof window.switchTab === 'function') window.switchTab('inbox');
+    // Wait for the RENDERED inbox, not merely the #peDetail placeholder: the tab's own load()
+    // repaints #peWrap when its fetches land, so opening a message during that window writes into a
+    // node that is about to be replaced (measured 2026-12-01 in Chromium: the composer came back
+    // empty and the open was lost). The list or the empty-state is the signal the paint is done.
     var waited = 0;
-    while (!document.getElementById('peDetail') && waited < 5000) {
+    while (!document.querySelector('#peWrap table, #peWrap .empty-state') && waited < 8000) {
       await new Promise(function (r) { setTimeout(r, 100); });
       waited += 100;
     }
