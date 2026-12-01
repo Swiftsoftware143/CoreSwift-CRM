@@ -1276,7 +1276,7 @@ pub async fn admin_settings(
     .fetch_one(&s.db)
     .await?;
     let bytes: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(sum(size_bytes), 0) FROM portal_files WHERE tenant_id = $1 AND status = 'stored'",
+        "SELECT COALESCE(sum(size_bytes), 0)::bigint FROM portal_files WHERE tenant_id = $1 AND status = 'stored'",
     )
     .bind(tenant_id)
     .fetch_one(&s.db)
