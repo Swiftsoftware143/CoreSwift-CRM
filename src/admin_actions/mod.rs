@@ -57,6 +57,14 @@ pub fn router(state: AppState) -> Router<AppState> {
             axum::routing::get(handlers::list_all_portfolio_companies),
         )
         .route("/tenants", axum::routing::get(handlers::list_all_tenants))
+        // MINT A REAL WORKSPACE FOR A CUSTOMER (kanban 2026-12-01). The console had no way to set a
+        // customer up: the only account door was a chat action whose mint mailed nothing and left the
+        // owner without a usable password. This route files the console's form through the SAME
+        // writer the public signup uses and mails the sign-in. Static segment, no `:id` clash.
+        .route(
+            "/workspaces",
+            axum::routing::post(handlers::create_workspace),
+        )
         // Bulk retire (kanban t_ac2fe688) — the panel's "Delete selected" control. Static segment,
         // and there is no bare `/tenants/:id` route on this router (only `:id/overrides`,
         // `:id/entitlements`, `:id/plan`), so it can never be read as a tenant id.

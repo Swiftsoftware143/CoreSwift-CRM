@@ -135,14 +135,153 @@ pub async fn list_intents() -> ApiResult<impl IntoResponse> {
     })))
 }
 
-// ── Handler: create_tenant_account ──
+// ── The operator's account mint (ONE writer for both doors) ──
+
+/// A workspace minted by the operator from the console.
+pub struct OperatorWorkspace {
+    pub tenant_id: Uuid,
+    pub tenant_name: String,
+    pub user_id: Uuid,
+    pub login_email: String,
+    pub plan_slug: String,
+    pub credentials_emailed: bool,
+}
+
+/// Mint a REAL workspace for a customer the operator is setting up by hand.
+///
+/// Measured 2026-12-01: the chat action's own mint wrote a tenant + user with a temp password it
+/// then threw away, mailed nothing, and still answered "A password reset link has been sent." — an
+/// operator-created workspace whose owner could never sign in, and a promise no code kept. That
+/// mint also skipped every rule the shared writer enforces (validated name, plan row, account key,
+/// credentials mail). So this function is the ONE place the console's new-workspace form and the
+/// chat action mint an account: `auth::signup::create_account`, the SAME writer the public signup
+/// and the tag-provisioning door use, then the SAME credentials mail.
+pub async fn mint_workspace_for_operator(
+    db: &sqlx::PgPool,
+    name: &str,
+    email: &str,
+) -> Result<OperatorWorkspace, AppError> {
+    let email = email_addr::normalize(email).map_err(AppError::Validation)?;
+    if crate::tag_provision_handler::is_placeholder_address(&email) {
+        return Err(AppError::Validation(format!(
+            "'{email}' is an address that can never receive the sign-in email — use the customer's real address"
+        )));
+    }
+    // One address, one login, forever: `users_email_key` is global. Naming the existing workspace is
+    // what lets the operator act on it (assign the plan there) instead of minting a second one.
+    if let Some((tenant_id,)) =
+        sqlx::query_as::<_, (Uuid,)>("SELECT tenant_id FROM users WHERE lower(email) = $1 LIMIT 1")
+            .bind(&email)
+            .fetch_optional(db)
+            .await?
+    {
+        return Err(AppError::Duplicate(format!(
+            "a workspace already exists for {email} ({tenant_id}) — assign the plan to it from Tenants instead"
+        )));
+    }
+
+    let entry_plan_slug = crate::tag_provision_handler::read_provisioning_settings(db)
+        .await?
+        .entry_plan_slug;
+    let password = crate::tag_provision_handler::generate_password();
+
+    let mut tx = db.begin().await?;
+    let account = crate::auth::signup::create_account(
+        db,
+        &mut tx,
+        crate::auth::signup::MintRequest {
+            email: &email,
+            name,
+            password: &password,
+            account_name: Some(name),
+            account_slug: None,
+            invite_token: None,
+            into_tenant: None,
+            entry_plan_slug: &entry_plan_slug,
+            harness: None,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+
+    // The sign-in arrives by email — this press is the whole point of the mint. The mail reports
+    // whether it was actually queued (`false` while the deployment's sending pause is on), so the
+    // console can say the truth instead of promising a message that never left.
+    let credentials_emailed = crate::auth::signup::send_credentials_email(
+        db,
+        account.tenant_id,
+        &account.tenant_name,
+        &email,
+        name,
+        &password,
+    )
+    .await;
+
+    tracing::info!(
+        tenant = %account.tenant_id,
+        email = %email,
+        plan = %entry_plan_slug,
+        credentials_emailed,
+        "operator minted a workspace from the console"
+    );
+
+    Ok(OperatorWorkspace {
+        tenant_id: account.tenant_id,
+        tenant_name: account.tenant_name,
+        user_id: account.user.id,
+        login_email: email,
+        plan_slug: entry_plan_slug,
+        credentials_emailed,
+    })
+}
+
+/// Body of `POST /api/admin/workspaces` — the console's "New workspace" form.
+#[derive(Debug, Deserialize)]
+pub struct CreateWorkspaceBody {
+    pub name: String,
+    pub email: String,
+}
+
+/// `POST /api/admin/workspaces` — an operator sets a customer up by hand and the sign-in is mailed.
+pub async fn create_workspace(
+    State(s): State<AppState>,
+    Json(body): Json<CreateWorkspaceBody>,
+) -> ApiResult<impl IntoResponse> {
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(AppError::Validation("name: is required".into()));
+    }
+    let minted = mint_workspace_for_operator(&s.db, name, body.email.trim()).await?;
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(json!({
+            "status": "created",
+            "account_id": minted.tenant_id,
+            "user_id": minted.user_id,
+            "tenant_name": minted.tenant_name,
+            "login_email": minted.login_email,
+            "plan_slug": minted.plan_slug,
+            "credentials_emailed": minted.credentials_emailed,
+        })),
+    ))
+}
+
+// ── Handler: create_tenant_account (chat) ──
 
 async fn handle_create_tenant_account(
     s: &AppState,
     params: serde_json::Value,
 ) -> ApiResult<impl IntoResponse> {
-    let name = params.get("name").and_then(|v| v.as_str());
-    let email = params.get("email").and_then(|v| v.as_str());
+    let name = params
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let email = params
+        .get("email")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
 
     let mut missing = Vec::new();
     if name.is_none() {
@@ -175,115 +314,40 @@ async fn handle_create_tenant_account(
         })));
     }
 
-    let name = name.ok_or_else(|| AppError::BadRequest("missing field: name".into()))?;
-    // ── Address boundary (kanban t_9252c512) ────────────────────────────────────────────────
-    // Normalise + validate BEFORE this email reaches a SELECT or the users INSERT below. This
-    // admin chat action mints a tenant owner: whatever is stored becomes that owner's login
-    // identity and the only address their credentials mail can ever reach.
-    let email = email.ok_or_else(|| AppError::BadRequest("missing field: email".into()))?;
-    let email = email_addr::normalize(email).map_err(AppError::Validation)?;
-
-    // Create tenant
-    let slug = format!(
-        "{}-{}",
-        name.to_lowercase().replace(' ', "-"),
-        &Uuid::new_v4().to_string()[..8]
-    );
-    let tenant_id = Uuid::new_v4();
-
-    // ONE unit (plan §6 rule 5, kanban t_a68c7658): workspace + owner login + plan row + key commit
-    // together. Pool-based, a failure past the tenant INSERT left a workspace with no owner — and,
-    // after this card, would have left one with no key.
-    let mut tx = s.db.begin().await?;
-    sqlx::query("INSERT INTO tenants (id, name, slug) VALUES ($1, $2, $3)")
-        .bind(tenant_id)
-        .bind(name)
-        .bind(&slug)
-        .execute(&mut *tx)
-        .await?;
-
-    // Create admin user
-    let user_id = Uuid::new_v4();
-    use argon2::password_hash::{PasswordHasher, SaltString};
-    let salt = SaltString::generate(&mut rand::thread_rng());
-    let temp_password = format!("temp-{}", &Uuid::new_v4().to_string()[..8]);
-    let password_hash = argon2::Argon2::default()
-        .hash_password(temp_password.as_bytes(), &salt)
-        .map_err(|e| AppError::Hash(e.to_string()))?
-        .to_string();
-
-    sqlx::query(
-        "INSERT INTO users (id, tenant_id, email, password_hash, name, role) VALUES ($1, $2, $3, $4, $5, 'owner')"
-    )
-    .bind(user_id)
-    .bind(tenant_id)
-    .bind(&email)
-    .bind(&password_hash)
-    .bind(name)
-    .execute(&mut *tx)
-    .await?;
-
-    // Subscribe to free plan
-    let free_plan =
-        sqlx::query_as::<_, (Uuid,)>("SELECT id FROM plans WHERE slug = 'free' LIMIT 1")
-            .fetch_optional(&mut *tx)
+    let minted =
+        mint_workspace_for_operator(&s.db, name.unwrap_or_default(), email.unwrap_or_default())
             .await?;
 
-    if let Some((plan_id,)) = free_plan {
-        let _ = sqlx::query(
-            r#"INSERT INTO tenant_plans
-                   (id, tenant_id, plan_id, status, billing_cycle,
-                    current_period_starts_at, current_period_ends_at)
-               SELECT $1, $2, p.id, 'active', 'monthly', NOW(),
-                      NOW() + CASE WHEN p.price_monthly = 0
-                                   THEN INTERVAL '100 years' ELSE INTERVAL '1 month' END
-                 FROM plans p WHERE p.id = $3
-               ON CONFLICT (tenant_id) DO NOTHING"#,
+    let message = if minted.credentials_emailed {
+        format!(
+            "Workspace '{}' created on the {} plan. The sign-in details were emailed to {}.",
+            minted.tenant_name, minted.plan_slug, minted.login_email
         )
-        .bind(Uuid::new_v4())
-        .bind(tenant_id)
-        .bind(plan_id)
-        .execute(&mut *tx)
-        .await;
-    }
-
-    // The account's own key, in the SAME transaction (plan §6 rule 5): an operator-created account
-    // is a real workspace with a real login and must never land keyless.
-    crate::personal_api_keys::mint_account_key(&mut tx, tenant_id, Some(user_id), name).await?;
-    tx.commit().await?;
-
-    // Webhook token auto-generated by trigger in migration 027
+    } else {
+        format!(
+            "Workspace '{}' created on the {} plan, but the sign-in email could not be sent \
+             (outbound mail is stopped). Switch sending on, then resend the credentials from the \
+             workspace's own screen.",
+            minted.tenant_name, minted.plan_slug
+        )
+    };
 
     Ok(Json(json!(ChatActionResult {
         intent: "create_tenant_account".into(),
         success: true,
-        message: format!(
-            "Account '{}' created. Login: {}. A password reset link has been sent.",
-            name, email
-        ),
+        message,
         results: json!({
-            "tenant_id": tenant_id,
-            "user_id": user_id,
-            "login_email": email,
-            "user_created": true,
-            "plan": "free",
-            "slug": slug,
+            "tenant_id": minted.tenant_id,
+            "tenant_name": minted.tenant_name,
+            "user_id": minted.user_id,
+            "login_email": minted.login_email,
+            "plan": minted.plan_slug,
+            "credentials_emailed": minted.credentials_emailed,
         }),
-        next_steps: vec![
-            StepPrompt {
-                step: "Login".into(),
-                description: "Admin logs in with provided credentials".into()
-            },
-            StepPrompt {
-                step: "Connect apps".into(),
-                description: "Admin connects FunnelSwift, WorkflowSwift, MissedCall Responder"
-                    .into()
-            },
-            StepPrompt {
-                step: "Set up".into(),
-                description: "Create pipelines, invite team, configure automations".into()
-            },
-        ],
+        next_steps: vec![StepPrompt {
+            step: "Assign the paid plan once payment is received".into(),
+            description: "Modules & Plans → assign the plan the customer asked for".into(),
+        }],
         missing_fields: vec![],
     })))
 }

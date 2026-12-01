@@ -84,6 +84,9 @@ pub struct PlanRequestRow {
     pub tenant_id: Option<Uuid>,
     pub tenant_name: Option<String>,
     pub requested_by: Option<String>,
+    /// The address the ask came from — the only address a sign-in mail could ever reach, so the
+    /// operator's "Create their workspace" press reads it from the ROW, never from the screen.
+    pub contact_email: Option<String>,
     pub plan_slug: Option<String>,
     pub plan_name: Option<String>,
     /// Is the requested plan on sale right now (`plans.is_active`)? A request for a plan that is not
@@ -110,6 +113,7 @@ const LIST_SQL: &str = r#"
            t.tenant_id,
            tn.name AS tenant_name,
            COALESCE(NULLIF(t.contact_name, ''), NULLIF(t.contact_email, '')) AS requested_by,
+           t.contact_email,
            t.plan_slug,
            p.name AS plan_name,
            COALESCE(p.is_active, true) AS plan_on_sale,
@@ -131,6 +135,7 @@ const ONE_SQL: &str = r#"
            t.tenant_id,
            tn.name AS tenant_name,
            COALESCE(NULLIF(t.contact_name, ''), NULLIF(t.contact_email, '')) AS requested_by,
+           t.contact_email,
            t.plan_slug,
            p.name AS plan_name,
            COALESCE(p.is_active, true) AS plan_on_sale,

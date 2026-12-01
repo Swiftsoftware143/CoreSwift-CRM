@@ -2373,7 +2373,15 @@ async function loadPlanRequestsTab() {
           + escapeHtmlAttr(r.id) + '\',\'' + escapeHtmlAttr(r.tenant_id) + '\',\''
           + escapeHtmlAttr(r.plan_slug) + '\',this)">Seat this plan</button> '
         : '';
-      const actions = seatBtn + buttons;
+      // NO WORKSPACE YET: the request came from someone with no account (the public $1 Inbox form,
+      // or a signup that asked for a plan before confirming). "Seat this plan" needs a tenant; this
+      // button MINTS one through the shared writer and mails the sign-in, then marks the ask contacted.
+      const mintBtn = (!r.tenant_id && r.contact_email)
+        ? '<button class="btn btn-primary btn-xs" data-ops="plan-request-mint" onclick="createWorkspaceForRequest(\'' +
+          escapeHtmlAttr(r.id) + '\',\'' + escapeHtmlAttr(r.contact_email) + '\',\'' +
+          escapeHtmlAttr(r.requested_by || '') + '\',this)">Create their workspace</button> '
+        : '';
+      const actions = mintBtn + seatBtn + buttons;
       return [
         escapeHtml(r.tenant_name || 'Signup \u2014 no workspace yet'),
         escapeHtml(r.requested_by || '\u2014'),
@@ -2882,6 +2890,15 @@ const TAB_RENDERERS = {
     // rows under it can never disagree. Until now the operator had to read the column row by row to
     // answer "how many workspaces are actually on a paid tier?".
     '<div id="tnPlanMix" style="margin:0 0 12px"></div>' +
+    card('New workspace',
+      '<p class="form-hint" style="margin-top:0">Set a customer up by hand. The workspace is created on the free plan and the sign-in details are emailed to the address you type \u2014 you never see or choose the password.</p>' +
+      '<div class="form-group"><label for="nwName">Workspace / customer name</label>' +
+      '<input type="text" id="nwName" maxlength="120" placeholder="Albert Tire"></div>' +
+      '<div class="form-group"><label for="nwEmail">Their email address (the sign-in goes here)</label>' +
+      '<input type="email" id="nwEmail" maxlength="254" placeholder="owner@theircompany.com"></div>' +
+      '<div id="nwResult" class="form-hint" role="status" aria-live="polite"></div>',
+      '<button class="btn btn-primary" data-ops="workspace-create" onclick="createWorkspaceFromForm()">Create workspace and email the sign-in</button>') +
+    '<div style="height:14px"></div>' +
     '<div id="tenantsTable"><div class="loading-wrap"><div class="spinner"></div> Loading workspaces...</div></div>';
   },
   'billing': () => {
@@ -3735,6 +3752,61 @@ function downloadTenantsCsv() {
   a.click();
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   toast('Exported ' + lines + ' workspace' + (lines === 1 ? '' : 's') + ' to a CSV file.', 'success');
+}
+
+// ONE PRESS FROM "a customer asked for a plan" TO A WORKSPACE THEY CAN SIGN IN TO (2026-12-01).
+// The queue could MARK and SEAT a request but never CREATE the customer's workspace, so the promise
+// the $1 Inbox page makes ("the team sets the mailbox up and emails the sign-in") had no door in this
+// console. Both helpers call POST /api/admin/workspaces, whose mint is the SAME writer the public
+// signup and the tag door use, and they report whether the sign-in mail was actually queued.
+async function mintWorkspace(name, email) {
+  const body = { name: String(name || '').trim(), email: String(email || '').trim() };
+  if (!body.name) throw new Error('Enter the workspace / customer name.');
+  if (!body.email) throw new Error('Enter the customer email address — the sign-in is mailed there.');
+  const res = await API.post('/admin/workspaces', body);
+  return res || {};
+}
+
+function workspaceMintSentence(r) {
+  if (!r || !r.account_id) return 'That did not go through — no workspace was created.';
+  const plan = r.plan_slug || 'free';
+  return r.credentials_emailed
+    ? 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan. The sign-in details were emailed to ' + (r.login_email || '') + '.'
+    : 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan, but the sign-in email could NOT be sent (outbound mail is stopped). Switch sending on, then resend the credentials from the workspace.';
+}
+
+async function createWorkspaceFromForm() {
+  const out = document.getElementById('nwResult');
+  const name = (document.getElementById('nwName') || {}).value || '';
+  const email = (document.getElementById('nwEmail') || {}).value || '';
+  if (out) { out.textContent = 'Creating the workspace…'; out.style.color = ''; }
+  try {
+    const r = await mintWorkspace(name, email);
+    if (out) out.textContent = workspaceMintSentence(r);
+    await loadTenantsTab();
+  } catch (e) {
+    if (out) { out.textContent = planGateText(e); out.style.color = 'var(--danger, #b91c1c)'; }
+  }
+}
+
+async function createWorkspaceForRequest(requestId, email, nameHint, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const r = await mintWorkspace(nameHint || String(email || '').split('@')[0], email);
+    let note = workspaceMintSentence(r);
+    if (r && r.account_id) {
+      try {
+        await API.patch('/v1/admin/plan-requests/' + encodeURIComponent(requestId), { status: 'contacted' });
+        note += ' The request is marked as contacted — assign the paid plan once payment is received.';
+      } catch (e2) { /* the workspace exists; the queue can be marked by hand */ }
+    }
+    alert(note);
+    await loadPlanRequestsTab();
+  } catch (e) {
+    alert(planGateText(e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function loadTenantsTab() {

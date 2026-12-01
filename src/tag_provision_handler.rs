@@ -813,7 +813,7 @@ pub async fn handle_provision_free_account(
 /// An address a human could never receive credentials at — the shape the retired tag-path
 /// fallback used (`fs-provision-<uuid>@placeholder.swift.local`). Spec §3.1 rule 5: never mint on
 /// a placeholder address. `email_addr::normalize` has already rejected the empty/malformed cases.
-fn is_placeholder_address(email: &str) -> bool {
+pub(crate) fn is_placeholder_address(email: &str) -> bool {
     let Some((local, domain)) = email.rsplit_once('@') else {
         return true;
     };
@@ -834,7 +834,7 @@ fn is_placeholder_address(email: &str) -> bool {
 
 /// A server-generated password for a machine-minted account. 20 characters from an unambiguous
 /// alphabet; `argon2`-hashed by the shared mint and mailed to the address above.
-fn generate_password() -> String {
+pub(crate) fn generate_password() -> String {
     use rand::Rng;
     const ALPHABET: &[u8] =
         b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_=+";
