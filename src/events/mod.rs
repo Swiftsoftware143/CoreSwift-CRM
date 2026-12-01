@@ -25,7 +25,12 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/",
             axum::routing::get(handlers::list_events).post(handlers::create_event),
         )
-        .route("/:id", axum::routing::get(handlers::get_event))
+        .route(
+            "/:id",
+            axum::routing::get(handlers::get_event)
+                .patch(handlers::update_event)
+                .delete(handlers::delete_event),
+        )
         // Delayed action management (If-Not-Then)
         .route("/delayed", axum::routing::get(handlers::list_delayed))
         .route("/delayed", axum::routing::post(handlers::schedule_delayed))

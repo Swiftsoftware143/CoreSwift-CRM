@@ -11,6 +11,7 @@ use axum::{
 };
 use chrono::{NaiveDate, NaiveTime};
 use serde_json::{json, Value};
+use sqlx::Row;
 use uuid::Uuid;
 
 /// POST /api/events/ingest/{source} — Receive webhook from any external service
@@ -301,6 +302,155 @@ pub async fn create_event(
         .fetch_one(&s.db)
         .await?;
     Ok((StatusCode::CREATED, Json(json!(event))))
+}
+
+/// PATCH /api/events/{id} — correct a calendar entry from the console.
+///
+/// Same ONE WRITER as the create door: `write::update` is the function a phone's CalDAV PUT calls
+/// too, so the two doors cannot save an event into different shapes (and the stamp columns stay the
+/// trigger's business). A field the caller omits keeps its stored value; an explicit empty string
+/// CLEARS a text/time field, which is what lets an operator wipe a location they no longer want.
+pub async fn update_event(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CreateEventRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let title = body.title.trim();
+    if title.is_empty() {
+        return Err(AppError::Validation("title is required".to_string()));
+    }
+    let row = sqlx::query(
+        "SELECT event_date, start_time, end_time, location, event_type, status, \
+                tzid, duration_minutes, ical_uid \
+           FROM events WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?
+    .ok_or(AppError::NotFound("Event not found".to_string()))?;
+    // `write::update` only touches calendar rows (those carrying an ical_uid). An event ingested
+    // before the DAV trigger existed has none; give it one here so the operator can still edit it,
+    // rather than refusing with a reason nobody could act on.
+    if row.try_get::<Option<Uuid>, _>("ical_uid")?.is_none() {
+        sqlx::query(
+            "UPDATE events SET ical_uid = gen_random_uuid() \
+              WHERE id = $1 AND tenant_id = $2 AND ical_uid IS NULL",
+        )
+        .bind(id)
+        .bind(tid)
+        .execute(&s.db)
+        .await?;
+    }
+    let event_date = match parse_cal_date(body.event_date.as_deref())? {
+        Some(d) => d,
+        None => row
+            .try_get::<Option<NaiveDate>, _>("event_date")?
+            .ok_or(AppError::Validation(
+                "An event needs a date — it is a calendar entry.".to_string(),
+            ))?,
+    };
+    let start_time = match parse_cal_time(body.start_time.as_deref(), "start_time")? {
+        Some(t) => Some(t),
+        None => row.try_get::<Option<NaiveTime>, _>("start_time")?,
+    };
+    let end_time = match parse_cal_time(body.end_time.as_deref(), "end_time")? {
+        Some(t) => Some(t),
+        None => row.try_get::<Option<NaiveTime>, _>("end_time")?,
+    };
+    if let (Some(st), Some(en)) = (start_time, end_time) {
+        if en < st {
+            return Err(AppError::Validation(
+                "End time is before start time".to_string(),
+            ));
+        }
+    }
+    let text_or_stored = |claimed: Option<&str>, stored: Option<String>| -> Option<String> {
+        match claimed {
+            Some(v) => {
+                let t = v.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+            None => stored,
+        }
+    };
+    let description = text_or_stored(
+        body.description.as_deref(),
+        row.try_get::<Option<String>, _>("description")
+            .unwrap_or(None),
+    );
+    let location = text_or_stored(
+        body.location.as_deref(),
+        row.try_get::<Option<String>, _>("location")?,
+    );
+    let event_type = body
+        .event_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string())
+        .unwrap_or(row.try_get::<String, _>("event_type")?);
+    let input = write::CalendarEventInput {
+        title: title.to_string(),
+        description,
+        event_date,
+        start_time,
+        end_time,
+        location,
+        tzid: row
+            .try_get::<Option<String>, _>("tzid")?
+            .unwrap_or_else(|| "America/New_York".to_string()),
+        duration_minutes: row.try_get::<Option<i32>, _>("duration_minutes")?,
+        status: row.try_get::<Option<String>, _>("status")?,
+        event_type,
+        source: "manual".to_string(),
+        created_by: Uuid::parse_str(&c.sub).ok(),
+    };
+    let written = write::update(&s.db, tid, id, &input)
+        .await?
+        .ok_or(AppError::NotFound("Event not found".to_string()))?;
+    let event = sqlx::query_as::<_, Event>("SELECT * FROM events WHERE id = $1 AND tenant_id = $2")
+        .bind(written.id)
+        .bind(tid)
+        .fetch_one(&s.db)
+        .await?;
+    Ok(Json(json!(event)))
+}
+
+/// DELETE /api/events/{id} — remove a calendar entry from the console.
+///
+/// Tenant-scoped by the WHERE clause, so another workspace's id answers 404 exactly like a missing
+/// one. Any queued "If-Not-Then" action bound to this event is removed with it: the row those actions
+/// fire against is gone, so keeping them would be a queue of triggers for an event that no longer
+/// exists (the FK is NO ACTION, so it must be cleared in the same transaction anyway).
+pub async fn delete_event(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let mut tx = s.db.begin().await?;
+    sqlx::query("DELETE FROM delayed_actions WHERE tenant_id = $1 AND trigger_event_id = $2")
+        .bind(tid)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let deleted = sqlx::query("DELETE FROM events WHERE id = $1 AND tenant_id = $2")
+        .bind(id)
+        .bind(tid)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if deleted.rows_affected() == 0 {
+        return Err(AppError::NotFound("Event not found".to_string()));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn parse_cal_date(v: Option<&str>) -> Result<Option<NaiveDate>, AppError> {
