@@ -2767,6 +2767,12 @@ const TAB_RENDERERS = {
       '<button class="btn btn-secondary btn-sm" data-ops="users-search">Search</button>' +
       '<button class="btn btn-ghost btn-sm" data-ops="users-search-clear">Clear</button>' +
       '<label style="display:inline-flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" id="usersShowPortfolio"> Include portfolio companies</label>' +
+      // PROBE SEATS ARE NOT PEOPLE (2026-11-30). The workspace list hides deliberate test
+      // workspaces and says so; this list drew them as real owners, because the server's own
+      // truth (`tenants.probe_harness`) never reached it. The API now sends `is_probe` and hides
+      // them by default, so the operator's people list is the customer list — this box brings
+      // them back instead of leaving them invisible with no way to look.
+      '<label style="display:inline-flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" id="usersShowProbes"> Show test/probe seats</label>' +
       '<span id="usersCount" style="font-size:13px;color:var(--text-secondary)"></span>' +
     '</div>' +
     '<div id="usersTable"><div class="loading-wrap"><div class="spinner"></div> Loading users...</div></div>' +
@@ -5044,11 +5050,13 @@ const TAB_LOADERS = {
     if (!usersTableEl) return;
     // Paging state lives on the window so re-entering the tab keeps the last search (and the
     // renderer is rebuilt, so the input has to be re-seeded with it).
-    const st = window._usersState = window._usersState || { page: 1, q: '', portfolio: false };
+    const st = window._usersState = window._usersState || { page: 1, q: '', portfolio: false, probes: false };
     const searchEl = document.getElementById('usersSearch');
     if (searchEl && searchEl.value !== st.q) searchEl.value = st.q;
     const pfEl = document.getElementById('usersShowPortfolio');
     if (pfEl) pfEl.checked = !!st.portfolio;
+    const probeEl = document.getElementById('usersShowProbes');
+    if (probeEl) probeEl.checked = !!st.probes;
 
     const runSearch = () => {
       st.q = searchEl ? String(searchEl.value || '').trim() : '';
@@ -5064,6 +5072,7 @@ const TAB_LOADERS = {
         const params = new URLSearchParams({ per_page: '50', page: String(st.page) });
         if (st.q) params.set('q', st.q);
         if (st.portfolio) params.set('include_portfolio', 'true');
+        if (st.probes) params.set('include_probe', 'true');
         const uRes = await API.get('/admin/users?' + params.toString());
         const users = Array.isArray(uRes) ? uRes : (uRes.users || []);
         const total = (uRes && typeof uRes.count === 'number') ? uRes.count : users.length;
@@ -5088,13 +5097,13 @@ const TAB_LOADERS = {
                 : `<button class="btn btn-ghost btn-xs" data-ops="user-delete" data-id="${escapeHtmlAttr(u.id || '')}" data-name="${escapeHtmlAttr(u.name || '')}" data-email="${escapeHtmlAttr(u.email || '')}" onclick="adminDeleteUser(this)">Delete</button>`;
             return [
               escapeHtml(u.name || '—'),
-              escapeHtml(u.email || '—') + (isProbeOwner(u.email)
-                ? ' <span class="badge badge-warning" title="a reserved or fleet-probe address — a probe, not a person">probe</span>'
+              escapeHtml(u.email || '—') + ((u.is_probe || isProbeOwner(u.email))
+                ? ' <span class="badge badge-warning" title="a deliberate test/probe workspace — a harness artifact, not a person">probe</span>'
                 : ''),
               `<span class="badge ${u.role==='agency_admin'?'badge-primary':'badge-muted'}">${escapeHtml(roleLabel(u.role))}</span>` +
                 (u.tenant_name ? ` <span style="font-size:12px;color:var(--text-secondary)">${escapeHtml(u.tenant_name)}</span>` : ''),
               escapeHtml(u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'),
-              (u.email && !isProbeOwner(u.email)
+              (u.email && !u.is_probe && !isProbeOwner(u.email)
                 ? `<button class="btn btn-ghost btn-xs" data-ops="user-send-reset" data-email="${escapeHtmlAttr(u.email)}" onclick="adminSendReset(this)">Send reset</button>`
                 : '—'),
               delBtn
@@ -5136,6 +5145,7 @@ const TAB_LOADERS = {
     if (btnClear) btnClear.onclick = () => { if (searchEl) searchEl.value = ''; st.q = ''; st.page = 1; loadUsers(); };
     if (searchEl) searchEl.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } };
     if (pfEl) pfEl.onchange = () => { st.portfolio = !!pfEl.checked; st.page = 1; loadUsers(); };
+    if (probeEl) probeEl.onchange = () => { st.probes = !!probeEl.checked; st.page = 1; loadUsers(); };
     const prevEl = document.getElementById('usersPrev');
     if (prevEl) prevEl.onclick = () => { if (st.page > 1) { st.page -= 1; loadUsers(); } };
     const nextEl = document.getElementById('usersNext');

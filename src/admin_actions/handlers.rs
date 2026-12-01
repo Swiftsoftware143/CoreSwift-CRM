@@ -933,6 +933,14 @@ pub async fn list_all_users(
         created_at: String,
         /// true when this person belongs to a PORTFOLIO company rather than a customer.
         is_portfolio: bool,
+        /// true when this person's workspace is a DELIBERATE TEST workspace
+        /// (`tenants.probe_harness IS NOT NULL`). The Tenants tab has hidden those from the
+        /// operator's customer list since 2026-11-30 (list_all_tenants, same file); this list
+        /// still drew them, so a console-boot fixture (`verify-fixture-<nonce>`) appeared here
+        /// as a real "owner" of a real company. The server is the only place that knows the
+        /// truth — the console used to guess from the ADDRESS SHAPE, which both badged real
+        /// people whose address looks probe-ish and could miss a probe with a plain address.
+        is_probe: bool,
     }
 
     // ── PORTFOLIO IS NOT A CUSTOMER LIST (David, 2026-11-21) ──────────────────────────────────
@@ -952,14 +960,32 @@ pub async fn list_all_users(
         })
         .unwrap_or(false);
 
+    // ── PROBE SEATS ARE NOT PEOPLE (2026-11-30) ───────────────────────────────────────────────
+    // Same doctrine as the workspace list beside it (`list_all_tenants`): a deliberate test
+    // workspace (`tenants.probe_harness IS NOT NULL`) must not be presented as a customer, and
+    // the SERVER holds that truth. Default hides them; `?include_probe=1` brings them back for
+    // whoever needs to see the harness rows. Nothing is deleted — the fixture stays for the gate
+    // that owns it; only the operator's default view stops calling it a person.
+    let include_probe = p
+        .get("include_probe")
+        .and_then(|v| {
+            v.as_bool().or_else(|| {
+                v.as_str()
+                    .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+            })
+        })
+        .unwrap_or(false);
+
     let users = sqlx::query_as::<_, AdminUserRow>(
         r#"SELECT u.id::text AS id, u.tenant_id::text AS tenant_id, t.name AS tenant_name,
                   u.name, u.email, u.role::text AS role, u.is_active, u.is_platform_admin,
                   u.created_at::text AS created_at,
-                  EXISTS (SELECT 1 FROM portfolio_companies pc WHERE pc.account_tenant_id = u.tenant_id) AS is_portfolio
+                  EXISTS (SELECT 1 FROM portfolio_companies pc WHERE pc.account_tenant_id = u.tenant_id) AS is_portfolio,
+                  EXISTS (SELECT 1 FROM tenants pt WHERE pt.id = u.tenant_id AND pt.probe_harness IS NOT NULL) AS is_probe
            FROM users u
            LEFT JOIN tenants t ON t.id = u.tenant_id
            WHERE ($3 OR NOT EXISTS (SELECT 1 FROM portfolio_companies pc WHERE pc.account_tenant_id = u.tenant_id))
+             AND ($5 OR NOT EXISTS (SELECT 1 FROM tenants pt WHERE pt.id = u.tenant_id AND pt.probe_harness IS NOT NULL))
              AND ($4::text IS NULL
                   OR u.name ILIKE '%' || $4 || '%'
                   OR u.email ILIKE '%' || $4 || '%'
@@ -971,6 +997,7 @@ pub async fn list_all_users(
     .bind(offset)
     .bind(include_portfolio)
     .bind(q.clone())
+    .bind(include_probe)
     .fetch_all(&s.db)
     .await?;
 
@@ -978,6 +1005,7 @@ pub async fn list_all_users(
         r#"SELECT COUNT(*) FROM users u
             LEFT JOIN tenants t ON t.id = u.tenant_id
             WHERE ($1 OR NOT EXISTS (SELECT 1 FROM portfolio_companies pc WHERE pc.account_tenant_id = u.tenant_id))
+              AND ($3 OR NOT EXISTS (SELECT 1 FROM tenants pt WHERE pt.id = u.tenant_id AND pt.probe_harness IS NOT NULL))
               AND ($2::text IS NULL
                    OR u.name ILIKE '%' || $2 || '%'
                    OR u.email ILIKE '%' || $2 || '%'
@@ -985,6 +1013,7 @@ pub async fn list_all_users(
     )
     .bind(include_portfolio)
     .bind(q.clone())
+    .bind(include_probe)
     .fetch_one(&s.db)
     .await?;
 
@@ -994,6 +1023,7 @@ pub async fn list_all_users(
         "page": page,
         "per_page": per_page,
         "q": q,
+        "include_probe": include_probe,
     })))
 }
 
