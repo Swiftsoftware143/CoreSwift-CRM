@@ -338,6 +338,11 @@ pub async fn move_opportunity(
     sqlx::query(
         "UPDATE opportunities SET stage_id = $1, is_won = $2, is_lost = $3, probability = $4, updated_at = NOW() WHERE id = $5"
     ).bind(stage_id).bind(stage.is_won).bind(stage.is_lost).bind(stage.probability).bind(opportunity_id).execute(&state.db).await?;
+    // Feed the ledger (kanban C8) when the move closed the deal as WON. Idempotent, and a deal with no
+    // contact or no value records nothing rather than inventing an owner.
+    if stage.is_won {
+        let _ = crate::products::record_deal_purchase(&state.db, tenant_id, opportunity_id).await;
+    }
 
     sqlx::query(
         "INSERT INTO opportunity_stage_history (id, opportunity_id, from_stage_id, to_stage_id, moved_by) VALUES ($1,$2,$3,$4,$5)"

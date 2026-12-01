@@ -837,6 +837,11 @@ pub async fn mark_order_paid(
     tx.commit().await?;
 
     let res = service::confirm_order(&pool, id, Some(t.0), reference.clone()).await?;
+    // Feed the ledger (kanban C8): money the account has actually taken counts toward what this
+    // customer is worth. Idempotent, so the processor's webhook can do the same without double-counting.
+    crate::products::record_booking_purchase(&pool, t.0, id)
+        .await
+        .ok();
 
     // Who said the money arrived, and what they said it was - the same audit trail every other
     // money-touching action leaves.

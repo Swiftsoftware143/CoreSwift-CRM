@@ -359,6 +359,128 @@ pub async fn create_purchase(
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
+/// Record a PAID BOOKING in the purchases ledger, so lifetime value counts money the account has already
+/// taken rather than only what was typed in by hand (kanban C8).
+///
+/// Idempotent by the unique (tenant, source, external_ref) index: the processor's webhook and an
+/// operator's "mark paid" can both call this for the same order and the sale is counted once. An order
+/// with no contact is NOT recorded — a purchase must belong to somebody, and inventing an owner is how a
+/// lifetime value becomes fiction.
+pub async fn record_booking_purchase(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    order_id: Uuid,
+) -> Result<bool> {
+    let row: Option<(
+        Option<Uuid>,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT o.contact_id, COALESCE(o.total_cents,0), o.currency, c.name,
+                    COALESCE(o.paid_at, o.created_at)
+               FROM booking_orders o
+               LEFT JOIN booking_calendars c ON c.id = o.calendar_id
+              WHERE o.id = $1 AND o.tenant_id = $2 AND o.payment_status = 'paid'",
+    )
+    .bind(order_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?;
+    let Some((contact_id, total, currency, calendar, paid_at)) = row else {
+        return Ok(false);
+    };
+    let Some(contact_id) = contact_id else {
+        return Ok(false); // nobody to attribute it to
+    };
+    if total <= 0 {
+        return Ok(false);
+    }
+    let name = format!(
+        "Booking: {}",
+        calendar.unwrap_or_else(|| "calendar".to_string())
+    );
+    sqlx::query(
+        "INSERT INTO purchases
+            (tenant_id, contact_id, product_name, amount_cents, currency, status, interval, source,
+             external_ref, paid_at, note)
+         VALUES ($1,$2,$3,$4,COALESCE($5,'USD'),'paid','one_off','booking',$6,COALESCE($7,now()),'from a paid booking order')
+         ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .bind(&name)
+    .bind(total)
+    .bind(currency)
+    .bind(order_id.to_string())
+    .bind(paid_at)
+    .execute(db)
+    .await
+    .map_err(AppError::Database)?;
+    Ok(true)
+}
+
+/// Record a WON DEAL in the purchases ledger (kanban C8), so a closed sale counts toward what the
+/// customer is worth even when no money ever passed through a booking.
+///
+/// Idempotent on (tenant, source, external_ref) exactly like the booking arm: moving an opportunity into
+/// a won stage twice cannot count the sale twice. A deal with no contact, or no value, records nothing.
+pub async fn record_deal_purchase(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    opportunity_id: Uuid,
+) -> Result<bool> {
+    let row: Option<(
+        Option<Uuid>,
+        Option<f64>,
+        Option<String>,
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT contact_id, value, currency, name, COALESCE(updated_at, created_at)
+               FROM opportunities
+              WHERE id = $1 AND tenant_id = $2 AND is_won = true",
+    )
+    .bind(opportunity_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?;
+    let Some((contact_id, value, currency, name, when)) = row else {
+        return Ok(false);
+    };
+    let (Some(contact_id), Some(value)) = (contact_id, value) else {
+        return Ok(false); // nobody to attribute it to, or nothing to count
+    };
+    if value <= 0.0 {
+        return Ok(false);
+    }
+    let amount_cents = (value * 100.0).round() as i64;
+    let label = name
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "Won deal".to_string());
+    sqlx::query(
+        "INSERT INTO purchases
+            (tenant_id, contact_id, product_name, amount_cents, currency, status, interval, source,
+             external_ref, paid_at, note)
+         VALUES ($1,$2,$3,$4,COALESCE($5,'USD'),'paid','one_off','deal',$6,COALESCE($7,now()),'from a won deal')
+         ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .bind(&label)
+    .bind(amount_cents)
+    .bind(currency)
+    .bind(opportunity_id.to_string())
+    .bind(when)
+    .execute(db)
+    .await
+    .map_err(AppError::Database)?;
+    Ok(true)
+}
+
 /// LIFETIME VALUE, computed — never a stored column.
 ///
 /// One-off purchases count once, at the amount paid. Recurring ones are prorated by the months (or
