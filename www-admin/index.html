@@ -4465,7 +4465,7 @@ function renderTestRows() {
 
   const t = b.totals || {};
   let h = `<div class="card"><div class="card-body">
-    <p style="margin:0 0 10px"><strong>${b.deletable_count}</strong> row(s) in <strong>${(b.workspaces || []).length}</strong> workspace(s) prove themselves test rows. Nothing has been deleted — pick the rows, then type the words.</p>
+    <p style="margin:0 0 10px"><strong>${(t.tier_a || 0) + (t.tier_b || 0)}</strong> row(s) in <strong>${(b.workspaces || []).length}</strong> workspace(s) prove themselves test rows. Nothing has been deleted — pick the rows, then type the words.</p>
     <p style="margin:0;color:var(--text-muted);font-size:.85rem">Tier A: ${t.tier_a || 0} · Tier B: ${t.tier_b || 0} · Tier C (reported only): ${t.tier_c || 0} · protected machinery: ${t.protected || 0}. The listing is valid until ${escapeHtml(b.listing_expires_at || '')}; after that, scan again.</p>
   </div></div>`;
 

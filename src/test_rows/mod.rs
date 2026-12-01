@@ -26,8 +26,11 @@
 //! * Two classes, decided by ADDRESS CLASS FIRST (a local-part match can never promote a row):
 //!   - **A — non-routable domain** (`*.invalid`, `*.test`, `*.local`, `localhost`, `example.com/net/org`)
 //!   - **B — machine identity** (`probe-`/`canary-`/`verify`/`bounce+`/`zz`-fixture prefixes, the
-//!     stems this fleet actually used, a harness-marker workspace, the fleet's own harness domains)
+//!     stems this fleet actually used, a harness-marker workspace, the fleet's own harness domains
+//!     — on the two fleet domains a human can receive mail on, only a machine-SHAPED local part)
 //!   - **C — name shape only**: reported, never deleted. "It looks like a probe" is not proof.
+//!     A row with NO usable address is not listed at all unless its NAME names machinery: a
+//!     directory listing is a real business without a mailbox, not a test row.
 //! * Guards are REUSED, never copied: [`crate::tenant_purge::guarded_workspace`] (registry is the
 //!   authority, the marker list the fallback) plus `split_by_address_class` — a workspace where a
 //!   person signs in is refused wholesale, so a customer's own workspace cannot be swept by this
@@ -50,7 +53,7 @@ use crate::audit::logger::log_event_tx;
 use crate::auth::models::Claims;
 use crate::communications::providers::reserved_domain;
 use crate::errors::{ApiResult, AppError};
-use crate::security::probe_addr::{probe_contact_addr, SYNTHETIC_NAME_FRAGMENTS};
+use crate::security::probe_addr::{harness_domain, probe_contact_addr, SYNTHETIC_NAME_FRAGMENTS};
 use crate::tenant_purge::{guarded_workspace, split_by_address_class};
 use crate::AppState;
 
@@ -158,7 +161,9 @@ pub fn classify(email: Option<&str>, name: &str, probe_harness: Option<&str>) ->
         }
     }
 
-    // 2. The workspace itself is stamped as a probe harness: every row in it is machinery.
+    // 2. The workspace itself is stamped as a probe harness: every row in it is machinery. This
+    //    sits ABOVE the report-only arm below: a machine-shaped workspace still escalates a
+    //    human-looking address, and only a non-routable domain (A) outranks the marker.
     if let Some(harness) = probe_harness.filter(|h| !h.trim().is_empty()) {
         return (
             Tier::B,
@@ -166,16 +171,49 @@ pub fn classify(email: Option<&str>, name: &str, probe_harness: Option<&str>) ->
         );
     }
 
-    // 3. Name shape only — report, never delete.
-    if malformed {
-        return (Tier::C, "no usable address".to_string());
+    // 3. The fleet's own mail domains where its humans ALSO hold mailboxes
+    //    (`swiftsoftware.dev` / `.net`). `probe_contact_addr` refuses to call a person-shaped
+    //    local part machinery there, so this row carries no proof — but the domain is still the
+    //    fleet's own, so it is REPORTED rather than hidden. Measured live 2026-12-01:
+    //    `david@swiftsoftware.net`, the operator's own address, was listed as a DELETABLE tier-B
+    //    machine identity solely because the domain is on the harness list.
+    if !malformed {
+        if let Some(domain) = harness_domain(addr) {
+            return (
+                Tier::C,
+                format!("fleet mail domain '{domain}' with a person-shaped address — report only"),
+            );
+        }
     }
+
+    // 4. Name shape only — report, never delete.
     let lower = name.to_ascii_lowercase();
-    if let Some(fragment) = SYNTHETIC_NAME_FRAGMENTS
+    let name_machinery = SYNTHETIC_NAME_FRAGMENTS
         .iter()
         .copied()
         .find(|f| lower.contains(f))
-    {
+        .or(if lower.contains("fixture") {
+            Some("fixture")
+        } else {
+            None
+        });
+
+    // 3a. NO ADDRESS AT ALL is not evidence of a test row. A directory listing is a real business
+    //     with no mailbox (`1-Tom-Plumber Melbourne`, `321 Boat Rentals & Club`), and treating every
+    //     malformed address as a candidate pushed eight of ZaarHub's real listings into this report
+    //     (kanban t_792444bb). Only a NAME that names machinery puts the row in the report — and
+    //     even then it stays report-only.
+    if malformed {
+        return match name_machinery {
+            Some(fragment) => (
+                Tier::C,
+                format!("name carries '{fragment}' but there is no usable address — report only"),
+            ),
+            None => (Tier::C, "no test evidence".to_string()),
+        };
+    }
+
+    if let Some(fragment) = name_machinery {
         return (
             Tier::C,
             format!("name carries '{fragment}', address looks like a customer"),
@@ -186,11 +224,7 @@ pub fn classify(email: Option<&str>, name: &str, probe_harness: Option<&str>) ->
         .map(|(l, _)| l)
         .unwrap_or(addr)
         .to_ascii_lowercase();
-    if lower.contains("fixture")
-        || local.contains("probe")
-        || local.contains("canary")
-        || local.contains("synthetic")
-    {
+    if local.contains("probe") || local.contains("canary") || local.contains("synthetic") {
         return (
             Tier::C,
             "harness-ish token without a boundary — not proof".to_string(),
@@ -541,7 +575,11 @@ async fn dry_run_report(state: &AppState, limit: i64) -> ApiResult<Value> {
         "listing_expires_at": chrono::DateTime::from_timestamp(expires_at, 0)
             .map(|t| t.to_rfc3339())
             .unwrap_or_default(),
-        "deletable_count": deletable_ids.len(),
+        // There is deliberately NO `deletable_count`: the number of rows that PROVE themselves test
+        // rows is `tier_a + tier_b`, and a second, narrower count sitting next to it read as "0
+        // rows" on the panel while the tier line below said "Tier A: 1 · Tier B: 5" (kanban
+        // t_792444bb). What a caller may delete is per-row: the `deletable` flag below and the
+        // `deletable_ids` this listing is bound to.
         "deletable_ids": deletable_ids,
         "totals": {
             "tier_a": buckets.iter().map(|b| b.a).sum::<i64>(),
@@ -813,9 +851,77 @@ mod tests {
             "probe+temperature-trigger@swiftimpactsolutions.com",
             "zz-nw-probe-1@swiftsoftware.dev",
             "realcustomer-1795045484@swiftsoftware.com",
+            // A MACHINE-SHAPED local part on a fleet mail domain is still machinery: the shape
+            // decides there, never the domain (kanban t_792444bb).
+            "zzprobe-profile-1791480727@swiftsoftware.net",
+            "md-zz-nw-probe-1792016864@local.coreswift",
         ] {
             assert_eq!(tier(Some(addr), "Whatever"), Tier::B, "{addr}");
         }
+    }
+
+    #[test]
+    fn the_operators_own_address_is_never_deletable() {
+        // Measured live 2026-12-01 05:02Z (kanban t_792444bb): this exact row was offered on the
+        // Test Rows screen as a DELETABLE tier-B "machine identity" because `swiftsoftware.net` is
+        // on the harness mail list. It is the operator himself: report only, never delete.
+        let (t, why) = classify(Some("david@swiftsoftware.net"), "david", None);
+        assert_eq!(t, Tier::C, "{why}");
+        assert!(!t.deletable());
+        assert!(why.contains("report only"), "{why}");
+        // Case and a trailing root dot do not decide it either.
+        let (t, _) = classify(Some("David@SwiftSoftware.NET."), "david", None);
+        assert_eq!(t, Tier::C);
+        // ...and it is still LISTED (a report-only row), so the operator can see it was considered.
+        assert_ne!(why, "no test evidence");
+        // A person-shaped local part on the other routable fleet domain, same answer.
+        let (t, _) = classify(Some("owner@swiftsoftware.dev"), "Owner", None);
+        assert_eq!(t, Tier::C);
+        assert!(!t.deletable());
+        // ...but a workspace STAMPED as a probe harness still escalates every row in it: the
+        // marker is the stronger evidence, and report-only must never outrank it.
+        let (t, why) = classify(Some("david@swiftsoftware.net"), "david", Some("walk"));
+        assert_eq!(t, Tier::B, "{why}");
+        assert!(t.deletable());
+    }
+
+    #[test]
+    fn a_real_business_listing_with_no_address_is_not_a_test_row() {
+        // Measured live 2026-12-01 05:02Z (kanban t_792444bb): eight of ZaarHub's real directory
+        // listings were listed as tier C because they carry no mailbox. No address is not proof.
+        for name in [
+            "1-Tom-Plumber Melbourne",
+            "321 Boat Rentals & Club",
+            "3LP Roofing, Inc.",
+            "7 Brew Coffee",
+            "Lead",
+        ] {
+            assert_eq!(
+                classify(None, name, None),
+                (Tier::C, "no test evidence".to_string()),
+                "{name}"
+            );
+            assert_eq!(
+                classify(Some("   "), name, None).1,
+                "no test evidence",
+                "{name}"
+            );
+            assert_eq!(
+                classify(Some("not-an-address"), name, None).1,
+                "no test evidence"
+            );
+        }
+        // A NAME that names machinery still puts it in the report — report-only, never deletable.
+        let (t, why) = classify(None, "Probe Walk", None);
+        assert_eq!(t, Tier::C);
+        assert!(!t.deletable());
+        assert!(
+            why.contains("no usable address") && why.contains("report only"),
+            "{why}"
+        );
+        let (t, _) = classify(None, "bootverify-fixture 3ebf3c71", None);
+        assert_eq!(t, Tier::C);
+        assert!(!t.deletable());
     }
 
     #[test]
@@ -824,6 +930,7 @@ mod tests {
             "dana.whitfield@gmail.com",
             "dispatch@xridedrivers.com",
             "david@swiftsoftware.com",
+            "david@swiftsoftware.net",
             "dana.buyer@coreswiftcrm.com",
             "audit@zaarhub.com",
             "proberts@company.com",

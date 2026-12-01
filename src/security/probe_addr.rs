@@ -176,6 +176,17 @@ pub const TEST_ROW_LOCAL_PREFIXES: &[&str] = &[
 /// [`probe_contact_addr`]).
 pub const BRAND_DOMAIN: &str = "swiftsoftware.com";
 
+/// Harness domains the fleet itself can RECEIVE mail on, where its own humans also hold real
+/// mailboxes — `david@swiftsoftware.net` is the operator's own address. An address on one of these
+/// is machinery only when the LOCAL PART is machine-shaped, exactly like [`BRAND_DOMAIN`]
+/// (kanban t_792444bb: the Test Rows screen called the operator a machine identity and offered to
+/// delete him, solely because `swiftsoftware.net` is in [`FLEET_HARNESS_DOMAINS`]).
+///
+/// The rest of that list is deliberately NOT gated: `swiftsoftware.local` and `local.coreswift`
+/// have no public TLD, so no human mailbox can exist there and every address is machinery whatever
+/// its shape; the RFC 2606 names (`example.*`, `*.invalid`, `*.test`) can only bounce.
+pub const FLEET_MIXED_DOMAINS: &[&str] = &["swiftsoftware.dev", "swiftsoftware.net"];
+
 /// Workspace/account name fragments that name fleet machinery in words.
 pub const SYNTHETIC_NAME_FRAGMENTS: &[&str] =
     &["probe", "canary", "synthetic", "smoke test", "test farm"];
@@ -260,9 +271,14 @@ pub fn probe_contact_addr(addr: &str) -> bool {
     {
         return true;
     }
-    // 2. The harness MAIL class: no customer can hold an address there.
-    if harness_domain(addr).is_some() {
-        return true;
+    // 2. The harness MAIL class: no customer can hold an address there. On the fleet's own
+    //    ROUTABLE names the fleet's humans hold mailboxes too (`david@swiftsoftware.net` is the
+    //    operator), so those two are gated on the SHAPE of the local part — the same rule the brand
+    //    domain below has always used. Every other listed domain can hold no human mailbox at all.
+    if let Some(domain) = harness_domain(addr) {
+        if !FLEET_MIXED_DOMAINS.contains(&domain) || machine_shaped_local(&local) {
+            return true;
+        }
     }
     // 3. The brand domain — humans live here, machinery has a shape.
     if domain_is(&domain, BRAND_DOMAIN) {
@@ -291,6 +307,51 @@ fn machine_minted_local(local: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// Tokens that name machinery when they appear as a whole word in a local part
+/// (`zz-nw-probe-1`, `md-zz-nw-probe-api`, `a.has.david?` no). Matched on a `-`/`+`/`.`/`_`
+/// boundary, so an ordinary mailbox that merely CONTAINS the letters (`myprobelead`, `zzhang`) is
+/// a person, not machinery.
+pub const MACHINE_LOCAL_TOKENS: &[&str] = &[
+    "probe",
+    "canary",
+    "synthetic",
+    "zz",
+    "verify",
+    "csproof",
+    "captureaudit",
+    "bounce",
+    "harness",
+    "fixture",
+];
+
+/// The LOCAL PART is machine-shaped, so an address on a domain the fleet's humans also use is
+/// still machinery. Three shapes count, all of them measured off the addresses this fleet's
+/// harnesses actually mint:
+///
+///   * a machine-minted stem plus a timestamp — `zzprobe-profile-1791480727`,
+///     `md-zz-nw-probe-1792016864`, `realcustomer-1795045484` ([`machine_minted_local`]);
+///   * a harness stem at the START of the local part — `probe-`, `canary-`, `bounce+`, `verify`,
+///     `csproof`, `zzprobe`, `captureaudit`, `ceo-rule-probe`, `probe+`;
+///   * a machinery WORD as a whole token — `zz-nw-probe-1` ([`MACHINE_LOCAL_TOKENS`]).
+///
+/// A person's mailbox is not: `david`, `john-1985`, `owner`, `dana.buyer`, `zzhang` are all false,
+/// which is what stops `david@swiftsoftware.net` (the operator) from being classified as a machine
+/// identity (kanban t_792444bb).
+pub fn machine_shaped_local(local: &str) -> bool {
+    let local = local.trim().to_ascii_lowercase();
+    if local.is_empty() {
+        return false;
+    }
+    machine_minted_local(&local)
+        || SYNTHETIC_LOCAL_PREFIXES
+            .iter()
+            .chain(TEST_ROW_LOCAL_PREFIXES.iter())
+            .any(|p| local.starts_with(p))
+        || local
+            .split(['-', '+', '.', '_'])
+            .any(|token| !token.is_empty() && MACHINE_LOCAL_TOKENS.contains(&token))
 }
 
 /// Fictitious numbers that can never receive a text.
@@ -563,8 +624,17 @@ mod probe_contact_addr_tests {
         assert!(probe_contact_addr(
             "  RealCustomer-1795045484@SwiftSoftware.COM.  "
         ));
-        // A fingerprint on a harness mail domain, whatever the local part.
-        assert!(probe_contact_addr("someone@mail.swiftsoftware.dev"));
+        // A machine-minted local part on a fleet mail domain the fleet's humans also use — the
+        // shape decides there, never the domain (kanban t_792444bb).
+        assert!(probe_contact_addr(
+            "zzprobe-profile-1791480727@swiftsoftware.net"
+        ));
+        assert!(probe_contact_addr("probe-walk@swiftsoftware.dev"));
+        assert!(probe_contact_addr(
+            "md-zz-nw-probe-1792016864@local.coreswift"
+        ));
+        // A name that cannot hold a mailbox at all is machinery whatever its shape.
+        assert!(probe_contact_addr("someone@mail.swiftsoftware.local"));
         // The rest of the alert class.
         assert!(probe_contact_addr("proof@test.com"));
         // The stems the fleet's own probes used on ROUTABLE customer domains (2026-11-26).
@@ -594,8 +664,17 @@ mod probe_contact_addr_tests {
         assert!(!probe_contact_addr("jane@acme.io"));
         // The owner's own mailbox on the brand domain — a customer row, never a probe.
         assert!(!probe_contact_addr("david@swiftsoftware.com"));
-        // A person with digits in the mailbox is still a person.
+        // THE OPERATOR'S OWN ADDRESS ON A FLEET MAIL DOMAIN (kanban t_792444bb, measured live
+        // 2026-12-01): `swiftsoftware.net` is in the harness MAIL list, and classifying on the
+        // domain alone made the operator a DELETABLE machine identity on the Test Rows screen.
+        // A human-shaped local part is a person on that domain exactly as on the brand domain.
+        assert!(!probe_contact_addr("david@swiftsoftware.net"));
+        assert!(!probe_contact_addr("David@SwiftSoftware.NET."));
+        assert!(!probe_contact_addr("owner@swiftsoftware.dev"));
+        assert!(!probe_contact_addr("dana.buyer@swiftsoftware.net"));
+        // A person with digits in the mailbox is still a person, on either fleet domain.
         assert!(!probe_contact_addr("john-1985@swiftsoftware.com"));
+        assert!(!probe_contact_addr("john-1985@swiftsoftware.net"));
         // Label boundary: a domain that merely contains the brand name is a customer.
         assert!(!probe_contact_addr("someone@notswiftsoftware.com"));
         assert!(!probe_contact_addr("owner@notalbert-tire.com"));
@@ -603,6 +682,40 @@ mod probe_contact_addr_tests {
         // probe: only the stem AT THE START of the local part counts.
         assert!(!probe_contact_addr("dana.buyer@coreswiftcrm.com"));
         assert!(!probe_contact_addr("audit@zaarhub.com"));
+    }
+
+    #[test]
+    fn the_machine_shape_is_the_local_part_not_the_domain() {
+        // The predicate on its own, so a future domain-list edit cannot silently widen it.
+        assert!(super::machine_shaped_local("zzprobe-profile-1791480727"));
+        assert!(super::machine_shaped_local("csproof-1791578449"));
+        assert!(super::machine_shaped_local("md-zz-nw-probe-1792016864"));
+        assert!(super::machine_shaped_local("realcustomer-1795045484"));
+        assert!(super::machine_shaped_local("probe-walk"));
+        assert!(super::machine_shaped_local("canary-17"));
+        assert!(super::machine_shaped_local("verify-fixture-0a1b2c3d"));
+        assert!(super::machine_shaped_local("  Probe+temperature-trigger"));
+        // A machinery WORD as a whole token, whatever the rest of the local part is.
+        assert!(super::machine_shaped_local("zz-nw-probe-1"));
+        assert!(super::machine_shaped_local("md-zz-nw-probe-api"));
+        assert!(super::machine_shaped_local("dana.via.canary"));
+        // ...but only as a whole token: a mailbox that merely contains those letters is a person,
+        // and this is the arm that keeps one off a deletable tier.
+        for human in [
+            "david",
+            "owner",
+            "john-1985",
+            "dana.buyer",
+            "d",
+            "audit",
+            "",
+            "zzhang",
+            "myprobelead",
+            "proberts",
+            "fixtures",
+        ] {
+            assert!(!super::machine_shaped_local(human), "{human}");
+        }
     }
 
     #[test]
