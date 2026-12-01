@@ -18088,7 +18088,7 @@ async function bkLoadOrders() {
   } catch (e) { el.innerHTML = '<p class="muted">Could not load orders — ' + escapeHtml(e.message) + '</p>'; }
 }
 
-async // Record money that arrived OUTSIDE the app. The acknowledgement is deliberate: this writes "paid" into
+// Record money that arrived OUTSIDE the app. The acknowledgement is deliberate: this writes "paid" into
 // the account's records, so the operator states that the money was actually received.
 async function bkMarkPaid(id, cents) {
   const amount = '$' + ((cents || 0) / 100).toFixed(2);
@@ -18103,7 +18103,7 @@ async function bkMarkPaid(id, cents) {
   }
 }
 
-function bkConfirmOrder(id) {
+async function bkConfirmOrder(id) {
   try { await bkCall('POST', '/orders/' + id + '/confirm', {}); bkLoadOrders(); bkFlash('Order confirmed.'); }
   catch (e) { bkFlash(e.message, false); }
 }
