@@ -666,6 +666,11 @@ pub const INTERNAL_ROUTES: &[&str] = &[
     // FunnelSwift's tag-provisioning webhook and the cross-app tag-sync receiver.
     "/api/v1/internal/tag-provision",
     "/api/v1/webhooks/cross-app/tag-sync",
+    // PURCHASE → CRM (kanban t_2e9c4d0e, David's design via Muse seq 3057): a selling app posts the
+    // moment its payment succeeded, and the receiver writes a contact, a product tag and an audit
+    // line into the tenant named in the body. The shared key is its credential (fail-closed when
+    // this server has none), and the handler verifies it again itself.
+    "/api/v1/webhooks/purchase",
     // The ACCOUNT door beside them (kanban t_e968e9ad): FunnelSwift asks this app to mint the
     // free account for a tagged lead. Same shared key; the handler verifies it itself as well.
     "/api/v1/internal/provision-free-account",
@@ -1991,20 +1996,24 @@ mod tests {
     /// Three-Step Redirect hop, PUBLIC because a browser carries no session, and it cannot seat a plan),
     /// and `POST /api/public/booking/orders/:id/deposit` (the booking deposit on the workspace's own
     /// processor; public by the same rule as the order it belongs to).
+    /// 646 mounted / 629 on `/api**` (2026-11-30, kanban t_2e9c4d0e, PURCHASE → CRM): +1 on `/api**`,
+    /// the 17 root-level mounts unchanged — `POST /api/v1/webhooks/purchase`, the door a selling app
+    /// posts to on payment success. It rides the shared internal key (named in `INTERNAL_ROUTES`) and
+    /// the handler verifies it again, fail-closed, exactly like its tag-sync sibling.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            645,
+            646,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 628,
+            api, 629,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 17 root-level mounts are the served surfaces plus the inbound receivers. The

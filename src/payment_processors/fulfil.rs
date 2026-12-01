@@ -229,6 +229,33 @@ pub async fn after_verified(
         .await?;
         // Same contract as the operator's own plan assignment: a PAID plan tells the referrer.
         crate::billing::handlers::attribute_plan_upgrade(state, tenant_id, plan_id).await;
+        // …and the buyer's CRM card carries the product tag (kanban t_2e9c4d0e): the same purchase
+        // path every selling app uses, called in-process after the plan committed. BEST EFFORT on
+        // purpose — a CRM card must never unseat a plan a customer paid for; the failure is logged
+        // with the session id so the missing card is attributable.
+        match crate::inbound::purchase_sync::record_plan_purchase(
+            state,
+            buyer_tenant,
+            plan_id,
+            session_id,
+        )
+        .await
+        {
+            Ok(synced) => tracing::info!(
+                tenant = %buyer_tenant,
+                contact = %synced.contact_id,
+                tag = %synced.tag,
+                created_new = synced.created_new,
+                tag_applied = synced.tag_applied,
+                "paid plan tagged the buyer's CRM card"
+            ),
+            Err(e) => tracing::warn!(
+                tenant = %buyer_tenant,
+                session = %session_id,
+                error = %e,
+                "paid plan could not tag the buyer's CRM card"
+            ),
+        }
         tracing::info!(
             tenant = %buyer_tenant,
             provider,

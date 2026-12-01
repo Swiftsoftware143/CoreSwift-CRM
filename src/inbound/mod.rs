@@ -1,6 +1,7 @@
 //! Inbound webhook module — receive events from satellite apps via API key
 
 pub mod handlers;
+pub mod purchase_sync;
 
 use crate::AppState;
 use axum::Router;

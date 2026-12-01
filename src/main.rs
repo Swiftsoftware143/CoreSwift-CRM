@@ -899,6 +899,22 @@ async fn main() -> anyhow::Result<()> {
                 body_deadline::body_read_deadline_middleware,
             )),
         )
+        // PURCHASE → CRM (kanban t_2e9c4d0e, David's design via Muse seq 3057). A selling app posts
+        // the moment money moved; the handler matches the buyer by email inside the tenant, creates
+        // or updates the card, attaches `<Product> Customer` and writes ONE audit line naming the
+        // redirect. Mounted as its own top-level route (the tag-provision / messages-webhook shape)
+        // rather than merged into the nest above, so the route census sees it and `INTERNAL_ROUTES`
+        // can demand the shared key at the credential boundary; the handler re-checks it and fails
+        // closed when this server has no key configured.
+        .route(
+            "/api/v1/webhooks/purchase",
+            axum::routing::post(crate::inbound::purchase_sync::handle_purchase).layer(
+                axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ),
+            ),
+        )
         // Google Calendar sync — OAuth2, push/pull events
         .nest(
             "/api/google-calendar",

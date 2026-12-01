@@ -716,7 +716,7 @@ Content-Type: application/json
       <li><strong>Already a contact</strong> &mdash; that contact is <strong>updated</strong>, not duplicated, and carries the product's tag alongside the tags already on the card.</li>
     </ul>
     <p><strong>Tags stack, and a repeat purchase never creates a second contact.</strong> A customer who buys one product this month and another next month has one card with both product tags. One contact per email address is a rule of the account, enforced where contacts are stored, so the same buyer cannot be doubled.</p>
-    <div class="callout info"><strong>Who sends the purchase:</strong> the app or system that made the sale pushes it to your CRM. CoreSwift records what arrives; it does not go and read a payment provider on its own.</div>
+    <div class="callout info"><strong>Who sends the purchase:</strong> the app or system that made the sale pushes it to your CRM at <code>POST /api/v1/webhooks/purchase</code>, with the account's shared internal key. <strong>A CoreSwift plan purchase needs nothing extra</strong> &mdash; when the processor confirms the payment, CoreSwift records that purchase itself and the buyer's card carries its product tag. Your CRM records what arrives; it never goes and reads a payment provider on its own.</div>
     <p><strong>To see who bought what:</strong> open <strong>Contacts</strong>, use the tag filter and pick the product's tag. That filtered list is your buyer list, and each card shows every product that person has bought as tags.</p>
   </div>
   <div class="card">
@@ -1684,7 +1684,7 @@ GET  /api/telnyx/available</pre>
   </div>
   <div class="card">
     <h3>Product tags &mdash; how buyers get tagged</h3>
-    <p>A purchase sent into your CRM applies the tag for the product that was bought. The sending side is the app or system that made the sale &mdash; a funnel, a connected app, a booking, or your own code through the Contacts API. The CRM is the side that records it.</p>
+    <p>A purchase sent into your CRM applies the tag for the product that was bought. The sending side is the app or system that made the sale &mdash; a funnel, a connected app, a booking, your own code through the Contacts API, or the purchase door <code>POST /api/v1/webhooks/purchase</code>. A CoreSwift plan purchase is sent for you the moment its payment is confirmed. The CRM is the side that records it, and every purchase it accepts leaves one line in the audit log naming the app that sold, the product and the tag it applied, so &ldquo;where did this card and tag come from?&rdquo; has an answer.</p>
     <ul>
       <li><strong>Tags stack.</strong> Every product a person buys adds its tag and leaves the earlier ones in place: two products bought two months apart means two tags on one contact.</li>
       <li><strong>The buyer is not duplicated.</strong> People are matched by email inside this account, so a returning buyer is the same card, updated &mdash; one contact per email is the account's rule.</li>
