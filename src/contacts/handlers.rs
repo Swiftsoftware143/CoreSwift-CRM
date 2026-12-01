@@ -52,8 +52,19 @@ pub async fn list(
     .fetch_all(&state.db)
     .await?;
 
+    // The total the same filter sees, so a caller can page through ALL of its contacts.
+    // Without it the console could only render one page: it fetched `/contacts` with no page
+    // argument and worked from `contacts.length`, so a workspace with more than one page of
+    // contacts had no way to reach the rest (they were simply invisible).
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM contacts WHERE tenant_id = $1 AND is_active = true",
+    )
+    .bind(account_id)
+    .fetch_one(&state.db)
+    .await?;
+
     Ok(Json(
-        json!({ "contacts": contacts, "page": page, "per_page": per_page }),
+        json!({ "contacts": contacts, "page": page, "per_page": per_page, "total": total }),
     ))
 }
 
@@ -89,8 +100,20 @@ pub async fn search(
     .fetch_all(&state.db)
     .await?;
 
+    // Same filter, same total: the console's search box now asks the SERVER, so it must know
+    // how many hits exist beyond the page it is rendering.
+    let total: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM contacts
+           WHERE tenant_id = $1 AND is_active = true
+           AND (first_name ILIKE $2 OR last_name ILIKE $2 OR email ILIKE $2 OR phone ILIKE $2)"#,
+    )
+    .bind(account_id)
+    .bind(&pattern)
+    .fetch_one(&state.db)
+    .await?;
+
     Ok(Json(
-        json!({ "contacts": contacts, "query": params.q, "page": page, "per_page": per_page }),
+        json!({ "contacts": contacts, "query": params.q, "page": page, "per_page": per_page, "total": total }),
     ))
 }
 

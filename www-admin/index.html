@@ -2491,8 +2491,9 @@ const TAB_RENDERERS = {
   'contacts': () => {
     return pageHeader('Contacts', 'Manage your contacts and leads',
       '<button class="btn btn-primary btn-sm" onclick="showAddContactModal()">+ Add Contact</button>') +
-    '<div class="search-bar"><input type="text" placeholder="Search contacts..." oninput="filterContacts(this.value)"></div>' +
-    '<div id="contactsTable"><div class="loading-wrap"><div class="spinner"></div> Loading contacts...</div></div>';
+    '<div class="search-bar"><input type="text" id="contactsSearch" placeholder="Search contacts..." oninput="adSearch(this.value)"></div>' +
+    '<div id="contactsTable"><div class="loading-wrap"><div class="spinner"></div> Loading contacts...</div></div>' +
+    '<div id="contactsPager"></div>';
   },
 
   // Possible Duplicates — the console screen for GET /api/account-match/duplicates
@@ -4787,41 +4788,14 @@ const TAB_LOADERS = {
   },
 
   'contacts': async () => {
+    // SERVER-PAGED list (2026-12-01). The loader used to fetch `/contacts` with no page
+    // argument and render `contacts.slice(0, 50)`, so an account with more than 50 contacts
+    // could never see or search the rest. GET /api/contacts answers `total` beside the page
+    // and /contacts/search serves the search box (the client-side filter only hid DOM rows).
     const contactsTableEl = document.getElementById('contactsTable');
     if (!contactsTableEl) return;
-    try {
-      // GET /api/contacts answers {"contacts":[...]}. This reader tested Array.isArray() on the
-      // ENVELOPE, so `rows` stayed empty and the table rendered "No contacts yet" for every
-      // account — which also meant no per-row control (the Tags button wired below, or the
-      // pre-existing Edit button) could ever be clicked (kanban t_4b6f1a5c).
-      const contacts = famList(await API.get('/contacts'), 'contacts');
-      let rows = [];
-      if (Array.isArray(contacts)) {
-        rows = contacts.slice(0, 50).map(c => [
-          escapeHtml(c.name || c.full_name || ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || '—'),
-          escapeHtml(c.email || '—'),
-          escapeHtml(c.phone || '—'),
-          escapeHtml(c.company || c.company_name || '—'),
-          // Where the contact is. The record always carried city/state and every imported lead
-          // arrives with them, but this table showed neither, so the operator could not see where
-          // a contact was even after the tenant console's form started asking.
-          escapeHtml(([c.city, c.state].filter(Boolean).join(', ')) || '—'),
-          // The Status cell that used to sit here (a badge built from `c.status`) is gone:
-          // GET /api/contacts has never returned a `status` key (`contacts` has no such column), so
-          // the badge showed the same text on every row of every tenant. It is deliberately NOT
-          // replaced with `is_active`: this loader's endpoint (and /api/contacts/search) filter
-          // `WHERE is_active = true`, so a rendered row is active by construction and the badge
-          // still could not vary. Removing the column is the honest arm (kanban t_df4e34aa).
-          `<button class="btn btn-ghost btn-xs" onclick="editContact('${c.id}')">Edit</button> <button class="btn btn-ghost btn-xs" onclick="ctOpenTags('${c.id}')">Tags</button>`
-        ]);
-      }
-      contactsTableEl.innerHTML = dataTable(
-        ['Name','Email','Phone','Company','City','Actions'], rows,
-        'No contacts yet. Add your first contact to get started.'
-      );
-    } catch(e) {
-      contactsTableEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Contacts endpoint: ${escapeHtml(planGateText(e))}</p></div></div>`;
-    }
+    AD_STATE.page = 1;
+    await adLoadContacts();
   },
 
   // The duplicate report. Fetched with a raw fetch (not API.call) so a 402 keeps the BACKEND's
@@ -8507,6 +8481,80 @@ function aiSentences(action, d) {
 }
 
 // Contact/company filters
+// ========== CONTACTS: SERVER PAGING + SERVER SEARCH (2026-12-01) ==========
+const AD_STATE = { page: 1, per_page: 50, q: '', total: 0, seq: 0 };
+let AD_SEARCH_TIMER = null;
+
+function adPagerHtml(total, page, perPage) {
+  const pages = Math.max(1, Math.ceil(total / perPage));
+  const from = total === 0 ? 0 : (page - 1) * perPage + 1;
+  const to = Math.min(page * perPage, total);
+  const label = 'Showing ' + from + '\u2013' + to + ' of ' + total + ' contact' + (total === 1 ? '' : 's') +
+    (AD_STATE.q ? ' matching \u201c' + escapeHtml(AD_STATE.q) + '\u201d' : '');
+  let controls = '';
+  if (pages > 1) {
+    controls = '<span style="display:flex;gap:8px;align-items:center">' +
+      '<button class="btn btn-ghost btn-sm" type="button"' + (page <= 1 ? ' disabled' : '') + ' onclick="adGo(' + (page - 1) + ')">\u2190 Previous</button>' +
+      '<span style="font-size:13px;color:var(--text-secondary)">Page ' + page + ' of ' + pages + '</span>' +
+      '<button class="btn btn-ghost btn-sm" type="button"' + (page >= pages ? ' disabled' : '') + ' onclick="adGo(' + (page + 1) + ')">Next \u2192</button>' +
+      '</span>';
+  }
+  return '<div class="card" style="margin-top:12px"><div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
+    '<span style="color:var(--text-secondary);font-size:13px">' + label + '</span>' + controls + '</div></div>';
+}
+
+async function adLoadContacts() {
+  const el = document.getElementById('contactsTable');
+  const pager = document.getElementById('contactsPager');
+  if (!el) return;
+  const seq = ++AD_STATE.seq;
+  const q = AD_STATE.q;
+  const paging = 'page=' + AD_STATE.page + '&per_page=' + AD_STATE.per_page;
+  try {
+    const data = q
+      ? await API.get('/contacts/search?q=' + encodeURIComponent(q) + '&' + paging)
+      : await API.get('/contacts?' + paging);
+    if (seq !== AD_STATE.seq) return;
+    const contacts = famList(data, 'contacts');
+    const list = Array.isArray(contacts) ? contacts : [];
+    AD_STATE.total = Number((data && data.total) || list.length) || 0;
+    const rows = list.map(c => [
+      escapeHtml(c.name || c.full_name || ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || '\u2014'),
+      escapeHtml(c.email || '\u2014'),
+      escapeHtml(c.phone || '\u2014'),
+      escapeHtml(c.company || c.company_name || '\u2014'),
+      escapeHtml(([c.city, c.state].filter(Boolean).join(', ')) || '\u2014'),
+      `<button class="btn btn-ghost btn-xs" onclick="editContact('${c.id}')">Edit</button> <button class="btn btn-ghost btn-xs" onclick="ctOpenTags('${c.id}')">Tags</button>`
+    ]);
+    el.innerHTML = dataTable(
+      ['Name','Email','Phone','Company','City','Actions'], rows,
+      q ? 'No contacts match \u201c' + escapeHtml(q) + '\u201d.' : 'No contacts yet. Add your first contact to get started.'
+    );
+    if (pager) pager.innerHTML = adPagerHtml(AD_STATE.total, AD_STATE.page, AD_STATE.per_page);
+  } catch (e) {
+    if (seq !== AD_STATE.seq) return;
+    el.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Contacts endpoint: ${escapeHtml(planGateText(e))}</p></div></div>`;
+    if (pager) pager.innerHTML = '';
+  }
+}
+
+function adGo(page) {
+  if (!page || page < 1) return;
+  AD_STATE.page = page;
+  adLoadContacts();
+}
+
+function adSearch(value) {
+  clearTimeout(AD_SEARCH_TIMER);
+  AD_SEARCH_TIMER = setTimeout(() => {
+    const q = (value || '').trim();
+    if (q === AD_STATE.q) return;
+    AD_STATE.q = q;
+    AD_STATE.page = 1;
+    adLoadContacts();
+  }, 300);
+}
+
 function filterContacts(query) {
   // Simple client-side filter on table text
   const table = document.querySelector('#contactsTable table');

@@ -2552,8 +2552,9 @@ const TAB_RENDERERS = {
       '<button class="btn btn-primary btn-sm" onclick="showAddContactModal()">+ Add Contact</button>' +
       '<button class="btn btn-secondary btn-sm" onclick="ctCsvImportPick()">⬆ Import CSV</button>' +
       '<button class="btn btn-secondary btn-sm" onclick="csvExportContacts()">⬇ Export CSV</button>') +
-    '<div class="search-bar"><input type="text" placeholder="Search contacts..." oninput="filterContacts(this.value)"></div>' +
-    '<div id="contactsTable"><div class="loading-wrap"><div class="spinner"></div> Loading contacts...</div></div>';
+    '<div class="search-bar"><input type="text" id="contactsSearch" placeholder="Search contacts..." oninput="ctSearch(this.value)"></div>' +
+    '<div id="contactsTable"><div class="loading-wrap"><div class="spinner"></div> Loading contacts...</div></div>' +
+    '<div id="contactsPager"></div>';
   },
 
   'companies': () => {
@@ -3190,38 +3191,15 @@ const TAB_LOADERS = {
   },
 
   'contacts': async () => {
+    // SERVER-PAGED list (2026-12-01). This loader used to fetch `/contacts` with no page
+    // argument and render `contacts.slice(0, 50)`, so a workspace with more than 50 contacts
+    // could never SEE or SEARCH the rest: the table stopped at 50 and the search box filtered
+    // only the rows already on screen. GET /api/contacts now answers `total` beside the page,
+    // and the search box asks the server (/contacts/search) instead of hiding DOM rows.
     const contactsTableEl = document.getElementById('contactsTable');
     if (!contactsTableEl) return;
-    try {
-      // GET /api/contacts answers {"contacts":[...]}. This reader tested Array.isArray() on the
-      // ENVELOPE, so `rows` stayed empty and the table rendered "No contacts yet" for every
-      // account — which also meant no per-row control (the Tags button wired below, or the
-      // pre-existing Edit button) could ever be clicked (kanban t_4b6f1a5c).
-      const contacts = famList(await API.get('/contacts'), 'contacts');
-      let rows = [];
-      if (Array.isArray(contacts)) {
-        rows = contacts.slice(0, 50).map(c => [
-          escapeHtml(c.name || c.full_name || ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || '—'),
-          escapeHtml(c.email || '—'),
-          escapeHtml(c.phone || '—'),
-          escapeHtml(c.company || c.company_name || '—'),
-          escapeHtml(c.city || '—'),
-          // The Status cell that used to sit here (a badge built from `c.status`) is gone:
-          // GET /api/contacts has never returned a `status` key (`contacts` has no such column), so
-          // the badge showed the same text on every row of every tenant. It is deliberately NOT
-          // replaced with `is_active`: this loader's endpoint (and /api/contacts/search) filter
-          // `WHERE is_active = true`, so a rendered row is active by construction and the badge
-          // still could not vary. Removing the column is the honest arm (kanban t_df4e34aa).
-          `<button class="btn btn-ghost btn-xs" onclick="editContact('${c.id}')">Edit</button> <button class="btn btn-ghost btn-xs" onclick="ctOpenTags('${c.id}')">Tags</button> <button class="btn btn-ghost btn-xs" data-ops="contact-delete" onclick="deleteContact('${c.id}')">Delete</button>`
-        ]);
-      }
-      contactsTableEl.innerHTML = dataTable(
-        ['Name','Email','Phone','Company','City','Actions'], rows,
-        'No contacts yet. Add your first contact to get started.'
-      );
-    } catch(e) {
-      contactsTableEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('your contacts'))}</p></div></div>`;
-    }
+    CT_STATE.page = 1;
+    await ctLoadContacts();
   },
 
   'companies': async () => {
@@ -7448,6 +7426,83 @@ async function aiDraftReply() {
   }
 }
 
+
+// ========== CONTACTS: SERVER PAGING + SERVER SEARCH (2026-12-01) ==========
+// GET /api/contacts and /api/contacts/search both answer {contacts, page, per_page, total}.
+// This state is what makes page 2..N reachable: before it, the tab rendered the first 50 rows
+// and the search box filtered only those rows (so contact 51 was invisible and unfindable).
+const CT_STATE = { page: 1, per_page: 50, q: '', total: 0, seq: 0 };
+let CT_SEARCH_TIMER = null;
+
+function ctPagerHtml(total, page, perPage) {
+  const pages = Math.max(1, Math.ceil(total / perPage));
+  const from = total === 0 ? 0 : (page - 1) * perPage + 1;
+  const to = Math.min(page * perPage, total);
+  const label = 'Showing ' + from + '\u2013' + to + ' of ' + total + ' contact' + (total === 1 ? '' : 's') +
+    (CT_STATE.q ? ' matching \u201c' + escapeHtml(CT_STATE.q) + '\u201d' : '');
+  let controls = '';
+  if (pages > 1) {
+    controls = '<span style="display:flex;gap:8px;align-items:center">' +
+      '<button class="btn btn-ghost btn-sm" type="button"' + (page <= 1 ? ' disabled' : '') + ' onclick="ctGo(' + (page - 1) + ')">\u2190 Previous</button>' +
+      '<span style="font-size:13px;color:var(--text-secondary)">Page ' + page + ' of ' + pages + '</span>' +
+      '<button class="btn btn-ghost btn-sm" type="button"' + (page >= pages ? ' disabled' : '') + ' onclick="ctGo(' + (page + 1) + ')">Next \u2192</button>' +
+      '</span>';
+  }
+  return '<div class="card" style="margin-top:12px"><div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
+    '<span style="color:var(--text-secondary);font-size:13px">' + label + '</span>' + controls + '</div></div>';
+}
+
+async function ctLoadContacts() {
+  const el = document.getElementById('contactsTable');
+  const pager = document.getElementById('contactsPager');
+  if (!el) return;
+  const seq = ++CT_STATE.seq;
+  const q = CT_STATE.q;
+  const paging = 'page=' + CT_STATE.page + '&per_page=' + CT_STATE.per_page;
+  try {
+    const data = q
+      ? await API.get('/contacts/search?q=' + encodeURIComponent(q) + '&' + paging)
+      : await API.get('/contacts?' + paging);
+    if (seq !== CT_STATE.seq) return; // a newer keystroke or page already asked
+    const contacts = famList(data, 'contacts');
+    const list = Array.isArray(contacts) ? contacts : [];
+    CT_STATE.total = Number((data && data.total) || list.length) || 0;
+    const rows = list.map(c => [
+      escapeHtml(c.name || c.full_name || ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || '\u2014'),
+      escapeHtml(c.email || '\u2014'),
+      escapeHtml(c.phone || '\u2014'),
+      escapeHtml(c.company || c.company_name || '\u2014'),
+      escapeHtml(c.city || '\u2014'),
+      `<button class="btn btn-ghost btn-xs" onclick="editContact('${c.id}')">Edit</button> <button class="btn btn-ghost btn-xs" onclick="ctOpenTags('${c.id}')">Tags</button> <button class="btn btn-ghost btn-xs" data-ops="contact-delete" onclick="deleteContact('${c.id}')">Delete</button>`
+    ]);
+    el.innerHTML = dataTable(
+      ['Name','Email','Phone','Company','City','Actions'], rows,
+      q ? 'No contacts match \u201c' + escapeHtml(q) + '\u201d.' : 'No contacts yet. Add your first contact to get started.'
+    );
+    if (pager) pager.innerHTML = ctPagerHtml(CT_STATE.total, CT_STATE.page, CT_STATE.per_page);
+  } catch (e) {
+    if (seq !== CT_STATE.seq) return;
+    el.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('your contacts'))}</p></div></div>`;
+    if (pager) pager.innerHTML = '';
+  }
+}
+
+function ctGo(page) {
+  if (!page || page < 1) return;
+  CT_STATE.page = page;
+  ctLoadContacts();
+}
+
+function ctSearch(value) {
+  clearTimeout(CT_SEARCH_TIMER);
+  CT_SEARCH_TIMER = setTimeout(() => {
+    const q = (value || '').trim();
+    if (q === CT_STATE.q) return;
+    CT_STATE.q = q;
+    CT_STATE.page = 1;
+    ctLoadContacts();
+  }, 300);
+}
 
 // Contact/company filters
 function filterContacts(query) {
