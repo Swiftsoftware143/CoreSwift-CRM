@@ -1483,6 +1483,14 @@
           ? '<div style="margin:10px 0"><button class="btn btn-secondary btn-sm" id="peSumBtn" onclick="peSummarize(\'' + esc(m.id) + '\')">Summarise this message</button>'
             + '<div id="peSummaryBox" style="margin-top:8px;font-size:13px"></div></div>'
           : '')
+        // THE EMAIL-AWARE ASSISTANT (kanban t_13b99a22). Two actions, one rule: the assistant reads
+        // this message's stored text and can only WRITE TEXT. "Draft a reply" puts the model's
+        // answer in the reply box below and leaves it there — the only control that sends is
+        // "Send reply", two fields further down.
+        + '<div style="margin:10px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
+        + '<button class="btn btn-secondary btn-sm" onclick="peAskAi(\'' + esc(m.id) + '\')">🤖 Ask AI about this message</button>'
+        + '<button class="btn btn-secondary btn-sm" onclick="peDraftReply(\'' + esc(m.id) + '\')">✍ Draft a reply</button>'
+        + '<span id="peAiNote" style="font-size:13px;opacity:.75"></span></div>'
         + peAttachmentsHtml(m)
         + peBodyBlock(m)
         + '<label style="display:block;font-size:12px;opacity:.75;margin-bottom:4px">Reply as</label>'
@@ -1501,6 +1509,61 @@
     } catch (e) {
       d.innerHTML = '<div style="padding:12px;color:#b91c1c">' + esc(fail(e)) + '</div>';
     }
+  };
+
+  // ── The email-aware assistant (kanban t_13b99a22) ──────────────────────────────────────────────
+  // Both actions ask the server about THIS message's stored text. Neither can send: peDraftReply
+  // only assigns to the reply textarea, and the sole sender remains window.peReply ("Send reply").
+  window.peAskAi = function (id) {
+    var q = 'What does this message want from me, and what should I answer?';
+    if (typeof window.aiAssistantOpen === 'function') {
+      window.aiAssistantOpen(id, q);
+      return;
+    }
+    // The assistant tab is part of the console shell; if it is somehow absent, say so instead of
+    // dropping the click on the floor.
+    var note = document.getElementById('peAiNote');
+    if (note) note.textContent = 'Open the AI Assistant tab to ask about this message.';
+  };
+
+  window.peDraftReply = async function (id) {
+    var note = document.getElementById('peAiNote');
+    var box = document.getElementById('peText');
+    if (note) note.textContent = 'Writing a draft…';
+    try {
+      var d = await api().post('/ai/assistant', {
+        message_id: id,
+        mode: 'draft_reply',
+        question: 'Write a reply to this message.'
+      });
+      var text = (d && d.answer) || '';
+      if (box) {
+        // UNSENT, deliberately. The composer is the human's to edit and send.
+        box.value = text;
+        box.focus();
+      }
+      if (note) note.textContent = 'Draft is in the reply box — nothing has been sent. Edit it, then press Send reply.';
+    } catch (e) {
+      // A missing AI key answers the server's own plain sentence (503); it is shown verbatim and no
+      // provider was called to produce it.
+      if (note) note.textContent = fail(e);
+    }
+  };
+
+  // Called by the AI Assistant tab's "Draft a reply": opens this message and drops the text into the
+  // same composer, unsent. Rendered lazily, so it waits for the inbox pane to exist.
+  window.peOpenMessageWithDraft = async function (id, text) {
+    if (typeof window.switchTab === 'function') window.switchTab('inbox');
+    var waited = 0;
+    while (!document.getElementById('peDetail') && waited < 5000) {
+      await new Promise(function (r) { setTimeout(r, 100); });
+      waited += 100;
+    }
+    await window.peOpenMessage(id);
+    var box = document.getElementById('peText');
+    if (box) { box.value = text || ''; box.focus(); }
+    var note = document.getElementById('peAiNote');
+    if (note) note.textContent = 'Draft is in the reply box — nothing has been sent. Edit it, then press Send reply.';
   };
 
   window.peReply = async function (id) {
