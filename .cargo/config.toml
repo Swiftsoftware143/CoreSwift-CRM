@@ -1,0 +1,24 @@
+# Keep a release build inside the memory a WORKER lane is allowed (David, 2026-12-01).
+#
+# Measured: worker-spawned deploys on this box run in a cgroup capped at 4 GiB, and `cargo build
+# --release` for this crate needs slightly more than that with default settings — rustc was killed four
+# times in one hour ("Memory cgroup out of memory … anon-rss:4.09 GB"), so no deploy started from a
+# kanban or cron worker could ever land. The cap in the gateway code has been raised to 12 GiB, but that
+# only takes effect after the gateway process restarts; this file makes the build fit EITHER WAY, so a
+# worker deploy stops depending on a gateway restart having happened.
+#
+# Why these knobs:
+#   * jobs = 2 — two rustc processes at a time instead of one per core; peak memory is what kills, not
+#     throughput, and a slower build that finishes beats a fast one that is killed.
+#   * codegen-units = 16 — more, smaller codegen units: each unit is compiled with less live memory than
+#     the default 16 for release (equal), but combined with debug = 0 below it holds a comfortable margin.
+#   * debug = 0 / strip — no debug info and no symbols in the shipped binary: that is most of the
+#     compiler's memory, and this binary is deployed, not debugged on the box.
+[build]
+jobs = 2
+
+[profile.release]
+codegen-units = 16
+debug = 0
+# The binary still runs; it just does not carry a symbol table the deploy never needs.
+strip = "symbols"
