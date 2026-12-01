@@ -1973,11 +1973,12 @@ PATCH /api/account/:id — Update name</pre>
 <!-- ======= 15. THEMES &amp; APPEARANCE ======= -->
 <section id="payment-processors">
 <h2 class="sec-title"><span class="sec-num">💳</span> Taking card payments: Stripe, NMI or Electronic Payments</h2>
-<p><strong>Settings &rarr; Integration Center &rarr; 💳 Payment processor</strong> is where this workspace
-chooses who takes its card payments. Three processors can be saved at the same time &mdash;
-<strong>Stripe</strong> (your own Stripe account, charged directly), <strong>NMI</strong> and
-<strong>Electronic Payments (EPI)</strong> &mdash; and exactly <strong>one</strong> of them is used for
-checkout. The others stay saved and idle. Switching which one is active is a setting on this screen, not
+<p><strong>Settings &rarr; Integration Center &rarr; 💳 Payment processor</strong> is where the keys for
+card payments are saved. Three processors can be saved at the same time &mdash; <strong>Stripe</strong>
+(your own Stripe account, charged directly), <strong>NMI</strong> and <strong>Electronic Payments
+(EPI)</strong> &mdash; and <strong>each plan takes the money on the processor chosen for it</strong>, so
+two plans can be selling through two different processors at the same moment. A plan that has no
+processor of its own uses this account's active processor. Saving keys is a setting on this screen, not
 a rebuild or a support request, so you can try one, keep the others on file and change your mind at any
 time.</p>
 
@@ -2003,9 +2004,28 @@ the value that is already saved.
 account it belongs to and whether the key is a test or a live key, NMI answers a read-only query, and
 Electronic Payments answers with the merchant the key belongs to. You will see the processor's own
 sentence, <em>“Connected as … (test mode)”</em> or its exact refusal if the key is wrong.</li>
-<li>Press <strong>Use for checkout</strong> on the one you want to take the money. One processor at a
-time; the card always says which one is in use.</li>
+<li>Press <strong>Use for checkout</strong> on the processor that plans use when they name none of their
+own. A plan can name its own processor instead &mdash; that is the next section &mdash; and the card
+always says which one is in use.</li>
 </ol>
+
+<h3>One processor per plan &mdash; and two plans can differ</h3>
+<p><strong>Modules &amp; Plans &rarr; Payment processor per plan</strong> is where a plan chooses its own
+processor. Every plan has a row there; pick the processor on that plan's row and press
+<strong>Save</strong>, and a buyer of <em>that</em> plan is taken to that processor's own secure page.
+Two plans can run on two different processors at the same time &mdash; a low-priced plan on Stripe and a
+larger one on NMI, for example &mdash; and moving one plan to another processor changes nothing about the
+rest.</p>
+<p>A plan with no processor of its own uses this account's active processor (the one marked
+<strong>Use for checkout</strong>), so a new plan is sellable as soon as the keys exist. A plan that names
+a processor whose keys are missing is refused in words instead of being quietly charged through a
+different one: the buyer is told <em>&ldquo;Payments are not set up for this workspace yet: NMI is the
+chosen processor but its keys are missing. Nothing was charged.&rdquo;</em>, and no payment is started.
+The same row prints the server's own verdict under the picker &mdash; <em>A buyer can pay on Stripe</em>,
+or <em>That processor has not passed its Test connection</em> &mdash; so a plan that cannot be bought is
+visible before a customer finds it.</p>
+<p>Whichever processor a plan uses, the plan is switched on the same way: only when that processor's
+signed webhook confirms the payment cleared, never on the strength of the buyer coming back to the site.</p>
 
 <h3>The webhook address, and what happens to a delivery</h3>
 <p>Once a processor is saved, the card shows the exact webhook address to paste into that processor's
@@ -2409,8 +2429,25 @@ address</em> is empty, the screen says so and links you there &mdash; a link has
 hostname that answers.</li>
 <li><strong>The portal is a plan feature.</strong> If your plan does not include it, the screen says
 so in words and inviting is refused by the server itself; no amount of pressing gets around it. Ask
-your platform operator to add the portal to your plan, or to grant it to this workspace alone.</li>
+your platform operator to add the portal to your plan, or to grant it to this workspace alone &mdash;
+the next section names both doors.</li>
 </ul>
+
+<h3>Who decides whether this workspace has the portal</h3>
+<p>The client portal is one module in the same per-plan list as every other feature that is switched on
+by plan. Your platform operator decides which plans carry it: on <strong>Modules &amp; Plans</strong>
+the <strong>Client portal</strong> row has a tick box under each plan, and every workspace on a ticked
+plan gets the portal. That is a decision per plan, not a switch each customer flips &mdash; a plan
+without the tick refuses an invite in words, on the server, so trying again changes nothing.</p>
+<p>One workspace can also be granted the portal without changing its plan, or refused it just as
+precisely. The operator does that on <strong>Modules &amp; Plans &rarr; Per-tenant plan &amp;
+overrides</strong>: pick the workspace, tick the client-portal row in the <strong>Override</strong>
+column, and it takes effect at once. An override is read before the plan, so it wins in both directions
+&mdash; granted on a plan that does not sell the portal, or refused on a plan that does.</p>
+<p>The screen you are on tells you which of the two applies: while the portal is not in your plan it
+says so, and says that your operator can add it to your plan or grant it to this workspace alone.
+Nothing about the portal itself changes with the plan &mdash; branding, invite links, files and messages
+behave exactly the same once it is on.</p>
 
 <h3>What the client sees</h3>
 <p>The sign-in page at your portal address asks only for their email &mdash; the same one-use link
