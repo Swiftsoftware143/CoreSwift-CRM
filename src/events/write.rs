@@ -96,7 +96,8 @@ pub async fn create(
               event_type, status, created_by, source, payload, ical_uid, tzid, duration_minutes)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, 'scheduled'),
                    (SELECT id FROM users WHERE id = $11::uuid), $12, '{}'::jsonb, $13, $14, $15)
-           RETURNING id, ical_uid, COALESCE(etag, md5(id::text)) AS etag, sequence, last_modified"#,
+           RETURNING id, COALESCE(ical_uid, id) AS ical_uid, COALESCE(etag, md5(id::text)) AS etag, \
+                      sequence, last_modified"#,
     )
     .bind(Uuid::new_v4())
     .bind(tenant_id)
@@ -136,7 +137,8 @@ pub async fn update(
                   event_type = COALESCE(NULLIF($10, ''), event_type),
                   tzid = $11, duration_minutes = $12, updated_at = now()
             WHERE id = $1 AND tenant_id = $2 AND ical_uid IS NOT NULL
-        RETURNING id, ical_uid, COALESCE(etag, md5(id::text)) AS etag, sequence, last_modified"#,
+        RETURNING id, COALESCE(ical_uid, id) AS ical_uid, COALESCE(etag, md5(id::text)) AS etag, \
+                      sequence, last_modified"#,
     )
     .bind(id)
     .bind(tenant_id)

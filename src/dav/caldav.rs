@@ -729,7 +729,11 @@ async fn delete_item(
 #[derive(Debug, Clone, FromRow)]
 struct CalEvent {
     id: Uuid,
-    ical_uid: Uuid,
+    /// NULLABLE in the schema (webhook/activity rows carry no uid), so it is decoded as `Option`
+    /// even though every query here filters `ical_uid IS NOT NULL`: a non-Option decode of a
+    /// nullable column is the 500 the fleet's from-row gate exists to stop, and the gate is right
+    /// to demand the type match the column rather than trust a WHERE clause.
+    ical_uid: Option<Uuid>,
     etag: Option<String>,
     title: String,
     description: Option<String>,
@@ -749,6 +753,13 @@ impl CalEvent {
     /// the ALTER and the trigger (impossible after the migration, harmless if it happens).
     fn etag(&self) -> String {
         self.etag.clone().unwrap_or_else(|| self.id.to_string())
+    }
+
+    /// The UID as text. The queries that build a `CalEvent` all filter `ical_uid IS NOT NULL`; the
+    /// empty fallback can only be reached by a row that a future query forgot to filter, and an
+    /// empty UID is inert rather than a panic.
+    fn uid_string(&self) -> String {
+        self.ical_uid.map(|uid| uid.to_string()).unwrap_or_default()
     }
 
     fn all_day(&self) -> bool {
@@ -795,7 +806,7 @@ struct ItemView {
 impl ItemView {
     fn from_row(row: &CalEvent, ics: Option<String>) -> Self {
         Self {
-            uid: row.ical_uid.to_string(),
+            uid: row.uid_string(),
             etag: row.etag(),
             modified: row.last_modified,
             ics,
@@ -905,7 +916,7 @@ fn render_event(row: &CalEvent) -> String {
         "PRODID:-//CoreSwift//CoreSwift CRM//EN".to_string(),
         "CALSCALE:GREGORIAN".to_string(),
         "BEGIN:VEVENT".to_string(),
-        format!("UID:{}", row.ical_uid),
+        format!("UID:{}", row.uid_string()),
         format!("DTSTAMP:{}", utc_stamp(row.last_modified)),
         format!("LAST-MODIFIED:{}", utc_stamp(row.last_modified)),
         format!("SEQUENCE:{}", row.sequence),
@@ -1623,7 +1634,7 @@ mod tests {
     fn an_all_day_event_renders_value_date_and_an_exclusive_end() {
         let row = CalEvent {
             id: Uuid::new_v4(),
-            ical_uid: Uuid::new_v4(),
+            ical_uid: Some(Uuid::new_v4()),
             etag: Some("abc".to_string()),
             title: "Company holiday".to_string(),
             description: None,
@@ -1649,7 +1660,7 @@ mod tests {
         let (date, time) = ny_local("2026-03-07", "09:00");
         let row = CalEvent {
             id: Uuid::new_v4(),
-            ical_uid: Uuid::new_v4(),
+            ical_uid: Some(Uuid::new_v4()),
             etag: Some("abc".to_string()),
             title: "Standup, daily; 15m".to_string(),
             description: None,
