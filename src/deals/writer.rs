@@ -1665,6 +1665,29 @@ pub async fn set_status(
     )
     .await?;
 
+    // A DEAL THAT CLOSES NOW MOVES ITS CONTACT'S SCORE (2026-12-01). "Deal closed" is offered on the
+    // Lead Scoring screen and nothing ever fired it, so a rule written for it could not run. This is
+    // the ONE funnel every status door calls (console, API, outside push), so a win counts whichever
+    // door marked it. Only a TRANSITION counts: re-saving an already closed deal must not score twice.
+    // Fire-and-forget — the status write is already durable and must not fail because of scoring.
+    if (is_won || is_lost) && !(deal.is_won || deal.is_lost) {
+        if let Some(contact_id) = updated.contact_id {
+            let db = state.db.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::scoring::engine::calculate_score(
+                    &db,
+                    tenant_id,
+                    contact_id,
+                    "deal_closed",
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "a closed deal could not update the contact's score");
+                }
+            });
+        }
+    }
+
     if let Some(sid) = closed_stage {
         let (row, moved) = move_stage(state, tenant_id, deal_id, sid, actor).await?;
         return Ok(if moved { row } else { updated });
