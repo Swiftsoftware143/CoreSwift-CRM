@@ -5059,6 +5059,26 @@ async function loadProfileTab() {
       '<div class="form-group"><label for="currentPw">Current Password</label><input type="password" id="currentPw" autocomplete="current-password"> <span class="form-hint">Required — proves it is really you.</span></div>',
       '<button class="btn btn-primary" data-ops="profile-password" onclick="changePassword()">Update Password</button>') +
     '<br>' +
+    // CONTACTS IN YOUR OWN ADDRESS BOOK (kanban t_c335f8fa). Apple Contacts, Thunderbird and Outlook
+    // can subscribe to this workspace's contacts over CardDAV. A DAV client cannot send a session
+    // token, so it signs in with the person's email and an APP PASSWORD minted here — the console
+    // password itself is never pasted into a mail client, and revoking a password cuts that device
+    // off without touching anything else.
+    card('Contacts in your address book (Apple Contacts, Thunderbird, Outlook)',
+      '<p style="color:var(--text-secondary);margin:0 0 12px">Add this workspace&rsquo;s contacts to <strong>Apple Contacts</strong>, <strong>Thunderbird</strong> or <strong>Outlook</strong> and keep them in step both ways: a card you add on your phone appears in the console, and a contact you add here appears on the device.</p>' +
+      '<div class="form-group"><label>Server address</label>' +
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><code id="davServerUrl">https://app.coreswiftcrm.com/dav/</code>' +
+        '<button type="button" class="btn btn-secondary" onclick="tlCopyUrl(document.getElementById(\'davServerUrl\').textContent, this)">Copy</button></div>' +
+        '<span class="form-hint">Paste this where the client asks for a CardDAV or address book server.</span></div>' +
+      '<div class="form-group"><label>User name</label><code id="davUserName">' + escapeHtml(p.email) + '</code>' +
+        '<span class="form-hint">Your sign-in email. The password is an app password below &mdash; never your console password.</span></div>' +
+      '<div id="appPwNew" role="status" style="display:none;margin:0 0 14px;padding:12px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary)"></div>' +
+      '<div class="form-group"><label for="appPwLabel">Name this password</label>' +
+        '<input type="text" id="appPwLabel" maxlength="100" placeholder="iPhone Contacts">' +
+        '<span class="form-hint">So you can tell the devices apart when you revoke one.</span></div>' +
+      '<div id="appPwArea"><div class="loading-wrap"><div class="spinner"></div></div></div>',
+      '<button class="btn btn-primary" data-ops="app-password-create" onclick="createAppPassword()">Create app password</button>') +
+    '<br>' +
     // Where a customer turns when the console cannot do the thing they need (cron 2026-11-06).
     // The tenant shell carried NO support address anywhere: the guide told a reader "contact
     // support to change" the login email, and then named no address, so the instruction had no
@@ -5097,6 +5117,97 @@ async function loadProfileTab() {
         '<p style="color:var(--text-secondary);margin:12px 0 0;font-size:13px"><strong>Cancel plan</strong> ends your sign-in, every API key and billing, and keeps your data for 30 days. <strong>Delete account and data</strong> destroys the data and cannot be undone.</p>' +
       '</div>' +
     '</div>';
+  // The app-password list needs its own fetch, so it cannot be part of the HTML string above.
+  loadAppPasswords();
+}
+
+// ── Profile → App passwords (kanban t_c335f8fa) ─────────────────────────────────────────────
+// The credentials a CardDAV client presents. The plaintext password is returned ONCE, by the
+// create call, and never again: this screen can show when a password was last used and revoke it,
+// but it cannot reveal it. The server address is read from the API (not hardcoded here) so the
+// panel and the app cannot drift.
+let APP_PW_ROWS = [];
+
+async function loadAppPasswords() {
+  const area = document.getElementById('appPwArea');
+  if (!area) return;
+  let d;
+  try { d = await API.get('/dav/app-passwords'); }
+  catch (e) {
+    area.innerHTML = '<p role="status" style="color:var(--text-secondary);margin:0">Could not read your app passwords just now. Reload the page to try again.</p>';
+    return;
+  }
+  const urlEl = document.getElementById('davServerUrl');
+  if (urlEl && d.server_url) urlEl.textContent = d.server_url;
+  const userEl = document.getElementById('davUserName');
+  if (userEl && d.username) userEl.textContent = d.username;
+  APP_PW_ROWS = d.passwords || [];
+  if (!APP_PW_ROWS.length) {
+    area.innerHTML = '<p style="color:var(--text-secondary);margin:0">No app passwords yet. Name one above, press <strong>Create app password</strong>, then paste it into your contacts app.</p>';
+    return;
+  }
+  let h = '<table style="width:100%;border-collapse:collapse"><thead><tr>' +
+    '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)">Name</th>' +
+    '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)">Created</th>' +
+    '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)">Last used</th>' +
+    '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)"></th>' +
+    '</tr></thead><tbody>';
+  APP_PW_ROWS.forEach(function (r) {
+    const created = r.created_at ? new Date(r.created_at).toLocaleDateString() : '\u2014';
+    const used = r.last_used_at ? new Date(r.last_used_at).toLocaleString() : 'Never';
+    const revoked = !!r.revoked_at;
+    h += '<tr' + (revoked ? ' style="opacity:.55"' : '') + '>' +
+      '<td style="padding:8px;border-bottom:1px solid var(--border)">' + escapeHtml(r.label) +
+        (revoked ? ' <span style="font-size:12px;color:var(--text-secondary)">(revoked)</span>' : '') + '</td>' +
+      '<td style="padding:8px;border-bottom:1px solid var(--border)">' + escapeHtml(created) + '</td>' +
+      '<td style="padding:8px;border-bottom:1px solid var(--border)">' + escapeHtml(used) + '</td>' +
+      '<td style="padding:8px;border-bottom:1px solid var(--border);text-align:right">' +
+        (revoked ? '' : '<button type="button" class="btn btn-secondary" data-ops="app-password-revoke" onclick="revokeAppPassword(\'' + r.id + '\')">Revoke</button>') +
+      '</td></tr>';
+  });
+  h += '</tbody></table>';
+  area.innerHTML = h;
+}
+
+async function createAppPassword() {
+  const input = document.getElementById('appPwLabel');
+  const label = ((input && input.value) || '').trim();
+  if (!label) { toast('Name this password first \u2014 for example "iPhone Contacts".', 'error'); return; }
+  const btn = document.querySelector('[data-ops="app-password-create"]');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await API.post('/dav/app-passwords', { label: label });
+    const box = document.getElementById('appPwNew');
+    if (box) {
+      box.style.display = 'block';
+      box.innerHTML = '<p style="margin:0 0 8px"><strong>Your new app password</strong> \u2014 copy it now; it is shown only once.</p>' +
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+          '<code id="appPwValue" style="font-size:15px;padding:8px 10px;background:var(--bg-secondary);border-radius:6px">' + escapeHtml(res.password) + '</code>' +
+          '<button type="button" class="btn btn-secondary" onclick="tlCopyUrl(document.getElementById(\'appPwValue\').textContent, this)">Copy</button>' +
+        '</div>' +
+        '<p class="form-hint" style="margin:8px 0 0">In your contacts app use server <code>' + escapeHtml(res.server_url) + '</code>, user <strong>' + escapeHtml(res.username) + '</strong>, and this password.</p>';
+    }
+    if (input) input.value = '';
+    toast('App password created', 'success');
+    loadAppPasswords();
+  } catch (e) {
+    toast('Could not create the app password: ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function revokeAppPassword(id) {
+  const row = (APP_PW_ROWS || []).filter(function (r) { return r.id === id; })[0];
+  const label = row ? row.label : 'this password';
+  if (!confirm('Revoke "' + label + '"? Any device using it stops syncing straight away.')) return;
+  try {
+    await API.del('/dav/app-passwords/' + encodeURIComponent(id));
+    toast('App password revoked', 'success');
+    loadAppPasswords();
+  } catch (e) {
+    toast('Could not revoke it: ' + e.message, 'error');
+  }
 }
 
 // Paint the header chip's picture (or the initial letter) from STATE.user.avatar_url, and keep the
@@ -17535,7 +17646,8 @@ async function bkSavePay() {
 }
 
 function bkResourcePanel(res, kind) {
-  const priceLabel = kind === 'date_range' ? 'Price per day (cents)' : 'Price (cents)';
+  // The label must match what the operator types: dollars, not cents (David, 2026-12-01).
+  const priceLabel = kind === 'date_range' ? 'Price per day ($)' : 'Price ($)';
   const rows = res.map(function (r) {
     return '<tr><td><strong>' + escapeHtml(r.name) + '</strong>' +
       (r.exclusive ? ' <span class="badge" title="Closes every other position on a date this one is sold">Exclusive</span>' : '') + '</td>' +
@@ -17552,10 +17664,10 @@ function bkResourcePanel(res, kind) {
                 : '<p class="muted">Nothing bookable yet. Add the first one below.</p>') +
     '<div class="bk-form" id="bkResAddForm" style="margin-top:12px">' +
       '<label>Name<input id="bkResName" placeholder="' + (kind === 'inventory' ? 'Top sponsor' : kind === 'date_range' ? 'Featured listing 30 days' : 'Discovery call') + '"></label>' +
-      '<label>' + priceLabel + '<input id="bkResPrice" type="number" value="' + (kind === 'appointment' ? 0 : 20000) + '"></label>' +
+      '<label>' + priceLabel + '<input id="bkResPrice" type="number" min="0" step="0.01" inputmode="decimal" value="' + (kind === 'appointment' ? '0' : '200.00') + '"><span class="muted" style="font-weight:400">In dollars and cents — type 135 for $135.00</span></label>' +
       // THE "WAS" PRICE (2026-11-23): a founders rate needs the old figure beside it. Display only —
       // the amount charged is always the price above, and this never reaches pricing or checkout.
-      '<label>Compare-at price (cents)<input id="bkResCompare" type="number" min="0" placeholder="leave empty for none">' +
+      '<label>Compare-at price ($)<input id="bkResCompare" type="number" min="0" step="0.01" inputmode="decimal" placeholder="leave empty for none">' +
         '<span class="muted" style="font-weight:400">Shown struck through beside the price, only when it is higher. Customers are charged the price above.</span></label>' +
       '<label>Length (min)<input id="bkResDur" type="number" value="' + (kind === 'appointment' ? 30 : 60) + '"></label>' +
       // THE ARTWORK SPEC (ZaarHub, 2026-11-24): the confirmation email states it, so it belongs to the
@@ -17617,8 +17729,12 @@ function bkEditResource(id) {
   BK.editing = id;
   var set = function (elId, v) { var el = document.getElementById(elId); if (el) el.value = (v == null ? '' : v); };
   set('bkResName', r.name);
-  set('bkResPrice', r.price_cents);
-  set('bkResCompare', r.compare_at_price_cents);
+  // DOLLARS IN THE FORM, CENTS ON THE WIRE (David, 2026-12-01: "why are the price points still in
+  // cents? it should be in dollars"). The API stores integer cents — correct for money — but an
+  // operator types and reads dollars, so the form converts at both edges. Before this, editing a
+  // $135.00 position showed 13500 and typing 135 charged $1.35.
+  set('bkResPrice', ((r.price_cents || 0) / 100).toFixed(2));
+  set('bkResCompare', (r.compare_at_price_cents == null ? '' : (r.compare_at_price_cents / 100).toFixed(2)));
   set('bkResDur', r.duration_min);
   set('bkResCap', r.capacity);
   set('bkResBuf', r.buffer_min);
@@ -17675,7 +17791,7 @@ function bkResourceBody(name) {
   var cmpRaw = cmpEl ? String(cmpEl.value || '').trim() : '';
   return {
     name: name,
-    price_cents: num('bkResPrice', 0),
+    price_cents: Math.round(num('bkResPrice', 0) * 100),
     compare_at_price_cents: cmpRaw === '' ? null : parseInt(cmpRaw, 10),
     duration_min: num('bkResDur', 30),
     capacity: num('bkResCap', 1),
@@ -17719,10 +17835,11 @@ async function bkAddResource() {
   try {
     await bkCall('POST', '/calendars/' + BK.current + '/resources', {
       name: name,
-      price_cents: parseInt(document.getElementById('bkResPrice').value, 10) || 0,
+      // dollars typed by the operator, cents on the wire
+      price_cents: Math.round((parseFloat(document.getElementById('bkResPrice').value) || 0) * 100),
       compare_at_price_cents: (function () {
         const v = (document.getElementById('bkResCompare').value || '').trim();
-        return v === '' ? null : parseInt(v, 10);
+        return v === '' ? null : Math.round((parseFloat(v) || 0) * 100);
       })(),
       duration_min: parseInt(document.getElementById('bkResDur').value, 10) || 30,
       capacity: parseInt(document.getElementById('bkResCap').value, 10) || 1,
