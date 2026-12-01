@@ -1156,6 +1156,30 @@ pub async fn purge_contact(
             .fetch_all(&state.db)
             .await
             .map_err(|e| format!("could not list the client's files: {e}"))?;
+    // The client's SIGN-IN CREDENTIALS go too. `portal_login_tokens` is keyed by ADDRESS, not by the
+    // contact id, so deleting the contact cascades to nothing here: without this the erased person's
+    // link rows (used or not) outlived them, and the erasure promise is "the data is gone", not "the
+    // files are gone". Read the address BEFORE the contact row is removed (the caller deletes it
+    // immediately after), then delete every token that address ever minted in this workspace.
+    if let Some(address) = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT lower(email) FROM contacts WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(contact_id)
+    .bind(tenant_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    {
+        let _ = sqlx::query(
+            "DELETE FROM portal_login_tokens WHERE tenant_id = $1 AND lower(address) = $2",
+        )
+        .bind(tenant_id)
+        .bind(&address)
+        .execute(&state.db)
+        .await;
+    }
     if keys.is_empty() {
         return Ok(0);
     }
