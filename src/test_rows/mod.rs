@@ -635,10 +635,19 @@ async fn commit_deletions(state: &AppState, claims: &Claims, ids: &[Uuid]) -> Ap
     // caller has not seen is worse than one that deletes nothing, so this is deliberately
     // all-or-nothing (the opposite of a UI bulk delete, where partial is the kinder outcome).
     if !refused.is_empty() {
+        // Count DISTINCT rows, not refusal lines: one row can be refused on two grounds at once
+        // (a tier-C address inside a refused workspace), and an operator reading "2 of 1" learns
+        // the wrong number.
+        let mut refused_ids: Vec<String> = refused
+            .iter()
+            .filter_map(|v| v.get("id").and_then(|i| i.as_str()).map(str::to_string))
+            .collect();
+        refused_ids.sort();
+        refused_ids.dedup();
         tx.rollback().await?;
         return Err(AppError::BadRequest(format!(
             "refusing to delete: {} of {} id(s) are not deletable — {}",
-            refused.len(),
+            refused_ids.len(),
             ids.len(),
             serde_json::to_string(&refused).unwrap_or_else(|_| "[]".into())
         )));
