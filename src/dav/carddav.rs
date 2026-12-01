@@ -94,6 +94,29 @@ async fn handle(state: &AppState, path: &str, req: Request) -> Response {
         Err(refusal) => return refusal,
     };
 
+    // CalDAV (kanban t_06fe2335) lives in the same tree and under the same credential, and its
+    // paths are NOT contact paths. The branch must come BEFORE the CardDAV path parse: a
+    // `calendars/<me>/…` path is not a valid contact path, so parsing it first answered 404 and the
+    // calendar was never reached. `*path` keeps its leading slash on some axum versions, so compare
+    // without it.
+    let normalized = path.trim_start_matches('/');
+    if normalized == "calendars" || normalized.starts_with("calendars/") {
+        let depth = depth_of(&headers);
+        let (_, body) = req.into_parts();
+        let bytes: Bytes = match axum::body::to_bytes(body, MAX_BODY).await {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return plain(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "That request body is larger than CoreSwift accepts for one calendar file.",
+                )
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        return super::caldav::dispatch(state, &user, normalized, &method, &headers, &text, depth)
+            .await;
+    }
+
     let target = match parse(path) {
         Some(target) => target,
         None => return not_found(),
@@ -118,16 +141,6 @@ async fn handle(state: &AppState, path: &str, req: Request) -> Response {
         }
     };
     let text = String::from_utf8_lossy(&bytes).to_string();
-
-    // CalDAV (kanban t_06fe2335) lives in the same tree and under the same credential. The path is
-    // handed over here, AFTER authentication and body read, so there is exactly one auth path and
-    // one body limit for every DAV request; a second dispatcher would need a second copy of both.
-    // `*path` keeps its leading slash on some axum versions, so compare without it.
-    let normalized = path.trim_start_matches('/');
-    if normalized == "calendars" || normalized.starts_with("calendars/") {
-        return super::caldav::dispatch(state, &user, normalized, &method, &headers, &text, depth)
-            .await;
-    }
 
     match method.as_str() {
         "OPTIONS" => options_response(),
