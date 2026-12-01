@@ -144,10 +144,30 @@ pub async fn payment_readiness(
         }));
     }
 
+    // THE OTHER MONEY DOOR (2026-11-30). A card till is not the only way a visitor can be told to
+    // pay: the public price list carries the operator's own "how to pay" words (admin_settings key
+    // `billing`, `payment_instructions`), and the page HIDES that block when they are empty. Two
+    // different gaps then look identical from the console — "no processor" and "nobody is told how
+    // to pay" — so both are answered in one read. Measured on this install before the change: every
+    // paid plan was `no_processor` AND the instructions were empty, i.e. a visitor had no stated
+    // path to pay at all while the card only ever named the processor.
+    let how_to_pay = crate::billing_instructions::load(&s.db).await;
+    let how_to_pay_written = how_to_pay
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+
     Ok(Json(json!({
         "can_sell": !paid.is_empty() && ok_count == paid.len(),
         // "the card till is wired at all" — one working processor beside the plans that use it.
         "card_checkout": ok_count > 0,
+        // Can a VISITOR on the public price list be told how to send the money, by either door?
+        "how_to_pay": {
+            "written": how_to_pay_written,
+            // The pricing page renders the block only when the words exist; same fact, named for a reader.
+            "shown_on_pricing_page": how_to_pay_written,
+        },
+        "visitor_can_pay": ok_count > 0 || how_to_pay_written,
         "paid_plans": paid.len(),
         "plans_ok": ok_count,
         "unpayable_plans": unpayable,

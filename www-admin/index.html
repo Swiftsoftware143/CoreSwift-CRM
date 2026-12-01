@@ -4311,6 +4311,10 @@ async function loadPaymentGap() {
   // `stripe_configured: false, card_checkout: false` with 4 of 4 paid plans `no_link`, while
   // `available-providers` already lists `stripe` and the checkout route exists.
   const noCardCheckout = r.card_checkout !== true;
+  // THE SECOND DOOR (2026-11-30): the public price list can also carry the operator's own "how to
+  // pay" words, and the page hides that block while they are empty. Nothing else on the console
+  // says so, so a visitor with no card till and no written instructions has no stated path to pay.
+  const noHowToPay = !(r.how_to_pay && r.how_to_pay.written === true);
   // Definitive blockers only. An unknown link is not proof of a dead till.
   if (missing.length + unusable.length + dead.length === 0) { box.innerHTML = ''; return; }
   const parts = [];
@@ -4325,6 +4329,9 @@ async function loadPaymentGap() {
   }
   if (noCardCheckout) {
     parts.push('Card payments inside the app are not set up: open Integration Center → Payment processors, paste your Stripe, NMI or Electronic Payments keys in your own SwiftSoftware workspace and press Test connection — then every plan can be bought with a card on the processor it names.');
+  }
+  if (noHowToPay) {
+    parts.push('And the price list does not tell a visitor how to pay either: open Billing → How Customers Pay and write the directions. Until you do, the public pricing page hides that block, so a visitor who wants a paid plan is never told where the money goes.');
   }
   const why = parts.join(' ');
   box.innerHTML = '<div class="card" data-console="payments-closed" data-payment-provider-missing="1" style="border-left:4px solid #dc2626">'
