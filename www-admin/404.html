@@ -72,9 +72,32 @@
   <p>The address may have a typo, or the link may be out of date. Nothing has changed for your accounts.</p>
   <a class="btn" href="/">Back to the console</a>
   <nav class="links">
-    <a href="/admin-guide.html">Admin guide</a>
+    <!-- The admin guide is setup documentation, so it is NOT a public file (kanban t_f0a1f538): the raw
+         /admin-guide.html path is 301'd to this console on every vhost. Read the bytes through the
+         session instead; with no session (or a refusal) fall back to the console root, which is where
+         this page's own "Back to the console" button goes. -->
+    <a href="#" id="admin-guide-404-link">Admin guide</a>
   </nav>
 </main>
+<script>
+(function () {
+  var link = document.getElementById('admin-guide-404-link');
+  if (!link) return;
+  link.addEventListener('click', function (e) {
+    e.preventDefault();
+    var t = null;
+    try { t = localStorage.getItem('crm_token'); } catch (err) { t = null; }
+    if (!t) { location.href = '/'; return; }
+    fetch('/api/docs/admin-guide', { headers: { 'Authorization': 'Bearer ' + t } })
+      .then(function (r) {
+        if (!r.ok) throw new Error(String(r.status));
+        return r.text();
+      })
+      .then(function (html) { document.open(); document.write(html); document.close(); })
+      .catch(function () { location.href = '/'; });
+  });
+})();
+</script>
 <script id="cs-theme-shared-js">/* the switch itself (shared): describes what pressing it will DO, not the current state */
 (function(){
   function label(){var t=document.documentElement.getAttribute('data-theme')==='dark';

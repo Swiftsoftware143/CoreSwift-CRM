@@ -403,10 +403,13 @@ tr:hover td{background:var(--bg-hover)}
     </nav>
     <div class="sidebar-search-empty" id="sidebarSearchEmpty" style="display:none">No screen matches that.</div>
     <div class="sidebar-footer">
-      <!-- The admin guide, on THIS origin (fleet guide-path standard, kanban t_d767f3f8):
-           the admin surface serves /admin-guide.html; the console nav links it same-origin
-           instead of a bare prose mention or a cross-origin hop to the marketing root. -->
-      <a class="nav-item" id="admin-guide-link" href="/admin-guide.html" style="text-decoration:none">
+      <!-- The admin guide, read INSIDE this console through the session (kanban t_f0a1f538, 2026-12-01).
+           The document is setup documentation, so it must never be a public file: the raw
+           /admin-guide.html path is 301'd to this console on every vhost, and this item opens the
+           bytes from /api/docs/admin-guide (a browser navigation to a static file carries no
+           Authorization header, so the web server could never tell the owner from a stranger). -->
+      <a class="nav-item" id="admin-guide-link" href="#" role="button"
+         onclick="event.preventDefault();csOpenDoc('admin-guide');return false;" style="text-decoration:none">
         <span class="nav-icon">📖</span>
         <span class="nav-text">Admin Guide</span>
       </a>
@@ -1318,6 +1321,69 @@ function themeToggle() {
   if (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) saved = 'light';
   document.documentElement.setAttribute('data-theme', saved === 'light' ? 'light' : 'dark');
 })();
+
+// ── THE SETUP DOCUMENTS ARE READ INSIDE THE OPERATOR CONSOLE (kanban t_f0a1f538, 2026-12-01) ────
+// The Admin Guide used to be a plain navigation to `/admin-guide.html` — a PUBLIC file that answered
+// 200 with no session on four hosts (measured 2026-12-01). It is an operator runbook (deployment,
+// signing keys, impersonation doors, API-key roles), so David's rule applies: setup documentation is
+// NEVER before the login. The raw path is now 301'd to this console on every vhost, and the document is
+// read here through the authenticated API (`/api/docs/admin-guide`) into an overlay in the console.
+// A link BETWEEN documents re-routes into the same overlay instead of navigating to a closed path.
+const DOC_TITLES = {
+  guide: 'User guide', onboarding: 'The setup order that works', help: 'Help',
+  'admin-guide': 'Admin guide'
+};
+const DOC_NAME_RE = /^(?:https?:\/\/[^/]+)?\/?(guide|onboarding|help|admin-guide)\.html(?:#.*)?$/;
+
+function csDocOverlay() {
+  let ov = document.getElementById('csDocOverlay');
+  if (ov) return ov;
+  ov = document.createElement('div');
+  ov.id = 'csDocOverlay';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#fff;display:flex;flex-direction:column';
+  ov.innerHTML =
+    '<div style="display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid #e5e7eb;background:#fff">' +
+      '<strong id="csDocTitle" style="flex:1;font-size:15px;color:#16181d"></strong>' +
+      '<button class="btn btn-secondary btn-sm" id="csDocClose" type="button">Close</button>' +
+    '</div>' +
+    '<iframe id="csDocFrame" title="Setup document" style="flex:1;width:100%;border:0"></iframe>';
+  document.body.appendChild(ov);
+  ov.querySelector('#csDocClose').addEventListener('click', function () { ov.remove(); });
+  return ov;
+}
+
+// The document is same-origin (srcdoc), so its own links can be read and re-routed into the viewer
+// instead of navigating to a path this app now closes on purpose.
+function csBindDocLinks(frameDoc) {
+  if (!frameDoc || frameDoc.__csDocBound) return;
+  frameDoc.__csDocBound = true;
+  frameDoc.addEventListener('click', function (e) {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const m = DOC_NAME_RE.exec((a.getAttribute('href') || '').trim());
+    if (!m) return;
+    e.preventDefault();
+    csOpenDoc(m[1]);
+  });
+}
+
+async function csOpenDoc(name) {
+  try {
+    const res = await fetch('/api/docs/' + encodeURIComponent(name), {
+      headers: { 'Authorization': 'Bearer ' + STATE.token }
+    });
+    if (res.status === 401) { toast('Sign in again to read the guide.', 'error'); return; }
+    if (!res.ok) { toast('Could not open that document (' + res.status + ').', 'error'); return; }
+    const html = await res.text();
+    const ov = csDocOverlay();
+    ov.querySelector('#csDocTitle').textContent = DOC_TITLES[name] || name;
+    const frame = ov.querySelector('#csDocFrame');
+    frame.onload = function () {
+      try { csBindDocLinks(frame.contentDocument); } catch (e) { /* never block the document */ }
+    };
+    frame.srcdoc = html;
+  } catch (e) { toast('Could not open that document: ' + e.message, 'error'); }
+}
 
 function logout(silent) {
   STATE.token = null;
