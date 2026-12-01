@@ -450,6 +450,236 @@ fn compose_subject(context: &str, name: &str, assessment: &ChurnAssessment) -> S
     }
 }
 
+/// The ONE plain-English sentence every AI surface answers when the account has no provider key.
+///
+/// Shared with `POST /private-email/messages/:id/summarize` (kanban t_13b99a22) so the two buttons
+/// describe the same state in the same words instead of drifting into two different explanations.
+pub const NO_AI_KEY_SENTENCE: &str =
+    "AI features need an AI provider key on this account. Add one in Settings, then this will work.";
+
+/// The system prompt for a factual question about the account's own mail.
+const ASSISTANT_SYSTEM: &str = "You answer questions about a business's own email for the person \
+who owns that inbox. Use ONLY the messages supplied below. Never use outside knowledge about a \
+sender, a company, a product or anyone named. If the answer is not in the supplied messages, say \
+plainly that it is not in the messages and stop there — do not guess and do not offer a likely \
+answer. Never invent a name, a number, a date, an amount, a deadline or a promise. When the \
+messages do contain the answer, give it and name the message it came from. Answer in at most six \
+short sentences of plain English.";
+
+/// The system prompt for "Draft a reply" — the answer is placed in the composer, NEVER sent.
+const ASSISTANT_DRAFT_SYSTEM: &str = "You write the body of a reply to ONE email, on behalf of the \
+business that received it. Use ONLY the facts in that email — never invent a name, a number, a \
+date, an amount, a deadline or a promise, and never commit the business to anything the email does \
+not already state. If the sender asked something the email does not answer, the reply says a person \
+will check and come back, instead of guessing. Write the reply body only: no subject line, no \
+\"Subject:\" prefix, no signature block, no markdown, plain English, at most 150 words.";
+
+/// `POST /api/ai/assistant` — ask a question about this account's OWN mail.
+///
+/// Two rules, both from David's standing AI rule (B205) and the private-email parity card
+/// (t_13b99a22):
+///   * the model is given STORED ROWS and nothing else — a message by id (subject / sender /
+///     body cut to the same 6000 characters the summarise button uses), or the ten newest inbox
+///     messages plus the folder counts the sidebar shows. A caller cannot inject context;
+///   * the answer is TEXT. Nothing here sends mail: the only senders are the private-email routes,
+///     so "Draft a reply" can fill a composer and can never deliver.
+///
+/// The call goes through `route_to_llm_tracked`, so the spend appears on `GET /api/ai/usage` as the
+/// `email_assistant` feature rather than vanishing.
+pub async fn assistant(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(r): Json<AssistantRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use sqlx::Row;
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let question = r.question.trim().to_string();
+    if question.is_empty() {
+        return Err(AppError::Validation("Type a question first.".into()));
+    }
+    let mode = r.mode.as_deref().unwrap_or("answer").trim().to_string();
+    if mode != "answer" && mode != "draft_reply" {
+        return Err(AppError::Validation(
+            "The assistant can answer a question or draft a reply — nothing else.".into(),
+        ));
+    }
+    if mode == "draft_reply" && r.message_id.is_none() {
+        return Err(AppError::Validation(
+            "Pick a message first, then the assistant can draft a reply to it.".into(),
+        ));
+    }
+
+    // NO KEY, NO PRETENDED ANSWER. Refused before any provider is touched, so an account without a
+    // key produces zero provider calls and zero `ai_usage` rows.
+    let mk = crate::provider_keys::model_keys_with_source(&s.db, tid).await;
+    if mk.keys.is_empty() {
+        return Err(AppError::ServiceUnavailable(NO_AI_KEY_SENTENCE.into()));
+    }
+
+    // ── CONTEXT: stored rows, tenant-scoped, built here and never supplied by the caller ──
+    let mut context = serde_json::Map::new();
+    let user_prompt: String;
+    match r.message_id {
+        Some(mid) => {
+            let row = sqlx::query(
+                "SELECT subject, from_address, from_name, received_at, body_plain
+                   FROM private_email_messages
+                  WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(mid)
+            .bind(tid)
+            .fetch_optional(&s.db)
+            .await
+            .map_err(AppError::Database)?
+            // Another account's id looks exactly like a missing one — never "forbidden", which would
+            // confirm the row exists somewhere else.
+            .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
+
+            let subject: String = row.try_get("subject").unwrap_or_default();
+            let from_address: String = row.try_get("from_address").unwrap_or_default();
+            let from_name: Option<String> = row.try_get("from_name").ok();
+            let body: String = row.try_get("body_plain").unwrap_or_default();
+            let received_at: chrono::DateTime<chrono::Utc> = row
+                .try_get("received_at")
+                .unwrap_or_else(|_| chrono::Utc::now());
+            let sender = match from_name.as_deref() {
+                Some(n) if !n.trim().is_empty() => format!("{} <{}>", n.trim(), from_address),
+                _ => from_address.clone(),
+            };
+
+            // Same cut as the summarise button: the question is about the message's meaning, not
+            // about posting a book to a model.
+            let cut: String = body.chars().take(6000).collect();
+            let truncated = body.chars().count() > cut.chars().count();
+            context.insert("kind".into(), json!("message"));
+            context.insert("message_id".into(), json!(mid));
+            context.insert("subject".into(), json!(subject));
+            context.insert("from".into(), json!(sender));
+            context.insert("received_at".into(), json!(received_at.to_rfc3339()));
+            context.insert("body_truncated".into(), json!(truncated));
+
+            user_prompt = if mode == "draft_reply" {
+                format!(
+                    "The email to reply to:\nFrom: {}\nReceived: {}\nSubject: {}\n\n{}\n\n\
+                     What the owner asked for: {}",
+                    sender,
+                    received_at.to_rfc3339(),
+                    subject,
+                    cut,
+                    question
+                )
+            } else {
+                format!(
+                    "The owner's question: {}\n\nMessage:\nFrom: {}\nReceived: {}\nSubject: {}\n\n{}",
+                    question,
+                    sender,
+                    received_at.to_rfc3339(),
+                    subject,
+                    cut
+                )
+            };
+        }
+        None => {
+            let rows = sqlx::query(
+                "SELECT subject, from_address, from_name, received_at
+                   FROM private_email_messages
+                  WHERE tenant_id = $1 AND (folder = 'inbox' OR folder LIKE 'inbox/%')
+                  ORDER BY received_at DESC
+                  LIMIT 10",
+            )
+            .bind(tid)
+            .fetch_all(&s.db)
+            .await
+            .map_err(AppError::Database)?;
+
+            let counts = crate::private_email::messages_handler::folder_counts(&s.db, tid)
+                .await
+                .map_err(AppError::Database)?;
+
+            let mut listed = String::new();
+            for row in &rows {
+                let subject: String = row.try_get("subject").unwrap_or_default();
+                let from_address: String = row.try_get("from_address").unwrap_or_default();
+                let from_name: Option<String> = row.try_get("from_name").ok();
+                let received_at: chrono::DateTime<chrono::Utc> = row
+                    .try_get("received_at")
+                    .unwrap_or_else(|_| chrono::Utc::now());
+                listed.push_str(&format!(
+                    "- {} — {} — {}\n",
+                    received_at.format("%Y-%m-%d %H:%M"),
+                    if subject.trim().is_empty() {
+                        "(no subject)"
+                    } else {
+                        subject.trim()
+                    },
+                    match from_name.as_deref() {
+                        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+                        _ => from_address,
+                    }
+                ));
+            }
+            // A model handed an empty list will answer anyway; say so instead of letting it fill the
+            // silence with a plausible-sounding inbox.
+            let listed = if listed.trim().is_empty() {
+                "(there are no messages in the inbox)".to_string()
+            } else {
+                listed
+            };
+
+            context.insert("kind".into(), json!("inbox"));
+            context.insert("messages_read".into(), json!(rows.len()));
+            context.insert("folders".into(), json!(counts.summary_sentence()));
+
+            user_prompt = format!(
+                "The owner's question: {}\n\nFolder counts right now: {}\n\n\
+                 The ten newest inbox messages (sender, subject, arrival — bodies are not supplied \
+                 in this answer mode; open a message and ask about it for its text):\n{}",
+                question,
+                counts.summary_sentence(),
+                listed
+            );
+        }
+    }
+
+    let system = if mode == "draft_reply" {
+        ASSISTANT_DRAFT_SYSTEM
+    } else {
+        ASSISTANT_SYSTEM
+    };
+
+    match crate::ai::router::route_to_llm_tracked(
+        &s.db,
+        tid,
+        "email_assistant",
+        "deepseek",
+        &mk,
+        system,
+        &user_prompt,
+    )
+    .await
+    {
+        Ok(answer) => Ok(Json(json!({
+            "answer": answer,
+            "mode": mode,
+            "message_id": r.message_id,
+            "context": context,
+            // A draft is text for a composer. Stated in the payload so no client can read this
+            // response as "sent".
+            "sent": false,
+        }))),
+        Err(e) => Err(AppError::ServiceUnavailable(format!(
+            "The AI provider did not answer, so there is no {}: {}",
+            if mode == "draft_reply" {
+                "draft"
+            } else {
+                "answer"
+            },
+            e
+        ))),
+    }
+}
+
 /// `GET /api/ai/usage` — what the AI has actually cost this account, and with whose key.
 ///
 /// Four questions an owner asks and could not answer before: how much have I used this month, on what,

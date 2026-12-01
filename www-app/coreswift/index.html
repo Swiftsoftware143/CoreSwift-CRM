@@ -2629,24 +2629,11 @@ const TAB_RENDERERS = {
 
   'inbox': () => inboxShell(),
 
-  'ai-assistant': () => {
-    return pageHeader('AI Assistant', 'Your AI-powered CRM assistant') +
-    '<div class="chat-container">' +
-      '<div class="chat-messages" id="chatMessages">' +
-        '<div class="chat-msg assistant">' +
-          '<div class="msg-role">AI Assistant</div>' +
-          'Connect an LLM provider (OpenAI, DeepSeek, Anthropic) in the <a href="#" onclick="switchTab(&#39;integrations&#39;)">Integration Center</a> to get started.' +
-        '</div>' +
-      '</div>' +
-      '<div class="chat-input-area">' +
-        '<select id="chatModel" style="padding:8px 12px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-sm);color:var(--text-primary);font-size:.85rem">' +
-          '<option value="">Select model...</option>' +
-        '</select>' +
-        '<input type="text" id="chatInput" placeholder="Ask me anything about your CRM..." onkeydown="if(event.key===&#39;Enter&#39;)sendChat()">' +
-        '<button class="btn btn-primary" onclick="sendChat()">Send</button>' +
-      '</div>' +
-    '</div>';
-  },
+  // 'ai-assistant' is registered further down by `TAB_RENDERERS['ai-assistant'] = aiShell`. The chat
+  // pane that used to live HERE was dead code: it was overwritten by that registration on load, and
+  // its sendChat() appended a canned "Connect an LLM provider" bubble without ever calling the
+  // server. Removed rather than left to rot (kanban t_13b99a22) — the live tab now carries a real
+  // email-aware assistant.
 
   'tracked-links': () => {
     // The rows come from the loader below (TAB_LOADERS['tracked-links'] -> loadTrackedLinksTab).
@@ -7370,17 +7357,97 @@ function whDelete(id) {
 // NOTE: showAddUserModal() was removed here — the Users tab is read-only because no platform
 // route creates a user inside an arbitrary workspace, and the modal only faked one.
 
-// Chat
-function sendChat() {
-  const input = document.getElementById('chatInput');
-  const msg = input.value.trim();
-  if (!msg) return;
-  const container = document.getElementById('chatMessages');
-  container.innerHTML += `<div class="chat-msg user"><div class="msg-role">You</div>${escapeHtml(msg)}</div>`;
-  input.value = '';
-  container.innerHTML += `<div class="chat-msg assistant"><div class="msg-role">AI Assistant</div><em style="color:var(--text-muted)">Connect an LLM provider in the Integration Center to enable AI responses.</em></div>`;
+// ── Email-aware assistant (kanban t_13b99a22) ───────────────────────────────────────────────────
+// The old sendChat() appended a canned "Connect an LLM provider in the Integration Center" bubble
+// and never called the server — a dead surface pretending to be a chat. It now POSTs
+// /ai/assistant, which builds its context from THIS account's stored mail, and prints the server's
+// own plain-English sentence when there is no provider key (nothing is sent to a provider in that
+// case, so a fake assistant voice would have been a lie).
+function aiChatBubble(role, html, muted) {
+  var container = document.getElementById('aiChatLog') || document.getElementById('chatMessages');
+  if (!container) return;
+  var div = document.createElement('div');
+  div.className = 'chat-msg ' + (role === 'You' ? 'user' : 'assistant');
+  div.style.cssText = 'padding:10px 12px;border-radius:10px;background:' +
+    (role === 'You' ? 'rgba(59,130,246,.12)' : 'var(--bg-secondary)') + ';white-space:pre-wrap;line-height:1.45';
+  div.innerHTML = '<div class="msg-role" style="font-size:11px;text-transform:uppercase;letter-spacing:.04em;opacity:.6;margin-bottom:4px">' +
+    escapeHtml(role) + '</div><div' + (muted ? ' style="color:var(--text-muted)"' : '') + '>' + html + '</div>';
+  container.appendChild(div);
   container.scrollTop = container.scrollHeight;
 }
+
+async function sendChat() {
+  const input = document.getElementById('chatInput');
+  const msg = (input ? input.value : '').trim();
+  if (!msg) return;
+  const sel = document.getElementById('aiChatMsg');
+  const messageId = sel && sel.value ? sel.value : undefined;
+  const sendBtn = document.getElementById('aiChatSend');
+  aiChatBubble('You', escapeHtml(msg));
+  if (input) input.value = '';
+  if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = 'Thinking…'; }
+  aiChatBubble('AI Assistant', 'Reading your mail…', true);
+  const log = document.getElementById('aiChatLog') || document.getElementById('chatMessages');
+  const pending = log ? log.lastChild : null;
+  try {
+    const body = { question: msg };
+    if (messageId) body.message_id = messageId;
+    const d = await API.post('/ai/assistant', body);
+    if (pending && pending.parentNode) pending.parentNode.removeChild(pending);
+    aiChatBubble('AI Assistant', escapeHtml(d && d.answer ? d.answer : '(no answer)'));
+  } catch (e) {
+    if (pending && pending.parentNode) pending.parentNode.removeChild(pending);
+    // The server's sentence goes on screen verbatim: for a missing key it is the plain "add an AI
+    // provider key in Settings" line, and no provider was called to produce it.
+    aiChatBubble('AI Assistant', escapeHtml(e && e.message ? e.message : String(e)), true);
+  } finally {
+    if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Ask'; }
+  }
+}
+
+// "Ask AI about this message" from the inbox lands here: preselect the message and focus the box,
+// so the question is answered about THAT message's stored text instead of the inbox list.
+window.aiAssistantOpen = function (messageId, question) {
+  if (typeof switchTab === 'function') switchTab('ai-assistant');
+  const sel = document.getElementById('aiChatMsg');
+  if (sel && messageId) {
+    const found = Array.prototype.some.call(sel.options, function (o) { return o.value === messageId; });
+    if (!found) {
+      const opt = document.createElement('option');
+      opt.value = messageId;
+      opt.textContent = 'The message you opened in your inbox';
+      sel.appendChild(opt);
+    }
+    sel.value = messageId;
+  }
+  const input = document.getElementById('chatInput');
+  if (input) { input.value = question || ''; input.focus(); }
+};
+
+// "Draft a reply" from the assistant tab: the text is placed in the INBOX reply box, UNSENT. The
+// only code that can deliver a reply is the inbox's own Send reply button.
+async function aiDraftReply() {
+  const sel = document.getElementById('aiChatMsg');
+  const id = sel && sel.value ? sel.value : '';
+  const note = document.getElementById('aiChatNote');
+  if (!id) { if (note) note.textContent = 'Pick a message above first — a reply is written to one message.'; return; }
+  if (note) note.textContent = 'Writing a draft…';
+  try {
+    const d = await API.post('/ai/assistant', {
+      message_id: id, mode: 'draft_reply',
+      question: 'Write a reply to this message.'
+    });
+    if (typeof window.peOpenMessageWithDraft === 'function') {
+      await window.peOpenMessageWithDraft(id, d.answer);
+      if (note) note.textContent = 'Draft placed in the reply box. Nothing is sent until you press Send reply.';
+    } else {
+      if (note) note.textContent = d.answer;
+    }
+  } catch (e) {
+    if (note) note.textContent = e && e.message ? e.message : String(e);
+  }
+}
+
 
 // Contact/company filters
 function filterContacts(query) {
@@ -14672,16 +14739,69 @@ TAB_LOADERS['widgets'] = loadWidgetsTab;
 
 // ── AI Assistant ────────────────────────────────────────────────────────────
 function aiShell() {
-  return pageHeader('AI Assistant', 'Priority scoring, churn risk and follow-up composition',
+  return pageHeader('AI Assistant', 'Ask about your own mail, draft a reply, and rank who to call first',
     '<button class="btn btn-secondary btn-sm" id="aiRefresh">↻ Re-score contacts</button>') +
+    // The email-aware assistant (kanban t_13b99a22). It replaced a chat box that only ever printed
+    // "connect an LLM provider" without asking the server anything.
+    card('💬 Ask about your mail',
+      '<p style="color:var(--text-secondary);margin:0 0 10px">The assistant reads only the mail stored in this account — the message you pick below, or the ten newest inbox messages. It is told to say plainly when an answer is not in the messages rather than guess, and it never sends mail: a drafted reply is placed in your reply box for you to send.</p>' +
+      '<div id="aiKeyLine" style="margin-bottom:10px;font-size:13px;color:var(--text-secondary)"></div>' +
+      '<div id="aiChatLog" style="max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px"></div>' +
+      '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">' +
+        '<select id="aiChatMsg" style="max-width:320px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary);font:inherit">' +
+          '<option value="">The whole inbox (ten newest messages)</option>' +
+        '</select>' +
+        '<input type="text" id="chatInput" placeholder="e.g. Did anyone ask for a refund this week?"' +
+          ' style="flex:1;min-width:220px;padding:9px 12px;border:1px solid var(--border);border-radius:9px;font:inherit"' +
+          ' onkeydown="if(event.key===&#39;Enter&#39;){sendChat()}">' +
+        '<button class="btn btn-primary" id="aiChatSend" onclick="sendChat()">Ask</button>' +
+      '</div>' +
+      '<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+        '<button class="btn btn-secondary btn-sm" onclick="aiDraftReply()">✍ Draft a reply to the selected message</button>' +
+        '<span id="aiChatNote" style="font-size:13px;color:var(--text-secondary)"></span>' +
+      '</div>', '') +
     '<div id="aiBody"><div class="loading-wrap"><div class="spinner"></div> Scoring your contacts...</div></div>' +
     '<div id="aiResult"></div>' +
     '<br><div id="aiRecommend"></div>';
 }
 
+// Fill the assistant's message picker and state its key position BEFORE the owner asks a question:
+// an account with no AI provider key is told so in words, instead of typing into a box that would
+// only refuse (and NO provider is called to say it).
+async function loadAiChatPanel() {
+  try {
+    const d = await API.get('/private-email/messages?folder=inbox&limit=20');
+    const sel = document.getElementById('aiChatMsg');
+    const rows = (d && d.messages) || [];
+    if (sel && rows.length) {
+      const keep = sel.value;
+      sel.innerHTML = '<option value="">The whole inbox (ten newest messages)</option>' +
+        rows.map(function (m) {
+          const label = (m.subject || '(no subject)') + ' — ' + (m.from_name || m.from_address || 'unknown sender');
+          return '<option value="' + String(m.id).replace(/"/g, '&quot;') + '">' + escapeHtml(label) + '</option>';
+        }).join('');
+      if (keep) sel.value = keep;
+    }
+  } catch (_) { /* the picker simply keeps "whole inbox"; the chat still works */ }
+  try {
+    const u = await API.get('/ai/usage');
+    const line = document.getElementById('aiKeyLine');
+    if (line) {
+      if (u && u.ai_running === false) {
+        line.innerHTML = '⚠ ' + escapeHtml('AI features need an AI provider key on this account. Add one in Settings, then this will work.');
+      } else if (u && u.has_own_key === false) {
+        line.textContent = 'Running on the platform\'s AI key. Add your own key in Settings to run on yours.';
+      }
+    }
+  } catch (_) {}
+}
+
 async function loadAiTab() {
   const el = document.getElementById('aiBody');
   if (!el) return;
+  // The mail panel loads independently: scoring sits behind the plan module, and a plan without it
+  // must not take the mail assistant down with it (and vice versa).
+  loadAiChatPanel();
   const btn = document.getElementById('aiRefresh');
   if (btn) btn.onclick = function () { loadAiTab(); };
   let d;

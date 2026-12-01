@@ -207,16 +207,47 @@ pub async fn list_messages(
     })))
 }
 
-/// GET /api/private-email/messages/counts
+/// The badge numbers for one account's mail, read from the ONE table that stores it.
 ///
-/// The badge numbers the sidebar needs, plus the storage figure the retention banner states. All
-/// computed from the same table, so a count can never disagree with the list it labels.
-pub async fn message_counts(
-    State(state): State<AppState>,
-    Extension(claims): Extension<Claims>,
-) -> ApiResult<Json<Value>> {
-    let tenant_id = account_id(&claims)?;
+/// Extracted (kanban t_13b99a22) so the AI assistant's context can quote the same figures the
+/// sidebar shows without a second, drifting query: the assistant used to have no counts at all, and
+/// copying this FILTER block into `src/ai` would have let the two disagree the day either changed.
+#[derive(Debug, Clone, Default)]
+pub struct FolderCounts {
+    pub inbox: i64,
+    pub unread: i64,
+    pub favorites: i64,
+    pub drafts: i64,
+    pub sent: i64,
+    pub archive: i64,
+    pub spam: i64,
+    pub trash: i64,
+    pub tickets: i64,
+}
 
+impl FolderCounts {
+    /// The one-line sentence the assistant is given as context (and a human could read).
+    pub fn summary_sentence(&self) -> String {
+        format!(
+            "Inbox {} ({} unread), drafts {}, sent {}, archive {}, spam {}, trash {}, favourited {}, in the ticket queue {}",
+            self.inbox,
+            self.unread,
+            self.drafts,
+            self.sent,
+            self.archive,
+            self.spam,
+            self.trash,
+            self.favorites,
+            self.tickets
+        )
+    }
+}
+
+/// Every folder count for one account, from `private_email_messages`.
+pub async fn folder_counts(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+) -> Result<FolderCounts, sqlx::Error> {
     let row = sqlx::query(
         r#"
         SELECT
@@ -235,11 +266,36 @@ pub async fn message_counts(
         "#,
     )
     .bind(tenant_id)
-    .fetch_one(&state.db)
-    .await
-    .map_err(AppError::Database)?;
+    .fetch_one(db)
+    .await?;
 
     let get = |k: &str| row.try_get::<i64, _>(k).unwrap_or(0);
+    Ok(FolderCounts {
+        inbox: get("inbox"),
+        unread: get("unread"),
+        favorites: get("favorites"),
+        drafts: get("drafts"),
+        sent: get("sent"),
+        archive: get("archive"),
+        spam: get("spam"),
+        trash: get("trash"),
+        tickets: get("tickets"),
+    })
+}
+
+/// GET /api/private-email/messages/counts
+///
+/// The badge numbers the sidebar needs, plus the storage figure the retention banner states. All
+/// computed from the same table, so a count can never disagree with the list it labels.
+pub async fn message_counts(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+) -> ApiResult<Json<Value>> {
+    let tenant_id = account_id(&claims)?;
+
+    let counts = folder_counts(&state.db, tenant_id)
+        .await
+        .map_err(AppError::Database)?;
 
     // STORAGE (B206, David 2026-11-11). ONE source for the allowance and the usage: the module
     // registry row this account's plan carries (`email_storage_mb`, 2 GB on free) and the bytes the
@@ -260,15 +316,15 @@ pub async fn message_counts(
     let banner = crate::private_email::storage::banner(&storage);
 
     Ok(Json(json!({
-        "inbox": get("inbox"),
-        "unread": get("unread"),
-        "favorites": get("favorites"),
-        "drafts": get("drafts"),
-        "sent": get("sent"),
-        "archive": get("archive"),
-        "spam": get("spam"),
-        "trash": get("trash"),
-        "tickets": get("tickets"),
+        "inbox": counts.inbox,
+        "unread": counts.unread,
+        "favorites": counts.favorites,
+        "drafts": counts.drafts,
+        "sent": counts.sent,
+        "archive": counts.archive,
+        "spam": counts.spam,
+        "trash": counts.trash,
+        "tickets": counts.tickets,
         // The flat figures the mail client's rail already read, kept for compatibility, plus the
         // whole storage state under `storage` for the meter and the banner.
         "used_bytes": storage.used_bytes,
@@ -1201,10 +1257,10 @@ pub async fn summarize_message(
 
     let mk = crate::provider_keys::model_keys_with_source(&state.db, tenant_id).await;
     if mk.keys.is_empty() {
+        // ONE sentence for every AI surface (kanban t_13b99a22): the assistant and this button
+        // describe "no provider key" in the same words instead of two different explanations.
         return Err(AppError::ServiceUnavailable(
-            "AI summaries need an AI provider key on this account. Add one in Settings, then the \
-             Summarise button will work."
-                .into(),
+            crate::ai::handlers::NO_AI_KEY_SENTENCE.into(),
         ));
     }
 

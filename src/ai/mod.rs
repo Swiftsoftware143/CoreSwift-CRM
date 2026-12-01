@@ -30,6 +30,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/channel", axum::routing::post(handlers::suggest_channel))
         .route("/timing", axum::routing::post(handlers::suggest_timing))
         .route("/risk", axum::routing::post(handlers::assess_churn_risk))
+        // Email-aware assistant (kanban t_13b99a22): answers a question about THIS account's own
+        // stored mail, and drafts a reply as text. It never sends anything.
+        .route("/assistant", axum::routing::post(handlers::assistant))
         // What the AI cost this account, and whether our credential paid. Beside the features that spend it.
         .route("/usage", axum::routing::get(handlers::usage))
         // Plan gating — the admin controls this module per plan

@@ -136,3 +136,20 @@ pub struct CampaignSegment {
     pub avg_health_score: f64,
     pub recommended_offer: String,
 }
+
+// ── Email-aware assistant (kanban t_13b99a22) ──
+
+/// `POST /api/ai/assistant` — a question about the account's OWN mail.
+///
+/// The context is never supplied by the client: the server reads it from `private_email_messages`
+/// scoped to the account on the token. A caller cannot hand the model a subject or a promise it
+/// would then repeat as fact.
+#[derive(Debug, Deserialize)]
+pub struct AssistantRequest {
+    /// The message to answer about. Absent means "the inbox as a whole".
+    pub message_id: Option<Uuid>,
+    pub question: String,
+    /// `answer` (default) answers the question; `draft_reply` writes a reply the human may send.
+    /// Either way nothing is sent: the only sender in the product is `POST /private-email/...`.
+    pub mode: Option<String>,
+}
