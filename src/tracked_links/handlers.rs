@@ -164,6 +164,29 @@ pub async fn redirect_tracked_link(
             .bind(link.tenant_id)
             .execute(&s.db)
             .await;
+
+            // A CLICK MOVES THE LEAD SCORE (2026-12-01). `link_clicks` recorded the click and
+            // nothing ever moved a score: `calculate_score` had exactly one caller (a completed
+            // booking), so the Lead Scoring screen's "Link clicked" event could only ever be fired
+            // by hand. Fire-and-forget: the visitor's redirect must never wait on, or fail because
+            // of, the scoring engine, and the click row is already saved.
+            let score_db = s.db.clone();
+            let score_tenant = link.tenant_id;
+            tokio::spawn(async move {
+                if let Err(e) = crate::scoring::engine::calculate_score(
+                    &score_db,
+                    score_tenant,
+                    contact_id,
+                    "link_clicked",
+                )
+                .await
+                {
+                    tracing::warn!(
+                        error = %e,
+                        "a tracked-link click could not update the contact's score"
+                    );
+                }
+            });
         }
     }
 
