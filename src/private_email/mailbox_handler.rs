@@ -202,7 +202,18 @@ pub async fn list_mailboxes(
     .await
     .map_err(AppError::Database)?;
 
-    Ok(Json(serde_json::to_value(&boxes).unwrap()))
+    // The password itself is NEVER serialized (the model skips it). The console still has to know
+    // whether one is stored, so the presence is added here as a boolean and nowhere else.
+    let rows: Vec<serde_json::Value> = boxes
+        .iter()
+        .map(|b| {
+            let mut v = serde_json::to_value(b).unwrap_or(serde_json::json!({}));
+            v["imap_secret_configured"] = serde_json::json!(b.imap_secret_encrypted.is_some());
+            v
+        })
+        .collect();
+
+    Ok(Json(serde_json::Value::Array(rows)))
 }
 
 pub async fn delete_mailbox(
@@ -308,6 +319,259 @@ pub async fn update_mailbox(
     match row {
         Some(mb) => Ok(Json(serde_json::to_value(&mb).unwrap())),
         None => Err(AppError::NotFound("Mailbox not found".into())),
+    }
+}
+
+/// Save a mailbox's inbound mode and IMAP credentials (kanban t_19c299dd).
+///
+/// `PUT /api/private-email/boxes/:id/imap` — owner/admin only, the same rule the rest of the mail
+/// infrastructure routes use. The password is sealed with the app's AES-256-GCM box before it
+/// touches the row and is never returned: the answer says only whether one is stored.
+pub async fn save_imap(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(box_id): Path<Uuid>,
+    Json(req): Json<SaveImapRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::auth::middleware::require_account_admin_for(&claims, "set up inbound mail retrieval")?;
+    let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let mailbox = sqlx::query_as::<_, PrivateEmailBox>(
+        "SELECT * FROM private_email_boxes WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(box_id)
+    .bind(account_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?
+    // Another account's mailbox id answers 404, exactly like a missing one (tenancy: no 403 that
+    // confirms the row exists).
+    .ok_or_else(|| AppError::NotFound("Mailbox not found".into()))?;
+
+    let mode = req
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or("imap")
+        .to_ascii_lowercase();
+    if mode != "webhook" && mode != "imap" {
+        return Err(AppError::Validation(
+            "Choose either the provider webhook or your own IMAP mailbox.".into(),
+        ));
+    }
+
+    if mode == "webhook" {
+        // Switching back leaves the stored credentials alone: a customer who turns retrieval off
+        // does not lose the password they typed, and turning it on again needs no re-paste.
+        sqlx::query(
+            "UPDATE private_email_boxes
+                SET inbound_mode = 'webhook', imap_last_error = NULL, updated_at = now()
+              WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(box_id)
+        .bind(account_id)
+        .execute(&state.db)
+        .await
+        .map_err(AppError::Database)?;
+        return Ok(Json(json!({
+            "saved": true,
+            "inbound_mode": "webhook",
+            "answer": "This address receives through its provider's webhook again.",
+        })));
+    }
+
+    let host = req
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| AppError::Validation("Enter the mail server's address.".into()))?
+        .to_string();
+    let username = req
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .ok_or_else(|| AppError::Validation("Enter the mailbox username.".into()))?
+        .to_string();
+    let port = match req.port {
+        Some(p) if (1..=65535).contains(&p) => p,
+        Some(_) => {
+            return Err(AppError::Validation(
+                "The port must be a number between 1 and 65535.".into(),
+            ))
+        }
+        None => {
+            if req.tls {
+                993
+            } else {
+                143
+            }
+        }
+    };
+
+    let new_password = req
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let sealed = match new_password {
+        Some(pw) => Some(super::imap::seal_password(account_id, pw)?),
+        None => {
+            if mailbox.imap_secret_encrypted.is_none() {
+                return Err(AppError::Validation(
+                    "Enter the mailbox password (or its app password).".into(),
+                ));
+            }
+            None
+        }
+    };
+
+    sqlx::query(
+        r#"
+        UPDATE private_email_boxes
+           SET inbound_mode = 'imap',
+               imap_host = $3,
+               imap_port = $4,
+               imap_tls = $5,
+               imap_username = $6,
+               imap_secret_encrypted = COALESCE($7, imap_secret_encrypted),
+               imap_last_uid = CASE WHEN imap_last_uid IS NULL THEN 0 ELSE imap_last_uid END,
+               imap_uidvalidity = NULL,
+               imap_last_polled_at = NULL,
+               imap_last_error = NULL,
+               updated_at = now()
+         WHERE id = $1 AND tenant_id = $2
+        "#,
+    )
+    .bind(box_id)
+    .bind(account_id)
+    .bind(&host)
+    .bind(port)
+    .bind(req.tls)
+    .bind(&username)
+    .bind(&sealed)
+    .execute(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    tracing::info!(
+        tenant = %account_id,
+        mailbox = %mailbox.email_address,
+        host = %host,
+        tls = req.tls,
+        "imap inbound configured: this mailbox is now retrieved by polling"
+    );
+
+    Ok(Json(json!({
+        "saved": true,
+        "inbound_mode": "imap",
+        "imap_host": host,
+        "imap_port": port,
+        "imap_tls": req.tls,
+        "imap_username": username,
+        // The ONLY thing a reader may learn about the credential.
+        "imap_secret_configured": true,
+        "answer": "Saved. The next pass — within a minute — starts reading this mailbox into the Shared Inbox.",
+    })))
+}
+
+/// Prove the IMAP connection without saving anything (kanban t_19c299dd).
+///
+/// `POST /api/private-email/boxes/:id/imap/test` — connect, log in, SELECT INBOX, then answer with
+/// the server's own counts or the server's own refusal sentence. Nothing is written: not the
+/// credentials, not a message, not the error column (a test must never look like a poll).
+pub async fn test_imap(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(box_id): Path<Uuid>,
+    Json(req): Json<SaveImapRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::auth::middleware::require_account_admin_for(&claims, "set up inbound mail retrieval")?;
+    let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let mailbox = sqlx::query_as::<_, PrivateEmailBox>(
+        "SELECT * FROM private_email_boxes WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(box_id)
+    .bind(account_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?
+    .ok_or_else(|| AppError::NotFound("Mailbox not found".into()))?;
+
+    let host = req
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_string)
+        .or_else(|| mailbox.imap_host.clone());
+    let username = req
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+        .or_else(|| mailbox.imap_username.clone());
+    let password = match req
+        .password
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(p) => Some(p.to_string()),
+        None => mailbox
+            .imap_secret_encrypted
+            .as_deref()
+            .and_then(|sealed| super::encryption::decrypt_api_key(account_id, sealed).ok()),
+    };
+
+    let (Some(host), Some(username), Some(password)) = (host, username, password) else {
+        return Ok(Json(json!({
+            "ok": false,
+            "answer": "Fill in the server, the username and the password first.",
+        })));
+    };
+    let port = match req.port {
+        Some(p) if (1..=65535).contains(&p) => p as u16,
+        Some(_) => {
+            return Ok(Json(json!({
+                "ok": false,
+                "answer": "The port must be a number between 1 and 65535.",
+            })))
+        }
+        None => match mailbox.imap_port.and_then(|p| u16::try_from(p).ok()) {
+            Some(p) => p,
+            None => {
+                if req.tls {
+                    993
+                } else {
+                    143
+                }
+            }
+        },
+    };
+    let cfg = super::imap::ImapConfig {
+        host,
+        port,
+        tls: req.tls,
+        username,
+        password,
+    };
+
+    match super::imap::test_connection(&cfg).await {
+        Ok(report) => Ok(Json(json!({
+            "ok": true,
+            "answer": report.answer,
+            "messages": report.messages,
+            "uid_validity": report.uid_validity,
+            "uid_next": report.uid_next,
+        }))),
+        // The provider's own sentence, not ours, so the customer can act on it (a wrong app
+        // password and a closed port must read differently).
+        Err(sentence) => Ok(Json(json!({"ok": false, "answer": sentence}))),
     }
 }
 

@@ -99,6 +99,19 @@ calamine = "0.36.1"
 # proven against real signatures rather than a fixture.
 ring = "0.17"
 
+# ── IMAP inbound retrieval (kanban t_19c299dd) ─────────────────────────────────────────────────
+# Inbound used to be webhook-only, so a mailbox on an ordinary SMTP server could send from here and
+# never receive into it. `async-imap` is the client; `mail-parser` decodes RFC822 (headers, text,
+# html, attachments, charsets) so the poller never re-invents MIME parsing. TLS rides on
+# `tokio-native-tls`, which is ALREADY in this crate's graph through lettre — no new system library
+# in the Alpine image. Default features off: `async-imap`'s default pulls in async-std, which this
+# binary does not use.
+async-imap = { version = "0.10", default-features = false, features = ["runtime-tokio"] }
+mail-parser = { version = "0.11", features = ["full_encoding"] }
+tokio-native-tls = "0.3"
+native-tls = "0.2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
 [dev-dependencies]
 # Tests only: `ServiceExt::oneshot` drives a real Router through the middleware stack so the
 # body-read deadline is proven to fire (kanban t_59745689). The production graph does not enable

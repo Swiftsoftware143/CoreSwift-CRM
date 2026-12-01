@@ -1246,9 +1246,12 @@ async fn main() -> anyhow::Result<()> {
         .with_state(state.clone());
 
     // Start background worker for delayed actions, inactive trials, health recalculation
-    let db_for_worker = state.db.clone();
+    // The worker takes the whole state, not only the pool (kanban t_19c299dd): the IMAP poller
+    // hands each retrieved message to the SAME `ingest_inbound` the webhook uses, and that
+    // function needs `AppState`. Cloning is cheap — the pool and the connection manager are Arc-like.
+    let state_for_worker = state.clone();
     tokio::spawn(async move {
-        if let Err(e) = worker::start_worker(db_for_worker).await {
+        if let Err(e) = worker::start_worker(state_for_worker).await {
             tracing::error!(error = %e, "Failed to start background worker");
         }
     });

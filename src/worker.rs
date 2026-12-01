@@ -16,8 +16,11 @@ use crate::ai::engine;
 
 /// Start the background worker scheduler.
 /// Call this once during server startup.
-pub async fn start_worker(db: PgPool) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub async fn start_worker(
+    state: crate::AppState,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let sched = JobScheduler::new().await?;
+    let db = state.db.clone();
 
     // Job 1: Every 60 seconds — evaluate pending delayed actions
     let db1 = db.clone();
@@ -40,6 +43,23 @@ pub async fn start_worker(db: PgPool) -> Result<(), Box<dyn std::error::Error + 
         })
     })?;
     sched.add(job_f).await?;
+
+    // Job 1c: Every 60 seconds — pull new mail out of every mailbox whose inbound mode is IMAP
+    // (kanban t_19c299dd). Inbound used to be WEBHOOK-ONLY, so an account on an ordinary SMTP
+    // mailbox could send from here and never receive into it: the mail sat in the provider's own
+    // mailbox and the Shared Inbox stayed empty. This pass is the second inbound door and it
+    // shares the ONE routing writer with both webhook receivers — no second copy of the contact /
+    // ticket / auto-reply logic. Each box paces itself (`imap_last_polled_at`), and a FAILED poll
+    // waits five minutes before it is retried, so a wrong password can never become a hot loop
+    // against a customer's mail server.
+    let db_imap = state.clone();
+    let job_imap = Job::new_async("10/60 * * * * *", move |_uuid, _lock| {
+        let state = db_imap.clone();
+        Box::pin(async move {
+            crate::private_email::imap::poll_all(&state).await;
+        })
+    })?;
+    sched.add(job_imap).await?;
 
     // Job 2: Every 5 minutes — check for inactive trials and mark health
     let db2 = db.clone();

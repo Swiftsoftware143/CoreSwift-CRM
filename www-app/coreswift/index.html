@@ -13728,15 +13728,22 @@ async function loadInboxTab() {
   peBoxesEl.innerHTML = card('📬 Mailboxes',
     '<p style="color:var(--text-secondary);margin:0">A mailbox is an address on one of your domains. Outbound mail can only be sent FROM a mailbox; <b>Open inbox</b> opens the mail client where you read and answer what arrives.</p>',
     boxesAction) +
-    dataTable(['Address', 'Local part', 'Status', 'Forwarding', 'Actions'],
+    dataTable(['Address', 'Local part', 'Status', 'Forwarding', 'Receiving', 'Actions'],
       PE.boxes.map(b => [
         '<code>' + escapeHtml(b.email_address || '') + '</code>',
         escapeHtml(b.local_part || ''),
         b.status === 'active' ? '<span class="badge badge-success">active</span>' : '<span class="badge badge-muted">' + escapeHtml(b.status || '') + '</span>',
         b.forwarding_enabled ? 'on' : 'off',
+        // HOW THIS ADDRESS RECEIVES (kanban t_19c299dd). A mailbox on an ordinary SMTP server has
+        // no webhook, so without this column it looked identical to one that receives.
+        (b.inbound_mode === 'imap'
+          ? '<span class="badge badge-success">my IMAP mailbox</span>' +
+            (b.imap_last_error ? ' <span class="badge badge-warning" title="' + escapeHtmlAttr(b.imap_last_error) + '">last poll failed</span>' : '')
+          : '<span class="badge badge-muted">provider webhook</span>'),
         (b.status === 'active'
           ? '<a class="btn btn-ghost btn-xs" href="' + escapeHtmlAttr(MAIL_CLIENT_URL) + '" target="_blank" rel="noopener">Open inbox ↗</a> '
           : '') +
+        '<button class="btn btn-ghost btn-xs" onclick="peOpenInbound(\'' + b.id + '\')">Receive</button> ' +
         '<button class="btn btn-ghost btn-xs" onclick="peEditBox(\'' + b.id + '\')">Edit</button>' +
         (b.status === 'active'
           ? ' <button class="btn btn-ghost btn-xs" onclick="peDeactivateBox(\'' + b.id + '\')">Deactivate</button>'
@@ -15151,6 +15158,113 @@ async function gcEditCalendar(slug) {
 // = verified AND its sending records present), never a local guess: a customer can never make an
 // address that cannot receive, and the sentence beside the button cannot disagree with the write.
 const PE_NEWBOX = { domId: null, ok: false, checked: false, err: null };
+
+// ── HOW THIS ADDRESS RECEIVES (kanban t_19c299dd) ───────────────────────────────────────────
+// Inbound used to be WEBHOOK-ONLY, so a mailbox on an ordinary SMTP server could send from here
+// and never receive into it: the mail stayed in the customer's own mailbox and this inbox stayed
+// empty. The owner now points CoreSwift at their OWN IMAP mailbox. Two facts the screen states in
+// plain words: the password is stored sealed and never comes back (the answer says only that one
+// is saved), and only a password / app password works — no OAuth for Gmail or Microsoft yet.
+function peOpenInbound(boxId) {
+  const box = (PE.boxes || []).find(function (b) { return b.id === boxId; }) || {};
+  const isImap = box.inbound_mode === 'imap';
+  const lastPolled = box.imap_last_polled_at ? new Date(box.imap_last_polled_at).toLocaleString() : 'never';
+  const field = function (id, label, value, type, hint) {
+    return '<div class="form-group"><label for="' + id + '">' + label + '</label>' +
+      '<input type="' + (type || 'text') + '" id="' + id + '" value="' + escapeHtmlAttr(value || '') + '" autocomplete="off">' +
+      (hint ? '<span class="form-hint">' + hint + '</span>' : '') + '</div>';
+  };
+  showModal('How this address receives',
+    '<p style="color:var(--text-secondary);margin-top:0">Mail to <code>' + escapeHtml(box.email_address || '') + '</code> can arrive two ways. ' +
+      '<b>Provider webhook</b> is the normal one: your mail provider posts each message to us. ' +
+      '<b>My own IMAP mailbox</b> is for an address that lives on a normal mail server with no webhook — we log in and read it for you, ' +
+      'within about a minute of arrival.</p>' +
+    '<div class="form-group"><label for="peImapMode">Receiving mode</label>' +
+      '<select id="peImapMode">' +
+        '<option value="webhook"' + (isImap ? '' : ' selected') + '>Provider webhook (normal)</option>' +
+        '<option value="imap"' + (isImap ? ' selected' : '') + '>My own IMAP mailbox</option>' +
+      '</select></div>' +
+    '<div id="peImapFields">' +
+      field('peImapHost', 'Mail server', box.imap_host, 'text', 'For example imap.privateemail.com or imap.gmail.com.') +
+      '<div class="form-group"><label for="peImapPort">Port</label>' +
+        '<input type="number" id="peImapPort" value="' + escapeHtmlAttr(String(box.imap_port || (box.imap_tls === false ? 143 : 993))) + '" autocomplete="off">' +
+        '<span class="form-hint">993 for a secure connection (the usual), 143 otherwise.</span></div>' +
+      '<div class="form-group"><label style="display:flex;gap:8px;align-items:center">' +
+        '<input type="checkbox" id="peImapTls"' + (box.imap_tls === false ? '' : ' checked') + '>' +
+        '<span>Use a secure (TLS) connection</span></label></div>' +
+      field('peImapUser', 'Username', box.imap_username, 'text', 'Usually the full email address.') +
+      field('peImapPass', 'Password', '', 'password',
+        (box.imap_secret_configured ? 'A password is already saved — leave this blank to keep it. ' : '') +
+        'An app password is required where the provider offers one (Gmail, Yahoo, Outlook). ' +
+        'Only a password or app password works here — signing in with Google or Microsoft is not supported yet.') +
+    '</div>' +
+    '<p id="peImapAnswer" style="margin:12px 0 0;color:var(--text-secondary)"></p>' +
+    '<p style="color:var(--text-secondary);margin:12px 0 0">Last checked: <b>' + escapeHtml(lastPolled) + '</b>. ' +
+      (box.imap_last_error
+        ? '<br><span style="color:var(--danger,#dc2626)">Last problem: ' + escapeHtml(box.imap_last_error) + '</span>'
+        : '<br>No problem reported.') + '</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-ghost" id="peImapTest">Test connection</button>' +
+    '<button class="btn btn-primary" id="peImapSave">Save</button>');
+
+  const modeEl = document.getElementById('peImapMode');
+  const fieldsEl = document.getElementById('peImapFields');
+  const answerEl = document.getElementById('peImapAnswer');
+  const paint = function () {
+    if (!fieldsEl) return;
+    fieldsEl.style.display = modeEl && modeEl.value === 'imap' ? '' : 'none';
+  };
+  if (modeEl) modeEl.addEventListener('change', paint);
+  paint();
+
+  const payload = function () {
+    const num = Number((document.getElementById('peImapPort') || {}).value || 0);
+    const tls = !!(document.getElementById('peImapTls') || {}).checked;
+    const body = {
+      mode: (modeEl || {}).value || 'imap',
+      host: String((document.getElementById('peImapHost') || {}).value || '').trim(),
+      port: num > 0 ? num : null,
+      tls: tls,
+      username: String((document.getElementById('peImapUser') || {}).value || '').trim(),
+      password: String((document.getElementById('peImapPass') || {}).value || '')
+    };
+    if (!body.password) delete body.password;
+    return body;
+  };
+
+  const testBtn = document.getElementById('peImapTest');
+  if (testBtn) testBtn.addEventListener('click', async function () {
+    const body = payload();
+    if (!body.host || !body.username) { toast('Enter the server and the username first', 'error'); return; }
+    testBtn.disabled = true;
+    if (answerEl) { answerEl.textContent = 'Asking the mail server…'; answerEl.style.color = 'var(--text-secondary)'; }
+    try {
+      const r = await API.post('/private-email/boxes/' + encodeURIComponent(boxId) + '/imap/test', body);
+      if (answerEl) {
+        answerEl.textContent = r.answer || (r.ok ? 'The mail server answered.' : 'The mail server refused.');
+        answerEl.style.color = r.ok ? 'var(--success,#16a34a)' : 'var(--danger,#dc2626)';
+      }
+    } catch (e) {
+      if (answerEl) { answerEl.textContent = 'Could not test: ' + e.message; answerEl.style.color = 'var(--danger,#dc2626)'; }
+    }
+    testBtn.disabled = false;
+  });
+
+  const saveBtn = document.getElementById('peImapSave');
+  if (saveBtn) saveBtn.addEventListener('click', async function () {
+    const body = payload();
+    saveBtn.disabled = true;
+    try {
+      const r = await API.put('/private-email/boxes/' + encodeURIComponent(boxId) + '/imap', body);
+      closeModal();
+      toast(r.answer || 'Saved', 'success');
+      await loadInboxTab();
+    } catch (e) {
+      toast('Could not save: ' + e.message, 'error');
+      saveBtn.disabled = false;
+    }
+  });
+}
 
 function peOpenNewBox() {
   const verified = (PE.domains || []).filter(function (d) { return !!d.verified; });

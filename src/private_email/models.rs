@@ -150,12 +150,44 @@ pub struct PrivateEmailBox {
     pub trial_ends_at: Option<DateTime<Utc>>,
     /// When the sweep actually flipped this mailbox to receive-only (the audit stamp).
     pub trial_expired_at: Option<DateTime<Utc>>,
+    /// HOW THIS ADDRESS RECEIVES (migration 244, kanban t_19c299dd): `webhook` — the provider posts
+    /// to us (Mailgun / SendGrid); `imap` — we poll the customer's own mailbox over IMAP. The mode
+    /// is per ADDRESS because two addresses on one domain may live on two different mail servers.
+    pub inbound_mode: String,
+    pub imap_host: Option<String>,
+    pub imap_port: Option<i32>,
+    pub imap_tls: bool,
+    pub imap_username: Option<String>,
+    /// CREDENTIAL — the mailbox password sealed with AES-256-GCM. NEVER serialized: the console
+    /// learns only whether one is stored (`imap_secret_configured` on the write answer).
+    #[serde(skip_serializing)]
+    pub imap_secret_encrypted: Option<String>,
+    pub imap_uidvalidity: Option<i64>,
+    pub imap_last_uid: Option<i64>,
+    pub imap_last_polled_at: Option<DateTime<Utc>>,
+    /// The poller's own last refusal, in the server's or our words. Cleared on the next success.
+    pub imap_last_error: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
 // Request/response types
 
+/// Saving a mailbox's inbound mode and, for `imap`, the credentials (kanban t_19c299dd).
+#[derive(Debug, Deserialize)]
+pub struct SaveImapRequest {
+    /// `webhook` (the provider posts to us) or `imap` (we poll this mailbox). Absent means `imap`,
+    /// because that is the only reason to call this route.
+    pub mode: Option<String>,
+    pub host: Option<String>,
+    pub port: Option<i32>,
+    #[serde(default = "default_true")]
+    pub tls: bool,
+    pub username: Option<String>,
+    /// Absent or empty keeps the password already stored, so re-saving the host does not force a
+    /// re-paste of a credential the server already holds.
+    pub password: Option<String>,
+}
 #[derive(Debug, Deserialize)]
 pub struct AddDomainRequest {
     pub domain: String,

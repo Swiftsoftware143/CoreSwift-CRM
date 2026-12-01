@@ -233,21 +233,21 @@ impl MailgunInbound {
 /// mailbox, storing the message, the catch-all rule, the ticket decision, the event, the storage
 /// meter and the auto-reply — must be the same code for both, or one receiver slowly grows rules
 /// the other does not have. This struct is that seam.
-struct Delivery {
-    tenant_id: Uuid,
-    mailbox_id: Option<Uuid>,
-    recipient: String,
-    inbound: InboundEmail,
-    is_spam: bool,
-    has_attachments: bool,
+pub(crate) struct Delivery {
+    pub(crate) tenant_id: Uuid,
+    pub(crate) mailbox_id: Option<Uuid>,
+    pub(crate) recipient: String,
+    pub(crate) inbound: InboundEmail,
+    pub(crate) is_spam: bool,
+    pub(crate) has_attachments: bool,
     /// Bytes carried by the delivery's file parts. They are counted toward the account's storage
     /// figure (the meter is what pauses new attachments at 100%).
-    attachment_bytes: usize,
+    pub(crate) attachment_bytes: usize,
     /// The FILE parts themselves (kanban t_f919924f), written against the message row so the
     /// reader can draw an inline logo and offer a real download.
-    files: Vec<attachments::InboundFile>,
-    provider: &'static str,
-    from_display_name: Option<String>,
+    pub(crate) files: Vec<attachments::InboundFile>,
+    pub(crate) provider: &'static str,
+    pub(crate) from_display_name: Option<String>,
 }
 
 /// Webhook handler for inbound Mailgun emails.
@@ -455,7 +455,7 @@ pub async fn inbound_webhook(
             raw.contains("X-Mailgun-Sflag") && raw.contains("Yes")
         });
 
-    ingest(
+    ingest_inbound(
         &state,
         Delivery {
             tenant_id,
@@ -670,7 +670,7 @@ pub async fn sendgrid_inbound(
         })));
     }
 
-    ingest(
+    ingest_inbound(
         &state,
         Delivery {
             tenant_id: routed_tenant,
@@ -770,7 +770,10 @@ async fn route_recipient(
 /// Shared by both receivers. The provider name is passed in, never guessed: it is written onto the
 /// message row and into the event payload, so "which door did this arrive through" is answerable
 /// months later.
-async fn ingest(state: &AppState, d: Delivery) -> ApiResult<Json<serde_json::Value>> {
+pub(crate) async fn ingest_inbound(
+    state: &AppState,
+    d: Delivery,
+) -> ApiResult<Json<serde_json::Value>> {
     let Delivery {
         tenant_id,
         mailbox_id,

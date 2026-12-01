@@ -8,6 +8,9 @@ pub mod auto_reply_handler;
 pub mod domain_handler;
 pub mod encryption;
 pub mod feature_gate;
+/// IMAP inbound retrieval (kanban t_19c299dd): poll a mailbox's own INBOX and hand each new
+/// message to the SAME routing writer the webhook uses.
+pub mod imap;
 pub mod mailbox_handler;
 pub mod messages_handler;
 pub mod models;
@@ -72,6 +75,20 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/boxes/:id",
             axum::routing::delete(mailbox_handler::delete_mailbox),
+        )
+        // ── INBOUND RETRIEVAL (kanban t_19c299dd) ───────────────────────────────────────────────
+        // A mailbox's second inbound mode: poll the customer's OWN IMAP INBOX. `PUT` saves the
+        // credential (sealed, never echoed) and switches the mode; `POST .../test` proves the
+        // connection and answers the server's own counts or its own refusal sentence. Both sit on
+        // this router, i.e. behind the same auth middleware as every sibling, and the handlers
+        // refuse anyone who is not an owner/admin of the account.
+        .route(
+            "/boxes/:id/imap",
+            axum::routing::put(mailbox_handler::save_imap),
+        )
+        .route(
+            "/boxes/:id/imap/test",
+            axum::routing::post(mailbox_handler::test_imap),
         )
         // ── The FREE mailbox's trial state (CEO spec / David 2026-11-11, BYOK) ───────────────────
         // `GET /mailbox-status` is the console's countdown + fair-use meter, computed from the same
