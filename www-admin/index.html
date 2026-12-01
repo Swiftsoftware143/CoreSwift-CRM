@@ -4342,11 +4342,16 @@ async function loadPaymentGap() {
     + '<div style="display:flex;gap:8px;flex-wrap:wrap">'
     + '<button type="button" class="btn btn-primary" data-open-plans="1">Open Plans &amp; Billing</button>'
     + (noCardCheckout ? '<button type="button" class="btn btn-secondary" data-open-stripe="1">Set up card payments</button>' : '')
+    // The missing directions live on their OWN screen, not on Plans & Billing; a card that only said
+    // "open Billing → How Customers Pay" made the operator hunt for it. This door goes straight there.
+    + (noHowToPay ? '<button type="button" class="btn btn-secondary" data-open-howpay="1">Write how customers pay</button>' : '')
     + '</div></div></div>';
   const btn = box.querySelector('[data-open-plans]');
   if (btn) btn.onclick = () => switchTab('billing');
   const sbtn = box.querySelector('[data-open-stripe]');
   if (sbtn) sbtn.onclick = () => switchTab('integrations');
+  const hbtn = box.querySelector('[data-open-howpay]');
+  if (hbtn) hbtn.onclick = () => switchTab('how-customers-pay');
 }
 
 /* The promise stamped on a ticket, in plain language.
