@@ -395,6 +395,7 @@ pub async fn save_imap(
         .filter(|u| !u.is_empty())
         .ok_or_else(|| AppError::Validation("Enter the mailbox username.".into()))?
         .to_string();
+    let tls = req.tls.unwrap_or(true);
     let port = match req.port {
         Some(p) if (1..=65535).contains(&p) => p,
         Some(_) => {
@@ -403,7 +404,7 @@ pub async fn save_imap(
             ))
         }
         None => {
-            if req.tls {
+            if tls {
                 993
             } else {
                 143
@@ -449,7 +450,7 @@ pub async fn save_imap(
     .bind(account_id)
     .bind(&host)
     .bind(port)
-    .bind(req.tls)
+    .bind(tls)
     .bind(&username)
     .bind(&sealed)
     .execute(&state.db)
@@ -460,7 +461,7 @@ pub async fn save_imap(
         tenant = %account_id,
         mailbox = %mailbox.email_address,
         host = %host,
-        tls = req.tls,
+        tls = tls,
         "imap inbound configured: this mailbox is now retrieved by polling"
     );
 
@@ -469,7 +470,7 @@ pub async fn save_imap(
         "inbound_mode": "imap",
         "imap_host": host,
         "imap_port": port,
-        "imap_tls": req.tls,
+        "imap_tls": tls,
         "imap_username": username,
         // The ONLY thing a reader may learn about the credential.
         "imap_secret_configured": true,
@@ -534,6 +535,9 @@ pub async fn test_imap(
             "answer": "Fill in the server, the username and the password first.",
         })));
     };
+    // An absent `tls` means "what this mailbox is actually configured with" — a test that dialled
+    // TLS at a server saved as plaintext would refuse a configuration that works.
+    let tls = req.tls.unwrap_or(mailbox.imap_tls);
     let port = match req.port {
         Some(p) if (1..=65535).contains(&p) => p as u16,
         Some(_) => {
@@ -545,7 +549,7 @@ pub async fn test_imap(
         None => match mailbox.imap_port.and_then(|p| u16::try_from(p).ok()) {
             Some(p) => p,
             None => {
-                if req.tls {
+                if tls {
                     993
                 } else {
                     143
@@ -556,7 +560,7 @@ pub async fn test_imap(
     let cfg = super::imap::ImapConfig {
         host,
         port,
-        tls: req.tls,
+        tls,
         username,
         password,
     };

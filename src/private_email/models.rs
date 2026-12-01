@@ -181,8 +181,10 @@ pub struct SaveImapRequest {
     pub mode: Option<String>,
     pub host: Option<String>,
     pub port: Option<i32>,
-    #[serde(default = "default_true")]
-    pub tls: bool,
+    /// Absent means "the mailbox's stored setting" on the test arm and "secure" on the save arm.
+    /// A bare `bool` could not tell an absent field from an explicit `false`, and defaulting it to
+    /// true made the TEST leg dial TLS at a plaintext server the save had just configured.
+    pub tls: Option<bool>,
     pub username: Option<String>,
     /// Absent or empty keeps the password already stored, so re-saving the host does not force a
     /// re-paste of a credential the server already holds.
