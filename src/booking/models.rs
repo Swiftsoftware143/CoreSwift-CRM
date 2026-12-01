@@ -402,6 +402,13 @@ pub struct NewOrder {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ManualPayment {
+    /// What the operator saw on the transfer, the cheque, the cash slip. Optional, never invented.
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ConfirmOrder {
     pub payment_ref: Option<String>,
 }

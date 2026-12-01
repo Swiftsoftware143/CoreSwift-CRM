@@ -110,6 +110,9 @@ pub fn admin_router(pool: PgPool) -> Router {
         .route("/slots/:id", patch(h::update_slot))
         .route("/orders/:id", get(h::admin_get_order))
         .route("/orders/:id/confirm", post(h::confirm_order))
+        // Money that arrived outside the app (cash, transfer, cheque): record it AND confirm, in one
+        // action, so a workspace never has a paid booking stuck in `held` (David, 2026-12-01).
+        .route("/orders/:id/mark-paid", post(h::mark_order_paid))
         .route("/orders/:id/cancel", post(h::cancel_order))
         // The id an operator can actually see (a held slot's booking id) cancels too.
         .route("/bookings/:id/cancel", post(h::cancel_booking))

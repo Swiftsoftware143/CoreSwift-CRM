@@ -18075,14 +18075,35 @@ async function bkLoadOrders() {
             (o.tracking_url ? '<a href="' + escapeHtml(o.tracking_url) + '" target="_blank" rel="noopener">' + escapeHtml(o.tracking_url) + '</a>' : '—') + '</td>' +
           '<td class="muted">' + escapeHtml((o.created_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
           '<td style="text-align:right">' + (live
-            ? '<button class="btn btn-primary btn-sm" onclick="bkConfirmOrder(\'' + o.id + '\')">Confirm</button> ' +
+            ? ((o.total_cents > 0 && o.payment_status !== 'paid')
+                // MONEY ALREADY RECEIVED OUTSIDE THE APP (David, 2026-12-01): cash, a transfer, a cheque.
+                // This records the payment AND confirms the booking in one action, so a paid booking is
+                // never stuck in `held` waiting for a processor that was never used.
+                ? '<button class="btn btn-primary btn-sm" onclick="bkMarkPaid(\'' + o.id + '\',' + (o.total_cents || 0) + ')">Mark paid</button> '
+                : '') +
+              '<button class="btn btn-primary btn-sm" onclick="bkConfirmOrder(\'' + o.id + '\')">Confirm</button> ' +
               '<button class="btn btn-secondary btn-sm" onclick="bkCancelOrder(\'' + o.id + '\')">Cancel</button>'
             : '') + '</td></tr>';
       }).join('') + '</tbody></table>';
   } catch (e) { el.innerHTML = '<p class="muted">Could not load orders — ' + escapeHtml(e.message) + '</p>'; }
 }
 
-async function bkConfirmOrder(id) {
+async // Record money that arrived OUTSIDE the app. The acknowledgement is deliberate: this writes "paid" into
+// the account's records, so the operator states that the money was actually received.
+async function bkMarkPaid(id, cents) {
+  const amount = '$' + ((cents || 0) / 100).toFixed(2);
+  const ok = window.confirm('Record ' + amount + ' as PAID for this booking?\n\nOnly do this once the money has actually arrived (cash, bank transfer, cheque). This marks the booking paid and confirms it.');
+  if (!ok) return;
+  const ref = window.prompt('Payment reference (what you will recognise it by — transfer reference, cheque number). Leave empty if none:', '') || '';
+  try {
+    await bkCall('POST', '/orders/' + id + '/mark-paid', { reference: ref.trim() || null });
+    bkLoadOrders();
+  } catch (e) {
+    window.alert('Could not record the payment: ' + (e.message || e));
+  }
+}
+
+function bkConfirmOrder(id) {
   try { await bkCall('POST', '/orders/' + id + '/confirm', {}); bkLoadOrders(); bkFlash('Order confirmed.'); }
   catch (e) { bkFlash(e.message, false); }
 }

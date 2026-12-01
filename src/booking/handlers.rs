@@ -3,6 +3,7 @@
 use super::error::Result;
 use super::models::*;
 use super::service;
+use crate::auth::models::Claims;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -772,6 +773,102 @@ pub async fn admin_get_order(
 ) -> Result<Json<OrderWithBookings>> {
     let mut c = pool.acquire().await?;
     Ok(Json(service::get_order(&mut c, id, Some(t.0)).await?))
+}
+
+/// `POST /api/booking/orders/:id/mark-paid` — record money that arrived OUTSIDE the app.
+///
+/// David, 2026-12-01: "everything has to be able to be done by the user in the account, so they should be
+/// able to confirm that something is paid." Until this, the only thing that flipped an order to paid was
+/// the processor's signed webhook, so a workspace taking cash, a bank transfer or a cheque had a booking
+/// stuck in `held` forever and no way to say "this was paid" - while `POST /orders/:id/confirm` silently
+/// confirmed an unpaid priced order without recording any payment at all.
+///
+/// So this arm does BOTH halves in one transaction: the payment is recorded (`payment_status='paid'`,
+/// `paid_at`, `payment_provider='manual'`, the operator's reference) and the order is confirmed with its
+/// bookings - the same state the webhook produces. It refuses an order that is already paid (nothing to
+/// do) and one that has no money on it (a free booking confirms on its own, so marking it paid would be
+/// a lie in the accounts).
+pub async fn mark_order_paid(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    body: Option<Json<ManualPayment>>,
+) -> Result<Json<OrderWithBookings>> {
+    let reference = body
+        .and_then(|Json(b)| b.reference)
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty());
+
+    let row: Option<(String, i64)> = sqlx::query_as(
+        "SELECT payment_status, total_cents FROM booking_orders WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t.0)
+    .fetch_optional(&pool)
+    .await?;
+    let Some((payment_status, total_cents)) = row else {
+        return Err(BookingError::NotFound("No booking with that reference."));
+    };
+    if payment_status == "paid" {
+        return Err(BookingError::conflict(
+            "This booking is already marked paid.",
+        ));
+    }
+    if total_cents <= 0 {
+        return Err(BookingError::invalid(
+            "There is no money on this booking: a free booking is confirmed automatically, so there is nothing to record.",
+        ));
+    }
+
+    // The money, then the commitment - in one transaction, so an order can never be confirmed while the
+    // payment record says otherwise.
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE booking_orders SET payment_status = 'paid', paid_at = now(), \
+                payment_provider = 'manual', payment_ref = COALESCE($2, payment_ref) \
+          WHERE id = $1 AND tenant_id = $3",
+    )
+    .bind(id)
+    .bind(&reference)
+    .bind(t.0)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let res = service::confirm_order(&pool, id, Some(t.0), reference.clone()).await?;
+
+    // Who said the money arrived, and what they said it was - the same audit trail every other
+    // money-touching action leaves.
+    let who = Uuid::parse_str(&c.sub).ok();
+    let note = format!(
+        "booking order {id} marked PAID by hand ({} recorded, ref {})",
+        crate::booking::handlers::money_label(total_cents),
+        reference.as_deref().unwrap_or("none")
+    );
+    crate::audit::logger::log_event(
+        &pool,
+        t.0,
+        who,
+        "booking.order.mark_paid",
+        "booking_order",
+        Some(id),
+        Some(serde_json::json!({
+            "total_cents": total_cents,
+            "reference": reference,
+            "provider": "manual"
+        })),
+        None,
+    )
+    .await;
+
+    let _ = note;
+    Ok(Json(res))
+}
+
+/// `$135.00` from integer cents, for an audit sentence a human reads.
+pub(crate) fn money_label(cents: i64) -> String {
+    format!("${}.{:02}", cents / 100, (cents % 100).abs())
 }
 
 pub async fn confirm_order(
