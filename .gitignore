@@ -12,6 +12,12 @@ target/
 !.env.sample
 !.env.template
 
+# Python bytecode from the probe/acceptance scripts. Untracked build residue used to make
+# `git status --porcelain` non-empty, so build.rs stamped EVERY build "-dirty" and the deploy
+# provenance said "not a clean HEAD" when the tree was in fact clean (kanban t_d7ef4fdb).
+__pycache__/
+*.pyc
+
 # IDE
 .vscode/
 .idea/
