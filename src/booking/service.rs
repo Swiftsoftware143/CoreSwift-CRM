@@ -932,16 +932,26 @@ pub async fn buyer_view(
         && limits.max_per_day.is_none()
         && limits.max_advance_days.is_none();
     let shown_bookable = shown.iter().filter(|o| o.remaining > 0).count();
+    // The noun a buyer reads has to match the calendar in front of them: a consultation diary has
+    // TIMES, a rental has DATES, an ad calendar has POSITIONS. "positions" was inventory language
+    // leaking onto every appointment page, and the old sentence ended in ".." because its own text
+    // already carried a full stop and the join appended a second one.
+    let noun = match cal.kind {
+        CalendarKind::Appointment => "open time",
+        CalendarKind::DateRange => "open date",
+        CalendarKind::Inventory => "open position",
+    };
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
     let mut parts: Vec<String> = Vec::new();
     if limits.max_options.is_some()
         || limits.max_per_day.is_some()
         || limits.max_advance_days.is_some()
     {
         parts.push(format!(
-            "Buyer sees {} of {} open position{}",
+            "Buyer sees {} of {} {noun}{}",
             shown_bookable,
             all.len(),
-            if all.len() == 1 { "" } else { "s" }
+            plural(all.len())
         ));
         if let Some(d) = limits.max_advance_days {
             parts.push(format!(
@@ -956,9 +966,9 @@ pub async fn buyer_view(
         }
     } else {
         parts.push(format!(
-            "Buyer sees all {} open position{}. No limits are set, so nothing is being held back.",
+            "Buyer sees all {} {noun}{}. No limits are set, so nothing is being held back",
             all.len(),
-            if all.len() == 1 { "" } else { "s" }
+            plural(all.len())
         ));
     }
     Ok(BuyerView {
