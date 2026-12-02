@@ -10083,22 +10083,12 @@ async function cmDetails(id) {
           '<option value="manual">Manual</option></select></div>' +
         '<button class="btn btn-primary btn-sm" onclick="cmAddTrigger(\'' + id + '\')">Add trigger</button>' +
       '</div>', '');
-    // ── THE DEAL-WON REVIEW ASK (kanban t_a43781bc) ────────────────────────────────────────────
-    // The engine can start this campaign when a deal is WON, and the sequence reads its
-    // {{review_link}} from `review_url`. The switch and the address are saved together on purpose:
-    // arming without a link would mail a dead ask, and the SERVER refuses that pair in its own
-    // words, so the refusal is shown exactly as the server sent it instead of a generic failure.
-    h += '<br>' + card('⭐ Ask for a review when a deal is won',
-      '<p class="config-desc">When this is on, winning a deal enrolls that contact here — nobody has to remember. The message fills {{review_link}} with the address below.</p>' +
-      '<div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">' +
-        '<div><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Where customers leave the review</label>' +
-        '<input type="url" id="cmReviewUrl" placeholder="https://g.page/r/… (your Google review link)" value="' + escapeHtml(camp.review_url || '') + '" ' +
-          'style="padding:8px;width:340px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)"></div>' +
-        '<label style="display:flex;gap:6px;align-items:center;font-size:.9rem;color:var(--text-secondary);padding-bottom:9px">' +
-          '<input type="checkbox" id="cmDealWon" ' + (camp.enrol_on_deal_won ? 'checked' : '') + '> Start it when a deal is won</label>' +
-        '<button class="btn btn-primary btn-sm" onclick="cmSaveDealWon(\'' + id + '\')">Save</button>' +
-      '</div>' +
-      (camp.enrol_on_deal_won ? '<p style="margin:10px 0 0;font-size:.85rem;color:var(--text-secondary)">🟢 On — a won deal asks this person for a review.</p>' : ''), '');
+    // ── ONE REVIEW CARD, NOT TWO (kanban t_a43781bc) ───────────────────────────────────────────
+    // A second card for this same switch was committed on top of this one by a parallel lane and
+    // both rendered on the same screen with the SAME input id (`cmReviewUrl`), so `Save address`
+    // read whichever field the browser found first. The richer card above — address, switch and a
+    // preview of BOTH steps — is the one that stays; its switch already saves the address with the
+    // flag in one call, because the server judges them as a pair.
     // ── FLAWLESS FOLLOW-UP (David, 2026-11-30) ────────────────────────────────────────────────
     // The rule list, the counts and the per-contact timeline all come from ONE read, so the screen
     // can never show counts from one moment beside a timeline from another.
@@ -10182,22 +10172,6 @@ async function cmSaveStep(stepId) {
     closeModal(); toast('Step updated', 'success');
     if (STATE.activeTab === 'campaigns') loadCampaignsTab();
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
-}
-// Save the deal-won switch and its review address in ONE call, because the server judges them as a
-// pair. Its refusal (no steps yet / the address is not an https page) is the useful sentence, so it
-// is shown as sent; on a refusal the server also leaves the campaign NOT armed and the screen is
-// re-read so the switch does not keep looking on.
-async function cmSaveDealWon(cid) {
-  const url = (document.getElementById('cmReviewUrl').value || '').trim();
-  const armed = document.getElementById('cmDealWon').checked;
-  try {
-    await API.patch('/campaigns/' + cid, { enrol_on_deal_won: armed, review_url: url });
-    toast(armed ? 'Won deals will now ask for a review' : 'Deal-won review ask is off', 'success');
-    cmDetails(cid);
-  } catch (e) {
-    toast(e.message || 'Could not save the review ask', 'error');
-    cmDetails(cid);
-  }
 }
 function cmDeleteStep(cid, stepId) {
   confirmThen('Delete this step?', function () {
