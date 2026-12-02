@@ -154,7 +154,17 @@
   }
 
   function index(){
-    if(!W){ main.innerHTML = '<div class="empty">This help centre is not configured yet.</div>'; return }
+    if(!W){
+      // A help centre belongs to ONE business, so /help with no workspace used to answer a single
+      // grey line ("This help centre is not configured yet.") — a dead end for every signed-out
+      // visitor the guide redirects send here. Give them the two real actions instead.
+      main.innerHTML = '<div class="card"><h2>This address is a business\'s help centre</h2>' +
+        '<div class="muted" style="margin:-4px 0 8px">A help centre always belongs to one business, so it needs that business\'s workspace name in the address.</div>' +
+        '<p style="margin:14px 0 0">Looking for the CoreSwift user guide? Sign in to your workspace and open <strong>User Guide</strong> in the sidebar — it stays behind the sign-in so setup details are not published to the open web.</p>' +
+        '<p style="margin:14px 0 0"><a class="cta" href="/login">Sign in</a><a class="cta" href="/contact.html" style="margin-left:8px">Send us a message</a></p></div>';
+      document.title = 'Help — CoreSwift CRM';
+      return;
+    }
     get(API+'/api/public/helpdesk/kb/index?w='+encodeURIComponent(W)).then(function(d){
       if(d.tenant_id) TENANT = d.tenant_id;
       if(d.site) siteEl.textContent = d.site;
