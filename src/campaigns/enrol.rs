@@ -202,3 +202,82 @@ pub async fn enrol_into_campaign(
     }
     Ok(inserted.is_some())
 }
+
+/// ── A WON DEAL ASKS FOR A REVIEW (kanban t_a43781bc) ───────────────────────────────────────────
+///
+/// The sequence engine could already branch on opens/clicks/replies and stop on a reply, but nothing
+/// in the product turned "this deal is won" into "ask this person how we did" — an operator had to
+/// remember to enrol the contact by hand, so the ask happened for the deals somebody thought of.
+///
+/// This is the trigger, and it obeys the same five rules as the tag trigger because it goes through
+/// the same single writer ([`enrol_into_campaign`]): a campaign must be ACTIVE, the contact must be
+/// this workspace's with a reachable address, an opt-out is honoured before the row is written, and
+/// one contact is enrolled once per campaign. A replayed win therefore enrols nobody twice.
+pub async fn enrol_for_deal_won(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+) -> Result<usize, sqlx::Error> {
+    let campaigns = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM email_campaigns
+          WHERE tenant_id = $1 AND status = 'active' AND enrol_on_deal_won
+          ORDER BY created_at",
+    )
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut created = 0usize;
+    for campaign_id in campaigns {
+        if enrol_into_campaign(db, tenant_id, contact_id, campaign_id).await? {
+            created += 1;
+        }
+    }
+    Ok(created)
+}
+
+/// Read the deal, and enrol its contact when the deal is actually WON.
+///
+/// A deal with no contact has nobody to ask — that is `Ok(0)`, not an error: a workspace-level deal
+/// (a walk-in sale) is a real shape and there is no mailbox to write to.
+pub async fn on_deal_won(
+    db: &PgPool,
+    tenant_id: Uuid,
+    opportunity_id: Uuid,
+) -> Result<usize, sqlx::Error> {
+    let row: Option<(bool, Option<Uuid>)> = sqlx::query_as(
+        "SELECT is_won, contact_id FROM opportunities WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(opportunity_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await?;
+
+    match row {
+        Some((true, Some(contact_id))) => enrol_for_deal_won(db, tenant_id, contact_id).await,
+        _ => Ok(0),
+    }
+}
+
+/// The call-site shape: never fails the write that made the deal won, and logs a real number.
+///
+/// A campaign enrolment is a side effect of closing a deal; the close must not be refused because a
+/// sequence could not be started. A failure is recorded (not swallowed into a zero) so a broken
+/// trigger is visible in the log instead of looking like "nobody was supposed to be asked".
+pub async fn fire_deal_won(db: &PgPool, tenant_id: Uuid, opportunity_id: Uuid) {
+    match on_deal_won(db, tenant_id, opportunity_id).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            tenant = %tenant_id,
+            deal = %opportunity_id,
+            enrolments = n,
+            "a won deal started the review-request sequence"
+        ),
+        Err(e) => tracing::warn!(
+            tenant = %tenant_id,
+            deal = %opportunity_id,
+            error = %e,
+            "a won deal could not enrol its contact into a review sequence"
+        ),
+    }
+}

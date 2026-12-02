@@ -1736,6 +1736,24 @@ fn app_default_branding() -> crate::branding::Branding {
     }
 }
 
+/// The app's own wordmark, public so the campaign renderer uses the ONE fallback
+/// (`campaigns::render`): a second copy of "what the app looks like" would drift from this one.
+pub fn default_branding() -> crate::branding::Branding {
+    app_default_branding()
+}
+
+/// The branding + header pass, public for the campaign renderer and its preview
+/// (kanban t_a43781bc). Delegates to [`apply_branding`] so a campaign message carries exactly the
+/// header a transactional message carries.
+pub fn apply_branding_pub(
+    branding: Option<&crate::branding::Branding>,
+    text_body: &str,
+    html_body: &str,
+    is_html: bool,
+) -> (String, String, bool) {
+    apply_branding(branding, text_body, html_body, is_html)
+}
+
 /// Prepend the workspace's email-branding header to a body about to be queued (kanban t_feab8aff).
 ///
 /// Returns `(text_body, html_body, is_html)`. `branding` is `Option` so this function stays a pure,

@@ -1163,6 +1163,17 @@ DELETE /api/campaigns/engagement-triggers/:id</pre>
   </div>
 
   <div class="card">
+    <h3>Review requests &mdash; ask after a won deal</h3>
+    <p>When you close a deal as <strong>won</strong>, the customer can be asked once for a review without you remembering to do it. On <strong>Marketing &gt; Campaigns</strong> press <strong>&#11088; Review request</strong>, paste the web address where reviews are left (your Google, Trustpilot or industry page), choose how many days to wait, and press <strong>Build it</strong>. That creates a two-step sequence: the ask on the day the deal is won, and one gentle reminder after the wait.</p>
+    <p><strong>It stops when they answer.</strong> A reply to either message ends the sequence, so nobody is asked again after they have written back. If they unsubscribe, the sequence stops for good and a later won deal does not enrol them again.</p>
+    <p><strong>It looks like your business.</strong> Both messages carry your workspace name, your logo and your accent colour, and the review link is the address you pasted &mdash; the ask and the reminder never disagree. Press <strong>Preview the ask</strong> or <strong>Preview the reminder</strong> on the campaign&rsquo;s Details panel to see exactly what will be sent before anybody is written to.</p>
+    <p>On that same panel you can switch the asking on or off (<strong>&#9654; Ask on won deals</strong> / <strong>&#9208; Stop asking on won deals</strong>) and change the review address later. Switching it off stops new asks; it does not touch deals you have already won.</p>
+    <pre>POST /api/campaigns/review-request     (review_url, wait_days, name)
+PATCH /api/campaigns/:id               (enrol_on_deal_won, review_url)
+GET  /api/campaigns/:id/preview?step=1&amp;contact_id=…</pre>
+  </div>
+
+  <div class="card">
     <h3>Automation Rules</h3>
     <p>Create trigger-based automation rules. A rule is four things: <strong>when</strong> it fires, an optional
        <strong>wait</strong>, an optional <strong>condition</strong> checked when the wait ends, and <strong>what it does</strong>.

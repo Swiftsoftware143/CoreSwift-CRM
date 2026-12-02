@@ -2085,20 +2085,25 @@ mod tests {
     /// already counted, because a second mount for the same tree would be a second auth path and a
     /// second body limit. `api` is unchanged: no new `/api` route (the console already had
     /// `GET /api/events`, which now also answers `?calendar=1`).
+    /// 670 mounted / 648 on `/api**` / 22 root-level (2026-12-01, kanban t_a43781bc, REVIEW REQUEST):
+    /// +2 on `/api**` — `POST /api/campaigns/review-request` (build the ask + reminder and arm the
+    /// deal-won trigger in one call) and `GET /api/campaigns/:id/preview` (the exact message the
+    /// runner would send, rendered by the runner's own renderer). Both are session-only and neither
+    /// is named on an allowlist; the 22 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            668,
+            670,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 646,
+            api, 648,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

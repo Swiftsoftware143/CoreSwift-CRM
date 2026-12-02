@@ -853,6 +853,22 @@ async fn fire_stage_hooks(
     stage_id: Uuid,
     actor: &Actor<'_>,
 ) {
+    // ── A WON STAGE ASKS FOR A REVIEW (kanban t_a43781bc) ──────────────────────────────────────
+    // Every stage move in this module funnels through here (console edit, status change, outside
+    // push), so the deal-won trigger lives here instead of at three doors. It reads the STAGE's own
+    // is_won flag — the fact the board shows — and the enrolment writer refuses a second row, so a
+    // replayed win or a hook that runs twice selects nobody new.
+    let stage_is_won: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pipeline_stages WHERE id = $1 AND is_won)",
+    )
+    .bind(stage_id)
+    .fetch_one(&state.db)
+    .await
+    .unwrap_or(false);
+    if stage_is_won {
+        crate::campaigns::enrol::fire_deal_won(&state.db, tenant_id, deal_id).await;
+    }
+
     let hooks: Result<Vec<(Uuid, String, Option<Uuid>, Option<String>)>, sqlx::Error> =
         sqlx::query_as(
             "SELECT a.id, a.action_kind, a.tag_id, t.name
@@ -1691,6 +1707,13 @@ pub async fn set_status(
     if let Some(sid) = closed_stage {
         let (row, moved) = move_stage(state, tenant_id, deal_id, sid, actor).await?;
         return Ok(if moved { row } else { updated });
+    }
+    // A pipeline with NO won stage still records the win on the flags (above), and the review
+    // trigger must follow the same door (kanban t_a43781bc): without this arm a workspace that
+    // never built a closed stage would win deals and ask nobody. `move_stage` does it for the
+    // stage door; the enrolment writer refuses a duplicate row either way.
+    if is_won {
+        crate::campaigns::enrol::fire_deal_won(&state.db, tenant_id, deal_id).await;
     }
     Ok(updated)
 }

@@ -9,6 +9,7 @@ pub mod branch;
 pub mod enrol;
 pub mod handlers;
 pub mod models;
+pub mod render;
 pub mod runner;
 
 use crate::AppState;
@@ -76,6 +77,13 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
         // Action: build full campaign from template names
         .route("/build", axum::routing::post(handlers::build_campaign))
+        // A won deal asks for a review (kanban t_a43781bc): build the sequence in one call, and
+        // preview exactly what the runner will send.
+        .route(
+            "/review-request",
+            axum::routing::post(handlers::review_request),
+        )
+        .route("/:id/preview", axum::routing::get(handlers::preview))
         // Sync a tag from FunnelSwift to CRM Swift
         .route(
             "/sync-tag",

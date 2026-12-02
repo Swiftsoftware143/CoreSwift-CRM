@@ -342,6 +342,10 @@ pub async fn move_opportunity(
     // contact or no value records nothing rather than inventing an owner.
     if stage.is_won {
         let _ = crate::products::record_deal_purchase(&state.db, tenant_id, opportunity_id).await;
+        // ── A WON DEAL ASKS FOR A REVIEW (kanban t_a43781bc) ──────────────────────────────────
+        // This is the door the console's board actually takes; the deals writer's stage hook covers
+        // the other doors. Both call ONE enrolment writer, so a deal won twice asks once.
+        crate::campaigns::enrol::fire_deal_won(&state.db, tenant_id, opportunity_id).await;
     }
 
     sqlx::query(

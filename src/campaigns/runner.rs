@@ -51,6 +51,8 @@ struct DueEnrolment {
     current_step: i32,
     /// The step just sent whose Flawless Follow-Up decision is due; `None` = fixed schedule.
     branch_from_step: Option<i32>,
+    /// The campaign's review address, bound as `{{review_link}}` (kanban t_a43781bc).
+    review_url: Option<String>,
 }
 
 /// What one tick did — returned so the caller can log a real number rather than a guess.
@@ -65,15 +67,9 @@ pub struct TickReport {
     pub stopped: usize,
 }
 
-/// Merge a campaign step's body for one recipient. Deliberately tiny: three fields, and anything else
-/// is left exactly as written so a stray `{{...}}` is visible rather than silently emptied.
-fn render(template: &str, first: &str, last: &str, email: &str, campaign: &str) -> String {
-    template
-        .replace("{{first_name}}", first)
-        .replace("{{last_name}}", last)
-        .replace("{{email}}", email)
-        .replace("{{campaign}}", campaign)
-}
+// Merge fields and the branded header are bound by `campaigns::render` — the ONE renderer the
+// preview endpoint also calls (kanban t_a43781bc). A second copy here is what let the runner send
+// unbranded mail the screen never showed.
 
 /// Process every enrolment that is due now. Safe to call every minute, and safe to call twice: the
 /// step is advanced in the same statement family as the send, and a second tick sees the new
@@ -88,9 +84,19 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         stopped: 0,
     };
 
-    let due = sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, String, Uuid, i32, Option<i32>)>(
+    let due = sqlx::query_as::<_, (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Uuid,
+        i32,
+        Option<i32>,
+        Option<String>,
+    )>(
         "SELECT e.id, e.campaign_id, c.tenant_id, c.name, e.entity_type, e.entity_id, e.current_step,
-                e.branch_from_step
+                e.branch_from_step, c.review_url
            FROM email_campaign_enrollments e
            JOIN email_campaigns c ON c.id = e.campaign_id
           WHERE e.status = 'active'
@@ -114,6 +120,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             entity_id,
             current_step,
             branch_from_step,
+            review_url,
         )| DueEnrolment {
             enrolment_id,
             campaign_id,
@@ -123,6 +130,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             entity_id,
             current_step,
             branch_from_step,
+            review_url,
         },
     )
     .collect::<Vec<_>>();
@@ -270,19 +278,20 @@ pub async fn run_due(db: &PgPool) -> TickReport {
 
         let first = first.unwrap_or_default();
         let last = last.unwrap_or_default();
-        let subject_text = render(
-            &subject.unwrap_or_else(|| d.campaign_name.clone()),
+        // ── ONE RENDERER (kanban t_a43781bc) ────────────────────────────────────────────────────
+        // The workspace's own header, the review link and the merge fields are bound by
+        // `campaigns::render::compose`, the same function the campaign screen's preview calls, so
+        // what an operator previews is what the person receives.
+        let brand = super::render::branding_for(db, d.tenant_id).await;
+        let (subject_text, body_text, body_html) = super::render::compose(
+            subject.as_deref().unwrap_or(&d.campaign_name),
+            body.as_deref().unwrap_or(""),
+            &d.campaign_name,
             &first,
             &last,
             &email,
-            &d.campaign_name,
-        );
-        let body_text = render(
-            &body.unwrap_or_default(),
-            &first,
-            &last,
-            &email,
-            &d.campaign_name,
+            d.review_url.as_deref(),
+            &brand,
         );
 
         // ── RULE 4: the account's own automation lane, or a recorded refusal.
@@ -315,7 +324,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
 
         let outcome = match automation_domain.as_deref() {
             Some(dom) => {
-                let cfg = crate::communications::providers::load_automation_delivery_config(
+                let mut cfg = crate::communications::providers::load_automation_delivery_config(
                     db,
                     msg_id,
                     d.tenant_id,
@@ -325,6 +334,11 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                     &body_text,
                 )
                 .await;
+                // ── THE HTML PART (kanban t_a43781bc) ───────────────────────────────────────────
+                // `body` stays the plain text the transport has always sent; the branded markup
+                // rides beside it as a real second part, the shape the operator support alert
+                // already uses. `deliver` appends the opt-out line to BOTH parts.
+                cfg.html = Some(body_html);
                 crate::communications::providers::deliver(
                     db,
                     &cfg,

@@ -5088,12 +5088,15 @@ const TAB_LOADERS = {
         return [
           fh(c.name),
           '<span class="badge ' + (c.status === 'active' ? 'badge-success' : 'badge-muted') + '">' + fh(c.status) + '</span>',
+          (c.enrol_on_deal_won
+            ? '<span class="badge badge-success">Asks on won deals</span>'
+            : '<span class="badge badge-muted">—</span>'),
           fh(c.description),
           c.created_at ? new Date(c.created_at).toLocaleDateString() : '—',
         ];
       });
       campaignsTableEl.innerHTML = dataTable(
-        ['Name','Status','Description','Created'], rows,
+        ['Name','Status','Trigger','Description','Created'], rows,
         'No campaigns yet. Launch your first marketing campaign.'
       );
     } catch(e) {

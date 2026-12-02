@@ -9828,10 +9828,44 @@ function cmCache() { return CM_TAGS; }
 
 function campaignsShell() {
   return pageHeader('Campaigns', 'Marketing campaigns, their steps, triggers and enrollments',
+    '<button class="btn btn-primary btn-sm" onclick="cmReviewRequest()">⭐ Review request</button> ' +
     '<button class="btn btn-secondary btn-sm" onclick="cmSyncTag()">⇄ Sync tag from FunnelSwift</button> ' +
     '<button class="btn btn-secondary btn-sm" onclick="cmBuildCampaign()">⚡ Build campaign</button> ' +
-    '<button class="btn btn-primary btn-sm" onclick="cmNewCampaign()">+ New Campaign</button>') +
+    '<button class="btn btn-ghost btn-sm" onclick="cmNewCampaign()">+ New Campaign</button>') +
   '<div id="cmContent"><div class="loading-wrap"><div class="spinner"></div> Loading campaigns...</div></div>';
+}
+
+// ── ASK FOR A REVIEW AFTER A WON DEAL (kanban t_a43781bc) ────────────────────────────────────────
+// One call builds the whole sequence (an ask, a wait, one reminder) and arms the deal-won trigger.
+// The wording is editable afterwards from the campaign's own steps; these are the defaults.
+function cmReviewRequest() {
+  showModal('Ask for a review after a won deal',
+    '<p class="config-desc">When you mark a deal as <strong>won</strong>, that customer is asked once for a review. If they do not reply, one reminder follows. A reply stops it, and an unsubscribe stops it for good.</p>' +
+    '<div class="form-group"><label>Where do customers leave a review?</label>' +
+    '<input type="text" id="rrUrl" placeholder="https://g.page/your-business/review"></div>' +
+    '<div class="form-group"><label>Days before the reminder</label>' +
+    '<input type="number" id="rrWait" value="3" min="1" max="30"></div>' +
+    '<div class="form-group"><label>Campaign name (optional)</label>' +
+    '<input type="text" id="rrName" placeholder="Review request"></div>' +
+    '<p class="form-hint">The ask and the reminder carry your workspace name, logo and accent colour. You can preview both before anyone is written to.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="cmSubmitReview()">Build it</button>');
+}
+async function cmSubmitReview() {
+  const url = (document.getElementById('rrUrl').value || '').trim();
+  if (!url) { toast('Paste the web address where reviews are left', 'error'); return; }
+  const body = {
+    review_url: url,
+    wait_days: parseInt(document.getElementById('rrWait').value, 10) || 3
+  };
+  const name = (document.getElementById('rrName').value || '').trim();
+  if (name) body.name = name;
+  try {
+    await API.post('/campaigns/review-request', body);
+    closeModal();
+    toast('Review request ready — it starts when a deal is won', 'success');
+    loadCampaignsTab();
+  } catch (e) { toast('Could not build it: ' + e.message, 'error'); }
 }
 
 // One-shot builder: POST /api/campaigns/build creates a campaign + its email steps in a single call.
@@ -10012,6 +10046,20 @@ async function cmDetails(id) {
             '<button class="btn btn-ghost btn-xs" onclick="cmDeleteStep(\'' + id + '\',\'' + s.id + '\')">Delete</button>'
           ];
         }), 'This campaign has no steps yet.'));
+    h += '<br>' + card('⭐ Review request after a won deal',
+      '<p class="config-desc" style="margin:0 0 10px">Ask each customer for a review the moment their deal is won, then remind them once. A reply stops the sequence; an unsubscribe stops it for good.</p>' +
+      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
+        '<div style="flex:1;min-width:260px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Where reviews are left</label>' +
+        '<input type="text" id="cmReviewUrl" placeholder="https://g.page/your-business/review" value="' + escapeHtml(camp.review_url || '') + '"></div>' +
+        '<button class="btn btn-secondary btn-sm" onclick="cmSaveReviewUrl(\'' + id + '\')">Save address</button>' +
+        '<button class="btn ' + (camp.enrol_on_deal_won ? 'btn-ghost' : 'btn-primary') + ' btn-sm" onclick="cmToggleReview(\'' + id + '\',' + (camp.enrol_on_deal_won ? 'false' : 'true') + ')">' +
+          (camp.enrol_on_deal_won ? '⏸ Stop asking on won deals' : '▶ Ask on won deals') + '</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="cmPreview(\'' + id + '\',1)">Preview the ask</button>' +
+        '<button class="btn btn-ghost btn-sm" onclick="cmPreview(\'' + id + '\',2)">Preview the reminder</button>' +
+      '</div>' +
+      '<div class="badge ' + (camp.enrol_on_deal_won ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
+        (camp.enrol_on_deal_won ? 'On — a won deal starts this sequence' : 'Off — deals close without asking') + '</div>' +
+      '<div id="cmPreviewBox" style="margin-top:12px"></div>', '');
     h += '<br>' + card('Triggers',
       dataTable(['Tag', 'Trigger type', 'Created', 'Actions'],
         triggers.map(function (t) {
@@ -10061,6 +10109,46 @@ async function cmDetails(id) {
         }), 'Nobody is enrolled in this campaign yet.'), '');
     el.innerHTML = h;
   } catch (e) { famErr(el, 'Campaign detail', e); }
+}
+// ── the review card's controls (kanban t_a43781bc) ───────────────────────────────────────────────
+// Saving the address and arming the switch are separate controls because they answer separate
+// questions: an operator who pastes a link has not necessarily decided to start asking.
+async function cmSaveReviewUrl(cid) {
+  const url = (document.getElementById('cmReviewUrl').value || '').trim();
+  try {
+    await API.patch('/campaigns/' + cid, { review_url: url });
+    toast(url ? 'Review address saved' : 'Review address cleared', 'success');
+    cmDetails(cid);
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+async function cmToggleReview(cid, next) {
+  const url = (document.getElementById('cmReviewUrl').value || '').trim();
+  const body = { enrol_on_deal_won: next };
+  if (next && url) body.review_url = url;
+  try {
+    await API.patch('/campaigns/' + cid, body);
+    toast(next ? 'A won deal now starts this sequence' : 'Won deals no longer start it', 'success');
+    cmDetails(cid);
+  } catch (e) { toast('Could not switch it: ' + e.message, 'error'); }
+}
+// The preview is the runner's own renderer, so what is shown here is what is sent.
+async function cmPreview(cid, step) {
+  const box = document.getElementById('cmPreviewBox');
+  if (!box) return;
+  box.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Rendering the message...</div>';
+  try {
+    const p = await API.get('/campaigns/' + cid + '/preview?step=' + step);
+    box.innerHTML =
+      '<div class="card" style="padding:0;overflow:hidden">' +
+        '<div style="padding:10px 14px;border-bottom:1px solid var(--border)"><strong>Subject:</strong> ' + fh(p.subject) + '</div>' +
+        '<div style="padding:14px">' + (p.html || '') + '</div>' +
+      '</div>' +
+      '<div style="margin-top:8px;font-size:12.5px;opacity:.8">This is the message that will be sent' +
+        (p.would_be_blocked ? ' — except this address is currently suppressed, so nothing would go out: ' + fh(p.blocked_reason || '') : '') +
+      '.</div>';
+  } catch (e) {
+    box.innerHTML = '<p class="config-desc">Could not render the message: ' + fh(e.message) + '</p>';
+  }
 }
 async function cmEditStep(stepId, subject, delay) {
   showModal('Edit Step',
@@ -16537,7 +16625,7 @@ window.appGuidePages = {
   duplicates:      { title: "Duplicates", desc: "Contacts in this account that look like the same person — the same phone number, or the same first and last name. Pick a group, choose the record you keep, preview what moves, then merge. Nothing is merged for you.", actions: ["Open a group and press Merge two of these…", "Choose the record to keep, then Preview what moves", "Press Merge records: the other record is retired and its history moves to the one you kept", "Every merge is listed under Recently merged"] },
   industries:      { title: "Industries", desc: "Group your contacts by the industry they belong to, so you can target and report on segments.", actions: ["Review the industries in use", "Assign a contact to one"] },
   pipelines:       { title: "Pipelines & Deals", desc: "Your sales stages and the deals moving through them, from first contact to closed.", actions: ["Create a pipeline", "Add a deal", "Move a deal to its next stage"] },
-  campaigns:       { requires: ["A list of contacts to send to, and a sending domain."], title: "Campaigns", desc: "Outbound email campaigns — who is being contacted, with what, and how it is performing.", actions: ["Start a campaign", "Pick the list it sends to", "Check its results"] },
+  campaigns:       { requires: ["A list of contacts to send to, and a sending domain."], title: "Campaigns", desc: "Outbound email campaigns — who is being contacted, with what, and how it is performing. Includes the review request: ask for a review the moment a deal is won, then remind once.", actions: ["Start a campaign", "Pick the list it sends to", "Press ⭐ Review request and paste the address where customers leave a review — every won deal then asks its contact once", "Preview the ask and the reminder before anyone is written to", "Check its results"] },
   lists:           { requires: ["Contacts. A list is a view over people this account already holds."], title: "Lists", desc: "Saved groups of contacts you can use as the audience for a campaign.", actions: ["Create a list", "Add contacts to it"] },
   analytics:       { title: "Analytics", desc: "The numbers behind your sales and marketing — pipeline value, campaign performance and trends.", actions: ["Choose the period you want to see", "Read a chart's detail"] },
   rules:           { requires: ["One trigger and one action: a rule with only a trigger never does anything."], title: "Rules", desc: "Automations that run by themselves: when something happens, do this. Includes the scheduled if-not-then queue.", actions: ["Add a rule", "Set its trigger and its action", "Pause one"] },

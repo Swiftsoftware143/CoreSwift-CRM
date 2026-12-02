@@ -249,22 +249,85 @@ pub async fn update(
     }
     r.description = crate::security::free_text::nul_free(r.description);
 
+    // ── THE DEAL-WON TRIGGER AND ITS REVIEW LINK (kanban t_a43781bc) ────────────────────────────
+    // A review sequence with no address renders an ask pointing nowhere, so the two are decided
+    // together below: an empty string CLEARS the link, and the UPDATE refuses to leave a campaign
+    // armed for won deals without one.
+    let review_url_given = r.review_url.is_some();
+    let review_url_value: Option<String> = match r.review_url.as_deref() {
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => Some(validate_review_url(raw)?),
+        None => None,
+    };
+
     let campaign = sqlx::query_as::<_, EmailCampaign>(
         r#"UPDATE email_campaigns SET
             name = COALESCE($1, name),
             description = COALESCE($2, description),
             status = COALESCE($3, status),
+            enrol_on_deal_won = COALESCE($4, enrol_on_deal_won),
+            review_url = CASE WHEN $5 THEN $6 ELSE review_url END,
             updated_at = NOW()
-           WHERE id = $4 AND tenant_id = $5 RETURNING *"#,
+           WHERE id = $7 AND tenant_id = $8 RETURNING *"#,
     )
     .bind(&r.name)
     .bind(&r.description)
     .bind(&r.status)
+    .bind(r.enrol_on_deal_won)
+    .bind(review_url_given)
+    .bind(&review_url_value)
     .bind(id)
     .bind(tid)
     .fetch_optional(&s.db)
     .await?
     .ok_or(AppError::NotFound("Campaign not found".into()))?;
+
+    // Arming a campaign that cannot send, or that would point at no review page, is a switch that
+    // lies: it looks on and produces nothing. Refuse it with the reason, and leave the saved state
+    // NOT armed so the refusal is not merely a message.
+    if campaign.enrol_on_deal_won {
+        let steps: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM email_campaign_steps WHERE campaign_id = $1")
+                .bind(id)
+                .fetch_one(&s.db)
+                .await?;
+        if steps == 0 {
+            let _ = sqlx::query(
+                "UPDATE email_campaigns SET enrol_on_deal_won = false \
+                  WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tid)
+            .execute(&s.db)
+            .await;
+            return Err(AppError::Validation(
+                "This campaign has no steps yet, so a won deal would enrol nobody. Add the steps \
+                 first, then switch the review request on."
+                    .into(),
+            ));
+        }
+        if campaign
+            .review_url
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .is_empty()
+        {
+            let _ = sqlx::query(
+                "UPDATE email_campaigns SET enrol_on_deal_won = false \
+                  WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tid)
+            .execute(&s.db)
+            .await;
+            return Err(AppError::Validation(
+                "A review request needs the web address where reviews are left — without it the \
+                 ask points nowhere and the message would ship a dead link."
+                    .into(),
+            ));
+        }
+    }
 
     Ok(Json(json!(campaign)))
 }
@@ -1373,6 +1436,251 @@ pub async fn remove_engagement_trigger(
         return Err(AppError::NotFound("Trigger not found".into()));
     }
     Ok(Json(json!({ "message": "Trigger removed" })))
+}
+
+// ──┬─────────────────────────────────────────────
+//   │ A WON DEAL ASKS FOR A REVIEW (kanban t_a43781bc)
+//   └─────────────────────────────────────────────
+
+/// The review address must be a real web destination: a space or a bare "trustpilot" is not
+/// something a mail client can open, and a button that goes nowhere is worse than no sequence.
+fn validate_review_url(raw: &str) -> Result<String, AppError> {
+    let url = crate::security::free_text::strip_nul(raw)
+        .trim()
+        .to_string();
+    if url.is_empty() {
+        return Err(AppError::Validation(
+            "A review request needs the web address where reviews are left.".into(),
+        ));
+    }
+    if url.len() > 500 {
+        return Err(AppError::Validation(
+            "That review address is too long (500 characters maximum).".into(),
+        ));
+    }
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err(AppError::Validation(
+            "The review address must start with https:// — paste the full web address of the page \
+             where customers leave a review."
+                .into(),
+        ));
+    }
+    if url.chars().any(char::is_whitespace) {
+        return Err(AppError::Validation(
+            "The review address contains a space — paste the address exactly as the browser shows it."
+                .into(),
+        ));
+    }
+    Ok(url)
+}
+
+/// POST /api/campaigns/review-request — build "ask, wait, remind once" in one call.
+///
+/// It writes the SAME rows a manual build would (a campaign, two steps, the deal-won trigger), so
+/// there is no second kind of sequence in the product: the runner, the reply-stop and the per-campaign
+/// opt-out all apply because nothing here bypasses them.
+pub async fn review_request(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(r): Json<CreateReviewRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    let uid = parse_user(&c);
+
+    let review_url = validate_review_url(&r.review_url)?;
+
+    let wait_days = r.wait_days.unwrap_or(3);
+    if !(1..=30).contains(&wait_days) {
+        return Err(AppError::Validation(
+            "Wait days must be between 1 and 30 — it is the gap before the single reminder.".into(),
+        ));
+    }
+
+    let name = match r.name.as_deref() {
+        Some(raw) => crate::security::free_text::single_line(raw, "Campaign name", 200)?,
+        None => "Review request".to_string(),
+    };
+
+    let ask_subject = match r.ask_subject.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            crate::security::free_text::single_line(raw, "Ask subject", 200)?
+        }
+        _ => "{{first_name}}, how did we do?".to_string(),
+    };
+    let ask_body = match r.ask_body.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => crate::security::free_text::strip_nul(raw),
+        _ => "Hi {{first_name}},\n\n\
+              Thank you for choosing {{brand_name}} — it was a pleasure working with you.\n\n\
+              If you have a minute, a short review would help other people decide whether we are the \
+              right fit:\n\n{{review_link}}\n\n\
+              Thank you,\n{{brand_name}}"
+            .to_string(),
+    };
+    let reminder_subject = match r.reminder_subject.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            crate::security::free_text::single_line(raw, "Reminder subject", 200)?
+        }
+        _ => "A quick reminder from {{brand_name}}".to_string(),
+    };
+    let reminder_body = match r.reminder_body.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => crate::security::free_text::strip_nul(raw),
+        _ => "Hi {{first_name}},\n\n\
+              A quick nudge in case my last note got buried — if you have a spare minute, a review \
+              is genuinely useful to a small business like ours.\n\n{{review_link}}\n\n\
+              Thanks again,\n{{brand_name}}\n\n\
+              If you would rather not receive this again, use the unsubscribe link at the bottom of \
+              this message and it stops."
+            .to_string(),
+    };
+
+    let campaign_id = Uuid::new_v4();
+    let mut tx = s.db.begin().await?;
+
+    let campaign = sqlx::query_as::<_, EmailCampaign>(
+        r#"INSERT INTO email_campaigns
+             (id, tenant_id, name, description, status, created_by, enrol_on_deal_won, review_url)
+           VALUES ($1, $2, $3, $4, 'active', $5, true, $6)
+           RETURNING *"#,
+    )
+    .bind(campaign_id)
+    .bind(tid)
+    .bind(&name)
+    .bind("Ask for a review after a won deal — one ask, one reminder, and a reply stops it.")
+    .bind(uid)
+    .bind(&review_url)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // Step 1 sends on the day the deal is won; step 2 is the single reminder after `wait_days`.
+    let steps = [
+        (
+            1i32,
+            "review-request-ask",
+            ask_subject.as_str(),
+            ask_body.as_str(),
+            0i32,
+        ),
+        (
+            2i32,
+            "review-request-reminder",
+            reminder_subject.as_str(),
+            reminder_body.as_str(),
+            wait_days,
+        ),
+    ];
+    let mut created_steps = Vec::new();
+    for (order, template_name, subject, body, delay) in steps {
+        let step = sqlx::query_as::<_, CampaignStep>(
+            r#"INSERT INTO email_campaign_steps
+                 (id, campaign_id, step_order, template_name, subject, body, delay_days)
+               VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(campaign_id)
+        .bind(order)
+        .bind(template_name)
+        .bind(subject)
+        .bind(body)
+        .bind(delay)
+        .fetch_one(&mut *tx)
+        .await?;
+        created_steps.push(step);
+    }
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "campaign": campaign,
+            "steps": created_steps,
+            "enrol_on_deal_won": true,
+            "review_url": review_url,
+            "message": "Ready. Every contact whose deal you close as won is asked once; a reply stops \
+                        it, and a single reminder follows after the wait.",
+        })),
+    ))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct PreviewQuery {
+    /// Which step to render (1 = the ask, 2 = the reminder). Defaults to 1.
+    pub step: Option<i32>,
+    /// Whose merge fields to bind. Omitted = the workspace's most recent contact with an address,
+    /// so an operator can look before a single deal is closed.
+    pub contact_id: Option<Uuid>,
+}
+
+/// GET /api/campaigns/{id}/preview — the message the runner WOULD send, rendered by the runner's own
+/// renderer (`campaigns::render`), with the compliance footer the mail gate appends.
+///
+/// This exists because "what will they get?" has to be answerable before anybody's deal is closed.
+/// It is a read: nothing is queued, nothing is sent, no enrolment row is written.
+pub async fn preview(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<PreviewQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    require_campaign(&s.db, tid, id).await?;
+
+    let step_order = q.step.unwrap_or(1);
+    let contact_id = match q.contact_id {
+        Some(cid) => cid,
+        None => sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM contacts
+              WHERE tenant_id = $1 AND email IS NOT NULL AND email <> ''
+              ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(tid)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or(AppError::Validation(
+            "There is nobody to preview the message for yet — add a contact first.".into(),
+        ))?,
+    };
+
+    let rendered = super::render::render_step(&s.db, tid, id, step_order, contact_id)
+        .await?
+        .ok_or(AppError::NotFound(
+            "That step, or that contact, is not on this campaign.".into(),
+        ))?;
+
+    // The footer is not part of the template: `deliver` appends it at send time from the workspace's
+    // compliance gate. Rendering it here too is what makes the preview the mail and not a mock-up.
+    let to = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(contact_id)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?
+    .flatten()
+    .unwrap_or_default();
+    let gate =
+        crate::mail_compliance::gate(&s.db, tid, &to, crate::mail_compliance::CLASS_BULK).await;
+
+    let mut text = rendered.text;
+    let mut html = rendered.html;
+    if !gate.footer_text.is_empty() {
+        text.push_str(&gate.footer_text);
+        html.push_str(&gate.footer_html);
+    }
+
+    Ok(Json(json!({
+        "step_order": rendered.step_order,
+        "subject": rendered.subject,
+        "text": text,
+        "html": html,
+        "brand_name": rendered.brand_name,
+        "logo_url": rendered.logo_url,
+        "review_link": rendered.review_link,
+        "contact_id": contact_id,
+        "would_be_blocked": gate.blocked.is_some(),
+        "blocked_reason": gate.blocked,
+    })))
 }
 
 fn parse_tenant(c: &Claims) -> Result<Uuid, AppError> {

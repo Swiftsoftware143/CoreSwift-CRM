@@ -12,6 +12,11 @@ pub struct EmailCampaign {
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The campaign STARTS when one of this workspace's deals is won (kanban t_a43781bc).
+    /// Off by default: a migration must not make an existing campaign start mailing people.
+    pub enrol_on_deal_won: bool,
+    /// Where the review is left, bound as `{{review_link}}` by `campaigns::render`.
+    pub review_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -83,6 +88,32 @@ pub struct UpdateCampaignRequest {
     pub name: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
+    /// The deal-won trigger: `true` asks every contact whose deal is won, `false` stops new asks.
+    /// Absent leaves it exactly as it was (an edit of the name must not switch a trigger on).
+    pub enrol_on_deal_won: Option<bool>,
+    /// The review address bound as `{{review_link}}`. An empty string CLEARS it (and is refused
+    /// while the deal-won trigger is on, because the ask would then point nowhere).
+    pub review_url: Option<String>,
+}
+
+/// POST /api/campaigns/review-request — build the review-request sequence in one call.
+///
+/// Two steps, not a builder: ask, wait, remind once. A reply stops it (the engine's inbound rule),
+/// and the campaign's own opt-out stops it before the reminder — neither is re-implemented here.
+#[derive(Debug, Deserialize)]
+pub struct CreateReviewRequest {
+    /// Where the review is actually left (a Google / Trustpilot / industry page). Required.
+    pub review_url: String,
+    /// Days before the single reminder. Default 3, allowed 1..=30.
+    pub wait_days: Option<i32>,
+    /// Campaign name; defaults to "Review request".
+    pub name: Option<String>,
+    /// Optional first-ask wording. `{{review_link}}`, `{{first_name}}` and `{{brand_name}}` bind.
+    pub ask_subject: Option<String>,
+    pub ask_body: Option<String>,
+    /// Optional reminder wording.
+    pub reminder_subject: Option<String>,
+    pub reminder_body: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
