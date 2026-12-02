@@ -95,6 +95,11 @@ function mcRender(ov, list, wrap) {
     var awaiting = Math.max(0, (rates.sent || 0) -
       ((rates.delivered || 0) + (rates.bounced || 0) + (rates.complained || 0) +
        (rates.dropped || 0) + (rates.failed || 0)));
+    // Every sent message must land in exactly ONE bucket: delivered, bounced, complained, refused
+    // (dropped/failed — the provider never tried) or awaiting a report. The refused bucket is only
+    // drawn when it is non-zero, so an account whose mail is fine keeps the pane short; when it is
+    // non-zero the owner can see WHY delivered is short instead of guessing.
+    var refused = (rates.dropped || 0) + (rates.failed || 0);
     tiles =
       mcTile('Mail sent (30 days)', String(rates.sent || 0)) +
       mcTile('Delivered', (rates.delivery_rate || 0) + '%',
@@ -102,6 +107,8 @@ function mcRender(ov, list, wrap) {
       mcTile('Awaiting the provider\u2019s report', String(awaiting),
         'Sent, with no delivery or bounce event yet — not a failure, and it fills in as reports arrive') +
       mcTile('Bounced', (rates.bounce_rate || 0) + '%', String(rates.bounced || 0) + ' messages') +
+      (refused > 0 ? mcTile('Refused before delivery', String(refused),
+        'The provider would not try these — usually an address that cannot exist') : '') +
       mcTile('Complained', (rates.complaint_rate || 0) + '%',
         'Ceiling ' + (rates.complaint_rate_ceiling || 0.3) + '% — above it, mailbox providers start refusing this sender');
   }
