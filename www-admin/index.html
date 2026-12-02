@@ -722,7 +722,7 @@ async function loadPlanPaymentLinks() {
           : provable.length + ' of ' + paidPlans.length + ' paid plans charge on a processor that passed its test') +
       '</strong><div style="font-size:13px;color:var(--text-muted)">' +
       (offerable.length === 0
-        ? 'No processor has passed its Test connection yet. Open Integration Center &rarr; Payment processors, paste your Stripe / NMI / Electronic Payments keys and press Test connection — only proven processors can be attached to a plan.'
+        ? 'No processor has passed its Test connection yet. Open Integration Center &rarr; Provider keys, paste your Stripe / NMI / Electronic Payments keys and press Test connection — only proven processors can be attached to a plan.'
         : 'A plan charges on its own processor. Choose one below; a plan left on the platform default uses ' +
           (platformDefault ? escapeHtml(fpProcName(platformDefault)) : 'nothing (no active processor is chosen)') + '.') +
       '</div></div></div>';
@@ -4524,13 +4524,13 @@ async function loadPaymentGap() {
     parts.push('No processor chosen: ' + missing.join(', ') + '. A buyer who picks ' + (missing.length === 1 ? 'that plan' : 'one of those') + ' can only ask you to switch it by hand, so nothing is charged.');
   }
   if (unusable.length) {
-    parts.push('Processor not proved: ' + unusable.join(', ') + '. Open Integration Center → Payment processors, paste the keys and press Test connection, then choose that processor on the plan.');
+    parts.push('Processor not proved: ' + unusable.join(', ') + '. Open Integration Center &rarr; Provider keys, paste the keys and press Test connection, then choose that processor on the plan.');
   }
   if (dead.length) {
     parts.push('Processor has no key: ' + dead.join(', ') + '. The plan names a processor this install cannot charge on, so a buyer pressing Upgrade is refused.');
   }
   if (noCardCheckout) {
-    parts.push('Card payments inside the app are not set up: open Integration Center → Payment processors, paste your Stripe, NMI or Electronic Payments keys in your own SwiftSoftware workspace and press Test connection — then every plan can be bought with a card on the processor it names.');
+    parts.push('Card payments inside the app are not set up: open Integration Center &rarr; Provider keys, paste your Stripe, NMI or Electronic Payments keys in your own SwiftSoftware workspace and press Test connection — then every plan can be bought with a card on the processor it names.');
   }
   if (noHowToPay) {
     parts.push('And the price list does not tell a visitor how to pay either: open Billing → How Customers Pay and write the directions. Until you do, the public pricing page hides that block, so a visitor who wants a paid plan is never told where the money goes.');
@@ -6047,6 +6047,8 @@ function icBind(el) {
       else if (act === 'disconnect') icDisconnectApp(slug);
       else if (act === 'provider') icOpenProvider(provider);
       else if (act === 'provider-del') icDeleteProvider(provider);
+      else if (act === 'provider-test') icTestProvider(provider, b);
+      else if (act === 'provider-active') icMakeProviderActive(provider, b);
     });
   });
   el.querySelectorAll('[data-ic-toggle]').forEach(c => {
@@ -6228,17 +6230,20 @@ async function icDisconnectApp(slug) {
 async function icLoadProviders() {
   const wrap = document.getElementById('icProviderWrap');
   if (!wrap) return;
-  let providers = [], keys = {};
+  let providers = [], keys = {}, proc = { items: [], active: null };
   try {
-    const res = await Promise.all([API.get('/available-providers'), API.get('/provider-keys')]);
+    const res = await Promise.all([API.get('/available-providers'), API.get('/provider-keys'),
+      API.get('/payment-processors').catch(() => null)]);
     providers = (res[0] && res[0].items) || [];
     ((res[1] && res[1].items) || []).forEach(k => { keys[k.provider] = k; });
+    if (res[2] && Array.isArray(res[2].items)) proc = res[2];
   } catch (e) {
     wrap.innerHTML = icErr('Could not load provider keys', e.message);
     return;
   }
   IC.providers = providers;
   IC.keys = keys;
+  IC.proc = proc;
   icRenderProviders();
 }
 
@@ -6297,12 +6302,70 @@ function icRenderProviders() {
         escapeHtmlAttr(p.key) + '">' + (k ? 'Replace key' : 'Add key') + '</button>' +
       (k ? '<button class="btn btn-ghost btn-xs btn-block" style="margin-top:6px" data-ic="provider-del" data-provider="' +
             escapeHtmlAttr(p.key) + '">Remove</button>' : '') +
+      icProcControls(p, k) +
       '</div>';
   });
   html += '</div>';
 
   el.innerHTML = html;
   icBind(el);
+}
+
+// ── PAYMENT PROCESSOR CONTROLS (the money arm, 2026-12-02) ──────────────────────────────────
+// The server has held `POST /api/payment-processors/:provider/test` (proves the keys without moving
+// money) and `PUT /api/payment-processors` (chooses the processor checkout uses) since kanban
+// t_4241f51d, and the Plans pane tells the operator to "press Test connection" — but NO console
+// control called either route, so a processor could never pass its test, the plan editor only offers
+// processors that PASSED, and the till could not be opened even with real keys pasted. These two
+// buttons are the missing half; they read the same routes the plan editor trusts.
+const IC_PROCESSORS = ['stripe', 'nmi', 'epi'];
+function icProcRow(key) {
+  const proc = (IC.proc && Array.isArray(IC.proc.items)) ? IC.proc.items : [];
+  return proc.find(i => i && i.provider === key) || null;
+}
+function icProcControls(p, k) {
+  if (!p || IC_PROCESSORS.indexOf(p.key) < 0) return '';
+  const row = icProcRow(p.key);
+  if (!k) {
+    return '<div style="margin-top:8px;font-size:.74rem;color:var(--text-muted)">Paste the keys first — ' +
+      'a payment processor can only be tested and attached once its credentials are stored.</div>';
+  }
+  const active = !!(IC.proc && IC.proc.active === p.key) || !!(row && row.active);
+  const passed = !!(row && row.test_passed === true);
+  const state = passed
+    ? '<div style="margin-top:8px;font-size:.76rem;color:#059669;font-weight:600">✓ Test connection passed' +
+        (row && row.tested_at ? ' · ' + escapeHtml(String(row.tested_at).slice(0, 10)) : '') + '</div>'
+    : '<div style="margin-top:8px;font-size:.76rem;color:#b45309;font-weight:600">Not proved yet — press Test connection</div>' +
+      (row && row.test_message ? '<div style="font-size:.72rem;color:var(--text-muted)">' + escapeHtml(row.test_message) + '</div>' : '');
+  return state +
+    '<button class="btn btn-secondary btn-xs btn-block" style="margin-top:6px" data-ic="provider-test" data-provider="' +
+      escapeHtmlAttr(p.key) + '">Test connection</button>' +
+    (active
+      ? '<div style="margin-top:6px;font-size:.76rem;color:#059669;font-weight:600">Active for checkout</div>'
+      : '<button class="btn btn-ghost btn-xs btn-block" style="margin-top:6px" data-ic="provider-active" data-provider="' +
+          escapeHtmlAttr(p.key) + '"' + (passed ? '' : ' disabled title="Pass the test connection first"') +
+          '>Make active for checkout</button>');
+}
+async function icTestProvider(key, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Testing…'; }
+  try {
+    const r = await API.post('/payment-processors/' + encodeURIComponent(key) + '/test');
+    toast((r.ok ? 'Test passed — ' : 'Test failed — ') + ((r && r.message) || 'no answer from the provider'),
+      r.ok ? 'success' : 'error');
+  } catch (e) {
+    toast('Test could not run: ' + e.message, 'error');
+  }
+  await icLoadProviders();
+}
+async function icMakeProviderActive(key, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  try {
+    await API.put('/payment-processors', { provider: key });
+    toast('Checkout now charges on ' + key + '.', 'success');
+  } catch (e) {
+    toast('Could not set the processor: ' + e.message, 'error');
+  }
+  await icLoadProviders();
 }
 
 function icOpenProvider(pkey) {
@@ -8103,14 +8166,41 @@ async function loadCommLogTab(){
       const badge=(st==='failed')?'<span class="badge badge-error">failed</span>'
         :(st==='sent')?'<span class="badge badge-success">sent</span>'
         :'<span class="badge badge-muted">'+escapeHtml(st||'unknown')+'</span>';
-      return '<tr><td>'+d+'</td><td>'+ch+'</td><td>'+to+'</td><td>'+sub+err+'</td><td>'+badge+'</td></tr>';
+      // GET /api/comms/messages/:id — one message in full. The log could list a subject and a
+      // failure reason and never show the body that was actually sent.
+      const mid=escapeHtmlAttr(String(m.id||''));
+      const open=mid?('<button type="button" class="btn btn-ghost btn-xs" data-commlog-open="'+mid+'">Open</button>'):'';
+      return '<tr><td>'+d+'</td><td>'+ch+'</td><td>'+to+'</td><td>'+sub+err+'</td><td>'+badge+'</td><td style="text-align:right">'+open+'</td></tr>';
     });
     el.innerHTML='<p style="color:var(--text-secondary);margin:0 0 8px">Showing '+arr.length+' of '+total+' recorded message'+(total===1?'':'s')+'</p>'+
-      '<div class="table-wrap"><table><thead><tr><th>Date (UTC)</th><th>Channel</th><th>Recipient</th><th>Subject</th><th>Status</th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
+      '<div class="table-wrap"><table><thead><tr><th>Date (UTC)</th><th>Channel</th><th>Recipient</th><th>Subject</th><th>Status</th><th></th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
   } catch(e){
     el.innerHTML='<p style="color:var(--error)">Could not load the communications log: '+escapeHtml(String((e&&e.message)||e))+'</p>';
   }
 }
+// One message, in full. GET /api/comms/messages/:id is scoped to the caller's own workspace by the
+// handler, so opening a row cannot reach another tenant's mail.
+async function commLogOpen(id){
+  if(!id){ toast('That message has no id','error'); return; }
+  let m=null;
+  try{ m=await API.get('/comms/messages/'+encodeURIComponent(id)); }
+  catch(e){ toast('Could not open the message: '+((e&&e.message)||e),'error'); return; }
+  const row=(m&&m.message)?m.message:m;
+  if(!row){ toast('That message is gone','error'); return; }
+  const line=function(k,v){ return '<div class="form-group"><label>'+k+'</label><div>'+(v===null||v===undefined||v===''?'\u2014':escapeHtml(String(v)))+'</div></div>'; };
+  showModal(escapeHtml(String(row.subject||'(no subject)')),
+    line('To', row.to_address||row.recipient)+line('From', row.from_address)+line('Channel', row.channel)+
+    line('Status', row.status)+line('When', row.created_at?new Date(row.created_at).toLocaleString():'')+
+    (row.error_message?line('Error', row.error_message):'')+
+    '<div class="form-group"><label>Body</label><pre style="white-space:pre-wrap;max-height:340px;overflow:auto;margin:0">'+escapeHtml(String(row.body||''))+'</pre></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+document.addEventListener('click',function(ev){
+  const t=ev.target&&ev.target.closest?ev.target.closest('[data-commlog-open]'):null;
+  if(!t) return;
+  ev.preventDefault();
+  commLogOpen(t.getAttribute('data-commlog-open'));
+});
 // Analytics (TAB_LOADERS['analytics']). Four routes, every one scoped by the app itself to the
 // caller's OWN workspace (src/analytics/handlers.rs binds each query to `claims.aid`) — so this
 // screen can only ever show what this workspace owns:
