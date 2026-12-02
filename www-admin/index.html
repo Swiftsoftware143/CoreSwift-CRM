@@ -2225,6 +2225,10 @@ const IMP_NAME_KEY = 'crm_imp_name';
 // customer's, so one screen edited two different workspaces. _acctId() prefers this key.
 const IMP_ID_KEY = 'crm_imp_id';
 let TENANT_NAMES = {};   // id -> name, filled from the list the operator clicked in
+// id -> the owner's address, filled from the SAME row. The "Resend sign-in" control needs the
+// address of the workspace it was pressed on, and reading it from here keeps the row's markup free
+// of an inline address (an apostrophe or a `+alive@…` variant would otherwise break the attribute).
+let TENANT_EMAILS = {};
 
 // The banner outlives #appWrap because it lives on <body>. One place tears it down, so no path can
 // leave a red "viewing as" bar over the sign-in card.
@@ -3775,7 +3779,7 @@ function workspaceMintSentence(r) {
   const plan = r.plan_slug || 'free';
   return r.credentials_emailed
     ? 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan. The sign-in details were emailed to ' + (r.login_email || '') + '.'
-    : 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan, but the sign-in email could NOT be sent (outbound mail is stopped). Switch sending on, then resend the credentials from the workspace.';
+    : 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan, but the sign-in email could NOT be sent (outbound mail is stopped). Press Resend sign-in on this workspace\'s row once sending is switched back on.';
 }
 
 async function createWorkspaceFromForm() {
@@ -3809,6 +3813,33 @@ async function createWorkspaceForRequest(requestId, email, nameHint, btn) {
     alert(planGateText(e));
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+// RESEND SIGN-IN (2026-12-02) — the control the mint's failure sentence has always pointed at.
+// Until now the console could CREATE a workspace but never send its sign-in again: the sentence said
+// "resend the credentials from the workspace" and no such control existed in either console. This
+// calls the SAME public door the sign-in page's "Forgot your password?" uses
+// (POST /api/auth/forgot-password) with the row's owner address, so the customer receives the app's
+// own reset mail and no new mail path exists. The server's own answer is repeated verbatim — a
+// paused mailer answers `delivery: "paused"` with a sentence, and the operator must not be told a
+// link went out when it did not.
+async function resendWorkspaceSignIn(btn) {
+  const id = btn ? String(btn.getAttribute('data-tenant') || '') : '';
+  const email = TENANT_EMAILS[id] || '';
+  const name = TENANT_NAMES[id] || 'this workspace';
+  if (!email) { toast('That workspace has no owner address to send to.', 'error'); return; }
+  if (!window.confirm('Send a fresh sign-in email to ' + email + ' (' + name + ')?')) return;
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+  try {
+    const d = await API.post('/auth/forgot-password', { email: email });
+    const msg = (d && (d.message || d.detail)) || ('A sign-in email was sent to ' + email + '.');
+    toast(msg, (d && d.delivery === 'paused') ? 'warning' : 'success');
+  } catch (e) {
+    toast('Could not send the sign-in email: ' + planGateText(e), 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label || 'Resend sign-in'; }
   }
 }
 
@@ -3860,7 +3891,12 @@ async function loadTenantsTab() {
   // The impersonation control needs the workspace NAME after the click; keep it keyed by id rather
   // than pasting a name into an inline onclick (a name with an apostrophe would break the attribute).
   TENANT_NAMES = {};
-  items.forEach(t => { if (t && t.id) TENANT_NAMES[String(t.id)] = String(t.name || ''); });
+  TENANT_EMAILS = {};
+  items.forEach(t => {
+    if (!t || !t.id) return;
+    TENANT_NAMES[String(t.id)] = String(t.name || '');
+    TENANT_EMAILS[String(t.id)] = String(t.owner_email || t.email || '');
+  });
   // Probe/test workspaces are NOT customers. They are hidden by default so the operator's list is
   // the customer list; the predicate is the same isProbeOwner() that badges the owner cell `probe`,
   // so the filter and the badge can never disagree. "Select probes" turns the filter on instead of
@@ -3912,8 +3948,16 @@ async function loadTenantsTab() {
     escapeHtml(t.created_at ? new Date(t.created_at).toLocaleDateString() : '—'),
     // Enter the workspace as its own session (15 minutes). Platform operators only — the server
     // refuses anyone else, so offering the button to a tenant would only produce a dead-end error.
+    // RESEND SIGN-IN (2026-12-02): the workspace list could create a customer (the New workspace
+    // form above) but had no way to send them the sign-in again — the mint's own failure sentence
+    // told the operator to do it "from the workspace", a control that did not exist anywhere. The
+    // action calls the SAME public door the sign-in page's "Forgot your password?" uses, so it
+    // sends the app's own reset mail and adds no new mail path; the address comes from the row.
     isPlatformUser()
-      ? `<button class="btn btn-sm btn-outline" onclick="crmImpersonate('${escapeHtmlAttr(t.id || '')}')">Impersonate</button>`
+      ? `<button class="btn btn-sm btn-outline" onclick="crmImpersonate('${escapeHtmlAttr(t.id || '')}')">Impersonate</button>` +
+        (String(t.owner_email || t.email || '').trim()
+          ? ' <button class="btn btn-sm btn-outline" data-ops="tenant-resend-signin" data-tenant="' + escapeHtmlAttr(t.id || '') + '" title="Send this workspace&#39;s owner a fresh sign-in email" onclick="resendWorkspaceSignIn(this)">Resend sign-in</button>'
+          : '')
       : '—',
   ]);
 
@@ -9410,7 +9454,7 @@ window.appGuidePages = {
   'do-not-mail': { title: 'Do not mail', desc: 'The addresses this workspace must never email again — from an unsubscribe click, a hard bounce or a spam complaint reported by the mail provider, or a request you took by phone. Every send on the account consults this list first, so an address here is skipped by campaign mail, notices and account mail alike. Lifting an address lets future mail through again; nothing already sent is recalled.', actions: ['Add an address that asked by phone, with an optional reason', 'Read why and when each address was added', 'Press Allow again to lift one', 'Download the whole list, or just the addresses, as a CSV'] },
   integrations: { title: 'Integration Center', desc: 'Connect the services this workspace uses, each with your own provider key (BYOK). The API keys card issues every key with a role: read + write, read + write with no delete, or read-only.', actions: ['Paste a provider key and save', 'Email integrations drive the mail you send'] },
   portfolio: { title: 'Portfolio Companies', desc: 'Advisory portfolios — one parent whose companies are managed together. Sync New Company gives a company its own workspace and owner login and emails the login details to the owner; a record with no account behind it is converted by the same press, and a second press only refreshes the details.', actions: ['Add a portfolio and its companies', 'Press 🔄 Sync New Company — the owner receives the login by email', 'Pick the plan the new account is seated on'] },
-  tenants: { title: 'Users', desc: 'Every workspace on the platform, with a per-row checkbox, a Select probes picker and Delete selected to retire junk workspaces (the server refuses a protected row and shows why). This is the workspace list, not an invite screen: people join an account through that account\u2019s own Team & Invites. Each row also names the plan that account is actually on, read from the same entitlement check the plan card uses \u2014 "no plan row" means the workspace has no active plan and the every-module default applies, never that it is on a paid tier. The chips above the table count how many workspaces sit on each plan; pressing one shows only those workspaces, and All workspaces shows the full list again.', actions: ['Tick the workspaces to retire, or press Select probes to tick every probe/test workspace at once', 'Press a plan chip (All workspaces, Free, Agency, no plan row) to show only those workspaces', 'Read the Plan column to see each workspace\u2019s real tier \u2014 an account with no plan row is called out rather than guessed', 'Delete selected removes them with their data', 'To add a person, open the tenant console\u2019s Team & Invites for that account'] },
+  tenants: { title: 'Users', desc: 'Every workspace on the platform, with a per-row checkbox, a Select probes picker and Delete selected to retire junk workspaces (the server refuses a protected row and shows why). This is the workspace list, not an invite screen: people join an account through that account\u2019s own Team & Invites. Each row also names the plan that account is actually on, read from the same entitlement check the plan card uses \u2014 "no plan row" means the workspace has no active plan and the every-module default applies, never that it is on a paid tier. The chips above the table count how many workspaces sit on each plan; pressing one shows only those workspaces, and All workspaces shows the full list again.', actions: ['Tick the workspaces to retire, or press Select probes to tick every probe/test workspace at once', 'Press a plan chip (All workspaces, Free, Agency, no plan row) to show only those workspaces', 'Read the Plan column to see each workspace\u2019s real tier \u2014 an account with no plan row is called out rather than guessed', 'Delete selected removes them with their data', 'Press Resend sign-in on a row to send that workspace\u2019s owner a fresh sign-in email (the same reset mail the sign-in page sends, and it replaces any older link)', 'To add a person, open the tenant console\u2019s Team & Invites for that account'] },
   users: { title: 'Users', desc: 'Read-only list of the people on the platform and the workspace each belongs to. No screen here invites anybody.', actions: ['Look up a person and the workspace they belong to', 'Add somebody in the tenant console under Team & Invites'] },
   billing: { title: 'Billing & Plans', desc: 'The plan catalogue as a customer sees it: every tier with its price and features, read-only. Nothing on this screen edits a plan or moves an account \u2014 a tier\u2019s modules and features are switched in Modules & Plans, and an account is put on a plan in Modules & Plans \u2192 Per-tenant plan & overrides with Assign plan.', actions: ['Read a tier\u2019s price and features', 'Switch a module or feature on or off in Modules & Plans', 'Move an account onto a plan in Modules & Plans \u2192 Per-tenant plan & overrides'] },
   widgets: { title: 'Widgets', desc: 'Embeddable widgets the platform serves.', actions: ['Configure a widget'] },
