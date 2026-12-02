@@ -444,15 +444,33 @@ pub async fn delete_ticket(
     Path(ticket_id): Path<Uuid>,
 ) -> ApiResult<impl IntoResponse> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    // One transaction: the ticket and the bell notices that point at it leave together (2026-12-02).
+    // A notice carries the ticket id inside `metadata`, not as a foreign key, so deleting the ticket
+    // left an unread entry that opened nothing — measured live: eight such rows in the operator's
+    // feed, six of them from torn-down probe tickets. Removing them here keeps a delete honest for
+    // a real ticket too, not only a probe's.
+    let mut tx = s.db.begin().await?;
     let result = sqlx::query("DELETE FROM tickets WHERE id = $1 AND tenant_id = $2")
         .bind(ticket_id)
         .bind(tid)
-        .execute(&s.db)
+        .execute(&mut *tx)
         .await?;
 
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound("Ticket not found".into()));
     }
+
+    sqlx::query(
+        "DELETE FROM notifications \
+          WHERE tenant_id = $1 AND notification_type = 'support_ticket' \
+            AND metadata->>'ticket_id' = $2",
+    )
+    .bind(tid)
+    .bind(ticket_id.to_string())
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
     Ok(Json(json!({ "status": "deleted" })))
 }
 

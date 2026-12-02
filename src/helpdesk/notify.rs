@@ -12,8 +12,14 @@
 //!
 //! One row per ACTIVE USER of the workspace, because the feed is read per-user
 //! (`notifications.user_id = $2`). The recipient list is capped so a very large seat list cannot
-//! flood the table from one email. This is an IN-APP notice only: it sends no mail, so it needs no
-//! synthetic-address suppression; a probe's teardown removes the notice by its ticket id.
+//! flood the table from one email. This is an IN-APP notice only, so it sends no mail — but the
+//! ticket ROW is not the only thing a synthetic sender leaves behind (2026-12-02). Measured live on
+//! this installation: eight bell notices pointed at tickets that no longer existed, six of them from
+//! probe mail ("PROBE t_… canary-here"). A probe's teardown deletes the ticket and its messages, not
+//! the notice fan-out, and nothing ever removes it — so the operator's bell fills with dead links to
+//! a test. A synthetic sender (`security::probe_addr::synthetic_requester`: reserved domains, the
+//! fleet harness domains, `probe-`/`canary-`/`bounce+` locals, workspace-name fragments) therefore
+//! writes NO notice: the ticket is still filed, so the queue keeps the record, but no seat is told.
 
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -64,6 +70,17 @@ pub async fn notify_ticket_activity(
     ticket_id: Uuid,
     notice: TicketNotice<'_>,
 ) -> Result<u64, sqlx::Error> {
+    // A synthetic sender is a probe, a canary or a bounce report, never a customer. The ticket row
+    // is still written by the caller (the queue keeps the record); only this fan-out is withheld, so
+    // a test can never leave an unread bell entry that outlives the ticket it points at.
+    let from_addr = match &notice {
+        TicketNotice::Opened { from, .. } | TicketNotice::Replied { from, .. } => *from,
+    };
+    if let Some(reason) = crate::security::probe_addr::synthetic_requester(from_addr, "") {
+        tracing::info!(from = %from_addr, reason, "support notice withheld: synthetic sender");
+        return Ok(0);
+    }
+
     let (title, message) = match notice {
         TicketNotice::Opened {
             number,
