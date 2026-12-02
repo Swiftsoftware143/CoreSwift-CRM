@@ -53,10 +53,11 @@ class Db:
             ["docker", "exec", container, "printenv", "DATABASE_URL"],
             capture_output=True, text=True, check=True,
         ).stdout.strip()
-        m = re.match(r"postgres://([^:***@]+)@[^/]+/(\w+)", url)
-        if not m:
+        from urllib.parse import urlparse
+        u = urlparse(url)
+        if not (u.username and u.path):
             raise SystemExit("cannot parse DATABASE_URL from the app container")
-        self.user, self.password, self.name = m.group(1), m.group(2), m.group(3)
+        self.user, self.password, self.name = u.username, u.password or "", u.path.lstrip("/")
         self.db_container = db_container
 
     def q(self, sql: str) -> list[list[str]]:
@@ -160,7 +161,7 @@ OBJECT_WRITES = [
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--base", default="https://coreswiftcrm.com")
+    ap.add_argument("--base", default="http://127.0.0.1:8084")
     ap.add_argument("--container", default="coreswiftcrm")
     ap.add_argument("--db-container", default="swift-postgres")
     ap.add_argument("--keep", action="store_true")
@@ -319,7 +320,7 @@ def main() -> int:
 
         deal_id = db.one(f"SELECT id FROM opportunities WHERE tenant_id='{a}' AND name='Probe written deal'")
         err, out = tool(base, ka, "coreswift_update_deal", {"id": deal_id, "value": 2000, "status": "won"})
-        after = db.one(f"SELECT value::numeric(10,2)||'|'||coalesce(status,'') FROM opportunities WHERE id='{deal_id}'")
+        after = db.one(f"SELECT value::numeric(10,2)||'|'||(CASE WHEN is_won THEN 'won' WHEN is_lost THEN 'lost' ELSE 'open' END) FROM opportunities WHERE id='{deal_id}'")
         check("coreswift_update_deal moves the deal to won with the value that was sent",
               not err and after == "2000.00|won", f"{err} {after}")
 
@@ -361,7 +362,7 @@ def main() -> int:
         for path, label in [
             ("lists", "lists"),
             ("tags", "tags"),
-            ("opportunities", "deals"),
+            ("deals", "deals"),
             ("campaigns", "campaigns"),
             ("portal-admin/clients", "portal clients"),
             ("contacts", "contacts"),

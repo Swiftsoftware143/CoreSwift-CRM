@@ -479,8 +479,11 @@ fn portal_clients_spec() -> ToolSpec {
 async fn portal_clients(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
     // Forwarded rather than re-stated: the console's handler derives each client's STATE from the
     // sign-in records themselves (`portal_state`), and a second derivation here would be free to
-    // disagree with the screen the customer is looking at.
-    forward(st, ctx, "GET", "portal-admin/clients", json!({})).await
+    // disagree with the screen the customer is looking at. `forward` answers `{status, body}` for a
+    // writer that wants to see the code; a READ hands the caller the body, so the shape a model gets
+    // here is the same shape the console reads.
+    let answered = forward(st, ctx, "GET", "portal-admin/clients", json!({})).await?;
+    Ok(answered.get("body").cloned().unwrap_or(answered))
 }
 
 // ── writes ───────────────────────────────────────────────────────────────────────────────────
@@ -598,7 +601,7 @@ fn create_deal_spec() -> ToolSpec {
 async fn create_deal(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     required(args, "name")?;
     let body = body(args, &DEAL_FIELDS);
-    forward(st, ctx, "POST", "opportunities", Value::Object(body)).await
+    forward(st, ctx, "POST", "deals", Value::Object(body)).await
 }
 
 fn update_deal_spec() -> ToolSpec {
@@ -643,7 +646,7 @@ async fn update_deal(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, To
         st,
         ctx,
         "PATCH",
-        &format!("opportunities/{id}"),
+        &format!("deals/{id}"),
         Value::Object(payload),
     )
     .await
