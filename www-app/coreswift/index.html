@@ -17924,14 +17924,12 @@ function bkDetailPanel() {
   const cal = d.calendar || d;
   const res = d.resources || [];
   const bundles = d.bundles || [];
-  const pub = '/api/public/booking/c/' + cal.slug;
-
   let html = '<div id="bkReady"></div>' +
     '<div class="card" style="margin-bottom:18px">' +
     '<button class="btn btn-secondary btn-sm" onclick="bkBack()">← All calendars</button>' +
     '<h3 style="margin:12px 0 4px">' + escapeHtml(cal.name) + '</h3>' +
     '<p class="muted" style="margin:0">' + bkTypeWords(cal.kind) + ' · ' + escapeHtml(cal.timezone || '') + ' · holds ' + (cal.hold_minutes || 30) + ' min</p>' +
-    '<p style="margin:10px 0 0"><strong>Public link:</strong> <a href="' + pub + '" target="_blank" rel="noopener">' + bkFullLink(cal.slug) + '</a></p>' +
+    '<p style="margin:10px 0 0"><strong>Public link:</strong> <a href="' + bkFullLink(cal.slug) + '" target="_blank" rel="noopener">' + bkFullLink(cal.slug) + '</a></p>' +
     // THIS CALENDAR'S OWN NAME AND ADDRESS (ZaarHub, 2026-11-23). "Save name" on the Calendar screen
     // changes the ACCOUNT's address; a calendar's web address could only be set when it was created,
     // which is why renaming one looked impossible. Both are editable here, together.
