@@ -306,6 +306,31 @@ pub async fn after_verified(
             txn = txn.as_deref().unwrap_or("(none)"),
             "verified payment paid a booking deposit"
         );
+        // ── THE MONEY ALREADY ARRIVED, SO THIS DOOR NEVER REFUSES — IT LINKS (kanban t_939b2e68) ──
+        // The paid booking feeds the purchases ledger, and the ledger needs a contact. A checkout that
+        // names nobody (an older order, a sponsor who typed an address the CRM does not know) would
+        // otherwise vanish from every lifetime figure. This tries the deterministic match and does
+        // nothing when it cannot: refusing a provider's verified payment is not an option.
+        match crate::sales_linkage::link_sale(
+            db,
+            booking_tenant,
+            crate::sales_linkage::SaleTable::BookingOrder,
+            order_id,
+        )
+        .await
+        {
+            Ok(found) if found.is_new_link() => tracing::info!(
+                order = %order_id,
+                by = found.linked_by().unwrap_or("?"),
+                "the paid booking named its contact from the address on it"
+            ),
+            Ok(_) => tracing::warn!(
+                order = %order_id,
+                "the paid booking still names nobody — it cannot be counted in any lifetime figure"
+            ),
+            Err(e) => tracing::error!(order = %order_id, error = %e,
+                "could not attempt to link the paid booking to a contact"),
+        }
         return Ok(Outcome::BookingPaid);
     }
 

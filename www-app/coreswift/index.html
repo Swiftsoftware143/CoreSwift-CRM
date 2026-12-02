@@ -15061,6 +15061,13 @@ async function pvLoadContact() {
       '<p style="margin:0 0 8px"><strong>Made of:</strong> ' + bkMoney(ltv.one_off_cents) + ' one-off + ' + bkMoney(ltv.recurring_cents) + ' recurring.' +
       (ltv.refunded_cents ? ' <span class="muted">Refunded separately: ' + bkMoney(ltv.refunded_cents) + '.</span>' : '') +
       (ltv.unpaid_cents ? ' <span class="muted">Unpaid separately: ' + bkMoney(ltv.unpaid_cents) + '.</span>' : '') + '</p>' +
+      // ── THE GAP IS SAID NEXT TO THE FIGURE (kanban t_939b2e68) ─────────────────────────────────
+      // A lifetime number is computed from this contact's purchases, and only a sale with a person on
+      // it becomes a purchase. So sales recorded without a contact are invisible in the total: the
+      // caption comes from the server and says how many, instead of this screen presenting a clean
+      // number over a gap. An empty caption is the only honest "there is nothing missing".
+      (ltv.unlinked_sales_caption ? '<p style="margin:0 0 8px;color:var(--warning);font-weight:500">' + escapeHtml(ltv.unlinked_sales_caption) + '</p>' : '') +
+      (ltv.orders_without_contact ? '<p class="muted" style="margin:0 0 8px">' + ltv.orders_without_contact + ' booking' + (ltv.orders_without_contact === 1 ? '' : 's') + ' on this account name nobody at all — marking one paid will ask you who the customer was.</p>' : '') +
       (rows.length ? '<table class="table"><thead><tr><th>Product</th><th>Amount</th><th>State</th></tr></thead><tbody>' +
         rows.map(function (r) { return '<tr><td>' + escapeHtml(r.product_name) + '</td><td>' + bkMoney(r.amount_cents) + '</td><td>' + escapeHtml(r.status) + '</td></tr>'; }).join('') +
         '</tbody></table>' : '<p class="muted">No purchases recorded for this contact yet.</p>') +
@@ -18531,7 +18538,7 @@ async function bkLoadOrders() {
                 // MONEY ALREADY RECEIVED OUTSIDE THE APP (David, 2026-12-01): cash, a transfer, a cheque.
                 // This records the payment AND confirms the booking in one action, so a paid booking is
                 // never stuck in `held` waiting for a processor that was never used.
-                ? '<button class="btn btn-primary btn-sm" onclick="bkMarkPaid(\'' + o.id + '\',' + (o.total_cents || 0) + ')">Mark paid</button> '
+                ? '<button class="btn btn-primary btn-sm" onclick="bkMarkPaid(\'' + o.id + '\',' + (o.total_cents || 0) + ',' + (o.contact_id ? 'true' : 'false') + ')">Mark paid</button> '
                 : '') +
               '<button class="btn btn-primary btn-sm" onclick="bkConfirmOrder(\'' + o.id + '\')">Confirm</button> ' +
               '<button class="btn btn-secondary btn-sm" onclick="bkCancelOrder(\'' + o.id + '\')">Cancel</button>'
@@ -18542,13 +18549,42 @@ async function bkLoadOrders() {
 
 // Record money that arrived OUTSIDE the app. The acknowledgement is deliberate: this writes "paid" into
 // the account's records, so the operator states that the money was actually received.
-async function bkMarkPaid(id, cents) {
+//
+// A SALE MUST NAME A PERSON (kanban t_939b2e68). A paid booking becomes a purchase, a purchase must
+// belong to a contact, and a sale with no contact is invisible in every lifetime figure. So when the
+// booking names nobody this ASKS who it was, in the same step, and only then records the payment. The
+// server refuses either way — this is the screen making the refusal preventable rather than surprising.
+async function bkMarkPaid(id, cents, hasContact) {
   const amount = '$' + ((cents || 0) / 100).toFixed(2);
   const ok = window.confirm('Record ' + amount + ' as PAID for this booking?\n\nOnly do this once the money has actually arrived (cash, bank transfer, cheque). This marks the booking paid and confirms it.');
   if (!ok) return;
   const ref = window.prompt('Payment reference (what you will recognise it by — transfer reference, cheque number). Leave empty if none:', '') || '';
+  let contactId = null;
+  if (hasContact === false) {
+    const email = window.prompt('This booking names nobody, so the money would count toward nobody\'s lifetime value.\n\nWhose sale is it? Type the contact\'s email address, or press Cancel to leave the booking unpaid:');
+    const wanted = (email || '').trim();
+    if (!wanted) {
+      window.alert('Nothing was recorded. This booking names nobody, so it cannot be marked paid yet — attach the customer to the booking (or add them as a contact), then mark it paid.');
+      return;
+    }
+    try {
+      const found = await API.get('/contacts?search=' + encodeURIComponent(wanted) + '&limit=25');
+      const list = (found && (found.contacts || found.items)) || (Array.isArray(found) ? found : []);
+      // EXACT address only: the search is fuzzy, and attaching the sale to a lookalike address would
+      // corrupt two customers' numbers at once. Anything else is left for the operator to add properly.
+      const hit = list.find(function (c) { return (c.email || '').trim().toLowerCase() === wanted.toLowerCase(); });
+      if (!hit) {
+        window.alert('No contact on this account has the address ' + wanted + '. Add them on the Contacts screen first, then mark this booking paid — the sale has to name the person it belongs to.');
+        return;
+      }
+      contactId = hit.id;
+    } catch (e) {
+      window.alert('Could not look that contact up: ' + (e.message || e));
+      return;
+    }
+  }
   try {
-    await bkCall('POST', '/orders/' + id + '/mark-paid', { reference: ref.trim() || null });
+    await bkCall('POST', '/orders/' + id + '/mark-paid', { reference: ref.trim() || null, contact_id: contactId });
     bkLoadOrders();
   } catch (e) {
     window.alert('Could not record the payment: ' + (e.message || e));

@@ -792,6 +792,16 @@ pub async fn move_stage(
         return Ok((deal, false));
     }
 
+    // ── A WON DEAL MUST NAME A PERSON (kanban t_939b2e68) ────────────────────────────────────────
+    // Second door, same rule: the API/agent writer can move a deal to a won stage too, and a win with
+    // nobody on it records money that no lifetime figure can count. One sentence, written once
+    // (`sales_linkage::deal_refusal`), so every door refuses in the same words.
+    if stage.is_won && deal.contact_id.is_none() {
+        return Err(AppError::Validation(crate::sales_linkage::deal_refusal(
+            &deal.name,
+        )));
+    }
+
     let probability = stage.probability.unwrap_or(deal.probability.unwrap_or(0));
     let moved: OpportunityFull = sqlx::query_as(&*concat!(
         "UPDATE opportunities
@@ -808,6 +818,14 @@ pub async fn move_stage(
     .bind(probability)
     .fetch_one(&state.db)
     .await?;
+
+    // ── A WON DEAL FEEDS THE LEDGER ON EVERY DOOR (kanban t_939b2e68) ────────────────────────────
+    // The pipeline board called the ledger writer; this API/agent writer did not, so a deal won
+    // through it counted toward nobody's lifetime value. Idempotent on (tenant, source, external_ref),
+    // so a deal won twice still counts once.
+    if stage.is_won {
+        crate::products::record_deal_purchase_logged(&state.db, tenant_id, deal_id).await;
+    }
 
     sqlx::query(
         "INSERT INTO opportunity_stage_history (id, opportunity_id, from_stage_id, to_stage_id, moved_by)
@@ -1630,6 +1648,15 @@ pub async fn set_status(
     let (is_won, is_lost) = status_flags(Some(status))?
         .ok_or_else(|| AppError::Validation("status must be one of open/won/lost".to_string()))?;
 
+    // ── A WON DEAL MUST NAME A PERSON (kanban t_939b2e68) ────────────────────────────────────────
+    // Third door: the status writer ("Mark won" from the deals screen and the outside push). Same one
+    // sentence, so a caller cannot find a door where a sale with nobody on it is still allowed.
+    if is_won && deal.contact_id.is_none() {
+        return Err(AppError::Validation(crate::sales_linkage::deal_refusal(
+            &deal.name,
+        )));
+    }
+
     let closed_stage: Option<Uuid> = if is_won {
         sqlx::query_scalar(
             "SELECT id FROM pipeline_stages WHERE pipeline_id = $1 AND is_won ORDER BY position LIMIT 1",
@@ -1662,6 +1689,14 @@ pub async fn set_status(
     .bind(lost_reason)
     .fetch_one(&state.db)
     .await?;
+
+    // ── "MARK WON" FEEDS THE LEDGER HERE TOO (kanban t_939b2e68) ─────────────────────────────────
+    // Same rule, third door: the status writer is what the deals screen's "Mark won" and an outside
+    // push use. Only a TRANSITION counts are needed here — the insert is idempotent, so re-saving an
+    // already-won deal cannot double-count it.
+    if is_won {
+        crate::products::record_deal_purchase_logged(&state.db, tenant_id, deal_id).await;
+    }
 
     touch(
         &state.db,

@@ -795,19 +795,25 @@ pub async fn mark_order_paid(
     Path(id): Path<Uuid>,
     body: Option<Json<ManualPayment>>,
 ) -> Result<Json<OrderWithBookings>> {
-    let reference = body
-        .and_then(|Json(b)| b.reference)
-        .map(|r| r.trim().to_string())
-        .filter(|r| !r.is_empty());
+    let (reference, chosen_contact) = match body {
+        Some(Json(b)) => (
+            b.reference
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty()),
+            b.contact_id,
+        ),
+        None => (None, None),
+    };
 
-    let row: Option<(String, i64)> = sqlx::query_as(
-        "SELECT payment_status, total_cents FROM booking_orders WHERE id = $1 AND tenant_id = $2",
+    let row: Option<(String, i64, Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT payment_status, total_cents, contact_id, customer_email \
+           FROM booking_orders WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(t.0)
     .fetch_optional(&pool)
     .await?;
-    let Some((payment_status, total_cents)) = row else {
+    let Some((payment_status, total_cents, mut contact_id, customer_email)) = row else {
         return Err(BookingError::NotFound("No booking with that reference."));
     };
     if payment_status == "paid" {
@@ -819,6 +825,52 @@ pub async fn mark_order_paid(
         return Err(BookingError::invalid(
             "There is no money on this booking: a free booking is confirmed automatically, so there is nothing to record.",
         ));
+    }
+
+    // ── A SALE MUST NAME A PERSON (kanban t_939b2e68) ────────────────────────────────────────────
+    // Measured on the live DB 2026-12-02: 6 of 7 booking orders carried no contact, and a purchase
+    // row requires one — so marking such an order paid recorded the money and then dropped the sale
+    // out of every lifetime figure, silently. The door now asks in the SAME step (the console offers
+    // the picker) and refuses in words when nobody can be named. A refusal beats a silent under-count.
+    if contact_id.is_none() {
+        // 1. A contact the operator chose in this same request. A person said who it was, so it is
+        //    recorded as such ('operator'), never disguised as a machine match.
+        if let Some(chosen) = chosen_contact {
+            let attached = crate::sales_linkage::attach_contact(
+                &pool,
+                t.0,
+                crate::sales_linkage::SaleTable::BookingOrder,
+                id,
+                chosen,
+                "operator",
+                &format!("chosen on the mark-paid screen ({chosen})"),
+            )
+            .await?;
+            if attached {
+                contact_id = Some(chosen);
+            } else {
+                return Err(BookingError::invalid(
+                    "That contact is not on this account, so nothing was attached and the booking is not marked paid.",
+                ));
+            }
+        }
+        // 2. Otherwise the address on the order may name exactly one contact. Deterministic only:
+        //    zero matches, several matches, or a harness address all stay unlinked.
+        if contact_id.is_none() {
+            let found = crate::sales_linkage::link_sale(
+                &pool,
+                t.0,
+                crate::sales_linkage::SaleTable::BookingOrder,
+                id,
+            )
+            .await?;
+            contact_id = found.contact_id();
+            if contact_id.is_none() {
+                return Err(BookingError::invalid(
+                    crate::sales_linkage::booking_refusal(&found, customer_email.as_deref()),
+                ));
+            }
+        }
     }
 
     // The money, then the commitment - in one transaction, so an order can never be confirmed while the
@@ -840,21 +892,21 @@ pub async fn mark_order_paid(
     // Feed the ledger (kanban C8). This is the MARK-PAID arm: the console's plain Confirm above is a
     // different function, and putting the call only there is why a marked-paid order recorded no
     // purchase at all. The error is LOGGED, not swallowed - a silent no-op here looks exactly like a
-    // working feature while the lifetime value stays empty.
+    // working feature while the lifetime value stays empty. Called ONCE: the first version of this
+    // fix called it twice back to back, which was harmless only because the insert is idempotent.
     match crate::products::record_booking_purchase(&pool, t.0, id).await {
         Ok(true) => {}
         Ok(false) => {
-            tracing::warn!(order = %id, "mark-paid: the ledger recorded nothing (no contact, or no money on the order)")
+            tracing::error!(
+                order = %id,
+                "mark-paid: the sale names a contact and carries money, so the ledger should have \
+                 recorded it and did not"
+            )
         }
         Err(e) => {
             tracing::error!(order = %id, error = %e, "mark-paid: the ledger could not record this booking")
         }
     }
-    // Feed the ledger (kanban C8): money the account has actually taken counts toward what this
-    // customer is worth. Idempotent, so the processor's webhook can do the same without double-counting.
-    crate::products::record_booking_purchase(&pool, t.0, id)
-        .await
-        .ok();
 
     // Who said the money arrived, and what they said it was - the same audit trail every other
     // money-touching action leaves.
@@ -874,7 +926,9 @@ pub async fn mark_order_paid(
         Some(serde_json::json!({
             "total_cents": total_cents,
             "reference": reference,
-            "provider": "manual"
+            "provider": "manual",
+            // Who the sale was credited to — the record of the link, beside the record of the money.
+            "contact_id": contact_id.map(|c| c.to_string())
         })),
         None,
     )
@@ -992,8 +1046,30 @@ pub async fn public_calendar(
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>> {
     let mut c = pool.acquire().await?;
-    let ws = workspace_of(&headers, &q);
-    let cal = service::calendar_by_slug(&mut c, &slug, ws.as_deref()).await?;
+    // A SINGLE-SEGMENT LINK MUST RESOLVE (measured live 2026-12-02). The platform's booking front
+    // door (booking.coreswiftcrm.com) pins `X-Booking-Workspace: swiftsoftware` on every public
+    // booking request. That is right for the BARE door (it needs a default workspace to answer
+    // `/host`) and wrong for a SLUG link: `/book/<slug>` then searched only the platform's own
+    // workspace and answered `calendar not found` for EVERY other owner's calendar — and that is
+    // the exact "Public link" the console hands out, so ZaarHub's and Giraudy's published booking
+    // addresses rendered "Calendar unavailable" instead of their slots. An EXPLICIT `?w=` (the
+    // workspace-scoped link) stays strict; a workspace that came only from the door's header is a
+    // DEFAULT, so when it does not own the slug we resolve it globally and let `calendar_by_slug`
+    // answer a real conflict (409) when the name genuinely exists in two workspaces.
+    let explicit_ws = q.w.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    let cal = match explicit_ws {
+        Some(ws) => service::calendar_by_slug(&mut c, &slug, Some(ws)).await?,
+        None => {
+            let door_ws = workspace_of(&headers, &q);
+            match service::calendar_by_slug(&mut c, &slug, door_ws.as_deref()).await {
+                Ok(cal) => cal,
+                Err(BookingError::NotFound(_)) if door_ws.is_some() => {
+                    service::calendar_by_slug(&mut c, &slug, None).await?
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    };
     let resources = service::list_resources(&mut c, cal.id, true).await?;
     let bundles = service::list_bundles(&mut c, cal.id, true).await?;
     // THE PAGE A READER LANDS ON SHOULD LOOK LIKE THE PUBLICATION (ZaarHub, 2026-11-23): the console's

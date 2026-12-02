@@ -81,6 +81,8 @@ pub mod profile;
 pub mod provider_keys;
 pub mod rate_limiter;
 pub mod round_robin;
+/// A sale either names the person who bought it or says so out loud (kanban t_939b2e68).
+pub mod sales_linkage;
 pub mod scoring;
 pub mod secret_box;
 pub mod security;

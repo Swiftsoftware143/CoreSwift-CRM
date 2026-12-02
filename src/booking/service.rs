@@ -2286,18 +2286,27 @@ pub async fn manage_rebook(pool: &PgPool, token: &str) -> Result<OrderWithBookin
     let mut tx = pool.begin().await?;
     let new_order = sqlx::query_as::<_, Order>(
         "INSERT INTO booking_orders
-            (tenant_id, calendar_id, customer_name, customer_email, status, subtotal_cents,
-             discount_cents, total_cents, hold_expires_at, notes)
-         VALUES ($1, $2, $3, $4, 'pending', $5, 0, $5, now() + ($6::int * interval '1 minute'), $7)
+            (tenant_id, calendar_id, contact_id, customer_name, customer_email, status,
+             subtotal_cents, discount_cents, total_cents, hold_expires_at, notes,
+             linked_by, linked_at, linked_evidence)
+         VALUES ($1, $2, $3, $4, $5, 'pending', $6, 0, $6, now() + ($7::int * interval '1 minute'),
+                 $8, $9, $10, $11)
          RETURNING *",
     )
     .bind(order.tenant_id)
     .bind(order.calendar_id)
+    // A REBOOKING IS THE SAME PERSON (kanban t_939b2e68): this door used to mint an order with no
+    // contact at all, so a returning buyer's second booking silently fell out of their lifetime value.
+    // It carries the parent's link verbatim — no new match, no guess — and says where it came from.
+    .bind(order.contact_id)
     .bind(&order.customer_name)
     .bind(&order.customer_email)
     .bind(price)
     .bind(hold)
     .bind("Rebooked from ".to_string() + &order.id.to_string())
+    .bind(order.contact_id.map(|_| "original_order"))
+    .bind(order.contact_id.map(|_| chrono::Utc::now()))
+    .bind(order.contact_id.map(|_| order.id.to_string()))
     .fetch_one(&mut *tx)
     .await?;
 
@@ -2320,6 +2329,22 @@ pub async fn manage_rebook(pool: &PgPool, token: &str) -> Result<OrderWithBookin
     .await?;
 
     tx.commit().await?;
+    // The parent named nobody: the address on the rebooking may still name exactly one contact.
+    let mut new_order = new_order;
+    if new_order.contact_id.is_none() {
+        if let Ok(found) = crate::sales_linkage::link_sale(
+            pool,
+            order.tenant_id,
+            crate::sales_linkage::SaleTable::BookingOrder,
+            new_order.id,
+        )
+        .await
+        {
+            if let Some(cid) = found.contact_id() {
+                new_order.contact_id = Some(cid);
+            }
+        }
+    }
     Ok(OrderWithBookings {
         order: new_order,
         bookings: vec![booking],

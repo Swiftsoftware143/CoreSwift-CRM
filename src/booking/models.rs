@@ -406,6 +406,11 @@ pub struct ManualPayment {
     /// What the operator saw on the transfer, the cheque, the cash slip. Optional, never invented.
     #[serde(default)]
     pub reference: Option<String>,
+    /// WHO the money was from, when the booking itself names nobody (kanban t_939b2e68). The console
+    /// asks for it in the same step; the door refuses a paid sale that names nobody rather than
+    /// recording money against an empty string and dropping it out of every lifetime figure.
+    #[serde(default)]
+    pub contact_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]

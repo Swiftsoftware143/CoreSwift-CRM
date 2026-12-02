@@ -334,6 +334,18 @@ pub async fn move_opportunity(
         "open"
     };
 
+    // ── A WON DEAL MUST NAME A PERSON (kanban t_939b2e68) ────────────────────────────────────────
+    // A won deal feeds the purchases ledger, and a purchase row requires a contact — so closing a
+    // deal that names nobody recorded the win and then dropped the sale out of every lifetime figure
+    // without a word. The pipeline board is the door the console actually uses, so the refusal has to
+    // be here. An opportunity has no email and no phone column, so there is nothing to resolve: this
+    // door can only refuse, in words, and name the remedy.
+    if stage.is_won && opp.contact_id.is_none() {
+        return Err(AppError::Validation(crate::sales_linkage::deal_refusal(
+            &opp.name,
+        )));
+    }
+
     // opportunities has no `status` column: a won/lost stage flips the boolean flags.
     sqlx::query(
         "UPDATE opportunities SET stage_id = $1, is_won = $2, is_lost = $3, probability = $4, updated_at = NOW() WHERE id = $5"
@@ -341,7 +353,9 @@ pub async fn move_opportunity(
     // Feed the ledger (kanban C8) when the move closed the deal as WON. Idempotent, and a deal with no
     // contact or no value records nothing rather than inventing an owner.
     if stage.is_won {
-        let _ = crate::products::record_deal_purchase(&state.db, tenant_id, opportunity_id).await;
+        // Logged, not discarded: a swallowed error here looked like a working feature (kanban
+        // t_939b2e68 — measured: a $2,200 deal closed won recorded no purchase at all).
+        crate::products::record_deal_purchase_logged(&state.db, tenant_id, opportunity_id).await;
         // ── A WON DEAL ASKS FOR A REVIEW (kanban t_a43781bc) ──────────────────────────────────
         // This is the door the console's board actually takes; the deals writer's stage hook covers
         // the other doors. Both call ONE enrolment writer, so a deal won twice asks once.

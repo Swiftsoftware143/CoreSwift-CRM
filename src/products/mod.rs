@@ -442,7 +442,12 @@ pub async fn record_deal_purchase(
         Option<String>,
         Option<chrono::DateTime<chrono::Utc>>,
     )> = sqlx::query_as(
-        "SELECT contact_id, value, currency, name, COALESCE(updated_at, created_at)
+        // `value` is NUMERIC. Decoding it straight into f64 fails at runtime (this crate builds sqlx
+        // with `rust_decimal`, so NUMERIC maps to Decimal) — and because the caller used to discard
+        // this Result, the failure looked like a won deal that simply never reached the ledger.
+        // Measured 2026-12-02 (kanban t_939b2e68): a deal closed as won with a contact and $2,200
+        // recorded NO purchase at all. Cast, as `opp_cols!` does.
+        "SELECT contact_id, value::float8, currency, name, COALESCE(updated_at, created_at)
                FROM opportunities
               WHERE id = $1 AND tenant_id = $2 AND is_won = true",
     )
@@ -482,6 +487,27 @@ pub async fn record_deal_purchase(
     .await
     .map_err(AppError::Database)?;
     Ok(true)
+}
+
+/// Record a won deal and LOG what happened (kanban t_939b2e68).
+///
+/// The first version of the C8 feed called this with `let _ = …`, so a decode error or a missing
+/// contact looked exactly like a working feature: the deal closed, the lifetime figure stayed empty,
+/// and nothing anywhere said so. Every won-deal door now calls THIS, so the three doors cannot drift
+/// into one that reports and one that swallows.
+pub async fn record_deal_purchase_logged(db: &sqlx::PgPool, tenant_id: Uuid, opportunity_id: Uuid) {
+    match record_deal_purchase(db, tenant_id, opportunity_id).await {
+        Ok(true) => {}
+        Ok(false) => tracing::warn!(
+            opportunity = %opportunity_id,
+            "the won deal recorded no purchase: it names nobody, carries no value, or was already counted"
+        ),
+        Err(e) => tracing::error!(
+            opportunity = %opportunity_id,
+            error = %e,
+            "the won deal could not be recorded in the purchases ledger"
+        ),
+    }
 }
 
 /// LIFETIME VALUE, computed — never a stored column.
@@ -570,6 +596,14 @@ pub async fn lifetime_value(
     }
 
     let total = one_off_paid + recurring_accrued;
+    // ── THE FIGURE DISCLOSES WHAT IT CANNOT COUNT (kanban t_939b2e68) ────────────────────────────
+    // A lifetime number is computed from this contact's purchases, and a purchase requires a contact.
+    // So a sale recorded without one is invisible here — measured live: 6 of 7 booking orders named
+    // nobody. Printing a clean total over that is worse than printing none. The caption is written
+    // SERVER-side so no client can render a clean figure by forgetting to phrase the gap.
+    let unlinked = crate::sales_linkage::unlinked_sales(&state.db, tenant_id)
+        .await
+        .map_err(AppError::Database)?;
     Ok(Json(json!({
         "contact_id": contact_id,
         "total_cents": total,
@@ -581,6 +615,16 @@ pub async fn lifetime_value(
         "purchase_rows": rows.len(),
         "currencies": currencies.into_iter().collect::<Vec<_>>(),
         "tenant_ref": tenant_ref,
-        "note": "computed from paid purchases; recurring amounts accrue by elapsed period; refunds and unpaid rows are excluded and reported separately",
+        // What this figure could not count, and the sentence that says so. Empty when the account is
+        // clean, which is the only state in which a bare total is honest.
+        "unlinked_sales": {
+            "booking_orders": unlinked.booking_orders,
+            "won_deals": unlinked.won_deals,
+            "slot_bookings": unlinked.slot_bookings,
+            "total": unlinked.total(),
+        },
+        "unlinked_sales_caption": unlinked.caption(),
+        "orders_without_contact": unlinked.orders_without_contact,
+        "note": "computed from paid purchases; recurring amounts accrue by elapsed period; refunds and unpaid rows are excluded and reported separately; sales recorded without a contact are disclosed, never silently dropped",
     })))
 }
