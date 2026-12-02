@@ -60,6 +60,34 @@ fn short(s: &str) -> String {
     out
 }
 
+/// A probe's own wording, matched on markers no customer writes.
+///
+/// The fleet's convention is a title of `PROBE <card> <what>` — an upper-case `PROBE` token, or a
+/// kanban card id (`t_` + 8+ hex). Both are machinery. Case is deliberate on the word: a customer
+/// may write "probe" in a sentence, but "PROBE" as a standalone upper-case token is the harness's
+/// own label, and a card id is not something a person types into a subject.
+fn probe_subject_marker(subject: &str) -> Option<&'static str> {
+    let s = subject.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == "PROBE")
+    {
+        return Some("PROBE");
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|w| {
+            w.starts_with("t_") && w.len() >= 10 && w[2..].chars().all(|c| c.is_ascii_hexdigit())
+        })
+    {
+        return Some("t_<card>");
+    }
+    None
+}
+
 /// Write one unread notice per active user of `tenant_id` about activity on `ticket_id`.
 ///
 /// Returns the number of notices written (0 when the workspace has no active seat), so a caller
@@ -70,14 +98,26 @@ pub async fn notify_ticket_activity(
     ticket_id: Uuid,
     notice: TicketNotice<'_>,
 ) -> Result<u64, sqlx::Error> {
-    // A synthetic sender is a probe, a canary or a bounce report, never a customer. The ticket row
+    // A synthetic sender, or a probe's own wording, is machinery — never a customer. The ticket row
     // is still written by the caller (the queue keeps the record); only this fan-out is withheld, so
     // a test can never leave an unread bell entry that outlives the ticket it points at.
-    let from_addr = match &notice {
-        TicketNotice::Opened { from, .. } | TicketNotice::Replied { from, .. } => *from,
+    //
+    // Two predicates, because a probe reaches the queue by two different routes. The ADDRESS one
+    // (`synthetic_requester`) catches what the junk gate lets through on a reserved domain or a
+    // probe local part. The SUBJECT one catches the rest: measured live 2026-12-02, six notices
+    // titled "New support email #N: PROBE t_c38041bf canary-here" sat in the operator's bell after
+    // their tickets were torn down, from mail whose sender looked ordinary and whose subject named
+    // the test.
+    let (from_addr, subject) = match &notice {
+        TicketNotice::Opened { from, subject, .. }
+        | TicketNotice::Replied { from, subject, .. } => (*from, *subject),
     };
     if let Some(reason) = crate::security::probe_addr::synthetic_requester(from_addr, "") {
         tracing::info!(from = %from_addr, reason, "support notice withheld: synthetic sender");
+        return Ok(0);
+    }
+    if let Some(marker) = probe_subject_marker(subject) {
+        tracing::info!(subject = %subject, marker, "support notice withheld: probe subject");
         return Ok(0);
     }
 
@@ -133,7 +173,7 @@ pub async fn notify_ticket_activity(
 
 #[cfg(test)]
 mod tests {
-    use super::short;
+    use super::{probe_subject_marker, short};
 
     #[test]
     fn an_empty_subject_still_names_the_mail() {
@@ -154,5 +194,31 @@ mod tests {
             short(" Can I move my consultation? "),
             "Can I move my consultation?"
         );
+    }
+
+    #[test]
+    fn a_probe_subject_is_machinery_a_customer_subject_is_not() {
+        // The measured leak: "New support email #147: PROBE t_c38041bf canary-here 1796146272".
+        assert_eq!(
+            probe_subject_marker("PROBE t_c38041bf canary-here 1796146272"),
+            Some("PROBE")
+        );
+        // A bare card id is machinery too.
+        assert_eq!(
+            probe_subject_marker("SMOKE t_deadbee1f note"),
+            Some("t_<card>")
+        );
+        // Real customer wording is never withheld — including the lower-case word "probe" in a
+        // sentence, and an ordinary question.
+        assert_eq!(
+            probe_subject_marker("Question about my invoice 1796?"),
+            None
+        );
+        assert_eq!(probe_subject_marker("our probe station is offline"), None);
+        assert_eq!(
+            probe_subject_marker("One Flat Rate Buys You Everything"),
+            None
+        );
+        assert_eq!(probe_subject_marker(""), None);
     }
 }
