@@ -195,6 +195,12 @@ a:hover{color:var(--accent-hover)}
 
 /* ===== CARDS ===== */
 .card{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
+/* A machine address (a CalDAV calendar URL, an MCP endpoint) is one unbreakable token, and
+ * `.card` hides overflow — on a phone the address was CUT OFF mid-URL rather than wrapped
+ * (measured 2026-12-02 at 390px: the profile's calendar address ran 151px past its form
+ * group). These two rules let the flex row shrink and break the token inside the card. */
+.card code,.modal-body code{overflow-wrap:anywhere;word-break:break-word}
+.form-group>div{min-width:0}
 .card-header{padding:14px 20px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;font-weight:600;font-size:.9rem}
 .card-body{padding:20px}
 .card-footer{padding:12px 20px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:flex-end;gap:8px}
