@@ -1,0 +1,2426 @@
+/* CoreSwift console module: calendar
+ * Extracted verbatim from the single-file console (kanban t_19b1ae8a); every statement
+ * below is byte-identical to the monolith. This file owns the screens, state and API
+ * calls of its feature: removing it (and its nav line) removes exactly that feature.
+ */
+
+
+// ── BYOK / OAuth-gated blocks (t_cb0ddb83) ─────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════════════════════
+// BYOK / OAuth-gated blocks — google-calendar, telnyx, private-email, native sync
+//
+// Every route in these four blocks was registered on the backend with no shipped
+// caller. This is the caller. Ground rules that shaped it:
+//  * a PER-TENANT credential (provider_keys, via the Integration Center) is the only
+//    way in. With no key there is no fake success: each surface renders the exact
+//    sentence the API answered, plus where to fix it;
+//  * a machine surface (Google's OAuth redirect, provider webhooks) is never driven
+//    from here — Google calls it, this only STARTS the flow;
+//  * every request body is what the Rust struct actually requires, probed live first
+//    (send-sms wants from/to/body; numbers wants `number`; sync/pull wants
+//    entity_type; auto-replies wants domain_id; send wants from_address).
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ── Google Calendar mirroring: rendered inside the Booking screen ─────────────
+const GC = { configured: false, items: [], loaded: false };
+
+// ── The hosted calendar address ────────────────────────────────────────────────────────────────
+// GET /api/calendar-host returns the address and its custom-domain state. Nothing here is invented:
+// every sentence reads a field the server sent, so "verified" on screen means a request to that
+// domain really reached this account.
+let CALHOST = null;
+
+async function loadCalendarHost() {
+  const el = document.getElementById('calHost');
+  if (!el) return;
+  try {
+    CALHOST = await API.get('/calendar-host');
+    calHostRender();
+  } catch (e) {
+    el.innerHTML = icErr('Could not read your calendar address', e.message);
+  }
+}
+
+function calHostBadge(status) {
+  if (status === 'verified') return '<span class="badge badge-success">domain verified</span>';
+  if (status === 'pending') return '<span class="badge badge-warning">waiting for DNS</span>';
+  return '<span class="badge badge-muted">system address only</span>';
+}
+
+/// The address that WORKS RIGHT NOW. A custom domain is only the customer's address once a request
+/// to it has really reached this account ('verified'); until then the system address is the live
+/// one and the custom domain is a target they are still pointing DNS at. Showing an unpointed domain
+/// as "your calendar address … works right away" would hand the customer a broken address to print.
+function calHostShownUrl() {
+  if (!CALHOST) return '';
+  if (CALHOST.custom_domain && CALHOST.custom_domain_status === 'verified') {
+    return CALHOST.public_url || CALHOST.calendar_url;
+  }
+  return CALHOST.calendar_url;
+}
+
+function calHostRender() {
+  const el = document.getElementById('calHost');
+  if (!el || !CALHOST) return;
+  const h = CALHOST;
+  const url = calHostShownUrl();
+  const verified = h.custom_domain && h.custom_domain_status === 'verified';
+  const rows =
+    '<div class="form-group"><label>' + (verified ? 'Your calendar address' : 'Your calendar address (live now)') + '</label>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        '<code id="calHostUrl" style="padding:8px 10px;border-radius:8px;background:rgba(127,127,127,.12)">' + escapeHtml(url) + '</code>' +
+        '<button class="btn btn-secondary btn-sm" onclick="calHostCopy()">Copy</button>' +
+        '<a class="btn btn-secondary btn-sm" href="' + escapeHtmlAttr(url) + '" target="_blank" rel="noopener">Open</a>' +
+      '</div>' +
+      '<span class="form-hint">' + (verified
+        ? 'Anyone with this address sees your open booking calendars and can reserve a place.'
+        : (h.custom_domain && h.custom_domain_status === 'pending'
+            ? 'This is the address that works today. Your own domain becomes your calendar address once it is verified below.'
+            : 'Anyone with this address sees your open booking calendars and can reserve a place. It works right away — no setup.')) +
+      '</span></div>' +
+    '<div class="form-group"><label for="calHostSub">Calendar address name</label>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        '<input type="text" id="calHostSub" value="' + escapeHtmlAttr(h.subdomain) + '" style="max-width:280px" ' +
+          'placeholder="your-business"> ' +
+        '<span style="color:var(--text-muted)">.' + escapeHtml(h.system_domain || '') + '</span>' +
+        // Clearly the ACCOUNT's address, not a calendar's: these two were confused once already.
+        '<button class="btn btn-primary btn-sm" onclick="calHostSaveSub()">Save account address</button>' +
+      '</div>' +
+      '<span class="form-hint">Letters, numbers and hyphens. This is the address your customers keep, so pick the name you want them to remember.</span></div>' +
+    '<div class="form-group"><label for="calHostDomain">Use your own domain (optional)</label>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        '<input type="text" id="calHostDomain" value="' + escapeHtmlAttr(h.custom_domain || '') + '" style="max-width:320px" ' +
+          'placeholder="calendar.yourbusiness.com"> ' +
+        '<button class="btn btn-primary btn-sm" onclick="calHostSaveDomain()">Save domain</button>' +
+        (h.custom_domain ? '<button class="btn btn-secondary btn-sm" onclick="calHostCheckDomain()">Check now</button>' +
+          ' <button class="btn btn-ghost btn-sm" onclick="calHostRemoveDomain()">Remove</button>' : '') +
+      '</div>' +
+      '<span class="form-hint">Point a CNAME record for your domain at <code>' + escapeHtml(h.custom_domain_target || '') + '</code>, then press Check now. Your address above keeps working either way.</span></div>' +
+    '<div style="margin-top:4px">' + calHostBadge(h.custom_domain_status) +
+      (h.custom_domain && h.custom_domain_status === 'verified'
+        ? ' <span style="color:var(--text-muted);font-size:.85rem">Your customers reach this calendar at <strong>' + escapeHtml(h.custom_domain) + '</strong>.</span>'
+        : '') +
+      (h.custom_domain_last_error
+        ? '<div class="form-hint" style="color:#b42318;margin-top:6px">' + escapeHtml(h.custom_domain_last_error) + '</div>'
+        : '') +
+    '</div>' +
+    '<div id="calHostStatus" style="margin-top:10px;color:var(--text-muted)"></div>';
+
+  el.innerHTML = card('🔗 Your public calendar address', rows) +
+    '<div style="height:14px"></div>';
+}
+
+function calHostSay(text, bad) {
+  const st = document.getElementById('calHostStatus');
+  if (!st) return;
+  st.textContent = text || '';
+  st.style.color = bad ? '#b42318' : 'var(--text-muted)';
+}
+
+function calHostCopy() {
+  const url = calHostShownUrl();
+  if (!url) return;
+  const done = function () { calHostSay('Address copied.'); };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(done, function () { calHostSay(url); });
+  } else {
+    calHostSay(url);
+  }
+}
+
+async function calHostSaveSub() {
+  const inp = document.getElementById('calHostSub');
+  if (!inp) return;
+  const value = (inp.value || '').trim().toLowerCase();
+  if (!value) { calHostSay('Type the name you want, then press Save name.', true); return; }
+  try {
+    CALHOST = await API.patch('/calendar-host/subdomain', { subdomain: value });
+    calHostRender();
+    calHostSay('Saved. Your calendar is now at ' + CALHOST.calendar_url + '.');
+  } catch (e) {
+    calHostSay(e.message, true);
+  }
+}
+
+async function calHostSaveDomain() {
+  const inp = document.getElementById('calHostDomain');
+  if (!inp) return;
+  const value = (inp.value || '').trim();
+  if (!value) { calHostSay('Type your domain, for example calendar.yourbusiness.com', true); return; }
+  try {
+    CALHOST = await API.put('/calendar-host/custom-domain', { domain: value });
+    calHostRender();
+    if (CALHOST.custom_domain_status === 'pending') {
+      calHostSay('Saved. Point a CNAME at ' + CALHOST.custom_domain_target + ', then press Check now.');
+    } else {
+      calHostSay('Saved.');
+    }
+  } catch (e) {
+    calHostSay(e.message, true);
+  }
+}
+
+async function calHostCheckDomain() {
+  calHostSay('Checking that domain…');
+  try {
+    CALHOST = await API.post('/calendar-host/custom-domain/check', {});
+    calHostRender();
+    calHostSay(CALHOST.custom_domain_status === 'verified'
+      ? 'Verified — that domain reaches this calendar.'
+      : (CALHOST.custom_domain_last_error || 'Not reachable yet. Check the DNS record and try again.'),
+      CALHOST.custom_domain_status !== 'verified');
+  } catch (e) {
+    calHostSay(e.message, true);
+  }
+}
+
+async function calHostRemoveDomain() {
+  try {
+    CALHOST = await API.del('/calendar-host/custom-domain');
+    calHostRender();
+    calHostSay('Removed. Your calendar still answers at its system address.');
+  } catch (e) {
+    calHostSay(e.message, true);
+  }
+}
+
+async function loadCalendarTab() {
+  loadCalendarHost();
+  const el = document.getElementById('gcContent');
+  if (!el) return;
+  let d;
+  try {
+    d = await API.get('/google-calendar/status');
+  } catch (e) {
+    el.innerHTML = icErr('Could not read the calendar / Google link state', e.message);
+    return;
+  }
+  GC.configured = !!(d && d.configured);
+  GC.items = (d && d.items) || [];
+  GC.loaded = true;
+  gcRender();
+}
+
+function gcRender() {
+  const el = document.getElementById('gcContent');
+  if (!el) return;
+  const rows = GC.items.map(c => {
+    const badge = c.connected
+      ? '<span class="badge badge-success">linked</span>' +
+        '<div style="font-size:.72rem;color:var(--text-muted)">' + escapeHtml(c.google_calendar_id || '') + '</div>'
+      : '<span class="badge badge-muted">not linked</span>';
+    let actions = '<button class="btn btn-primary btn-xs" data-gc="connect" data-id="' +
+      escapeHtmlAttr(c.id) + '">Connect Google Calendar</button>' +
+      ' <button class="btn btn-secondary btn-xs" data-gc="edit" data-id="' +
+      escapeHtmlAttr(c.slug) + '">Edit</button>';
+    if (c.connected) {
+      actions += ' <button class="btn btn-secondary btn-xs" data-gc="sync" data-id="' +
+        escapeHtmlAttr(c.id) + '">Sync now</button>';
+    }
+    // Per-calendar own address (kanban t_d4ac5433): the owner may give one calendar its own
+    // subdomain; the account then becomes the first path segment of that calendar's URL.
+    const ownAddress = c.subdomain
+      ? '<code>' + escapeHtml(c.subdomain) + '</code>' +
+        ' <button class="btn btn-ghost btn-xs" data-gc="clearsub" data-id="' + escapeHtmlAttr(c.slug) + '">Remove</button>'
+      : '<button class="btn btn-secondary btn-xs" data-gc="setsub" data-id="' + escapeHtmlAttr(c.slug) + '">Give it its own address</button>';
+    return [escapeHtml(c.name), '<code>' + escapeHtml(c.slug) + '</code>', badge, ownAddress, actions];
+  });
+
+  el.innerHTML = card('📅 Booking calendars &rarr; Google Calendar',
+      '<p style="color:var(--text-secondary);margin:0">CoreSwift keeps the booking and mirrors it: each booking becomes ONE timed event in the connected Google Calendar, a cancellation or reschedule updates that same event, and the calendar\'s own busy time is taken out of the slots this page offers. ' +
+      (GC.configured
+        ? 'A Google OAuth client is stored on this account, so consent can start now.'
+        : '<strong>No Google OAuth client is stored on this account yet.</strong> Add your client ID and secret under <em>Provider keys</em> in the ' +
+          'Integration Center — the connect button will then print the exact redirect URI to register on your Google client.') +
+      '</p>') +
+    dataTable(['Calendar', 'Slug', 'Google Calendar', 'Own address', ''], rows,
+      'No booking calendars yet — use “+ New Calendar” to create one.');
+  gcBind(el);
+}
+
+function gcBind(root) {
+  root.querySelectorAll('[data-gc]').forEach(b => {
+    b.addEventListener('click', () => {
+      const act = b.getAttribute('data-gc');
+      const id = b.getAttribute('data-id');
+      if (act === 'connect') gcConnect(id, b);
+      else if (act === 'sync') gcSync(id, b);
+      else if (act === 'edit') gcEditCalendar(id);
+      else if (act === 'setsub') gcSetSubdomain(id);
+      else if (act === 'clearsub') gcClearSubdomain(id);
+    });
+  });
+}
+
+// Per-calendar own address (kanban t_d4ac5433). The owner may give ONE calendar its own subdomain;
+// the account then becomes the first path segment: <subdomain>.<app-domain>/<account>/<calendar>.
+async function gcSetSubdomain(slug) {
+  const dom = (CALHOST && CALHOST.system_domain) || 'your-app-domain';
+  showModal('Give this calendar its own address',
+    '<div class="form-group"><label>Address name</label>' +
+    '<input type="text" id="gcSubName" placeholder="appointments" autocomplete="off">' +
+    '<span class="form-hint">Letters, numbers and hyphens. That calendar then answers at ' +
+    '<code>' + escapeHtml(dom) + '/&lt;your-account&gt;/' + escapeHtml(slug) + '</code>.</span></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="gcSubSave">Save address</button>');
+  const b = document.getElementById('gcSubSave');
+  if (!b) return;
+  b.addEventListener('click', async () => {
+    const v = (document.getElementById('gcSubName').value || '').trim().toLowerCase();
+    if (!v) { toast('Type the address name you want', 'error'); return; }
+    b.disabled = true;
+    try {
+      const r = await API.put('/bookings/calendars/' + encodeURIComponent(slug) + '/subdomain', { subdomain: v });
+      closeModal();
+      toast('Saved. That calendar is now at ' + (r && r.url ? r.url : v) + '.', 'success');
+      loadCalendarTab();
+    } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+  });
+}
+
+async function gcClearSubdomain(slug) {
+  if (!confirm('Remove this calendar\u2019s own address? It answers again as a page under your account address.')) return;
+  try {
+    await API.del('/bookings/calendars/' + encodeURIComponent(slug) + '/subdomain');
+    toast('Removed. The calendar answers under your account address again.', 'success');
+    loadCalendarTab();
+  } catch (e) { toast('Could not remove: ' + e.message, 'error'); }
+}
+
+async function gcConnect(calendarId, btn) {
+  const flow = document.getElementById('gcFlow');
+  if (btn) btn.disabled = true;
+  try {
+    const d = await API.get('/google-calendar/connect-url?calendar_id=' + encodeURIComponent(calendarId));
+    if (flow) {
+      flow.innerHTML = card('🔗 Finish the Google handshake',
+        '<p style="color:var(--text-secondary)">1. This deployment\'s callback URL — it must be registered byte-for-byte on your Google OAuth client:<br>' +
+        '<code>' + escapeHtml(d.redirect_uri || '') + '</code></p>' +
+        '<p style="color:var(--text-secondary)">2. Open the consent screen and approve. Google sends the browser back to CoreSwift, which stores the refresh token on this calendar.</p>' +
+        '<a class="btn btn-primary btn-sm" href="' + escapeHtmlAttr(d.connect_url || '#') + '" target="_blank" rel="noopener">Open Google consent</a>');
+    }
+  } catch (e) {
+    if (flow) flow.innerHTML = icErr('Google Calendar is not ready for this account', e.message);
+    toast('Connect failed: ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function gcSync(calendarId, btn) {
+  const flow = document.getElementById('gcFlow');
+  if (btn) btn.disabled = true;
+  try {
+    // ONE sync path (kanban t_49566d49): the mirror's own endpoint pushes each booking as a TIMED
+    // event, keeps the event id so a reschedule updates rather than duplicates, and refreshes the
+    // busy cache availability subtracts. The older bulk sync could only re-create events wholesale.
+    const r = await API.post('/booking/calendars/' + encodeURIComponent(calendarId) + '/external-calendar', {});
+    const p = (r && r.push) || {}, q = (r && r.pull) || {};
+    const changed = (p.created || 0) + (p.updated || 0) + (p.removed || 0);
+    toast('Sync complete — ' + changed + ' change(s), ' + (q.busy || 0) + ' busy event(s)', 'success');
+    if (flow) {
+      flow.innerHTML = card('🔄 Last sync',
+        '<p style="color:var(--text-secondary);margin:0">pushed ' + (p.created || 0) +
+        ' · updated ' + (p.updated || 0) + ' · removed ' + (p.removed || 0) +
+        ' · failed ' + (p.failed || 0) + ' · busy read ' + (q.busy || 0) + '</p>');
+    }
+  } catch (e) {
+    toast('Sync failed: ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function gcOpenNewCalendar() {
+  showModal('New booking calendar',
+    '<div class="form-group"><label>Name</label>' +
+    '<input type="text" id="gcNewName" placeholder="Consults — Miami" autocomplete="off"></div>' +
+    '<div class="form-group"><label>Slug</label>' +
+    '<input type="text" id="gcNewSlug" placeholder="consults-miami" autocomplete="off">' +
+    '<span class="form-hint">Used in the public booking URL; must be unique on this account.</span></div>' +
+    '<div class="form-group"><label>Type</label>' +
+    '<input type="text" id="gcNewType" value="generic" autocomplete="off"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="gcNewSave">Create calendar</button>');
+  const b = document.getElementById('gcNewSave');
+  if (b) b.addEventListener('click', async () => {
+    const name = document.getElementById('gcNewName').value.trim();
+    const slug = document.getElementById('gcNewSlug').value.trim();
+    if (!name || !slug) { toast('Name and slug are required', 'error'); return; }
+    b.disabled = true;
+    try {
+      await API.post('/bookings/calendars', {
+        name: name, slug: slug,
+        calendar_type: document.getElementById('gcNewType').value.trim() || 'generic'
+      });
+      closeModal(); toast('Calendar created', 'success'); await loadCalendarTab();
+    } catch (e) { toast('Could not create: ' + e.message, 'error'); b.disabled = false; }
+  });
+}
+TAB_LOADERS['calendar'] = loadCalendarTab;
+
+// ── Bookings & slots (the `bookings` nav entry had no renderer) ─────────────
+const BK = { calendars: [], slots: {}, bookings: [], error: '' };
+
+function bookingsShell() {
+  return pageHeader('Bookings', 'Slot inventory per calendar, and the bookings taken against it',
+    '<button class="btn btn-secondary btn-sm" onclick="switchTab(\'calendar\')">📅 Calendars</button>') +
+    '<div id="bkCalendars"><div class="loading-wrap"><div class="spinner"></div> Loading calendars...</div></div>' +
+    '<br><div id="bkBookings"><div class="loading-wrap"><div class="spinner"></div> Loading bookings...</div></div>';
+}
+
+async function loadBookingsTab() {
+  const calEl = document.getElementById('bkCalendars');
+  const bkEl = document.getElementById('bkBookings');
+  if (!calEl || !bkEl) return;
+  let cals = [];
+  try { cals = famList(await API.get('/bookings/calendars'), 'calendars'); }
+  catch (e) { calEl.innerHTML = icErr('Could not read your booking calendars', e.message); }
+  BK.calendars = cals;
+  for (let i = 0; i < cals.length; i++) {
+    try { BK.slots[cals[i].slug] = famList(await API.get('/bookings/calendars/' + encodeURIComponent(cals[i].slug) + '/slots'), 'slots'); }
+    catch (e) { BK.slots[cals[i].slug] = { __error: e.message }; }
+  }
+  if (cals.length) {
+    calEl.innerHTML = cals.map(function (c) {
+      const slots = BK.slots[c.slug];
+      if (slots && slots.__error) {
+        return card('📅 ' + escapeHtml(c.name) + ' — <code>' + escapeHtml(c.slug) + '</code>',
+          icErr('Could not read the slot types', slots.__error), '');
+      }
+      const rows = (slots || []).map(function (s) {
+        return [
+          escapeHtml(s.slot_name || ''), String(s.total_slots == null ? '' : s.total_slots),
+          String(s.filled_slots == null ? '' : s.filled_slots) + ' / ' + String(s.total_slots == null ? '' : s.total_slots),
+          escapeHtml(String(s.default_duration_days == null ? '—' : s.default_duration_days)) + 'd',
+          '<button class="btn btn-ghost btn-xs" onclick="bkAdjustSlots(\'' + escapeHtmlAttr(c.slug) + '\',\'' +
+            escapeHtmlAttr(s.id) + '\',' + (s.total_slots == null ? 0 : s.total_slots) + ')">Set total slots</button>'
+        ];
+      });
+      return card('📅 ' + escapeHtml(c.name) + ' — <code>' + escapeHtml(c.slug) + '</code>',
+        '<p style="color:var(--text-secondary);margin:0">' + escapeHtml(c.calendar_type || 'generic') +
+        (c.is_active === false ? ' · inactive' : '') + '</p>' +
+        dataTable(['Slot type', 'Total', 'Filled', 'Duration', ''], rows,
+          'No slot types on this calendar yet.'), '');
+    }).join('<br>');
+  } else if (cals.length === 0) {
+    calEl.innerHTML = card('📅 Booking calendars',
+      '<p style="color:var(--text-secondary);margin:0">No booking calendars yet — create one on the Calendar tab.</p>', '');
+  }
+
+  let bookings = [];
+  try { bookings = famList(await API.get('/bookings/bookings'), 'bookings'); }
+  catch (e) { bkEl.innerHTML = icErr('Could not read bookings', e.message); return; }
+  BK.bookings = bookings;
+  bkEl.innerHTML = card('🗂 Bookings (' + bookings.length + ')',
+    '<p style="color:var(--text-secondary);margin:0">Every booking taken against a slot. Cancelling frees the slot back into the calendar.</p>' +
+    dataTable(['Business', 'Contact', 'Email', 'Dates', 'Status', 'Paid', ''],
+      bookings.map(function (b) {
+        return [
+          escapeHtml(b.business_name || '—'),
+          escapeHtml(b.contact_name || '—'),
+          escapeHtml(b.contact_email || '—'),
+          escapeHtml(String(b.start_date || '')) + ' → ' + escapeHtml(String(b.end_date || '')),
+          b.status === 'cancelled'
+            ? '<span class="badge badge-muted">cancelled</span>'
+            : '<span class="badge badge-success">' + escapeHtml(b.status || '') + '</span>',
+          escapeHtml(String(b.price_paid == null ? '—' : b.price_paid)) + ' ' + escapeHtml(b.currency || ''),
+          // No Confirm button lives here on purpose: a booking is created ALREADY active by the public
+          // checkout (src/bookings/handlers.rs writes status 'active'), so there is no held state to
+          // confirm. The old POST /api/bookings/checkout route was retired for the same reason — a
+          // control that can never appear, or a route no writer can feed, is a lie either way.
+          b.status === 'cancelled' ? '' :
+            '<button class="btn btn-ghost btn-xs" data-bk-view="' + escapeHtmlAttr(b.id) + '">Open</button>' +
+            '<button class="btn btn-ghost btn-xs" onclick="bkCancelBooking(\'' + escapeHtmlAttr(b.id) + '\')">Cancel</button>'
+        ];
+      }), 'No bookings yet.'), '');
+}
+
+function bkAdjustSlots(slug, slotId, current) {
+  showModal('Slot inventory',
+    '<div class="form-group"><label>Total slots</label>' +
+    '<input type="number" id="bkSlots" value="' + current + '" min="0">' +
+    '<span class="form-hint">Use -1 for unlimited.</span></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="bkSlotsSave">Save</button>');
+  const b = document.getElementById('bkSlotsSave');
+  if (!b) return;
+  b.addEventListener('click', async function () {
+    const v = parseInt(document.getElementById('bkSlots').value, 10);
+    if (isNaN(v)) { toast('Total slots must be a number', 'error'); return; }
+    b.disabled = true;
+    try {
+      await API.patch('/bookings/calendars/' + encodeURIComponent(slug) + '/slots/' + encodeURIComponent(slotId), { total_slots: v });
+      closeModal(); toast('Slot inventory updated', 'success'); loadBookingsTab();
+    } catch (e) { toast('Could not update: ' + e.message, 'error'); b.disabled = false; }
+  });
+}
+
+function bkCancelBooking(id) {
+  confirmThen('Cancel this booking? The slot goes back on the calendar.', function () {
+    API.post('/bookings/bookings/' + encodeURIComponent(id) + '/cancel', {})
+      .then(function () { toast('Booking cancelled', 'success'); loadBookingsTab(); })
+      .catch(function (e) { toast('Could not cancel: ' + e.message, 'error'); });
+  });
+}
+
+// ── Bookings calendar edit (GET + PATCH /bookings/calendars/:slug) ──────────
+async function gcEditCalendar(slug) {
+  let c;
+  try { c = await API.get('/bookings/calendars/' + encodeURIComponent(slug)); }
+  catch (e) { toast('Could not read the calendar: ' + e.message, 'error'); return; }
+  showModal('Edit booking calendar',
+    '<div class="form-group"><label>Name</label><input type="text" id="gcEditName" value="' + escapeHtmlAttr(c.name || '') + '"></div>' +
+    '<div class="form-group"><label>Description</label><textarea rows="3" id="gcEditDesc">' + escapeHtml(c.description || '') + '</textarea></div>' +
+    '<div class="form-group"><label>Slug</label><input type="text" readonly value="' + escapeHtmlAttr(c.slug || '') + '">' +
+    '<span class="form-hint">The slug is the public booking URL and cannot be changed here.</span></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="gcEditSave">Save</button>');
+  const b = document.getElementById('gcEditSave');
+  if (!b) return;
+  b.addEventListener('click', async function () {
+    const name = String(document.getElementById('gcEditName').value || '').trim();
+    if (!name) { toast('Name is required', 'error'); return; }
+    b.disabled = true;
+    try {
+      await API.patch('/bookings/calendars/' + encodeURIComponent(slug),
+        { name: name, description: String(document.getElementById('gcEditDesc').value || '') });
+      closeModal(); toast('Calendar updated', 'success'); await loadCalendarTab();
+    } catch (e) { toast('Could not save: ' + e.message, 'error'); b.disabled = false; }
+  });
+}
+TAB_RENDERERS['bookings'] = bookingsShell;
+TAB_LOADERS['bookings'] = loadBookingsTab;
+
+// The delay queue is the "If-Not-Then" engine, so it lives on the TENANT Rules tab.
+// (It first went on `monitoring` — that entry is in ADMIN_MENU, platform operators only, so a
+// customer could never reach the panel. Measured: the nav entry is absent for a tenant token.)
+(function () {
+  const rulesShell0 = TAB_RENDERERS['rules'];
+  const rulesLoad0 = TAB_LOADERS['rules'];
+  if (rulesShell0) {
+    TAB_RENDERERS['rules'] = function () {
+      return rulesShell0() + '<br><div id="ruleScheduled"></div>';
+    };
+  }
+  TAB_LOADERS['rules'] = async function () {
+    if (rulesLoad0) { try { await rulesLoad0(); } catch (e) { /* the panel below still renders */ } }
+    ruleLoadScheduled();
+  };
+})();
+
+// ── Workspace switcher (top bar) ── (2026-11-12)
+// The five /api/workspaces routes (list/create/rename/set-default/delete) plus the new
+// POST /api/workspaces/:id/switch live HERE, in the top-bar menu next to the plan badge — never in
+// the side menu. Every rule is the SERVER's and is printed in its own words: one workspace always
+// remains, a duplicate name is refused, the first workspace is the default, deleting the default
+// promotes the oldest remaining one, the workspace you are signed into cannot be deleted, a
+// portfolio business cannot be deleted, and a plan that declares max_workspaces refuses with its
+// 402 sentence. A member sees Switch + Add; an owner/admin also sees Rename / Delete / Make default.
+const WS = { items: [], current: null, busy: false, biz: [] };
+
+const BK_TYPES = [
+  { id: 'appointment', icon: '🗓️', title: 'Appointment times',
+    blurb: 'One-to-one meetings from your open hours. A Calendly replacement — you set the hours, the length and the padding.' },
+  { id: 'inventory', icon: '📰', title: 'Dated slots for sale',
+    blurb: 'Individually priced positions for fixed dates — newsletter placements, ad spots. Generate a whole quarter at once.' },
+  { id: 'date_range', icon: '🏷️', title: 'A date range',
+    blurb: 'A span of days at a day rate — a featured listing, a rental, equipment on hire.' }
+];
+
+if (typeof BK === 'object' && BK && !('wsHosts' in BK)) BK.wsHosts = null;
+
+function bkMoney(cents) {
+  const n = (cents || 0) / 100;
+  return '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function bkSlug(v) {
+  return (v || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+}
+
+function bkTypeWords(kind) {
+  return ({ appointment: 'Appointment times', inventory: 'Dated slots', date_range: 'Date range' })[kind] || kind;
+}
+
+async function bkCall(method, path, body) {
+  return dmCall(method, '/booking' + path, body);
+}
+
+function bkFlash(msg, ok) {
+  const el = document.getElementById('bkFlash');
+  if (!el) return;
+  el.textContent = msg;
+  el.className = 'bk-flash ' + (ok === false ? 'bad' : 'good');
+  setTimeout(function () { el.textContent = ''; }, 6000);
+}
+
+async function bkInit() {
+  try {
+    if (!window.BK_WS) {
+      try {
+        // The caller's OWN workspace slug. This asked for `GET /account/profile`, a route that
+        // does not exist: the account router's `/:id` matches it and the handler tries to parse
+        // "profile" as a UUID, so the server answered 400 ("UUID parsing failed: invalid
+        // character: found `p` at 0") and BK_WS stayed EMPTY on every visit. The cost was visible
+        // on this very screen: the owner's own calendar address was never shown, and the shared
+        // link silently degraded to the one-segment form the calendar cannot disambiguate.
+        // `GET /account` IS the real surface — it carries the workspace's `slug` — and the signed
+        // in account id picks the caller's own row even for a platform admin, whose list holds
+        // every tenant.
+        const accRes = await dmCall('GET', '/account');
+        const accRows = (accRes && accRes.accounts) || [];
+        const myId = (STATE.user && STATE.user.account_id) || '';
+        const mine = myId ? accRows.filter(function (a) { return String(a.id) === String(myId); })[0] : null;
+        const accRow = mine || (accRows.length === 1 ? accRows[0] : null);
+        window.BK_WS = (accRow && (accRow.slug || accRow.tenant_slug)) || '';
+      } catch (e) { /* the address simply is not shown */ }
+    }
+    const res = await bkCall('GET', '/calendars');
+    BK.list = (res && res.calendars) ? res.calendars : (Array.isArray(res) ? res : []);
+    if (BK.current) {
+      const still = BK.list.find(function (c) { return c.id === BK.current; });
+      if (still) await bkOpenDetail(BK.current, true); else BK.current = null;
+    }
+  } catch (e) {
+    document.getElementById('bkWrap').innerHTML =
+      '<div class="empty-state"><p class="muted">Could not load calendars — ' + escapeHtml(e.message) + '</p></div>';
+    return;
+  }
+  bkRender();
+}
+
+function bkRender() {
+  const wrap = document.getElementById('bkWrap');
+  if (!wrap) return;
+  wrap.innerHTML = bkCreatePanel() + (BK.current ? bkDetailPanel() : bkListPanel());
+}
+
+function bkCreatePanel() {
+  const cards = BK_TYPES.map(function (t) {
+    const on = BK.type === t.id;
+    return '<button type="button" class="bk-type' + (on ? ' on' : '') + '" onclick="bkPickType(\'' + t.id + '\')">' +
+      '<span class="bk-type-ico">' + t.icon + '</span>' +
+      '<span class="bk-type-title">' + t.title + '</span>' +
+      '<span class="bk-type-blurb">' + t.blurb + '</span>' +
+      (on ? '<span class="bk-tick">✓</span>' : '') +
+      '</button>';
+  }).join('');
+  return '' +
+    '<div class="card" style="margin-bottom:18px">' +
+      '<h3 style="margin-top:0">New calendar</h3>' +
+      '<p class="muted" style="margin-top:-6px">Pick what this calendar is. The type decides how openings appear — you can add another calendar of a different type any time.</p>' +
+      '<div class="bk-types">' + cards + '</div>' +
+      '<div class="bk-form">' +
+        '<label>Name<input id="bkName" placeholder="Consultations" oninput="document.getElementById(\'bkSlug\').value=bkSlug(this.value)"></label>' +
+        '<label>Web address<input id="bkSlug" placeholder="consultations"><span class="muted" id="bkSlugHint">used in the public link</span></label>' +
+        '<label>Time zone<input id="bkTz" value="America/New_York"></label>' +
+        '<label>Hold for (minutes)<input id="bkHold" type="number" value="30" min="1" max="240"></label>' +
+      '</div>' +
+      '<button class="btn btn-primary" onclick="bkCreate()">Create calendar</button>' +
+      '<span class="bk-flash" id="bkFlash"></span>' +
+    '</div>';
+}
+
+function bkPickType(id) { BK.type = id; bkRender(); }
+
+async function bkCreate() {
+  const name = (document.getElementById('bkName').value || '').trim();
+  const slug = (document.getElementById('bkSlug').value || '').trim();
+  if (!name || !slug) { bkFlash('A name and a web address are both needed.', false); return; }
+  try {
+    const cal = await bkCall('POST', '/calendars', {
+      name: name, slug: slug, kind: BK.type,
+      timezone: (document.getElementById('bkTz').value || 'America/New_York').trim(),
+      hold_minutes: parseInt(document.getElementById('bkHold').value, 10) || 30
+    });
+    BK.current = cal.id;
+    await bkInit();
+    bkFlash('Calendar created.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+function bkListPanel() {
+  if (!BK.list.length) {
+    return '<div class="card"><div class="empty-state"><p class="muted">No calendars yet. Create one above — customers see nothing until you do.</p></div></div>';
+  }
+  const rows = BK.list.map(function (c) {
+    return '<tr onclick="bkOpen(\'' + c.id + '\')" style="cursor:pointer">' +
+      '<td><strong>' + escapeHtml(c.name) + '</strong><div class="muted" style="font-size:12px">/' + escapeHtml(c.slug) + '</div></td>' +
+      '<td><span class="badge">' + bkTypeWords(c.kind) + '</span></td>' +
+      // WHICH WORKSPACE (2026-11-23): calendars belong to one, and an account with a calendar per
+      // newsletter is unreadable without it.
+      '<td class="muted">' + escapeHtml(c.workspace_name || 'Default workspace') + '</td>' +
+      '<td>' + escapeHtml(c.currency || 'usd').toUpperCase() + '</td>' +
+      '<td class="muted">' + escapeHtml(c.timezone || '') + '</td>' +
+      '<td style="text-align:right;white-space:nowrap">' +
+        '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkCloneOpen(\'' + c.id + '\')">Copy</button> ' +
+        '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkOpen(\'' + c.id + '\')">Open</button></td></tr>';
+  }).join('');
+  return bkHostPanel() +
+    '<div class="card"><table class="table"><thead><tr><th>Calendar</th><th>Type</th><th>Workspace</th><th>Currency</th><th>Time zone</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+}
+
+/* COPY A CALENDAR — ASK THE TWO THINGS THAT MAKE THE COPY USEFUL (David, 2026-11-23).
+ *
+ * "if a user clicks on clone a calendar this should be another thing to say which workspace as well as
+ * a rename so it's just not a clone hyphen."
+ *
+ * So the dialog asks for a NAME (pre-filled with the source's, so one word makes it distinct), shows the
+ * WEB ADDRESS that name produces — every word joined by a hyphen, exactly as typed, because that address
+ * becomes the public link — and asks WHICH WORKSPACE the copy belongs to, defaulting to the source's own.
+ * The address field stays editable: the server takes what the owner saw and only derives one if it is
+ * left empty.
+ *
+ * What is copied is stated on the dialog rather than discovered afterwards: hours, resources, prices,
+ * bundles, tags, lists, notification emails and reminders yes; bookings, orders and the Google mirror no.
+ */
+function bkCloneOpen(id) {
+  const src = BK.list.filter(function (c) { return c.id === id; })[0];
+  if (!src) return;
+  const items = (WS && WS.items) ? WS.items : [];
+  const defWs = src.workspace_id || (WS && WS.current && WS.current.id) || (items[0] && items[0].id) || '';
+  const opts = items.length
+    ? items.map(function (w) {
+        return '<option value="' + w.id + '"' + (String(w.id) === String(defWs) ? ' selected' : '') + '>' +
+          escapeHtml(w.name) + (w.is_default ? ' (default)' : '') + '</option>';
+      }).join('')
+    : '<option value="">Default workspace</option>';
+  showModal('Copy &ldquo;' + escapeHtml(src.name) + '&rdquo;',
+    '<div class="form-group"><label for="bkCloneName">New name</label>' +
+      '<input id="bkCloneName" value="' + escapeHtml(src.name) + '" oninput="bkCloneSync()"></div>' +
+    '<div class="form-group"><label for="bkCloneSlug">Web address</label>' +
+      '<input id="bkCloneSlug" value="' + escapeHtml(bkSlug(src.name)) + '">' +
+      '<span class="muted">Each word joined by a hyphen — this is the public link, and you can edit it.</span></div>' +
+    '<div class="form-group"><label for="bkCloneWs">Workspace</label>' +
+      '<select id="bkCloneWs">' + opts + '</select>' +
+      '<span class="muted">The copy lands in this workspace; the original stays where it is.</span></div>' +
+    '<p class="muted" style="margin:10px 0 0">Copied: hours, resources, prices, bundles, tags, lists, ' +
+      'notification emails and reminders. Not copied: bookings, orders and the Google Mirror.</p>',
+    '<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="bkCloneDo(\'' + id + '\')">Copy calendar</button>', true);
+}
+
+/* The address follows the name as it is typed: one hyphen between each word. */
+function bkCloneSync() {
+  const n = document.getElementById('bkCloneName');
+  const s = document.getElementById('bkCloneSlug');
+  if (n && s) s.value = bkSlug(n.value);
+}
+
+async function bkCloneDo(id) {
+  const name = ((document.getElementById('bkCloneName') || {}).value || '').trim();
+  const slug = ((document.getElementById('bkCloneSlug') || {}).value || '').trim();
+  const wsEl = document.getElementById('bkCloneWs');
+  const wid = wsEl ? wsEl.value : '';
+  if (!name) { bkFlash('Give the copy its own name — that is what stops it being "clone".', false); return; }
+  const btn = document.querySelector('#modalContainer .btn-primary');
+  if (btn) { btn.disabled = true; btn.textContent = 'Copying…'; }
+  try {
+    const r = await bkCall('POST', '/calendars/' + encodeURIComponent(id) + '/clone', {
+      name: name, slug: slug, workspace_id: wid || undefined
+    });
+    closeModal();
+    await bkInit();
+    bkFlash('Copied into ' + (r.workspace_name || 'the workspace') + ' as “' + r.name + '”.', true);
+    // Land on the copy: the owner should see what arrived, not hunt for it in the list.
+    await bkOpen(r.id);
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Copy calendar'; }
+    bkFlash(e.message, false);
+  }
+}
+
+async function bkOpen(id) {
+  BK.current = id;
+  await bkOpenDetail(id, true);
+  bkRender();
+  // Paint the "can a customer book this" verdict with the screen, not after it: the list is the first
+  // thing an owner needs and it must not wait behind the slot and order reads below.
+  await bkPaintReadiness(id);
+  await bkLoadConfirmation();
+  await bkLoadRedirects();
+  await bkLoadNotify();
+  await bkLoadOpenSlots();
+  await bkLoadOrders();
+  await bkLoadMirror(id);
+}
+
+async function bkOpenDetail(id, quiet) {
+  try {
+    BK.detail = await bkCall('GET', '/calendars/' + id);
+    await bkLoadFormFields();
+    if (!quiet) bkRender();
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* CAN A CUSTOMER BOOK THIS RIGHT NOW (David, 2026-11-20): a calendar with no resource, or no hours,
+ * is a public link that offers nothing — and from the owner's side that reads as a broken product.
+ * The server answers what a customer would actually find, and this renders it as a numbered list. */
+async function bkPaintReadiness(calId) {
+  const el = document.getElementById('bkReady');
+  if (!el) return;
+  let r = null;
+  try { r = await API.get('/booking/calendars/' + encodeURIComponent(calId) + '/readiness'); } catch (e) { r = null; }
+  if (!r || !r.checks) { el.innerHTML = ''; return; }
+  const ticks = r.checks.map(function (c, i) {
+    return '<div style="display:flex;gap:10px;padding:8px 0;border-top:1px solid rgba(128,128,128,.18)">' +
+      '<div style="flex:0 0 22px;font-weight:700;color:' + (c.done ? '#059669' : '#b45309') + '">' + (c.done ? '&#10003;' : (i + 1)) + '</div>' +
+      '<div style="flex:1"><strong>' + escapeHtml(c.label) + '</strong>' +
+        '<div style="font-size:12.5px;opacity:.85;margin-top:2px">' + escapeHtml(c.detail || '') + '</div>' +
+        (c.done ? '' : '<div style="font-size:12px;opacity:.75;margin-top:2px">' + escapeHtml(c.action || '') + '</div>') +
+      '</div></div>';
+  }).join('');
+  el.innerHTML = '<div class="card" style="margin-bottom:16px;border-left:3px solid ' + (r.bookable_now ? '#059669' : '#f59e0b') + '">' +
+    '<strong>' + (r.bookable_now ? 'A customer can book this now' : 'Not bookable yet — this is what is missing') + '</strong>' +
+    '<div style="font-size:12.5px;opacity:.8;margin-top:2px">' +
+    (r.bookable_now ? 'The public link below offers real appointments or positions.' : 'The public link below opens and offers nothing, which looks like a broken site to a customer.') +
+    '</div>' + ticks + '</div>';
+}
+
+/* WHAT THE CUSTOMER'S CONFIRMATION SAYS (ZaarHub, 2026-11-24).
+ *
+ * "Is a confirmation email sent to the customer when they book today? If yes, what sends it and where is
+ * its wording configured?" It was invisible: the message came from the built-in default, so the account
+ * had no template to point at and no way to see or change the words. This shows the message the mailer
+ * really produces — rendered by the server through the same path a send uses — and lets the account keep
+ * its own wording. */
+function bkConfirmationPanel() {
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">The confirmation email your customer gets</h3>' +
+    '<div id="bkConfBody"><p class="muted">Loading&hellip;</p></div></div>';
+}
+
+async function bkLoadConfirmation() {
+  const box = document.getElementById('bkConfBody');
+  if (!box) return;
+  try {
+    const r = await API.get('/booking/calendars/' + encodeURIComponent(BK.current) + '/confirmation-email');
+    const own = r.override || {};
+    box.innerHTML =
+      '<p class="muted" style="margin-top:-6px">' +
+        (r.sends_to_customer
+          ? 'Sent automatically when a booking is confirmed. This is the message a customer actually receives.'
+          : 'This calendar is set NOT to email the customer. The wording below is what it would send if you switch it on.') +
+        (r.has_own_wording ? ' <strong>Your own wording is in use.</strong>' : ' <strong>The built-in wording is in use.</strong>') +
+      '</p>' +
+      '<h4 style="margin:14px 0 6px">Subject</h4>' +
+      '<input id="bkConfSubject" value="' + escapeHtml(own.subject != null ? own.subject : r.effective.subject) + '">' +
+      '<h4 style="margin:14px 0 6px">Body</h4>' +
+      '<textarea id="bkConfBodyText" rows="16" style="width:100%;font-family:ui-monospace,monospace;font-size:12.5px">' +
+        escapeHtml(own.body != null ? own.body : r.effective.body) + '</textarea>' +
+      '<p class="muted" style="font-size:12px">Leave the body empty and save to go back to the built-in wording. ' +
+        'You can use: ' + (r.merge_fields || []).map(function (m) { return '<code>' + escapeHtml(m) + '</code>'; }).join(' ') + '</p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
+        '<button class="btn btn-primary btn-sm" onclick="bkSaveConfirmation()">Save my wording</button>' +
+        '<button class="btn btn-secondary btn-sm" onclick="bkShowConfirmationNow()">Show what it sends right now</button>' +
+        (r.has_own_wording ? '<button class="btn btn-secondary btn-sm" onclick="bkResetConfirmation()">Back to the built-in wording</button>' : '') +
+      '</div>' +
+      '<div id="bkConfFlash" class="bk-flash"></div>' +
+      '<div id="bkConfPreview" style="margin-top:12px"></div>';
+  } catch (e) {
+    box.innerHTML = '<p class="muted">Could not read the confirmation email: ' + escapeHtml(e.message) + '</p>';
+  }
+}
+
+async function bkSaveConfirmation() {
+  const flash = document.getElementById('bkConfFlash');
+  const say = function (m, ok) { if (flash) { flash.textContent = m; flash.className = 'bk-flash ' + (ok === false ? 'bad' : 'good'); } };
+  try {
+    const subject = (document.getElementById('bkConfSubject') || {}).value || '';
+    const body = (document.getElementById('bkConfBodyText') || {}).value || '';
+    const r = await API.put('/booking/calendars/' + encodeURIComponent(BK.current) + '/confirmation-email',
+      { subject: subject, body: body });
+    await bkLoadConfirmation();
+    say(r.restored_default ? 'Back to the built-in wording.' : 'Saved — new bookings use this wording.', true);
+  } catch (e) { say(e.message, false); }
+}
+
+async function bkResetConfirmation() {
+  try {
+    await API.put('/booking/calendars/' + encodeURIComponent(BK.current) + '/confirmation-email',
+      { subject: '', body: '' });
+    await bkLoadConfirmation();
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+async function bkShowConfirmationNow() {
+  const box = document.getElementById('bkConfPreview');
+  if (!box) return;
+  box.innerHTML = '<p class="muted">Rendering&hellip;</p>';
+  try {
+    const r = await API.get('/booking/calendars/' + encodeURIComponent(BK.current) + '/confirmation-email');
+    box.innerHTML = '<h4>As the mailer produces it</h4>' +
+      '<p><strong>Subject:</strong> ' + escapeHtml(r.effective.subject) + '</p>' +
+      '<pre style="white-space:pre-wrap;font-size:12.5px;background:rgba(128,128,128,.08);padding:12px;border-radius:8px">' +
+      escapeHtml(r.effective.body) + '</pre>';
+  } catch (e) { box.innerHTML = '<p class="muted">' + escapeHtml(e.message) + '</p>'; }
+}
+
+function bkDetailPanel() {
+  const d = BK.detail || {};
+  const cal = d.calendar || d;
+  const res = d.resources || [];
+  const bundles = d.bundles || [];
+
+  let html = '<div id="bkReady"></div>' +
+    '<div class="card" style="margin-bottom:18px">' +
+    '<button class="btn btn-secondary btn-sm" onclick="bkBack()">← All calendars</button>' +
+    '<h3 style="margin:12px 0 4px">' + escapeHtml(cal.name) + '</h3>' +
+    '<p class="muted" style="margin:0">' + bkTypeWords(cal.kind) + ' · ' + escapeHtml(cal.timezone || '') + ' · holds ' + (cal.hold_minutes || 30) + ' min</p>' +
+    '<p style="margin:10px 0 0"><strong>Public link:</strong> <a href="' + bkFullLink(cal.slug) + '" target="_blank" rel="noopener">' + bkFullLink(cal.slug) + '</a></p>' +
+    // THIS CALENDAR'S OWN NAME AND ADDRESS (ZaarHub, 2026-11-23). "Save name" on the Calendar screen
+    // changes the ACCOUNT's address; a calendar's web address could only be set when it was created,
+    // which is why renaming one looked impossible. Both are editable here, together.
+    '<div class="bk-form" style="margin-top:10px">' +
+      '<label>Calendar name<input id="bkCalName" value="' + escapeHtml(cal.name) + '"></label>' +
+      '<label>Sponsor tag<input id="bkCalSponsorTag" value="' + escapeHtml(cal.sponsor_tag || '') + '" placeholder="Palm Bay - Sponsor">' +
+        '<span class="muted" style="font-weight:400">One tag, for compatibility. For several tags, categories and lists use “Edit capture settings” below. Must be a tag that already exists here. Blank means no tag.</span></label>' +
+      '<label>Web address<input id="bkCalSlug" value="' + escapeHtml(cal.slug) + '">' +
+        '<span class="muted" style="font-weight:400">Letters, numbers and dashes. Changing it stops the OLD address working — links already published will 404.</span></label>' +
+    '</div>' +
+    '<button class="btn btn-secondary btn-sm" onclick="bkSaveCalAddress()">Save name and address</button>' +
+    '<span class="bk-flash" id="bkCalAddrFlash"></span>' +
+    (bkSharedLink(cal.slug) !== bkFullLink(cal.slug)
+      ? '<p class="muted" style="margin:4px 0 0;font-size:12px">Also: <a href="' + bkSharedLink(cal.slug) + '" target="_blank" rel="noopener">' + bkSharedLink(cal.slug) + '</a> — the same calendar, and the link to publish if this name might be used by another workspace.</p>'
+      : '') +
+    (bkWsLink(cal.slug)
+      ? '<p class="muted" style="margin:4px 0 0;font-size:12px">On your own workspace address: <code>' + bkWsLink(cal.slug) + '</code></p>'
+      : '') +
+    '<span class="bk-flash" id="bkFlash"></span>' +
+    bkEmbedPanel(cal.slug) + '</div>';
+
+  // WHAT A BOOKING DOES TO THE CRM — beside the name/address settings, because it is the other half of
+  // "what this calendar captures". The single Sponsor-tag field above stays visible (it still works and
+  // still shows), but this is where many tags, whole categories and lists live.
+  html += '<div class="card" style="margin-top:10px"><div class="card-body">'
+    + '<strong>Tags, categories and lists for every booking</strong>'
+    + '<p class="muted" style="margin:4px 0 8px;font-size:12px">A booking can apply several tags (the product, the city, a lead grade) and put the person on several lists at once.</p>'
+    + '<button class="btn btn-secondary btn-sm" onclick="bkCaptureOpen(\'' + cal.id + '\')">Edit capture settings</button>'
+    + '<div id="bkCaptureBox" style="display:none;margin-top:10px"></div>'
+    + '</div></div>';
+  html += bkThemePanel(cal);
+  html += bkRulesPanel(cal);
+  html += bkRedirectPanel();
+  html += bkPayPanel(cal);
+  setTimeout(bkLoadPayWire, 0);
+  html += bkResourcePanel(res, cal.kind);
+  html += bkFormPanel();
+  html += bkManualPanel(res);
+  if (cal.kind === 'appointment') html += bkHoursPanel();
+  if (cal.kind !== 'appointment') { html += bkSlotsPanel(res); setTimeout(bkLoadSlotInventory, 0); }
+  html += bkBundlePanel(bundles);
+  html += bkNotifyPanel();
+  // The message a customer receives, beside the settings that decide who hears about a booking.
+  html += bkConfirmationPanel();
+  html += bkMirrorPanel(cal);
+  html += bkOrdersPanel();
+  return html;
+}
+
+
+function bkFullLink(slug) {
+  return 'https://booking.coreswiftcrm.com/book/' + slug;
+}
+
+/* The addresses this calendar answers on. The SHARED one carries the workspace in the path, because
+ * a calendar's name is unique per workspace and two owners may hold the same name — so that link is
+ * the safe one to publish, and it always resolves. */
+function bkWsLink(slug) {
+  var ws = (BK_WS || '');
+  return ws ? 'https://' + ws + '.coreswiftcrm.com/b/' + slug : '';
+}
+function bkSharedLink(slug) {
+  var ws = (BK_WS || '');
+  return ws
+    ? 'https://booking.coreswiftcrm.com/b/' + ws + '/' + slug
+    : 'https://booking.coreswiftcrm.com/book/' + slug;
+}
+
+/* Where the calendar can be put on the customer's own website. Two snippets, both copy-paste, both
+ * driven by one script served from the booking address so nothing can go stale. */
+function bkEmbedPanel(slug) {
+  var inline = '<div id="my-bookings"></div>\n<script src="https://booking.coreswiftcrm.com/embed.js"\n        data-calendar="' + slug + '"\n        data-mode="inline"\n        data-target="my-bookings"></' + 'script>';
+  var popup = '<script src="https://booking.coreswiftcrm.com/embed.js"\n        data-calendar="' + slug + '"\n        data-mode="popup"\n        data-label="Book a call"></' + 'script>';
+  function box(title, hint, code, id) {
+    return '<div style="margin-top:12px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+      '<strong style="font-size:13px">' + title + '</strong>' +
+      '<button class="btn btn-secondary btn-sm" onclick="bkCopy(\'' + id + '\')">Copy</button></div>' +
+      '<p class="muted" style="margin:2px 0 6px;font-size:12px">' + hint + '</p>' +
+      '<textarea id="' + id + '" readonly rows="4" style="width:100%;font-family:ui-monospace,Menlo,monospace;font-size:11.5px;' +
+      'border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#f8fafc;color:#0f172a">' + escapeHtml(code) + '</textarea></div>';
+  }
+  return '<div style="margin-top:16px;border-top:1px dashed #e2e8f0;padding-top:12px">' +
+    '<strong>Put this calendar on a website</strong>' +
+    '<p class="muted" style="margin:4px 0 0;font-size:12px">Paste either snippet on any page. The calendar keeps its own address, so the customer\'s site never handles a booking or a card.</p>' +
+    box('Inline — sits in the page', 'The frame resizes itself as the customer filters or picks.', inline, 'bkCodeInline') +
+    box('Popup — floats over the page', 'A button in the corner opens the calendar in a modal, so the visitor never leaves what they were reading.', popup, 'bkCodePopup') +
+    '</div>';
+}
+
+function bkCopy(id) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  el.select();
+  try { document.execCommand('copy'); bkFlash('Snippet copied.'); }
+  catch (e) { bkFlash('Select the text and copy it.', false); }
+}
+
+/* The calendar's look: what the owner's customers see. Stored in settings.theme, validated on the
+ * server (colours must be hex, the font must be one of the listed stacks), and applied by the public
+ * page as CSS variables. */
+function bkThemePanel(cal) {
+  var t = (cal.settings && cal.settings.theme) || {};
+  var fonts = [['system','System sans'],['inter','Inter'],['rounded','Rounded'],['geometric','Geometric'],
+               ['humanist','Humanist'],['serif','Serif'],['mono','Monospace']];
+  return '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">Look and feel</h3>' +
+    '<p class="muted" style="margin-top:-6px">What your customers see on the booking page.</p>' +
+    '<div class="bk-form">' +
+      '<label>Brand colour<input id="bkThBrand" type="color" value="' + escapeHtml(t.brand || '#6366f1') + '"></label>' +
+      '<label>Text colour<input id="bkThInk" type="color" value="' + escapeHtml(t.ink || '#0f172a') + '"></label>' +
+      '<label>Page background<input id="bkThBg" type="color" value="' + escapeHtml(t.bg || '#f8fafc') + '"></label>' +
+      '<label>Font<select id="bkThFont">' + fonts.map(function (f) {
+        return '<option value="' + f[0] + '"' + ((t.font || 'system') === f[0] ? ' selected' : '') + '>' + f[1] + '</option>';
+      }).join('') + '</select></label>' +
+      '<label>Logo address (https)<input id="bkThLogo" placeholder="https://…/logo.png" value="' + escapeHtml(t.logo_url || '') + '"></label>' +
+      '<label>Checkout link for paid items<input id="bkCheckout" placeholder="https://…/pay" value="' + escapeHtml((cal.settings && cal.settings.checkout_url) || '') + '"><span class="muted" style="font-weight:400">When a booking costs money, the buyer is sent here with their reference. Leave empty and the thank-you page says a payment link is coming.</span></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkSaveTheme()">Save look</button>' +
+    '<a class="btn btn-secondary" style="margin-left:8px" href="' + bkFullLink(cal.slug) + '" target="_blank" rel="noopener">Preview</a>' +
+    '</div>';
+}
+
+async function bkSaveTheme() {
+  var theme = {
+    brand: document.getElementById('bkThBrand').value,
+    ink: document.getElementById('bkThInk').value,
+    bg: document.getElementById('bkThBg').value,
+    font: document.getElementById('bkThFont').value
+  };
+  var logo = (document.getElementById('bkThLogo').value || '').trim();
+  if (logo) theme.logo_url = logo;
+  try {
+    var checkout = (document.getElementById('bkCheckout').value || '').trim();
+    await bkCall('PATCH', '/calendars/' + BK.current, {
+      settings: { theme: theme, checkout_url: checkout }
+    });
+    await bkOpenDetail(BK.current, true);
+    bkRender();
+    bkFlash('Look saved — your booking page uses it now.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* Who hears about a booking, when to remind them, and what tag the contact gets. Three lists saved
+ * together (PUT), because they are one decision and a partial save is how half-configured calendars
+ * happen. */
+function bkNotifyPanel() { return '<div id="bkNotifyCard"></div>'; }
+
+async function bkLoadNotify() {
+  var card = document.getElementById('bkNotifyCard');
+  if (!card || !BK.current) return;
+  try {
+    var n = await bkCall('GET', '/calendars/' + BK.current + '/notifications');
+    BK.notify = n || { notify_emails: [], reminders: [], tag_rules: [], list_rules: [] };
+  // The list picker needs the account's own lists. Loaded once, silently: a failure here must not stop
+  // the rest of the panel rendering, it leaves the picker empty with its own explanation.
+  if (!BK.lists) {
+    try {
+      var lr = await API.get('/lists');
+      BK.lists = (lr && (lr.lists || lr)) || [];
+    } catch (e) { BK.lists = []; }
+  }
+    bkRenderNotify();
+  } catch (e) {
+    card.innerHTML = '<div class="card"><p class="muted">Could not load notification settings — ' + escapeHtml(e.message) + '</p></div>';
+  }
+}
+
+function bkRenderNotify() {
+  var card = document.getElementById('bkNotifyCard');
+  if (!card) return;
+  var n = BK.notify || { notify_emails: [], reminders: [], tag_rules: [], list_rules: [] };
+  // A SAVED RULE IS A ROW YOU CAN SEE, CORRECT AND REMOVE (ZaarHub, 2026-11-23). A rule that saved
+  // but could not be read back, changed or deleted is a rule nobody can trust: the counter said
+  // "1 rule" while the screen showed only a blank form, so the only way to check it was by looking in
+  // the database.
+  function rowList(items, render, removeFn, editFn) {
+    return items.length
+      ? '<div style="margin:6px 0 10px">' + items.map(function (it, i) {
+          return '<div class="line" style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:6px">' +
+            '<span style="font-size:13px">' + render(it) + '</span>' +
+            '<span style="white-space:nowrap">' +
+            (editFn ? '<button class="btn btn-secondary btn-sm" onclick="' + editFn + '(' + i + ')">Edit</button> ' : '') +
+            '<button class="btn btn-secondary btn-sm" onclick="' + removeFn + '(' + i + ')">Remove</button></span></div>';
+        }).join('') + '</div>'
+      : '<p class="muted" style="margin:4px 0 10px;font-size:12.5px">None yet.</p>';
+  }
+  card.innerHTML = '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">Who hears about a booking</h3>' +
+    '<p class="muted" style="margin-top:-6px">The customer always gets a confirmation. Add the people who should know too, and choose when to remind.</p>' +
+
+    '<strong style="font-size:13px">Team members</strong>' +
+    rowList(n.notify_emails, function (e) { return escapeHtml(e.email) + (e.label ? ' <span class="muted">· ' + escapeHtml(e.label) + '</span>' : ''); }, 'bkRemoveEmail') +
+    '<div class="bk-form"><label>Add an address<input id="bkNewEmail" placeholder="team@yourcompany.com"></label>' +
+    '<label>Label (optional)<input id="bkNewEmailLabel" placeholder="Bookings"></label></div>' +
+    '<button class="btn btn-secondary btn-sm" onclick="bkAddEmail()">Add address</button>' +
+
+    '<hr style="border:none;border-top:1px dashed #e2e8f0;margin:16px 0">' +
+    '<strong style="font-size:13px">Reminders</strong>' +
+    rowList(n.reminders, function (r) {
+      return bkOffsetWords(r.offset_minutes) + ' — to the ' + escapeHtml(r.audience);
+    }, 'bkRemoveReminder') +
+    '<div class="bk-form">' +
+      '<label>When<select id="bkNewOffset">' +
+        '<option value="60">1 hour before</option><option value="180">3 hours before</option>' +
+        '<option value="1440" selected>1 day before</option><option value="2880">2 days before</option>' +
+        '<option value="10080">1 week before</option></select></label>' +
+      '<label>Who<select id="bkNewAudience"><option value="customer">The customer</option><option value="team">The team</option></select></label>' +
+    '</div>' +
+    '<button class="btn btn-secondary btn-sm" onclick="bkAddReminder()">Add reminder</button>' +
+
+    '<hr style="border:none;border-top:1px dashed #e2e8f0;margin:16px 0">' +
+    '<strong style="font-size:13px">Tags on the contact</strong>' +
+    rowList(n.tag_rules, function (t) {
+      return 'Tag <b>' + escapeHtml(t.tag_name) + '</b> <span class="muted">· on ' + escapeHtml(t.stage) + ' · ' + escapeHtml(t.mode) + '</span>';
+    }, 'bkRemoveTagRule', 'bkEditTagRule') +
+    '<div class="bk-form">' +
+      '<label>Tag name<input id="bkNewTag" placeholder="Consultation Booked"></label>' +
+      '<label>When<select id="bkNewStage"><option value="confirm">On confirm</option><option value="cancel">On cancel</option></select></label>' +
+      '<label>Do<select id="bkNewMode"><option value="add">Add it</option><option value="remove">Remove it</option></select></label>' +
+    '</div>' +
+    '<button class="btn btn-secondary btn-sm" onclick="bkAddTagRule()">Add tag rule</button>' +
+    '<div class="muted" id="bkRuleNoteTag" style="font-size:12.5px;margin-top:6px"></div>' +
+    '<p class="muted" style="font-size:12px;margin:10px 0 0">Tags are matched ignoring case, so “Webinar” and “webinar” stay one tag.</p>' +
+    '<hr style="border:none;border-top:1px dashed #e2e8f0;margin:16px 0">' +
+    '<strong style="font-size:13px">Lists on the contact</strong>' +
+    '<p class="muted" style="font-size:12px;margin:2px 0 8px">A booking can put the person in a list as well as tag them — either one can be what an automation watches.</p>' +
+    rowList(n.list_rules, function (l) {
+      return 'List <b>' + escapeHtml(l.list_name || l.list_id) + '</b> <span class="muted">· on ' + escapeHtml(l.stage) + ' · ' +
+        (l.mode === 'remove' ? 'take out' : 'add') + '</span>';
+    }, 'bkRemoveListRule', 'bkEditListRule') +
+    '<div class="bk-form">' +
+    // NO SILENT FIRST OPTION (the bug that made a Palm Bay calendar appear to save an Apopka list):
+    // the dropdown starts empty, so submitting without choosing cannot store whichever list happens to
+    // sort first. The workspace's own city is suggested first to make the right choice the easy one.
+    '<label>List<select id="bkNewList">' +
+      '<option value="">Choose a list…</option>' +
+      (BK.lists || []).slice().sort(function (a, b) {
+        var cal = ((BK.detail && BK.detail.calendar && BK.detail.calendar.name) || '').toLowerCase();
+        var hit = function (l) {
+          var first = (l.name || '').split(' - ')[0].toLowerCase();
+          return cal.indexOf(first) >= 0 ? 0 : 1;
+        };
+        return hit(a) - hit(b) || (a.name || '').localeCompare(b.name || '');
+      }).map(function (l) {
+        return '<option value="' + escapeHtml(l.id) + '">' + escapeHtml(l.name) + '</option>';
+      }).join('') + '</select></label>' +
+    '<label>When<select id="bkNewListStage"><option value="confirm">On confirm</option><option value="cancel">On cancel</option></select></label>' +
+    '<label>Do<select id="bkNewListMode"><option value="add">Add to list</option><option value="remove">Take out of list</option></select></label>' +
+    '</div>' +
+    '<button class="btn btn-secondary btn-sm" onclick="bkAddListRule()">Add list rule</button>' +
+    '<div class="muted" id="bkRuleNoteList" style="font-size:12.5px;margin-top:6px"></div>' +
+    ((BK.lists && BK.lists.length) ? '' :
+      '<p class="muted" style="font-size:12px;margin:10px 0 0">No lists yet — create one under Contacts → Lists and it appears here.</p>') +
+    '</div>';
+}
+
+function bkOffsetWords(mins) {
+  if (mins % 10080 === 0) return (mins / 10080) + (mins === 10080 ? ' week' : ' weeks');
+  if (mins % 1440 === 0) return (mins / 1440) + (mins === 1440 ? ' day' : ' days');
+  if (mins % 60 === 0) return (mins / 60) + (mins === 60 ? ' hour' : ' hours');
+  return mins + ' minutes';
+}
+
+function bkAddEmail() {
+  var v = (document.getElementById('bkNewEmail').value || '').trim();
+  if (!v) return;
+  BK.notify.notify_emails.push({ email: v, label: (document.getElementById('bkNewEmailLabel').value || '').trim() });
+  bkSaveNotify();
+}
+function bkAddReminder() {
+  BK.notify.reminders.push({
+    offset_minutes: parseInt(document.getElementById('bkNewOffset').value, 10),
+    audience: document.getElementById('bkNewAudience').value
+  });
+  bkSaveNotify();
+}
+function bkAddTagRule() {
+  var name = (document.getElementById('bkNewTag').value || '').trim();
+  if (!name) { bkFlash('Give the tag a name.', false); return; }
+  var tagRule = {
+    tag_name: name,
+    stage: document.getElementById('bkNewStage').value,
+    mode: document.getElementById('bkNewMode').value
+  };
+  BK.notify.tag_rules = BK.notify.tag_rules || [];
+  if (BK.editingTag != null && BK.notify.tag_rules[BK.editingTag]) {
+    BK.notify.tag_rules[BK.editingTag] = tagRule;
+    BK.editingTag = null;
+    var tnote = document.getElementById('bkRuleNoteTag');
+    if (tnote) tnote.innerHTML = '';
+  } else {
+    BK.notify.tag_rules.push(tagRule);
+  }
+  bkSaveNotify();
+}
+
+function bkAddListRule() {
+  var sel = document.getElementById('bkNewList');
+  var listId = sel ? sel.value : '';
+  if (!listId) { bkFlash('Choose the list this booking should go into — the dropdown does not pick one for you.', false); return; }
+  BK.notify.list_rules = BK.notify.list_rules || [];
+  var rule = {
+    list_id: listId,
+    stage: document.getElementById('bkNewListStage').value,
+    mode: document.getElementById('bkNewListMode').value
+  };
+  if (BK.editingList != null && BK.notify.list_rules[BK.editingList]) {
+    // REPLACE, never append: an edit that added a second rule would leave the wrong one still firing.
+    BK.notify.list_rules[BK.editingList] = rule;
+    BK.editingList = null;
+    var note = document.getElementById('bkRuleNoteList');
+    if (note) note.innerHTML = '';
+  } else {
+    BK.notify.list_rules.push(rule);
+  }
+  bkSaveNotify();
+}
+
+async function bkSaveNotify() {
+  try {
+    BK.notify = await bkCall('PUT', '/calendars/' + BK.current + '/notifications', BK.notify);
+    bkRenderNotify();
+    bkFlash('Saved.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* What the booking ADDRESS does at its root. Per workspace, because the address belongs to the
+ * business, not to one calendar: send visitors anywhere (including another calendar), or let
+ * CoreSwift list what this business can book. */
+/* AN ADDRESS PER WORKSPACE (David, 2026-11-23): "each workspace might have multiple calendars so
+ * they need to be able to have their sub domain". An account selling one newsletter per town gets one
+ * public address per newsletter, and each address lists only that workspace's calendars. Nothing is
+ * provisioned outside the app for a new address: the wildcard already answers any
+ * <label>.coreswiftcrm.com over https, so an address works the moment it is saved. */
+/* CHECK EVERY CALENDAR IN ONE READ (ZaarHub, 2026-11-23). Verifying ten calendars by clicking through
+ * ten forms is what made a correct rule look like a broken one. One call answers with every calendar's
+ * workspace, address, positions, tag rule and list rule — and names what looks wrong. */
+function bkSummaryPanel() {
+  var d = BK.summary;
+  if (!d) return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Check every calendar</h3>' +
+    '<p class="muted" style="margin-top:-6px">One read of every calendar on this account: workspace, address, positions, tag rule and list rule — and anything that looks wrong.</p>' +
+    '<button class="btn btn-secondary" onclick="bkLoadSummary()">Check every calendar</button></div>';
+  var lines = (d.lines || []).map(function (l) { return '<li>' + escapeHtml(l) + '</li>'; }).join('');
+  var problems = (d.problems || []);
+  var phtml = problems.length
+    ? '<ul style="margin:8px 0 0;padding-left:18px">' + problems.map(function (x) {
+        return '<li style="color:#b45309;margin-bottom:4px">' + escapeHtml(x) + '</li>'; }).join('') + '</ul>'
+    : '<p style="color:#059669;margin:8px 0 0">No problems found across ' + (d.count || 0) + ' calendar' + ((d.count === 1) ? '' : 's') + '.</p>';
+  return '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">Check every calendar</h3>' +
+    '<p class="muted" style="margin-top:-6px">' + (d.count || 0) + ' calendar' + ((d.count === 1) ? '' : 's') + ' on this account.</p>' +
+    '<ul style="margin:6px 0 0;padding-left:18px">' + lines + '</ul>' +
+    '<h4 style="margin:14px 0 0">Worth a look</h4>' + phtml +
+    '<button class="btn btn-secondary btn-sm" style="margin-top:10px" onclick="bkLoadSummary()">Check again</button>' +
+    '</div>';
+}
+
+async function bkLoadSummary() {
+  try { BK.summary = await API.get('/booking/calendars/summary'); }
+  catch (e) { bkFlash(e.message, false); return; }
+  bkRender();
+}
+
+function bkWorkspaceHostsPanel() {
+  var d = BK.wsHosts;
+  if (!d || !d.workspaces || !d.workspaces.length) return '';
+  var rows = d.workspaces.map(function (w) {
+    var inputId = 'bkws_' + w.id;
+    return '<tr>' +
+      '<td><strong>' + escapeHtml(w.name) + '</strong>' +
+        (w.is_default ? ' <span class="badge">default</span>' : '') +
+        '<div class="muted" style="font-size:12px">' + w.calendars + ' calendar' + (w.calendars === 1 ? '' : 's') + '</div></td>' +
+      '<td><div style="display:flex;gap:8px;align-items:center">' +
+        '<input id="' + inputId + '" value="' + escapeHtml(w.subdomain || '') + '" placeholder="palm-bay-pulse" style="min-width:180px">' +
+        '<span class="muted">.' + escapeHtml(d.system_domain) + '</span>' +
+        '<button class="btn btn-secondary btn-sm" onclick="bkSaveWsHost(\'' + w.id + '\')">Save</button>' +
+      '</div></td>' +
+      '<td>' + (w.url
+        ? '<a href="' + escapeHtml(w.url) + '" target="_blank" rel="noopener">' + escapeHtml(w.url.replace('https://', '')) + '</a>'
+        : '<span class="muted">no address yet</span>') + '</td>' +
+      '<td><div style="display:flex;gap:8px;align-items:center">' +
+        '<input id="bkdom_' + w.id + '" value="' + escapeHtml(w.custom_domain || '') + '" placeholder="yourbusiness.com" style="min-width:170px">' +
+        '<button class="btn btn-secondary btn-sm" onclick="bkSaveWsDomain(\'' + w.id + '\')">Save</button>' +
+        '<button class="btn btn-secondary btn-sm" onclick="bkShowDns(\'' + w.id + '\')">DNS</button>' +
+      '</div>' +
+      (w.custom_domain_status && w.custom_domain_status !== 'verified'
+        ? '<div class="muted" style="font-size:12px;margin-top:2px">' + escapeHtml(w.custom_domain_status) + '</div>' : '') +
+      '</td>' +
+    '</tr>';
+  }).join('');
+  return '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">Address per workspace</h3>' +
+    '<p class="muted" style="margin-top:-6px">Each workspace can have its own public address, and it lists only that workspace&rsquo;s calendars. Letters, numbers and hyphens — it becomes <em>your-name.' + escapeHtml(d.system_domain) + '</em>.</p>' +
+    '<table class="table"><thead><tr><th>Workspace</th><th>Address on our domain</th><th>Live link</th><th>Your own domain</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<div id="bkDnsPanel"></div>' +
+    '<span class="bk-flash" id="bkwsFlash"></span>' +
+    '</div>';
+}
+
+async function bkLoadWsHosts() {
+  // NOT bkCall: that helper prefixes `/booking`. These routes live at /api/calendar-host, next to the
+  // account-level address this screen already reads.
+  try { BK.wsHosts = await API.get('/calendar-host/workspaces'); } catch (e) { BK.wsHosts = null; }
+}
+
+function bkWsFlash(msg, ok) {
+  var el = document.getElementById('bkwsFlash');
+  if (!el) { bkFlash(msg, ok); return; }
+  el.textContent = msg;
+  el.className = 'bk-flash ' + (ok === false ? 'bad' : 'good');
+  setTimeout(function () { el.textContent = ''; }, 7000);
+}
+
+/* WHERE THE DNS RECORDS COME FROM (David, 2026-11-23): "have instructions where users can get the DNS
+ * information to put in Cloudflare". Pressing DNS on a workspace asks the server for the exact records
+ * and a live verdict on them, and prints both here — the table to copy and the sentence saying what is
+ * still missing. The records are computed from the workspace's platform address, so they cannot drift
+ * from what this app actually answers on. */
+async function bkShowDns(id) {
+  var box = document.getElementById('bkDnsPanel');
+  if (!box) return;
+  box.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Reading DNS…</div>';
+  var d;
+  try { d = await API.get('/calendar-host/workspaces/' + id + '/dns'); }
+  catch (e) { box.innerHTML = '<p class="muted" style="padding:8px 0">' + escapeHtml(e.message) + '</p>'; return; }
+  var recs = (d.records || []).map(function (r) {
+    return '<tr><td><code>' + escapeHtml(r.type) + '</code></td><td><code>' + escapeHtml(r.name) + '</code></td>' +
+      '<td><code>' + escapeHtml(r.value) + '</code></td><td>' + escapeHtml(r.ttl) + '</td>' +
+      '<td>' + (r.proxied ? 'Proxied (orange cloud)' : 'DNS only') + '</td>' +
+      '<td class="muted" style="font-size:12px">' + escapeHtml(r.why || '') + '</td></tr>';
+  }).join('');
+  var c = d.check || {};
+  var verdictColor = c.answered_by_app ? '#059669' : '#b45309';
+  box.innerHTML = '<div style="border-top:1px solid rgba(128,128,128,.25);padding-top:12px;margin-top:6px">' +
+    '<h4 style="margin:6px 0">DNS for ' + escapeHtml(d.workspace) + '</h4>' +
+    '<p class="muted" style="margin-top:0">Add the first record at your DNS provider — Cloudflare → your domain → DNS → Records → Add record. Leave <strong>Proxied</strong> on. ' +
+      'Then Cloudflare → SSL/TLS → Overview → <strong>Flexible</strong>.</p>' +
+    '<table class="table"><thead><tr><th>Type</th><th>Name</th><th>Target</th><th>TTL</th><th>Proxy</th><th>Why</th></tr></thead><tbody>' + recs + '</tbody></table>' +
+    '<p style="color:' + verdictColor + '"><strong>Check:</strong> ' + escapeHtml(c.verdict || '') + '</p>' +
+    '<p class="muted" style="font-size:12px">Platform address: <code>' + escapeHtml(d.platform_host) + '</code>' +
+      (d.custom_domain ? ' · your domain: <code>' + escapeHtml(d.custom_domain) + '</code> (' + escapeHtml(d.custom_domain_status || 'pending') + ')' : '') + '</p>' +
+    '</div>';
+}
+
+async function bkSaveWsDomain(id) {
+  var input = document.getElementById('bkdom_' + id);
+  var value = input ? (input.value || '').trim() : '';
+  if (!value) { bkWsFlash('Type the domain that should point here.', false); return; }
+  try {
+    var r = await API.patch('/calendar-host/workspaces/' + id, { custom_domain: value });
+    await bkLoadWsHosts();
+    bkRender();
+    bkWsFlash(r.custom_domain ? ('Saved — ' + r.custom_domain + ' is waiting for its DNS record.') : 'Saved.', true);
+    await bkShowDns(id);
+  } catch (e) { bkWsFlash(e.message, false); }
+}
+
+async function bkSaveWsHost(id) {
+  var input = document.getElementById('bkws_' + id);
+  var value = input ? (input.value || '').trim() : '';
+  if (!value) { bkWsFlash('Type the address this workspace should answer on.', false); return; }
+  try {
+    var r = await API.patch('/calendar-host/workspaces/' + id, { subdomain: value });
+    await bkLoadWsHosts();
+    bkRender();
+    bkWsFlash(r.message || 'Saved.', true);
+  } catch (e) { bkWsFlash(e.message, false); }
+}
+
+function bkHostPanel() {
+  var h = BK.host || {};
+  return bkWorkspaceHostsPanel() + bkSummaryPanel() +
+    '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">Your booking address</h3>' +
+    '<p class="muted" style="margin-top:-6px">What happens when someone opens your booking address with no calendar chosen. Leave the redirect empty and visitors see the calendars below.</p>' +
+    '<div class="bk-form">' +
+      '<label>Redirect to (optional)<input id="bkHostUrl" placeholder="https://your-site.com/book" value="' + escapeHtml(h.root_redirect_url || '') + '">' +
+      '<span class="muted" style="font-weight:400">https://, http:// or a path. Use {calendar} to send them to your default calendar instead of a fixed address.</span></label>' +
+      '<label>Default calendar<select id="bkHostDefault"><option value="">— none —</option>' +
+        (BK.list || []).map(function (c) {
+          return '<option value="' + escapeHtml(c.slug) + '"' + ((h.default_calendar_slug === c.slug) ? ' selected' : '') + '>' + escapeHtml(c.name) + '</option>';
+        }).join('') +
+      '</select></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkSaveHost()">Save</button>' +
+    '</div>';
+}
+
+async function bkLoadHost() {
+  try { BK.host = await bkCall('GET', '/host'); } catch (e) { BK.host = {}; }
+  await bkLoadWsHosts();
+}
+
+async function bkSaveHost() {
+  var body = {
+    root_redirect_url: (document.getElementById('bkHostUrl').value || '').trim(),
+    default_calendar_slug: document.getElementById('bkHostDefault').value
+  };
+  try {
+    BK.host = await bkCall('PUT', '/host', body);
+    bkFlash('Saved — your booking address follows this now.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* The operator filling a position by hand: the phone call, the invoice, the sponsor who pays by
+ * transfer and never opens the page. It goes through the SAME writer as a customer's booking, so a
+ * manually filled slot is indistinguishable from one sold on the page — the buyer sees it as taken. */
+function bkManualPanel(res) {
+  if (!res.length) return '';
+  return '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">Fill a position by hand</h3>' +
+    '<p class="muted" style="margin-top:-6px">For a booking taken on the phone or by invoice. It blocks the slot for buyers exactly as a sale does.</p>' +
+    '<div class="bk-form">' +
+      '<label>What<select id="bkManRes" onchange="bkLoadOpenSlots()">' + res.map(function (r) {
+        return '<option value="' + r.id + '">' + escapeHtml(r.name) + '</option>';
+      }).join('') + '</select></label>' +
+      '<label>Open positions<select id="bkManSlot"><option value="">Loading…</option></select></label>' +
+      '<label>Business<input id="bkManName" placeholder="Their company"></label>' +
+      '<label>Email<input id="bkManEmail" type="email" placeholder="them@company.com"></label>' +
+      '<label>Note<input id="bkManNote" placeholder="How they paid, who took the call"></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkManualBook()">Book it and block the slot</button>' +
+    '</div>';
+}
+
+async function bkLoadOpenSlots() {
+  var sel = document.getElementById('bkManSlot');
+  if (!sel || !BK.current) return;
+  sel.innerHTML = '<option value="">Loading…</option>';
+  var resId = document.getElementById('bkManRes').value;
+  var today = new Date().toISOString().slice(0, 10);
+  // The API refuses a window wider than 92 days (src/booking/service.rs MAX_RANGE_DAYS). Asking for
+  // 120 made this dropdown answer 422 and paint "Could not load positions", so a booking by hand was
+  // impossible. 90 stays inside the cap. (Measured live: 92 -> 200, 93 -> 422 "range must be 0-92 days".)
+  var later = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
+  try {
+    var rows = await bkCall('GET', '/calendars/' + BK.current + '/availability?from=' + today + '&to=' + later);
+    var open = (rows || []).filter(function (a) { return a.resource_id === resId && a.remaining > 0; });
+    if (!open.length) { sel.innerHTML = '<option value="">Nothing open right now</option>'; return; }
+    sel.innerHTML = open.map(function (a) {
+      var key = a.slot_id || a.starts_at;
+      return '<option value="' + escapeHtml(key) + '" data-slot="' + (a.slot_id || '') + '" data-start="' + (a.starts_at || '') + '">' +
+        escapeHtml(new Date(a.starts_at).toLocaleString()) + '</option>';
+    }).join('');
+  } catch (e) {
+    sel.innerHTML = '<option value="">Could not load positions</option>';
+  }
+}
+
+async function bkManualBook() {
+  var sel = document.getElementById('bkManSlot');
+  var opt = sel.options[sel.selectedIndex];
+  if (!opt || !opt.value) { bkFlash('Pick an open position first.', false); return; }
+  var body = {
+    resource_id: document.getElementById('bkManRes').value,
+    customer_name: (document.getElementById('bkManName').value || '').trim(),
+    customer_email: (document.getElementById('bkManEmail').value || '').trim(),
+    notes: (document.getElementById('bkManNote').value || '').trim(),
+    confirm: true
+  };
+  if (opt.getAttribute('data-slot')) body.slot_id = opt.getAttribute('data-slot');
+  else body.starts_at = opt.getAttribute('data-start');
+  try {
+    await bkCall('POST', '/calendars/' + BK.current + '/bookings', body);
+    bkFlash('Booked — the position is now blocked for buyers.');
+    await bkOpenDetail(BK.current, true);
+    bkRender();
+    await bkLoadOpenSlots();
+    await bkLoadOrders();
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* How much choice a buyer is shown: the three optional caps the owner sets. Enforced by the server,
+ * not the page, so the API itself never hands out more than the owner allows. */
+function bkRulesPanel(cal) {
+  var l = (cal.settings && cal.settings.limits) || {};
+  return '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">What buyers are shown</h3>' +
+    // THE WINDOW, NOT A CURTAIN (ZaarHub, 2026-11-23). These three numbers decide what a buyer is
+    // shown; the sentence underneath is computed from live inventory by the same builder the public
+    // page uses, so the console can never describe a limit the page is not applying.
+    '<p class="muted" style="margin-top:-6px">These three numbers decide what a buyer is shown. Every open date beyond them still exists — it comes into view as the calendar advances, and as earlier dates are booked.</p>' +
+    '<div class="bk-form">' +
+      '<label>Options in total<input id="bkLimTotal" type="number" min="1" placeholder="e.g. 5" value="' + escapeHtml(l.max_options || '') + '"></label>' +
+      // ONE PER POSITION, not one per calendar: four positions in the same issue are four products.
+      '<label>Options per day, per position<input id="bkLimDay" type="number" min="1" placeholder="e.g. 1" value="' + escapeHtml(l.max_per_day || '') + '"><span class="muted" style="font-weight:400">One of EACH thing you sell per date — four positions can still show four tiles on the same day.</span></label>' +
+      '<label>How far ahead (days)<input id="bkLimAhead" type="number" min="1" placeholder="e.g. 60" value="' + escapeHtml(l.max_advance_days || '') + '"></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkSaveRules()">Save</button> ' +
+    '<button class="btn btn-secondary" onclick="bkLoadBuyerPreview()">Preview as buyer</button>' +
+    '<p class="muted" style="font-size:12px;margin:10px 0 0">Applies to the booking page and its embeds. You still see everything when filling a position by hand.</p>' +
+    '<p id="bkLimSentence" style="font-size:13px;margin:8px 0 0"></p>' +
+    '<div id="bkBuyerPreview"></div>' +
+    '</div>';
+}
+
+/* WHAT THE BUYER SEES, RENDERED HERE (ZaarHub, 2026-11-23). The console used to describe the limits;
+ * nobody could see their result without opening the public URL, which is exactly how a page showing
+ * nothing went unnoticed. This renders the very tiles the public page gets — same builder, same caps.
+ */
+async function bkLoadBuyerPreview() {
+  var box = document.getElementById('bkBuyerPreview');
+  var sentence = document.getElementById('bkLimSentence');
+  if (!box) return;
+  box.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Asking the public page…</div>';
+  var d;
+  try { d = await API.get('/booking/calendars/' + encodeURIComponent(BK.current) + '/buyer-preview'); }
+  catch (e) { box.innerHTML = '<p class="muted">Could not read the buyer view — ' + escapeHtml(e.message) + '</p>'; return; }
+  if (sentence && d.view) sentence.textContent = d.view.sentence;
+  var tiles = (d.tiles || []).slice(0, 40);
+  box.innerHTML = '<div style="margin-top:12px;border-top:1px dashed #e2e8f0;padding-top:10px">' +
+    '<strong style="font-size:13px">Preview as buyer</strong>' +
+    '<p class="muted" style="font-size:12.5px;margin:4px 0 8px">' + escapeHtml((d.view || {}).sentence || '') + '</p>' +
+    (tiles.length
+      ? '<div style="display:flex;flex-wrap:wrap;gap:8px">' + tiles.map(function (t) {
+          var price = bkMoney(t.price_cents);
+          var was = (t.compare_at_price_cents && t.compare_at_price_cents > t.price_cents)
+            ? '<span style="text-decoration:line-through;opacity:.6;margin-right:4px">' + bkMoney(t.compare_at_price_cents) + '</span>' : '';
+          return '<div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;min-width:150px">' +
+            '<div style="font-weight:600;font-size:13px">' + escapeHtml(t.resource_name || 'Position') + '</div>' +
+            '<div class="muted" style="font-size:12px">' + escapeHtml(new Date(t.starts_at).toLocaleDateString()) + '</div>' +
+            '<div style="font-weight:700">' + was + price + '</div>' +
+            '<div class="muted" style="font-size:11.5px">' + (t.remaining > 1 ? t.remaining + ' places' : 'One place') + '</div>' +
+            '</div>';
+        }).join('') + '</div>'
+      : '<p style="color:#b45309">The buyer sees NOTHING right now. That is the same answer the public page gives — so it is not a display fault, it is inventory or the limits.</p>') +
+    '</div>';
+}
+
+async function bkSaveRules() {
+  function num(id) {
+    var v = (document.getElementById(id).value || '').trim();
+    if (!v) return null;
+    var n = parseInt(v, 10);
+    return isNaN(n) || n <= 0 ? null : n;
+  }
+  var limits = {
+    max_options: num('bkLimTotal'),
+    max_per_day: num('bkLimDay'),
+    max_advance_days: num('bkLimAhead')
+  };
+  try {
+    await bkCall('PATCH', '/calendars/' + BK.current, { settings: { limits: limits } });
+    await bkOpenDetail(BK.current, true);
+    bkRender();
+    bkFlash('Saved — buyers see that many options.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+function bkBack() { BK.current = null; BK.detail = null; bkRender(); }
+
+/* WHAT THE FORM ASKS (David, 2026-11-23): "can I make some of them mandatory and the other optional".
+ * Name, email and phone are captured by the booking itself — locked, so they can never be removed and
+ * a booking always has a way to reach the person. Anything else is a question here, with a required
+ * flag, and the SERVER refuses an order that leaves a mandatory answer empty. */
+function bkFormPanel() {
+  var d = BK.formFields;
+  if (!d) return '';
+  var builtin = (d.builtin || []).map(function (f) {
+    return '<tr><td>' + escapeHtml(f.label) + '</td><td><span class="badge">always</span></td>' +
+      '<td class="muted" style="font-size:12px">' + escapeHtml(f.why || '') + '</td><td></td></tr>';
+  }).join('');
+  var rows = (d.fields || []).map(function (f) {
+    return '<tr><td><strong>' + escapeHtml(f.label) + '</strong><div class="muted" style="font-size:11.5px">' + escapeHtml(f.key) + '</div></td>' +
+      '<td>' + (f.required ? '<span style="color:#b45309">Required</span>' : '<span class="muted">Optional</span>') + '</td>' +
+      '<td class="muted" style="font-size:12px">' + escapeHtml(f.kind || 'text') + '</td>' +
+      '<td style="white-space:nowrap">' +
+        '<button class="btn btn-secondary btn-sm" onclick="bkToggleFieldRequired(\'' + f.id + '\', ' + (!f.required) + ')">Make ' + (f.required ? 'optional' : 'required') + '</button> ' +
+        '<button class="btn btn-secondary btn-sm" onclick="bkDeleteField(\'' + f.id + '\')">Remove</button>' +
+      '</td></tr>';
+  }).join('');
+  return '<div class="card" style="margin-bottom:18px">' +
+    '<h3 style="margin-top:0">What the form asks the booker</h3>' +
+    '<p class="muted" style="margin-top:-6px">A booking always captures the name, the email and the phone — those cannot be removed. Add anything else you need, and mark it required if a booking must not be accepted without it.</p>' +
+    '<table class="table"><thead><tr><th>Question</th><th>Answer</th><th>Type</th><th></th></tr></thead><tbody>' + builtin + rows + '</tbody></table>' +
+    '<div class="bk-form" style="margin-top:12px">' +
+      '<label>New question<input id="bkFieldLabel" placeholder="Company name"></label>' +
+      '<label>Required?<select id="bkFieldRequired"><option value="1">Yes — cannot book without it</option><option value="0">No — optional</option></select></label>' +
+    '</div>' +
+    '<button class="btn btn-primary btn-sm" onclick="bkAddField()">Add question</button>' +
+    '<span class="bk-flash" id="bkFieldFlash"></span>' +
+    '</div>';
+}
+
+function bkFieldFlash(msg, ok) {
+  var el = document.getElementById('bkFieldFlash');
+  if (!el) { bkFlash(msg, ok); return; }
+  el.textContent = msg;
+  el.className = 'bk-flash ' + (ok === false ? 'bad' : 'good');
+  setTimeout(function () { el.textContent = ''; }, 6000);
+}
+
+/* Rename a calendar and/or change the address it answers on, then reload so the list shows the truth. */
+async function bkSaveCalAddress() {
+  // The sponsor tag rides with the name and address: one save, three fields, so a calendar can be made to
+  // feed its city's sponsor list without a second screen or a raw API call.
+  var name = ((document.getElementById('bkCalName') || {}).value || '').trim();
+  var slug = ((document.getElementById('bkCalSlug') || {}).value || '').trim().toLowerCase();
+  var flash = document.getElementById('bkCalAddrFlash');
+  var say = function (msg, ok) {
+    if (!flash) { bkFlash(msg, ok); return; }
+    flash.textContent = msg;
+    flash.className = 'bk-flash ' + (ok === false ? 'bad' : 'good');
+  };
+  if (!name) { say('The calendar needs a name.', false); return; }
+  if (slug && !/^[a-z0-9-]{3,60}$/.test(slug)) { say('The address uses letters, numbers and dashes only.', false); return; }
+  try {
+    var tagEl = document.getElementById('bkCalSponsorTag');
+    var tag = tagEl ? (tagEl.value || '').trim() : null;
+    await API.patch('/booking/calendars/' + encodeURIComponent(BK.current), {
+      name: name,
+      slug: slug || undefined,
+      // Sent as '' to CLEAR it, or the name to set it. Absent would mean "leave alone", which is why the
+      // field is always read from the page rather than omitted.
+      sponsor_tag: tag === null ? undefined : tag
+    });
+    // Reload the LIST as well as the detail: a stale row label is what sent a rename hunt in circles.
+    await bkInit();
+    await bkOpenDetail(BK.current, true);
+    bkRender();
+    say('Saved — the link below is the new address. Anything published with the old one will not open.', true);
+  } catch (e) { say(e.message, false); }
+}
+
+async function bkLoadFormFields() {
+  try { BK.formFields = await API.get('/booking/calendars/' + encodeURIComponent(BK.current) + '/form-fields'); }
+  catch (e) { BK.formFields = null; }
+}
+
+async function bkAddField() {
+  var label = ((document.getElementById('bkFieldLabel') || {}).value || '').trim();
+  if (!label) { bkFieldFlash('Type the question you want to ask.', false); return; }
+  var required = (document.getElementById('bkFieldRequired') || {}).value === '1';
+  try {
+    await API.post('/booking/calendars/' + encodeURIComponent(BK.current) + '/form-fields', { label: label, required: required });
+    await bkLoadFormFields();
+    bkRender();
+    bkFieldFlash('Added — ' + label + (required ? ' (required).' : ' (optional).'), true);
+  } catch (e) { bkFieldFlash(e.message, false); }
+}
+
+async function bkToggleFieldRequired(id, required) {
+  try {
+    await API.patch('/booking/form-fields/' + encodeURIComponent(id), { required: required });
+    await bkLoadFormFields();
+    bkRender();
+    bkFieldFlash('Saved — that answer is now ' + (required ? 'required.' : 'optional.'), true);
+  } catch (e) { bkFieldFlash(e.message, false); }
+}
+
+async function bkDeleteField(id) {
+  try {
+    await API.delete('/booking/form-fields/' + encodeURIComponent(id));
+    await bkLoadFormFields();
+    bkRender();
+    bkFieldFlash('Question removed. Answers already given stay on their bookings.', true);
+  } catch (e) { bkFieldFlash(e.message, false); }
+}
+
+/* GETTING PAID — the default for this calendar, and where each product's own checkout goes.
+ *
+ * The product's checkout wins; this is what applies to any product that has not set one. Both are
+ * shown here so an owner can see the whole payment story on one screen instead of wondering why a
+ * product is or is not taking money.
+ */
+/* WHERE EACH OF YOUR ADDRESSES SENDS A VISITOR (David, 2026-11-25).
+ *
+ * "That feature should be found anywhere that users put their custom domain, even sender domain." So this
+ * lists EVERY address the account owns — the account booking address, each workspace address, each
+ * calendar's own address and each sending domain — with one destination box each. A sending domain opens
+ * to nothing at all without one, which is exactly what looks broken to whoever types it.
+ */
+function bkRedirectPanel() {
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Where your addresses send visitors</h3>' +
+    '<p class="muted" style="margin-top:-6px">Anyone who opens one of these addresses is sent to the destination you set. ' +
+      'This is served by the web server, so it keeps working while the app restarts. Leave a box empty for no redirect.</p>' +
+    '<div id="bkRedirectList"><div class="loading-wrap"><div class="spinner"></div> Loading addresses…</div></div></div>';
+}
+
+async function bkLoadRedirects() {
+  const box = document.getElementById('bkRedirectList');
+  if (!box) return;
+  try {
+    const r = await API.get('/domain-redirects/');
+    const rows = r.addresses || [];
+    if (!rows.length) { box.innerHTML = '<p class="muted">No addresses yet — add a workspace or custom domain and they appear here.</p>'; return; }
+    box.innerHTML = rows.map(function (a, i) {
+      const target = a.sends_visitors_to || '';
+      return '<div class="paystep" style="margin-bottom:10px">' +
+        '<div class="when">' + escapeHtml(a.source || 'address') + '</div>' +
+        '<div class="what" style="margin-bottom:6px">' + escapeHtml(a.host) +
+          (target ? ' <span class="badge">redirects</span>' : '') + '</div>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+          '<input id="bkRedir' + i + '" placeholder="https://your-main-site.com  or  /pricing" value="' + escapeHtml(target) + '" style="flex:1;min-width:220px">' +
+          '<select id="bkRedirCode' + i + '" style="width:110px">' +
+            '<option value="302"' + ((a.status_code || 302) === 302 ? ' selected' : '') + '>302</option>' +
+            '<option value="301"' + (a.status_code === 301 ? ' selected' : '') + '>301</option>' +
+          '</select>' +
+          '<button class="btn btn-primary btn-sm" onclick="bkSaveRedirect(' + i + ', ' + JSON.stringify(a.host).replace(/"/g, '&quot;') + ')">Save</button>' +
+          (target ? '<button class="btn btn-secondary btn-sm" onclick="bkRemoveRedirect(' + JSON.stringify(a.host).replace(/"/g, '&quot;') + ')">Remove</button>' : '') +
+        '</div>' +
+        '<div class="muted" style="font-size:12px;margin-top:6px">' +
+          (target ? 'Visitors go to ' + escapeHtml(target) : 'Nothing there yet — the address answers with no page.') + '</div>' +
+      '</div>';
+    }).join('');
+  } catch (e) {
+    box.innerHTML = '<p class="muted">Could not read the addresses: ' + escapeHtml(e.message) + '</p>';
+  }
+}
+
+async function bkSaveRedirect(i, host) {
+  var box = document.getElementById('bkRedir' + i);
+  var code = document.getElementById('bkRedirCode' + i);
+  var target = box ? String(box.value || '').trim() : '';
+  if (!target) { bkFlash('Type a destination, or use Remove to stop redirecting.', false); return; }
+  try {
+    await API.put('/domain-redirects/', { host: host, target_url: target, status_code: parseInt(code.value, 10) || 302 });
+    await bkLoadRedirects();
+    bkFlash('Saved — ' + host + ' now sends visitors to ' + target, true);
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+async function bkRemoveRedirect(host) {
+  if (!confirm('Stop redirecting ' + host + '?')) return;
+  try {
+    await API.delete('/domain-redirects/' + encodeURIComponent(host));
+    await bkLoadRedirects();
+    bkFlash('Removed.', true);
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+function bkPayPanel(cal) {
+  var own = (cal.settings && cal.settings.checkout_url) || '';
+  var withOwn = ((BK.detail && BK.detail.resources) || []).filter(function (r) { return r.checkout_embed; }).length;
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Getting paid</h3>' +
+    '<p class="muted" style="margin-top:-6px">The payment is taken <strong>inside the booking page</strong> in a panel that slides up — ' +
+      'the buyer is never sent to another site. Set a checkout per product below; this is the default for products that have none.</p>' +
+    '<div class="bk-form">' +
+      '<label style="grid-column:1/-1">Checkout link or embed code' +
+        '<textarea id="bkCalPay" rows="3" placeholder="https://checkout.example.com/… or <iframe src=&quot;https://…&quot;>">' +
+          escapeHtml(cal.payment_embed || own) + '</textarea>' +
+        '<span class="muted" style="font-weight:400">Only the https address is used; nothing pasted here runs as code. Leave empty for no checkout.</span></label>' +
+      '<label>When the buyer pays' +
+        '<select id="bkCalPayMode">' +
+          '<option value=""' + (!cal.payment_mode ? ' selected' : '') + '>Follow the calendar type (appointments before, newsletter slots after)</option>' +
+          '<option value="before"' + (cal.payment_mode === 'before' ? ' selected' : '') + '>Before — pay to secure the booking</option>' +
+          '<option value="after"' + (cal.payment_mode === 'after' ? ' selected' : '') + '>After — pay on the confirmation</option>' +
+        '</select></label>' +
+    '</div>' +
+    '<button class="btn btn-primary btn-sm" onclick="bkSavePay()">Save payment settings</button>' +
+    '<span class="bk-flash" id="bkPayFlash"></span>' +
+    // WHAT TO PASTE INTO THE PROVIDER (2026-11-25). Without this the loop cannot be closed: the
+    // provider needs an address to post to and a key to post with, and the owner needs to see the
+    // reference the checkout carries. Shown, copyable, rotatable.
+    '<div id="bkPayWire" style="margin-top:14px"></div>' +
+    '<p class="muted" style="font-size:12px;margin-top:10px">' +
+      (withOwn ? withOwn + ' product(s) here have their own checkout, which overrides this. ' : '') +
+      'A product with its own checkout shows it in <em>What customers can book</em>.</p>' +
+    '</div>';
+}
+
+async function bkLoadPayWire() {
+  var box = document.getElementById('bkPayWire');
+  if (!box) return;
+  try {
+    var w = await API.get('/booking/calendars/' + encodeURIComponent(BK.current) + '/payment-wiring');
+    box.innerHTML = '<h4 style="margin:0 0 6px">Tell your payment provider</h4>' +
+      '<p class="muted" style="font-size:12.5px;margin:0 0 8px">Paste these two into GrooveSell (or any provider). ' +
+        'The booking page adds <code>?ref=&lt;booking id&gt;</code> to the checkout address, so the sale comes back to the right booking.</p>' +
+      '<div class="bk-form">' +
+        '<label style="grid-column:1/-1">Webhook URL<input readonly value="' + escapeHtml(w.url) + '" onclick="this.select()"></label>' +
+        '<label style="grid-column:1/-1">Key<input readonly value="' + escapeHtml(w.key) + '" onclick="this.select()">' +
+          '<span class="muted" style="font-weight:400">Sent as the <code>' + escapeHtml(w.header) + '</code> header (or a key field in the body).</span></label>' +
+      '</div>' +
+      '<button class="btn btn-secondary btn-sm" onclick="bkRotatePayKey()">Make a new key</button>' +
+      '<p class="muted" style="font-size:12px;margin-top:8px">A new key stops the old one immediately &mdash; do it if the key ever leaks.</p>';
+  } catch (e) {
+    box.innerHTML = '<p class="muted" style="font-size:12.5px">Could not read the payment wiring: ' + escapeHtml(e.message) + '</p>';
+  }
+}
+
+async function bkRotatePayKey() {
+  if (!confirm('Make a new key? The old one stops working immediately, so paste the new one into your provider.')) return;
+  try {
+    await API.post('/booking/calendars/' + encodeURIComponent(BK.current) + '/payment-wiring/rotate', {});
+    await bkLoadPayWire();
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+async function bkSavePay() {
+  var flash = document.getElementById('bkPayFlash');
+  var say = function (m, ok) { if (flash) { flash.textContent = m; flash.className = 'bk-flash ' + (ok === false ? 'bad' : 'good'); } };
+  try {
+    await API.patch('/booking/calendars/' + encodeURIComponent(BK.current), {
+      payment_embed: ((document.getElementById('bkCalPay') || {}).value || '').trim(),
+      payment_mode: ((document.getElementById('bkCalPayMode') || {}).value || '').trim()
+    });
+    await bkOpenDetail(BK.current, true);
+    bkRender();
+    say('Saved — the booking page uses this immediately.', true);
+  } catch (e) { say(e.message, false); }
+}
+
+function bkResourcePanel(res, kind) {
+  // The label must match what the operator types: dollars, not cents (David, 2026-12-01).
+  const priceLabel = kind === 'date_range' ? 'Price per day ($)' : 'Price ($)';
+  const rows = res.map(function (r) {
+    return '<tr><td><strong>' + escapeHtml(r.name) + '</strong>' +
+      (r.exclusive ? ' <span class="badge" title="Closes every other position on a date this one is sold">Exclusive</span>' : '') + '</td>' +
+      '<td>' + bkPriceCell(r) + '</td>' +
+      '<td>' + (r.duration_min || 0) + ' min</td>' +
+      '<td>' + (r.capacity || 1) + '</td>' +
+      '<td style="white-space:nowrap">' +
+        '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkEditResource(\'' + r.id + '\')">Edit</button> ' +
+        '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkDeleteResource(\'' + r.id + '\', ' + JSON.stringify(r.name).replace(/"/g, '&quot;') + ')">Delete</button> ' +
+        '<button class="btn btn-secondary btn-sm" onclick="bkEditSlotPrices(\'' + r.id + '\')">Slots</button></td></tr>';
+  }).join('');
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">What customers can book</h3>' +
+    (res.length ? '<table class="table"><thead><tr><th>Name</th><th>' + priceLabel + '</th><th>Length</th><th>Places</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
+                : '<p class="muted">Nothing bookable yet. Add the first one below.</p>') +
+    '<div class="bk-form" id="bkResAddForm" style="margin-top:12px">' +
+      '<label>Name<input id="bkResName" placeholder="' + (kind === 'inventory' ? 'Top sponsor' : kind === 'date_range' ? 'Featured listing 30 days' : 'Discovery call') + '"></label>' +
+      '<label>' + priceLabel + '<input id="bkResPrice" type="number" min="0" step="0.01" inputmode="decimal" value="' + (kind === 'appointment' ? '0' : '200.00') + '"><span class="muted" style="font-weight:400">In dollars and cents — type 135 for $135.00</span></label>' +
+      // THE "WAS" PRICE (2026-11-23): a founders rate needs the old figure beside it. Display only —
+      // the amount charged is always the price above, and this never reaches pricing or checkout.
+      '<label>Compare-at price ($)<input id="bkResCompare" type="number" min="0" step="0.01" inputmode="decimal" placeholder="leave empty for none">' +
+        '<span class="muted" style="font-weight:400">Shown struck through beside the price, only when it is higher. Customers are charged the price above.</span></label>' +
+      '<label>Length (min)<input id="bkResDur" type="number" value="' + (kind === 'appointment' ? 30 : 60) + '"></label>' +
+      // THE ARTWORK SPEC (ZaarHub, 2026-11-24): the confirmation email states it, so it belongs to the
+      // position rather than being hardcoded per product name in a mail template.
+      // THE CHECKOUT BELONGS TO THE PRODUCT (David, 2026-11-24): "we have multiple different
+      // newsletters and it's priced differently... in the product section is where we connected to a
+      // certain checkout link or embed." Empty here means the calendar's default is used.
+      '<label style="grid-column:1/-1">Checkout for this product &mdash; link or embed code' +
+        '<textarea id="bkResPay" rows="3" placeholder="https://checkout.example.com/… or <iframe src=&quot;https://…&quot;>"></textarea>' +
+        '<span class="muted" style="font-weight:400">Pasted in, and shown INSIDE your booking page in a panel that slides up — the buyer is never sent to another site. Only the https address is used; nothing you paste runs as code. Leave empty to use the calendar&rsquo;s default.</span></label>' +
+      '<label>When this product is paid for' +
+        '<select id="bkResPayMode">' +
+          '<option value="">Use the calendar&rsquo;s setting</option>' +
+          '<option value="before">Before &mdash; pay to secure the booking (a consultant&rsquo;s time)</option>' +
+          '<option value="after">After &mdash; pay on the confirmation (a newsletter slot)</option>' +
+        '</select></label>' +
+      '<label>Artwork size<input id="bkResSize" placeholder="600x150">' +
+        '<span class="muted" style="font-weight:400">Stated in the confirmation email. Leave empty if a sponsor can send any size.</span></label>' +
+      '<label>Places<input id="bkResCap" type="number" value="1" min="1"></label>' +
+      '<label>Padding after (min)<input id="bkResBuf" type="number" value="0" min="0"></label>' +
+      '<label>Spacing (min)<input id="bkResInterval" type="number" value="' + (kind === 'appointment' ? 30 : 60) + '"></label>' +
+      // EXCLUSIVE (2026-11-23): a Full Takeover sells all four positions in one issue. Without this, the
+      // takeover and the four individual slots could all be sold on the same date — the same inventory
+      // twice. It blocks in BOTH directions: every other position on a date this one is sold, and this
+      // one when anything else sells that date.
+      '<label style="grid-column:1/-1;display:flex;gap:8px;align-items:flex-start;font-weight:600">' +
+        '<input type="checkbox" id="bkResExclusive" style="margin-top:3px">' +
+        '<span>Exclusive &mdash; closes every other position on a date this one is sold, and is itself closed ' +
+        'when another position sells that date.<span class="muted" style="display:block;font-weight:400">' +
+        'Use it for a Full Takeover. Two ordinary positions on one date are unaffected.</span></span></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkAddResource()">Add</button></div>';
+}
+
+/* The price column, and whether a "was" price is honest: only when it is strictly higher. */
+function bkPriceCell(r) {
+  const was = r.compare_at_price_cents;
+  const mine = (r.price_cents || 0);
+  let out = bkMoney(mine);
+  if (was != null && was > mine) {
+    out = '<span style="text-decoration:line-through;opacity:.65">' + bkMoney(was) + '</span> ' + out;
+  }
+  return out;
+}
+
+/* A POSITION CAN BE CORRECTED OR REMOVED (ZaarHub, 2026-11-23). A mis-priced slot used to be
+ * un-fixable once created: every row's only control was "Slots", so the price could not be changed and
+ * the row could not be deleted without rebuilding the calendar. Edit loads the row into the form above
+ * and the button turns into "Save changes"; Delete asks first, and the server refuses while a live
+ * booking depends on it. */
+function bkResourceById(id) {
+  var list = (BK.detail && BK.detail.resources) || [];
+  return list.filter(function (r) { return String(r.id) === String(id); })[0] || null;
+}
+
+function bkEditResource(id) {
+  var r = bkResourceById(id);
+  if (!r) { bkFlash('That position is no longer on this calendar.', false); return; }
+  BK.editing = id;
+  var set = function (elId, v) { var el = document.getElementById(elId); if (el) el.value = (v == null ? '' : v); };
+  set('bkResName', r.name);
+  // DOLLARS IN THE FORM, CENTS ON THE WIRE (David, 2026-12-01: "why are the price points still in
+  // cents? it should be in dollars"). The API stores integer cents — correct for money — but an
+  // operator types and reads dollars, so the form converts at both edges. Before this, editing a
+  // $135.00 position showed 13500 and typing 135 charged $1.35.
+  set('bkResPrice', ((r.price_cents || 0) / 100).toFixed(2));
+  set('bkResCompare', (r.compare_at_price_cents == null ? '' : (r.compare_at_price_cents / 100).toFixed(2)));
+  set('bkResDur', r.duration_min);
+  set('bkResCap', r.capacity);
+  set('bkResBuf', r.buffer_min);
+  set('bkResInterval', r.slot_interval_min);
+  var ex = document.getElementById('bkResExclusive'); if (ex) ex.checked = !!r.exclusive;
+  set('bkResSize', r.size);
+  set('bkResPay', r.checkout_embed);
+  set('bkResPayMode', r.payment_mode || '');
+  var btn = document.querySelector('#bkWrap button[onclick="bkAddResource()"]');
+  if (btn) {
+    btn.textContent = 'Save changes';
+    btn.setAttribute('onclick', 'bkSaveResource()');
+  }
+  var cancel = document.getElementById('bkResCancel');
+  if (!cancel) {
+    var holder = document.getElementById('bkResEditNote');
+    if (!holder) {
+      holder = document.createElement('div');
+      holder.id = 'bkResEditNote';
+      holder.className = 'muted';
+      holder.style.cssText = 'margin-top:8px;font-size:12.5px';
+      var form = document.getElementById('bkResAddForm');
+      if (form) form.parentNode.insertBefore(holder, form.nextSibling);
+    }
+    holder.innerHTML = 'Editing <b>' + escapeHtml(r.name) + '</b> — change what you need and press Save changes. ' +
+      '<a href="#" onclick="event.preventDefault();bkCancelResourceEdit()">Cancel</a>';
+  }
+  bkFlash('Editing “' + r.name + '”. Change the values and press Save changes.');
+}
+
+async function bkSaveResource() {
+  var id = BK.editing;
+  var name = ((document.getElementById('bkResName') || {}).value || '').trim();
+  if (!id) return;
+  if (!name) { bkFlash('Give it a name.', false); return; }
+  try {
+    await bkCall('PATCH', '/resources/' + encodeURIComponent(id), bkResourceBody(name));
+    BK.editing = null;
+    await bkInit();
+    if (BK.current) { await bkOpenDetail(BK.current, true); bkRender(); }
+    bkFlash('Saved — the booking page uses the new values.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+function bkResourceBody(name) {
+  var num = function (id, dflt) {
+    var el = document.getElementById(id);
+    var raw = el ? String(el.value || '').trim() : '';
+    if (raw === '') return dflt;
+    var n = parseInt(raw, 10);
+    return isNaN(n) ? dflt : n;
+  };
+  var cmpEl = document.getElementById('bkResCompare');
+  var cmpRaw = cmpEl ? String(cmpEl.value || '').trim() : '';
+  return {
+    name: name,
+    price_cents: Math.round(num('bkResPrice', 0) * 100),
+    compare_at_price_cents: cmpRaw === '' ? null : parseInt(cmpRaw, 10),
+    duration_min: num('bkResDur', 30),
+    capacity: num('bkResCap', 1),
+    buffer_min: num('bkResBuf', 0),
+    slot_interval_min: num('bkResInterval', 30),
+    // Sent on every save, so unticking it in the form actually clears it.
+    exclusive: !!(document.getElementById('bkResExclusive') || {}).checked,
+    size: ((document.getElementById('bkResSize') || {}).value || '').trim() || null,
+    checkout_embed: ((document.getElementById('bkResPay') || {}).value || '').trim() || null,
+    payment_mode: ((document.getElementById('bkResPayMode') || {}).value || '').trim() || null
+  };
+}
+
+/* Cancel leaves the form ready for a NEW position, not the one that was being edited. */
+function bkCancelResourceEdit() {
+  BK.editing = null;
+  ['bkResName', 'bkResCompare', 'bkResSize', 'bkResPay'].forEach(function (i) { var el = document.getElementById(i); if (el) el.value = ''; });
+  var pm = document.getElementById('bkResPayMode'); if (pm) pm.value = '';
+  var ex = document.getElementById('bkResExclusive'); if (ex) ex.checked = false;
+  var btn = document.querySelector('#bkWrap button[onclick="bkSaveResource()"]');
+  if (btn) { btn.textContent = 'Add'; btn.setAttribute('onclick', 'bkAddResource()'); }
+  var note = document.getElementById('bkResEditNote');
+  if (note) note.innerHTML = '';
+  bkFlash('Edit cancelled.');
+}
+
+function bkDeleteResource(id, name) {
+  confirmThen('Remove “' + name + '” from what customers can book? Its open dates go with it. If any booking is still live against it, this is refused and tells you how many.', async function () {
+    try {
+      var r = await bkCall('DELETE', '/resources/' + encodeURIComponent(id));
+      await bkInit();
+      if (BK.current) { await bkOpenDetail(BK.current, true); bkRender(); }
+      bkFlash(r.message || 'Removed.', true);
+    } catch (e) { bkFlash(e.message, false); }
+  });
+}
+
+async function bkAddResource() {
+  const name = (document.getElementById('bkResName').value || '').trim();
+  if (!name) { bkFlash('Give it a name.', false); return; }
+  try {
+    await bkCall('POST', '/calendars/' + BK.current + '/resources', {
+      name: name,
+      // dollars typed by the operator, cents on the wire
+      price_cents: Math.round((parseFloat(document.getElementById('bkResPrice').value) || 0) * 100),
+      compare_at_price_cents: (function () {
+        const v = (document.getElementById('bkResCompare').value || '').trim();
+        return v === '' ? null : Math.round((parseFloat(v) || 0) * 100);
+      })(),
+      duration_min: parseInt(document.getElementById('bkResDur').value, 10) || 30,
+      capacity: parseInt(document.getElementById('bkResCap').value, 10) || 1,
+      buffer_min: parseInt(document.getElementById('bkResBuf').value, 10) || 0,
+      slot_interval_min: parseInt(document.getElementById('bkResInterval').value, 10) || 30,
+      exclusive: !!(document.getElementById('bkResExclusive') || {}).checked,
+      size: ((document.getElementById('bkResSize') || {}).value || '').trim() || null,
+      checkout_embed: ((document.getElementById('bkResPay') || {}).value || '').trim() || null,
+      payment_mode: ((document.getElementById('bkResPayMode') || {}).value || '').trim() || null
+    });
+    await bkOpenDetail(BK.current, true); bkRender(); bkFlash('Added.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* ---- open hours (appointment) ----------------------------------------------------------------- */
+const BK_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+function bkHoursPanel() {
+  const rows = BK_DAYS.map(function (d, i) {
+    return '<tr><td>' + d + '</td>' +
+      '<td><input id="bkFrom' + i + '" type="time" value="09:00"></td>' +
+      '<td><input id="bkTo' + i + '" type="time" value="17:00"></td>' +
+      '<td><input id="bkOn' + i + '" type="checkbox" checked></td></tr>';
+  }).join('');
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Open hours</h3>' +
+    '<p class="muted" style="margin-top:-6px">Set the hours once, then use the shortcuts so a week is two clicks.</p>' +
+    '<label style="display:flex;gap:8px;align-items:center;margin:8px 0"><input id="bkSameEveryDay" type="checkbox" onchange="bkApplyToAllDays()"> Same hours every weekday</label>' +
+    '<table class="table"><thead><tr><th>Day</th><th>From</th><th>To</th><th>Open</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
+      '<button class="btn btn-secondary btn-sm" onclick="bkCopyMonday()">Copy Monday to Tue–Fri</button>' +
+      '<button class="btn btn-primary btn-sm" onclick="bkSaveHours()">Save hours</button>' +
+    '</div>' +
+    '<p class="muted" style="font-size:12px;margin-bottom:0">Hours are saved per bookable item. Pick one below to apply them.</p>' +
+    '<div id="bkHoursTarget"></div></div>';
+}
+
+function bkApplyToAllDays() {
+  const on = document.getElementById('bkSameEveryDay').checked;
+  if (!on) return;
+  const f = document.getElementById('bkFrom0').value, t = document.getElementById('bkTo0').value;
+  for (let i = 1; i < 5; i++) { document.getElementById('bkFrom' + i).value = f; document.getElementById('bkTo' + i).value = t; }
+}
+
+function bkCopyMonday() {
+  const f = document.getElementById('bkFrom0').value, t = document.getElementById('bkTo0').value;
+  for (let i = 1; i < 5; i++) {
+    document.getElementById('bkFrom' + i).value = f; document.getElementById('bkTo' + i).value = t;
+    document.getElementById('bkOn' + i).checked = true;
+  }
+  bkFlash('Monday copied to Tuesday–Friday.');
+}
+
+async function bkSaveHours() {
+  const res = (BK.detail && BK.detail.resources) || [];
+  if (!res.length) { bkFlash('Add a bookable item first — hours belong to one.', false); return; }
+  const rid = window.BK_HOURS_RESOURCE || res[0].id;
+  const rules = [];
+  for (let i = 0; i < 7; i++) {
+    if (!document.getElementById('bkOn' + i).checked) continue;
+    const f = document.getElementById('bkFrom' + i).value, t = document.getElementById('bkTo' + i).value;
+    if (!f || !t || f >= t) continue;
+    rules.push({ weekday: i, start_time: f + ':00', end_time: t + ':00' });
+  }
+  try {
+    await bkCall('PUT', '/resources/' + rid + '/availability-rules', rules);
+    bkFlash('Hours saved — ' + rules.length + ' open block' + (rules.length === 1 ? '' : 's') + '.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* ---- dated slots (inventory / date_range) ------------------------------------------------------ */
+function bkSlotsPanel(res) {
+  if (!res.length) return '<div class="card" style="margin-bottom:18px"><p class="muted">Add a bookable item first — slots belong to one.</p></div>';
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Generate dated slots</h3>' +
+    '<p class="muted" style="margin-top:-6px">One run fills a whole quarter. Running it again never duplicates a position.</p>' +
+    // WHICH POSITIONS (measured 2026-11-23): the generator had no position selector at all and always
+    // took the first one, so three of four products could never be given dates. Every position is
+    // listed with a tick, all ticked by default, and the run reports what each position got.
+    '<div class="bk-form">' +
+      '<label style="grid-column:1/-1">Positions to fill' +
+        '<div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:6px">' +
+          '<label style="display:flex;gap:6px;align-items:center;font-weight:600">' +
+            '<input type="checkbox" id="bkGenAll" checked onchange="bkGenToggleAll(this.checked)"> All positions</label>' +
+          res.map(function (r) {
+            return '<label style="display:flex;gap:6px;align-items:center;font-weight:400">' +
+              '<input type="checkbox" class="bk-gen-res" value="' + r.id + '" checked> ' +
+              escapeHtml(r.name) + ' <span class="muted">' + bkMoney(r.price_cents) + '</span></label>';
+          }).join('') +
+        '</div>' +
+        '<span class="muted" style="font-weight:400">Each position keeps its own price unless you type one below. Clear the price box to use the position&rsquo;s price.</span>' +
+      '</label>' +
+      '<label>From<input id="bkGenFrom" type="date"></label>' +
+      '<label>To<input id="bkGenTo" type="date"></label>' +
+      '<label>Weekdays<input id="bkGenDays" value="1,3" placeholder="0=Mon … 6=Sun, e.g. 1,3"></label>' +
+      '<label>Time<input id="bkGenTime" type="time" value="07:00"></label>' +
+      // A TYPED PRICE OVERRIDES; A BLANK BOX MEANS "USE THE POSITION'S PRICE" (2026-11-23). Clearing
+      // this box used to generate $0.00 dates, and a repeat run could not correct them.
+      '<label>Price (cents)<input id="bkGenPrice" type="number" min="1" placeholder="leave empty to use the position price">' +
+        '<span class="muted" style="font-weight:400">Only a typed number overrides the position&rsquo;s own price. Re-running for the same dates now corrects any open date that has no booking.</span></label>' +
+      '<label>Tuesday price (optional)<input id="bkGenTue" type="number" placeholder="25000"></label>' +
+      '<label>Label<input id="bkGenLabel" value="Morning issue"></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkGenSlots()">Generate</button>' +
+    '<div id="bkSlotList" style="margin-top:14px"></div>' +
+    '<div id="bkSlotInv" style="margin-top:18px"></div></div>';
+}
+
+// ── OPEN DATES: list + capacity (2026-12-02) ─────────────────────────────────────────
+// PATCH /api/booking/slots/:id (price, capacity, label, status) had no control AND no way to reach
+// it: nothing in the console ever showed a slot id. Generating dates was possible, curating them
+// was not — a date could not be closed when a sponsor pulled out, and capacity was fixed at
+// generation. The list reads the same availability the booking page reads, so a row is a date the
+// public can actually buy.
+async function bkLoadSlotInventory() {
+  var el = document.getElementById('bkSlotInv');
+  if (!el || !BK.current) return;
+  el.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading open dates…</div>';
+  var today = new Date().toISOString().slice(0, 10);
+  // The API refuses a window wider than 92 days (src/booking/service.rs MAX_RANGE_DAYS); asking for
+  // 180 made this whole list answer 422 and the Edit control never render. 90 stays inside the cap.
+  var later = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
+  var rows = [];
+  try {
+    rows = await bkCall('GET', '/calendars/' + BK.current + '/availability?from=' + today + '&to=' + later);
+  } catch (e) {
+    el.innerHTML = '<p class="muted">Could not read the open dates — ' + escapeHtml((e && e.message) || e) + '</p>';
+    return;
+  }
+  if (!Array.isArray(rows)) rows = [];
+  if (!rows.length) {
+    el.innerHTML = '<h4 style="margin:0 0 6px">Open dates</h4><p class="muted">Nothing open yet — generate dates above.</p>';
+    return;
+  }
+  var body = rows.map(function (r) {
+    return '<tr><td>' + escapeHtml(new Date(r.starts_at).toLocaleDateString()) + '</td>' +
+      '<td>' + escapeHtml(r.label || '') + '</td>' +
+      '<td>' + escapeHtml(r.resource_name || '') + '</td>' +
+      '<td>' + bkMoney(r.price_cents) + '</td>' +
+      '<td>' + escapeHtml(String(r.remaining == null ? '' : r.remaining)) + '</td>' +
+      '<td style="text-align:right">' + (r.slot_id
+        ? '<button class="btn btn-secondary btn-xs" data-bkslot-edit="' + escapeHtmlAttr(String(r.slot_id)) + '" data-bkslot-label="' + escapeHtmlAttr(r.label || '') + '" data-bkslot-price="' + (r.price_cents || 0) + '">Edit</button>'
+        : '<span class="muted">—</span>') + '</td></tr>';
+  }).join('');
+  el.innerHTML = '<h4 style="margin:0 0 6px">Open dates (' + rows.length + ')</h4>' +
+    '<p class="muted" style="margin:0 0 8px;font-size:12px">Change a date&rsquo;s price or how many can be sold, or close it if it is no longer available.</p>' +
+    '<div style="overflow:auto"><table class="table"><thead><tr><th>Date</th><th>Label</th><th>Position</th><th>Price</th><th>Open</th><th></th></tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
+function bkGenToggleAll(on) {
+  Array.prototype.forEach.call(document.querySelectorAll('.bk-gen-res'), function (el) { el.checked = !!on; });
+}
+
+async function bkGenSlots() {
+  const res = (BK.detail && BK.detail.resources) || [];
+  if (!res.length) { bkFlash('Add a bookable item first.', false); return; }
+  const picked = Array.prototype.filter.call(
+    document.querySelectorAll('.bk-gen-res'), function (el) { return el.checked; }
+  ).map(function (el) { return el.value; });
+  if (!picked.length) { bkFlash('Tick at least one position.', false); return; }
+  const days = (document.getElementById('bkGenDays').value || '').split(',')
+    .map(function (d) { return parseInt(d.trim(), 10); }).filter(function (d) { return d >= 0 && d <= 6; });
+  const body = {
+    from: document.getElementById('bkGenFrom').value,
+    to: document.getElementById('bkGenTo').value,
+    weekdays: days,
+    time: (document.getElementById('bkGenTime').value || '07:00') + ':00',
+    price_cents: (function () {
+      var raw = String((document.getElementById('bkGenPrice') || {}).value || '').trim();
+      if (!raw) return null;                    // no override: the position's price is used
+      var n = parseInt(raw, 10);
+      return (!n || n <= 0) ? null : n;         // zero is not a price
+    })(),
+    label: document.getElementById('bkGenLabel').value || ''
+  };
+  const tue = parseInt(document.getElementById('bkGenTue').value, 10);
+  if (!isNaN(tue)) body.weekday_prices = { '1': tue };
+  try {
+    // One call fills every ticked position and returns a per-position report, so the operator sees
+    // what happened without loading the public page and counting tiles.
+    const report = await bkCall(
+      'POST',
+      '/calendars/' + encodeURIComponent(BK.current) + '/slots/generate',
+      Object.assign({}, body, { resource_ids: picked.length === res.length ? [] : picked })
+    );
+    const box = document.getElementById('bkSlotList');
+    const rows = (report || []).map(function (r) {
+      if (r.error) {
+        return '<li><strong>' + escapeHtml(r.resource) + '</strong> — refused: ' + escapeHtml(r.error) + '</li>';
+      }
+      return '<li><strong>' + escapeHtml(r.resource) + '</strong> — ' +
+        (r.created || 0) + ' date(s) added, ' + (r.corrected || 0) + ' corrected · ' +
+        (r.open_slots || 0) + ' open now' +
+        (r.prices ? ' at $' + escapeHtml(r.prices) : '') + '</li>';
+    }).join('');
+    const total = (report || []).reduce(function (n, r) { return n + (r.created || 0); }, 0);
+    bkFlash('Generated ' + total + ' date(s).');
+    if (box) box.innerHTML = '<h4>What this run produced</h4><ul>' + rows + '</ul>';
+    await bkOpenDetail(BK.current, true);
+    bkRender();
+    if (box) box.innerHTML = '<h4>What this run produced</h4><ul>' + rows + '</ul>';
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+async function bkEditSlotPrices() { bkFlash('Edit a slot from its row in the availability list.'); }
+
+/* ---- bundles ----------------------------------------------------------------------------------- */
+function bkBundlePanel(bundles) {
+  const rows = (bundles || []).map(function (b) {
+    const what = b.kind === 'percent_off'
+      ? b.percent_off + '% off ' + b.min_items + ' or more'
+      : b.min_items + ' for ' + bkMoney(b.fixed_price_cents);
+    return '<tr><td>' + escapeHtml(b.name) + '</td><td>' + what + '</td><td>' + (b.active ? 'On' : 'Off') + '</td></tr>';
+  }).join('');
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Bulk pricing</h3>' +
+    '<p class="muted" style="margin-top:-6px">The best one that applies is used automatically — they never stack.</p>' +
+    (bundles && bundles.length ? '<table class="table"><thead><tr><th>Name</th><th>Rule</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>' : '') +
+    '<div class="bk-form" style="margin-top:12px">' +
+      '<label>Name<input id="bkBunName" placeholder="Any 4 issues for $700"></label>' +
+      '<label>Type<select id="bkBunKind"><option value="fixed_price">A fixed total</option><option value="percent_off">A percentage off</option></select></label>' +
+      '<label>At least<input id="bkBunMin" type="number" value="4" min="2"></label>' +
+      '<label>Fixed total (cents)<input id="bkBunFixed" type="number" value="70000"></label>' +
+      '<label>Percent off<input id="bkBunPct" type="number" value="10" min="1" max="100"></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkAddBundle()">Add rule</button></div>';
+}
+
+async function bkAddBundle() {
+  const kind = document.getElementById('bkBunKind').value;
+  const body = {
+    name: (document.getElementById('bkBunName').value || 'Bulk price').trim(),
+    kind: kind,
+    min_items: parseInt(document.getElementById('bkBunMin').value, 10) || 2
+  };
+  if (kind === 'fixed_price') body.fixed_price_cents = parseInt(document.getElementById('bkBunFixed').value, 10) || 0;
+  else body.percent_off = parseInt(document.getElementById('bkBunPct').value, 10) || 10;
+  try {
+    await bkCall('POST', '/calendars/' + BK.current + '/bundles', body);
+    await bkOpenDetail(BK.current, true); bkRender(); bkFlash('Rule added.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* ---- orders ------------------------------------------------------------------------------------ */
+// ── THE CONNECTED CALENDAR: mirror out, busy in (kanban t_49566d49) ───────────────────────────
+// CoreSwift keeps the booking; a third-party calendar is a MIRROR. This panel says what the mirror
+// is doing, which of this calendar's slots it is blocking, where bookings arrived from, and the one
+// endpoint another app (MissedCall's light booking, a phone system) posts a booking to.
+function bkMirrorPanel(cal) {
+  return '<div class="card" style="margin-top:10px"><div class="card-body">' +
+    '<strong>Connected calendar — bookings mirror out, busy time mirrors in</strong>' +
+    '<p class="muted" style="margin:4px 0 10px;font-size:12px">CoreSwift holds the booking. A connected Google Calendar gets one event per booking, and its own busy time is taken out of what this calendar offers — so a slot you are busy in elsewhere is never sold twice.</p>' +
+    '<div id="bkMirrorBox" class="muted">Loading…</div>' +
+    '<div class="bk-flash" id="bkMirrorFlash"></div>' +
+    '<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(128,128,128,.18)">' +
+      '<strong style="font-size:13px">Bookings from another app (the intake door)</strong>' +
+      '<p class="muted" style="margin:4px 0 8px;font-size:12px">MissedCall, a phone system or any future app pushes the booking it captured here with this account&#39;s API key. It lands on this calendar and timeline, tagged with its source, and a retry with the same <code>external_ref</code> creates nothing twice.</p>' +
+      '<pre id="bkMirrorCurl" style="white-space:pre-wrap;font-size:11.5px;background:rgba(128,128,128,.10);padding:10px;border-radius:8px;margin:0 0 8px">POST ' + escapeHtml(location.origin) + '/api/external/bookings\nAuthorization: Bearer &lt;your workspace API key&gt;\n{\n  "external_ref": "call-12345",\n  "source": "missed_call",\n  "calendar": "' + escapeHtml(cal.slug) + '",\n  "starts_at": "2026-12-10T15:00:00Z",\n  "customer": { "name": "Ada Lovelace", "email": "ada@example.com", "phone": "+1..." },\n  "notes": "Booked by phone"\n}</pre>' +
+      '<button class="btn btn-secondary btn-sm" onclick="bkMirrorCopy()">Copy the request</button>' +
+      '<span class="muted" style="font-size:12px;margin-left:8px">A key is minted under Settings &rarr; API keys.</span>' +
+    '</div></div></div>';
+}
+
+async function bkMirrorCopy() {
+  const el = document.getElementById('bkMirrorCurl');
+  if (!el) return;
+  try { await navigator.clipboard.writeText(el.innerText); toast('Copied', 'success'); }
+  catch (e) { toast('Select the text and copy it', 'error'); }
+}
+
+async function bkLoadMirror(id) {
+  const el = document.getElementById('bkMirrorBox');
+  if (!el || !id) return;
+  let m = null;
+  try { m = await API.get('/booking/calendars/' + encodeURIComponent(id) + '/external-calendar'); }
+  catch (e) {
+    el.innerHTML = '<span style="color:#b45309">Could not read the connected calendar: ' + escapeHtml(e.message) + '</span>';
+    return;
+  }
+  const sync = m.sync || {};
+  const busy = m.busy || [];
+  const sources = m.sources || [];
+  const stamp = function (v) { return v ? new Date(v).toLocaleString() : 'never'; };
+  const conn = m.connected
+    ? '<span class="badge badge-success">connected</span>'
+    : '<span class="badge badge-muted">not connected</span>' +
+      '<div class="muted" style="font-size:12px;margin-top:4px">Connect Google Calendar on the Calendar tab — until then bookings are still taken here, they are just not mirrored.</div>';
+  const errs = [];
+  if (sync.last_push_error) errs.push('Last push: ' + sync.last_push_error);
+  if (sync.last_pull_error) errs.push('Last pull: ' + sync.last_pull_error);
+  const busyRows = busy.map(function (b) {
+    return '<tr><td>' + escapeHtml((b.starts_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+      '<td>' + escapeHtml((b.ends_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+      '<td>' + escapeHtml(b.summary || 'busy') + '</td></tr>';
+  }).join('');
+  const srcChips = sources.length
+    ? sources.map(function (x) { return '<span class="badge">' + escapeHtml(x.label || x.source) + ': ' + x.count + '</span>'; }).join(' ')
+    : '<span class="muted">no bookings yet</span>';
+  el.innerHTML =
+    '<div>' + conn +
+      ' <button class="btn btn-secondary btn-sm" onclick="bkMirrorSync(\'' + escapeHtmlAttr(id) + '\', this)">Sync now</button></div>' +
+    '<div class="muted" style="font-size:12.5px;margin-top:8px">Last push: ' + escapeHtml(stamp(sync.last_push_at)) +
+      ' · Last pull: ' + escapeHtml(stamp(sync.last_pull_at)) +
+      ' · busy events held: ' + (sync.external_event_count || 0) + '</div>' +
+    (errs.length ? '<div style="color:#b45309;font-size:12.5px;margin-top:6px">' + errs.map(escapeHtml).join('<br>') + '</div>' : '') +
+    '<div style="margin-top:10px"><strong style="font-size:13px">Where these bookings came from</strong><div style="margin-top:4px">' + srcChips + '</div></div>' +
+    (busy.length
+      ? '<div style="margin-top:10px"><strong style="font-size:13px">Blocked by your connected calendar (next 7 days)</strong>' +
+        '<p class="muted" style="margin:2px 0 6px;font-size:12px">These slots are NOT offered on the booking page, because the calendar is busy with the event named here.</p>' +
+        '<table class="table"><thead><tr><th>From</th><th>To</th><th>Event</th></tr></thead><tbody>' + busyRows + '</tbody></table></div>'
+      : '<div class="muted" style="font-size:12.5px;margin-top:8px">No busy time from the connected calendar in the next 7 days.</div>');
+}
+
+async function bkMirrorSync(id, btn) {
+  const flash = document.getElementById('bkMirrorFlash');
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+  try {
+    const r = await API.post('/booking/calendars/' + encodeURIComponent(id) + '/external-calendar', {});
+    const p = (r && r.push) || {}, q = (r && r.pull) || {};
+    if (flash) {
+      flash.style.color = r && r.ok ? '#059669' : '#b45309';
+      flash.textContent = 'Pushed ' + ((p.created || 0) + (p.updated || 0) + (p.removed || 0)) +
+        ' change(s)' + (p.failed ? ' (' + p.failed + ' failed)' : '') +
+        ' · busy events read: ' + (q.busy || 0) + (q.cached ? ' (cached)' : '');
+    }
+    await bkLoadMirror(id);
+  } catch (e) {
+    if (flash) { flash.style.color = '#b45309'; flash.textContent = e.message; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Sync now'; }
+  }
+}
+
+function bkOrdersPanel() {
+  return '<div class="card"><h3 style="margin-top:0">Orders</h3>' +
+    '<div id="bkOrders"><div class="loading-wrap"><div class="spinner"></div> Loading orders…</div></div></div>';
+}
+
+async function bkLoadOrders() {
+  const el = document.getElementById('bkOrders');
+  if (!el) return;
+  try {
+    const res = await bkCall('GET', '/calendars/' + BK.current + '/orders');
+    const rows = (res && res.orders) ? res.orders : (Array.isArray(res) ? res : []);
+    if (!rows.length) { el.innerHTML = '<p class="muted">No orders yet.</p>'; return; }
+    el.innerHTML = '<table class="table"><thead><tr><th>Customer</th><th>CRM contact</th><th>Total</th><th>Booking</th><th>Payment</th><th>Source</th><th>Came from</th><th>When</th><th></th></tr></thead><tbody>' +
+      rows.map(function (o) {
+        const live = o.status === 'pending';
+        // DID THIS ORDER MAKE A CONTACT? (David, 2026-11-26) A test booking on a reserved address is
+        // deliberately not allowed to mint a customer, and that used to look exactly like a broken
+        // capture. The API answers the question per order; the screen repeats its sentence.
+        const cap = o.capture || {};
+        const capCell = cap.captured
+          ? '<span class="badge badge-success">created</span>'
+          : '<span class="badge badge-muted" title="' + escapeHtml(cap.reason || '') + '">none</span>'
+            + (cap.reason ? '<div class="muted" style="font-size:11px;max-width:230px">' + escapeHtml(cap.reason) + '</div>' : '');
+        return '<tr><td>' + escapeHtml(o.customer_name || '') +
+          '<div class="muted" style="font-size:12px">' + escapeHtml(o.customer_email || '') + '</div></td>' +
+          '<td>' + capCell + '</td>' +
+          
+          '<td>' + bkMoney(o.total_cents) + '</td>' +
+          '<td><span class="badge">' + escapeHtml(o.status) + '</span></td>' +
+          // paid / unpaid, in plain words. Internal only: a sponsor is told "booked", never "purchased".
+          '<td><span class="badge" style="' + (o.payment_status === 'paid' ? 'background:#065f46;color:#d1fae5' : o.payment_status === 'refunded' ? 'background:#7c2d12;color:#ffedd5' : '') + '">' +
+            escapeHtml(o.payment_status || 'unpaid') + '</span></td>' +
+          // WHERE IT CAME FROM (kanban t_49566d49): the booking page, a missed call, an operator, or
+          // a spoke through the API. Read off the booking rows, so it cannot disagree with the data.
+          '<td>' + ((o.sources && o.sources.length)
+            ? o.sources.map(function (x) { return '<span class="badge">' + escapeHtml(x.label || x.source) + '</span>'; }).join(' ')
+            : '<span class="badge badge-muted">before source tracking</span>') + '</td>' +
+          '<td class="muted" style="font-size:12px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+            (o.tracking_url ? '<a href="' + escapeHtml(o.tracking_url) + '" target="_blank" rel="noopener">' + escapeHtml(o.tracking_url) + '</a>' : '—') + '</td>' +
+          '<td class="muted">' + escapeHtml((o.created_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+          '<td style="text-align:right">' +
+            '<button class="btn btn-ghost btn-sm" data-bkord-open="' + escapeHtmlAttr(String(o.id)) + '">Open</button> ' +
+            (live
+            ? ((o.total_cents > 0 && o.payment_status !== 'paid')
+                // MONEY ALREADY RECEIVED OUTSIDE THE APP (David, 2026-12-01): cash, a transfer, a cheque.
+                // This records the payment AND confirms the booking in one action, so a paid booking is
+                // never stuck in `held` waiting for a processor that was never used.
+                ? '<button class="btn btn-primary btn-sm" onclick="bkMarkPaid(\'' + o.id + '\',' + (o.total_cents || 0) + ',' + (o.contact_id ? 'true' : 'false') + ')">Mark paid</button> '
+                : '') +
+              '<button class="btn btn-primary btn-sm" onclick="bkConfirmOrder(\'' + o.id + '\')">Confirm</button> ' +
+              '<button class="btn btn-secondary btn-sm" onclick="bkCancelOrder(\'' + o.id + '\')">Cancel</button>'
+            : '') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  } catch (e) { el.innerHTML = '<p class="muted">Could not load orders — ' + escapeHtml(e.message) + '</p>'; }
+}
+
+// Record money that arrived OUTSIDE the app. The acknowledgement is deliberate: this writes "paid" into
+// the account's records, so the operator states that the money was actually received.
+//
+// A SALE MUST NAME A PERSON (kanban t_939b2e68). A paid booking becomes a purchase, a purchase must
+// belong to a contact, and a sale with no contact is invisible in every lifetime figure. So when the
+// booking names nobody this ASKS who it was, in the same step, and only then records the payment. The
+// server refuses either way — this is the screen making the refusal preventable rather than surprising.
+async function bkMarkPaid(id, cents, hasContact) {
+  const amount = '$' + ((cents || 0) / 100).toFixed(2);
+  const ok = window.confirm('Record ' + amount + ' as PAID for this booking?\n\nOnly do this once the money has actually arrived (cash, bank transfer, cheque). This marks the booking paid and confirms it.');
+  if (!ok) return;
+  const ref = window.prompt('Payment reference (what you will recognise it by — transfer reference, cheque number). Leave empty if none:', '') || '';
+  let contactId = null;
+  if (hasContact === false) {
+    const email = window.prompt('This booking names nobody, so the money would count toward nobody\'s lifetime value.\n\nWhose sale is it? Type the contact\'s email address, or press Cancel to leave the booking unpaid:');
+    const wanted = (email || '').trim();
+    if (!wanted) {
+      window.alert('Nothing was recorded. This booking names nobody, so it cannot be marked paid yet — attach the customer to the booking (or add them as a contact), then mark it paid.');
+      return;
+    }
+    try {
+      const found = await API.get('/contacts?search=' + encodeURIComponent(wanted) + '&limit=25');
+      const list = (found && (found.contacts || found.items)) || (Array.isArray(found) ? found : []);
+      // EXACT address only: the search is fuzzy, and attaching the sale to a lookalike address would
+      // corrupt two customers' numbers at once. Anything else is left for the operator to add properly.
+      const hit = list.find(function (c) { return (c.email || '').trim().toLowerCase() === wanted.toLowerCase(); });
+      if (!hit) {
+        window.alert('No contact on this account has the address ' + wanted + '. Add them on the Contacts screen first, then mark this booking paid — the sale has to name the person it belongs to.');
+        return;
+      }
+      contactId = hit.id;
+    } catch (e) {
+      window.alert('Could not look that contact up: ' + (e.message || e));
+      return;
+    }
+  }
+  try {
+    await bkCall('POST', '/orders/' + id + '/mark-paid', { reference: ref.trim() || null, contact_id: contactId });
+    bkLoadOrders();
+  } catch (e) {
+    window.alert('Could not record the payment: ' + (e.message || e));
+  }
+}
+
+async function bkConfirmOrder(id) {
+  try { await bkCall('POST', '/orders/' + id + '/confirm', {}); bkLoadOrders(); bkFlash('Order confirmed.'); }
+  catch (e) { bkFlash(e.message, false); }
+}
+
+async function bkCancelOrder(id) {
+  try { await bkCall('POST', '/orders/' + id + '/cancel', {}); bkLoadOrders(); bkFlash('Order cancelled — the slots are free again.'); }
+  catch (e) { bkFlash(e.message, false); }
+}
+
+TAB_RENDERERS['booking'] = () => pageHeader(
+  'Booking',
+  'One engine, three kinds of calendar — appointment times, dated slots for sale, or a date range',
+  '<button class="btn btn-secondary btn-sm" onclick="bkInit()">↻ Reload</button>'
+) + '<div id="bkWrap"><div class="loading-wrap"><div class="spinner"></div> Loading calendars…</div></div>'
+  // Retired from the old Calendar screen: the public address of this account and the Google
+  // Calendar each booking calendar mirrors into. Both belong here, where calendars are managed.
+  + '<div id="calHost"><div class="loading-wrap"><div class="spinner"></div> Loading your booking address...</div></div>'
+  + '<div id="gcContent"></div><div id="gcFlow"></div>';
+
+TAB_LOADERS['booking'] = async () => {
+  await bkInit();
+  await bkLoadHost();
+  bkRender();
+  if (BK.current) { await bkLoadNotify(); await bkLoadOrders(); }
+  // the address card and the Google mirroring list, moved off the retired Calendar screen
+  await loadCalendarTab();
+};
