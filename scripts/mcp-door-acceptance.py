@@ -345,6 +345,11 @@ def main() -> int:
             "coreswift_get_company", "coreswift_list_deals", "coreswift_get_deal",
             "coreswift_list_pipelines", "coreswift_list_bookings", "coreswift_list_availability",
             "coreswift_list_tickets", "coreswift_list_billing", "coreswift_list_messages",
+            # the six object reads (kanban t_4c2c59c7): the objects a customer manages that had no
+            # tool of their own before — lists, a list's members, tags, campaigns, portal files and
+            # the client portal's own client list.
+            "coreswift_list_lists", "coreswift_list_list_members", "coreswift_list_tags",
+            "coreswift_list_campaigns", "coreswift_list_files", "coreswift_list_portal_clients",
         })
         write_tools = ["create_object", "archive_object", "add_field", "archive_field",
                        "insert_record", "set_unique_together", "update_record", "delete_record",
@@ -352,7 +357,13 @@ def main() -> int:
                        "coreswift_booking_set_product_checkout",
                        "coreswift_booking_set_calendar_checkout",
                        "coreswift_booking_rotate_payment_key",
-                       "coreswift_domain_set_redirect"]
+                       "coreswift_domain_set_redirect",
+                       # the nine object writers (kanban t_4c2c59c7)
+                       "coreswift_create_contact", "coreswift_update_contact",
+                       "coreswift_create_deal", "coreswift_update_deal",
+                       "coreswift_create_list", "coreswift_add_list_members",
+                       "coreswift_create_tag", "coreswift_assign_tag",
+                       "coreswift_create_campaign"]
         st_ro, raw_ro = rpc_raw(base, kro, "tools/list")
         ro_names = sorted(tool_names(raw_ro))
         check("a read-only key's tools/list is exactly the read-only floor (21)",
