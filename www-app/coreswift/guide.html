@@ -2838,6 +2838,24 @@ number is delivered when it changes — your own automation, an n8n workflow, a 
 the request came from you.</li>
 </ul>
 
+<h2 id="hot-lead-task">When a lead goes hot: the follow-up task</h2>
+<p>A score is only useful if somebody acts on it. <strong>Tasks</strong> is the list of follow-ups your
+workspace owes &mdash; and the scoring engine writes to it for you.</p>
+<ul>
+<li>When a contact&rsquo;s score <strong>first reaches</strong> the hot-lead bar, CoreSwift creates one task &mdash;
+for example <strong>Follow up with Ada Lovelace &mdash; lead score 75</strong> &mdash; linked to that contact and
+carrying the score that raised it, so the follow-up is scheduled instead of noticed by luck.</li>
+<li>The bar is <strong>70</strong> out of the box, the start of the hot band. It is yours: on
+<strong>Tasks &rarr; Hot-lead follow-ups</strong> choose the score a lead must reach, how many days the task is
+due in, and whether tasks are created at all. Switch it off and scores still move &mdash; nothing is generated.</li>
+<li>One task per crossing. A score event delivered twice does not create a second task, and a new task is
+raised only when a lead crosses the bar again after you have worked the one before it.</li>
+<li><strong>Done</strong> closes a task, <strong>Re-open</strong> puts it back, and the ✕ removes it. Your lead, its
+score and its history are never changed by closing or deleting a task.</li>
+<li>You can add your own tasks on the same screen: a title, an optional due date, an optional lead to link.
+The tiles at the top count what is open, what is overdue, and how many tasks the score engine has raised.</li>
+</ul>
+
 <h2 id="hand-a-lead">Hand a lead to the team</h2>
 <p>The <strong>Round Robin</strong> screen lists your teams and how leads rotate between their members. The button
 that actually does it is <strong>Hand a lead to the team</strong> at the top.</p>

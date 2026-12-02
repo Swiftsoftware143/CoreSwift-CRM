@@ -88,6 +88,7 @@ pub mod sql_json;
 pub mod support_widgets;
 pub mod tag_provision_handler;
 pub mod tags;
+pub mod tasks;
 pub mod telnyx;
 pub mod tenant_purge;
 pub mod tenants_internal;
@@ -709,6 +710,7 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/deals", deals::router(state.clone()))
         .nest("/api/tags", tags::router(state.clone()))
         .nest("/api/scoring", scoring::router(state.clone()))
+        .nest("/api/tasks", tasks::router(state.clone()))
         .nest("/api/lists", lists::router(state.clone()))
         .nest(
             "/api/internal/lists",

@@ -533,13 +533,30 @@ async fn exec_scoring_update(
             }
         };
 
-        sqlx::query(
-            "UPDATE scores SET total_score = GREATEST(0, total_score + $1), last_event_type = 'automation', last_event_at = NOW(), updated_at = NOW() WHERE id = $2"
+        let new_total: i32 = sqlx::query_scalar(
+            "UPDATE scores SET total_score = GREATEST(0, total_score + $1), last_event_type = 'automation', last_event_at = NOW(), updated_at = NOW() WHERE id = $2 RETURNING total_score"
         )
         .bind(points)
         .bind(score_id)
-        .execute(db)
+        .fetch_one(db)
         .await?;
+
+        // The automation arm is a SECOND door onto the same score (kanban t_97689541): a rule that
+        // adds points can carry a contact across the hot-lead bar without any HTTP score event, and
+        // the follow-up task must appear for that crossing too. Same writer, same idempotency key,
+        // so a rule that fires twice for one crossing still writes one task.
+        if let Err(e) = crate::tasks::writer::generate_hot_lead_task(
+            db,
+            tenant_id,
+            entity_id,
+            (new_total - points).max(0),
+            new_total,
+        )
+        .await
+        {
+            tracing::warn!(rule = %rule.id, contact = %entity_id, error = %e,
+                "the hot-lead follow-up task could not be created from a scoring automation");
+        }
     }
 
     let _ = sqlx::query(

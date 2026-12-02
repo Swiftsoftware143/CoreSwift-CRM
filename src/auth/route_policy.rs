@@ -1048,6 +1048,12 @@ mod tests {
             src: include_str!("../scoring/mod.rs"),
             func: "router",
         },
+        // The workspace task list (kanban t_97689541): seven session-only mounts on `/api**`.
+        Nest {
+            prefix: "/api/tasks",
+            src: include_str!("../tasks/mod.rs"),
+            func: "router",
+        },
         Nest {
             prefix: "/api/lists",
             src: include_str!("../lists/mod.rs"),
@@ -2065,6 +2071,13 @@ mod tests {
     /// and the root-level tally moves 17 -> 21 (3 DAV + 1 well-known). The EIGHTH arrived after
     /// this card opened — one more `/api` mount from the money/positions work that landed in
     /// e059f23/e8fef5b — so the `api` pin moves 638 -> 639 and the total 659 -> 660.
+    /// 668 mounted / 646 on `/api**` / 22 root-level (2026-12-01, kanban t_97689541, HOT LEAD → TASK):
+    /// +5 on `/api**`, the 22 root-level mounts unchanged. FOUR are the workspace task list
+    /// (`/api/tasks`, `/api/tasks/:id`, `/api/tasks/:id/complete`, `/api/tasks/:id/reopen` — the item
+    /// and collection paths each carry several verbs, and the walk counts a path once per `.route`),
+    /// reached through a new `NESTS` row; the FIFTH is the hot-lead bar
+    /// `GET|PUT /api/scoring/lead-tasks` on the existing scoring router. All five are session-only:
+    /// measured anonymous they answer 401, and none is named on an allowlist.
     /// 661 mounted / 639 on `/api**` / 22 root-level (2026-12-01, kanban t_06fe2335, CALDAV): +1,
     /// a ROOT-level mount — `/.well-known/caldav`, RFC 6764's entry for a calendar client, which
     /// Apple Calendar probes before anything else. The `/dav…` mounts are unchanged in number: the
@@ -2078,14 +2091,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            663,
+            668,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 641,
+            api, 646,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

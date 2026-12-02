@@ -1473,6 +1473,9 @@ const MENU = [
     { id:'comm-log', icon:'📜', label:'Communications Log' }
   ]},
   { id:'deals', icon:'💰', label:'Deals' },
+  // The workspace task list (kanban t_97689541): where a hot lead's follow-up lands, and where a
+  // person can put work by hand. The bar that raises them is editable on this same screen.
+  { id:'tasks', icon:'✅', label:'Tasks' },
   { id:'tickets', icon:'🎫', label:'Support Tickets' },
   { type:'group', icon:'📬', label:'Inbox', children:[
     { id:'inbox', icon:'📬', label:'Private Email' }
@@ -9132,7 +9135,226 @@ async function dnmDownload(kind) {
      which tab is open (window.inlineGuidePage(tabId)); path/hash matching alone could never follow
      it. appGuidePages MUST be defined BEFORE the widget script loads. -->
 <script>
+// ── TASKS (kanban t_97689541) ───────────────────────────────────────────────────────────────────
+// The workspace's own task list. GET /api/tasks answers {tasks:[{...contact_name, contact_score,
+// trigger_score}], open_count, overdue_count, generated_count}; POST /api/tasks adds one by hand;
+// POST /api/tasks/:id/complete and /reopen move it; DELETE /api/tasks/:id removes it. The card at the
+// top is the HOT-LEAD BAR (GET|PUT /api/scoring/lead-tasks): when a contact's score crosses it the
+// scoring engine writes exactly one task, linked to the lead and stamped with the score that raised
+// it — so a hot lead is a job instead of a number somebody has to notice.
+const TASKS_STATE = { status: 'open' };
+
+TAB_RENDERERS['tasks'] = function tasksRenderer() {
+  const filters = ['open', 'done', 'all'].map(function (s) {
+    const on = TASKS_STATE.status === s;
+    return '<button class="btn btn-sm ' + (on ? 'btn-primary' : 'btn-ghost') + '" ' +
+      'data-ops="task-filter-' + s + '" onclick="setTaskFilter(\'' + s + '\')">' +
+      (s === 'open' ? 'Open' : (s === 'done' ? 'Done' : 'All')) + '</button>';
+  }).join(' ');
+  return pageHeader('Tasks',
+    'Follow-ups this workspace owes — the ones the score engine raised, and the ones you add yourself',
+    '<button class="btn btn-secondary btn-sm" onclick="loadTasksTab()">\uD83D\uDD04 Reload</button> ' +
+    '<button class="btn btn-primary btn-sm" onclick="showAddTaskModal()">+ New task</button>') +
+    '<div style="margin-bottom:12px">' + filters + '</div>' +
+    card('Hot-lead follow-ups', '<div id="leadTaskBar"><div class="loading-wrap">' +
+      '<div class="spinner"></div> Loading the hot-lead bar...</div></div>') +
+    '<br>' +
+    '<div id="tasksTable"><div class="loading-wrap"><div class="spinner"></div> Loading tasks...</div></div>';
+};
+
+TAB_LOADERS['tasks'] = function () { loadTasksTab(); };
+
+function setTaskFilter(status) {
+  // switchTab re-runs the renderer AND the loader, so the pressed filter is the one painted.
+  TASKS_STATE.status = status;
+  switchTab('tasks');
+}
+
+function taskTile(label, value, accent) {
+  const shown = (typeof value === 'number' && isFinite(value)) ? value : '\u2014';
+  return '<div style="flex:1;min-width:150px;background:var(--bg-card);border:1px solid var(--border);' +
+    'border-radius:10px;padding:12px 16px"><div style="font-size:12px;color:var(--text-muted);' +
+    'text-transform:uppercase;letter-spacing:.04em">' + escapeHtml(label) + '</div>' +
+    '<div style="font-size:22px;font-weight:700' + (accent ? ';color:var(--error)' : '') + '">' +
+    escapeHtml(String(shown)) + '</div></div>';
+}
+
+async function loadTasksTab() {
+  const el = document.getElementById('tasksTable');
+  if (el) {
+    try {
+      const r = await API.get('/tasks?status=' + encodeURIComponent(TASKS_STATE.status) + '&limit=200');
+      const rows = (r && Array.isArray(r.tasks)) ? r.tasks : [];
+      const today = new Date().toISOString().slice(0, 10);
+      const tiles = '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px">' +
+        taskTile('Open', r && r.open_count, false) +
+        taskTile('Overdue', r && r.overdue_count, !!(r && r.overdue_count > 0)) +
+        taskTile('Raised by scoring', r && r.generated_count, false) + '</div>';
+      if (!rows.length) {
+        el.innerHTML = tiles + '<div class="empty-state"><div class="empty-icon">\u2705</div>' +
+          '<h3>Nothing here</h3><p>' + (TASKS_STATE.status === 'open'
+            ? 'Nothing is owed right now. A task appears the moment a lead crosses the hot-lead bar above, or when you add one.'
+            : 'No task in this filter yet.') + '</p></div>';
+        return;
+      }
+      const body = rows.map(function (t) {
+        const title = escapeHtml(t.title || '');
+        const notes = t.notes ? '<div class="config-desc">' + escapeHtml(String(t.notes).split('\n')[0]) + '</div>' : '';
+        const lead = t.contact_id
+          ? escapeHtml(t.contact_name || t.contact_email || 'linked lead') +
+            (typeof t.contact_score === 'number' ? ' <span class="badge badge-success">score ' + t.contact_score + '</span>' : '')
+          : '<span style="color:var(--text-muted)">\u2014</span>';
+        let due = '\u2014';
+        if (t.due_date) {
+          due = escapeHtml(String(t.due_date));
+          if (t.status === 'open' && String(t.due_date) < today) due += ' <span class="badge badge-error">overdue</span>';
+        }
+        const source = t.source === 'score_threshold'
+          ? '<span class="badge badge-warning">lead score' + (typeof t.trigger_score === 'number' ? ' ' + t.trigger_score : '') + '</span>'
+          : '<span class="badge badge-muted">manual</span>';
+        const state = t.status === 'done' ? '<span class="badge badge-success">done</span>' : '<span class="badge badge-muted">open</span>';
+        const action = t.status === 'done'
+          ? '<button class="btn btn-ghost btn-xs" data-ops="task-reopen" onclick="reopenTask(\'' + escapeHtmlAttr(t.id) + '\')">Re-open</button>'
+          : '<button class="btn btn-primary btn-xs" data-ops="task-complete" onclick="completeTask(\'' + escapeHtmlAttr(t.id) + '\')">Done</button>';
+        const remove = ' <button class="btn btn-ghost btn-xs" data-ops="task-delete" onclick="deleteTask(\'' + escapeHtmlAttr(t.id) + '\')">\u2715</button>';
+        return [title + notes, lead, due, source, state, action + remove];
+      });
+      el.innerHTML = tiles + dataTable(['Task', 'Lead', 'Due', 'Source', 'Status', ''], body,
+        'No task in this filter yet.');
+    } catch (e) {
+      el.innerHTML = '<p style="color:var(--error)">Could not load the task list: ' +
+        escapeHtml(planGateText(e)) + '</p>';
+    }
+  }
+  loadLeadTaskBar();
+}
+
+async function loadLeadTaskBar() {
+  const el = document.getElementById('leadTaskBar');
+  if (!el) return;
+  try {
+    const r = await API.get('/scoring/lead-tasks');
+    const s = (r && r.settings) || {};
+    const total = (r && r.generated_total) || 0;
+    const openN = (r && r.generated_open) || 0;
+    el.innerHTML = '<p style="color:var(--text-secondary);margin:0 0 12px">When a contact\'s score ' +
+      'reaches this bar the scoring engine creates ONE follow-up task, linked to the lead and stamped ' +
+      'with the score that raised it. This workspace has raised <b>' + escapeHtml(String(total)) +
+      '</b> task' + (total === 1 ? '' : 's') + ' this way, <b>' + escapeHtml(String(openN)) + '</b> still open.</p>' +
+      '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end">' +
+        '<div class="form-group" style="margin:0"><label>Create tasks automatically</label>' +
+          '<select id="ltEnabled"><option value="true"' + (s.enabled !== false ? ' selected' : '') + '>Yes</option>' +
+          '<option value="false"' + (s.enabled === false ? ' selected' : '') + '>No</option></select></div>' +
+        '<div class="form-group" style="margin:0"><label>Score that raises a task</label>' +
+          '<input type="number" id="ltThreshold" min="1" max="100" style="width:110px" value="' +
+          escapeHtmlAttr(String(typeof s.threshold === 'number' ? s.threshold : 70)) + '"></div>' +
+        '<div class="form-group" style="margin:0"><label>Due in (days)</label>' +
+          '<input type="number" id="ltDue" min="0" max="30" style="width:110px" value="' +
+          escapeHtmlAttr(String(typeof s.due_in_days === 'number' ? s.due_in_days : 1)) + '"></div>' +
+        '<button class="btn btn-primary btn-sm" id="ltSave" data-ops="lead-task-save" onclick="saveLeadTaskBar()">Save</button>' +
+      '</div>' +
+      '<p class="config-desc" style="margin:10px 0 0">The engine\'s own bands: interested up to 39, ' +
+      'qualified 40\u201369, hot 70\u201389, sold 90 and above. The default bar is 70, the start of hot.</p>';
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--error)">Could not read the hot-lead bar: ' +
+      escapeHtml(planGateText(e)) + '</p>';
+  }
+}
+
+async function saveLeadTaskBar() {
+  const btn = document.getElementById('ltSave');
+  const enabled = ((document.getElementById('ltEnabled') || {}).value || 'true') === 'true';
+  const threshold = parseInt(((document.getElementById('ltThreshold') || {}).value || ''), 10);
+  const due = parseInt(((document.getElementById('ltDue') || {}).value || ''), 10);
+  if (!isFinite(threshold) || threshold < 1 || threshold > 100) { toast('The score must be between 1 and 100', 'error'); return; }
+  if (!isFinite(due) || due < 0 || due > 30) { toast('The due-in days must be between 0 and 30', 'error'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+  try {
+    await API.put('/scoring/lead-tasks', { enabled: enabled, threshold: threshold, due_in_days: due });
+    toast('Hot-lead bar saved', 'success');
+    await loadLeadTaskBar();
+  } catch (e) {
+    toast('Could not save the bar: ' + planGateText(e), 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+  }
+}
+
+async function completeTask(id) {
+  try {
+    await API.post('/tasks/' + encodeURIComponent(id) + '/complete', {});
+    toast('Task done', 'success');
+    loadTasksTab();
+  } catch (e) { toast('Could not complete that task: ' + planGateText(e), 'error'); }
+}
+
+async function reopenTask(id) {
+  try {
+    await API.post('/tasks/' + encodeURIComponent(id) + '/reopen', {});
+    toast('Task re-opened', 'success');
+    loadTasksTab();
+  } catch (e) { toast('Could not re-open that task: ' + planGateText(e), 'error'); }
+}
+
+async function deleteTask(id) {
+  if (!confirm('Delete this task? It is removed from the list; the lead and its score are untouched.')) return;
+  try {
+    await API.del('/tasks/' + encodeURIComponent(id));
+    toast('Task deleted', 'success');
+    loadTasksTab();
+  } catch (e) { toast('Could not delete that task: ' + planGateText(e), 'error'); }
+}
+
+function showAddTaskModal() {
+  showModal('New task',
+    '<div class="form-group"><label>What needs doing</label>' +
+      '<input type="text" id="ntTitle" placeholder="Call about the quote" maxlength="200"></div>' +
+    '<div class="form-group"><label>Due date</label><input type="date" id="ntDue"></div>' +
+    '<div class="form-group"><label>Lead (optional)</label>' +
+      '<select id="ntContact"><option value="">No lead</option></select>' +
+      '<div class="config-desc">Links the task to a contact so the follow-up sits beside the lead.</div></div>' +
+    '<div class="form-group"><label>Notes (optional)</label><textarea id="ntNotes" rows="3" maxlength="4000"></textarea></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="ntSave" onclick="createTaskFromModal()">Add task</button>');
+  // The lead picker is the workspace's own contacts, newest first — the same route the Contacts tab
+  // lists from. A failure leaves "No lead" and does not block adding the task.
+  API.get('/contacts?per_page=200').then(function (r) {
+    const sel = document.getElementById('ntContact');
+    if (!sel) return;
+    const list = (r && Array.isArray(r.contacts)) ? r.contacts : [];
+    sel.innerHTML = '<option value="">No lead</option>' + list.map(function (c) {
+      const name = ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || 'Contact';
+      return '<option value="' + escapeHtmlAttr(c.id) + '">' + escapeHtml(name) +
+        (c.email ? ' \u2014 ' + escapeHtml(c.email) : '') + '</option>';
+    }).join('');
+  }).catch(function () {});
+}
+
+async function createTaskFromModal() {
+  const title = ((document.getElementById('ntTitle') || {}).value || '').trim();
+  const due = ((document.getElementById('ntDue') || {}).value || '').trim();
+  const contact = ((document.getElementById('ntContact') || {}).value || '').trim();
+  const notes = ((document.getElementById('ntNotes') || {}).value || '').trim();
+  if (!title) { toast('A title is required', 'error'); return; }
+  const btn = document.getElementById('ntSave');
+  if (btn) { btn.disabled = true; btn.textContent = 'Adding...'; }
+  try {
+    const body = { title: title };
+    if (due) body.due_date = due;
+    if (contact) body.contact_id = contact;
+    if (notes) body.notes = notes;
+    await API.post('/tasks', body);
+    closeModal();
+    toast('Task added', 'success');
+    loadTasksTab();
+  } catch (e) {
+    toast('Could not add that task: ' + planGateText(e), 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Add task'; }
+  }
+}
+
 window.appGuidePages = {
+  'tasks': { title: 'Tasks', desc: 'Follow-ups this workspace owes: the ones the score engine raised when a lead crossed the hot-lead bar, and the ones you add yourself. Soonest due first.', actions: ['See what is owed and what is overdue', 'Mark a task done or re-open it', 'Set the score a lead must reach before a follow-up task is created'] },
   dashboard: { title: 'Dashboard', desc: 'Your CRM at a glance — contacts, companies, deals and activity for this workspace. When a platform operator opens this console and nobody can actually be charged (no plan\'s payment page opens, and this app has no card checkout of its own), a red "Buyers cannot pay" card sits above the figures with the button that opens Plans & Billing.', actions: ['Add contacts from the Contacts tab', 'Work deals in Pipelines & Deals', 'Watch new leads arrive in Contacts', 'If Buyers cannot pay is showing, press Open Plans & Billing'] },
   contacts: { title: 'Contacts', desc: 'Every person in your CRM, with the tags and lists they belong to.', actions: ['+ Add Contact to create one', 'Search to filter the list', 'Open a contact to see its timeline'] },
   duplicates: { title: 'Possible Duplicates', desc: 'Contacts that share a phone number or a full name \u2014 the same person captured twice. Read-only here: merge two records from the workspace\u2019s Contacts \u2192 Duplicates screen, which folds the record you do not keep into the one you do.', actions: ['Open Contacts \u2192 Duplicates in the workspace console to merge two records', 'Fix the capture source so the duplicate stops being created', 'Is this person already here? Use the lookup on the same screen before adding a record'] },

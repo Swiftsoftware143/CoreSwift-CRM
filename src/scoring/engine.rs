@@ -113,6 +113,29 @@ pub async fn calculate_score(
     .fetch_one(db)
     .await?;
 
+    // A HOT LEAD BECOMES A JOB (kanban t_97689541). The engine ranked the contact; nothing used to
+    // happen at the top of the range, so a "hot" lead was a number somebody had to notice. When THIS
+    // event carried the score across the workspace's hot-lead bar, one follow-up task is written with
+    // the contact linked and the triggering score stamped on it (src/tasks/writer.rs).
+    //
+    // It sits OUTSIDE the category-change block below on purpose: a workspace may set its bar above
+    // 70, where a later event moves the score over the bar while the category stays `hot` — inside
+    // that block the task would never appear. Idempotency comes from the crossing test (previous <
+    // bar && new >= bar) AND from the unique generation key, so a replayed event writes nothing.
+    // A failure here is logged and does NOT fail the caller: the score write already succeeded.
+    if let Err(e) = crate::tasks::writer::generate_hot_lead_task(
+        db,
+        tenant_id,
+        contact_id,
+        current_score,
+        final_score,
+    )
+    .await
+    {
+        tracing::warn!(tenant = %tenant_id, contact = %contact_id, error = %e,
+            "the hot-lead follow-up task could not be created; the score itself was saved");
+    }
+
     if old_cat != category {
         crate::automation::engine::fire_score_trigger(
             db,

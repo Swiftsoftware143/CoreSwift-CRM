@@ -256,3 +256,57 @@ pub async fn delete_webhook(
     }
     Ok(Json(json!({"message":"Deleted"})))
 }
+
+// ── The hot-lead bar (kanban t_97689541) ────────────────────────────────────────────────────────
+//
+// The scoring engine ranks contacts; the TOP of that range used to do nothing at all, so a "hot"
+// lead was a number somebody had to notice. The bar lives here because this is the screen an
+// operator is on when they ask "what happens when a lead goes hot", and the tasks the bar produces
+// live in the tasks module (`src/tasks/`). Everything is per workspace (`tenants.settings ->
+// 'lead_tasks'`), so one account's bar can never apply to another's leads.
+
+/// GET /api/scoring/lead-tasks — the workspace's bar, and what it has produced so far.
+pub async fn get_lead_task_settings(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let settings = crate::tasks::settings::read(&s.db, t).await?;
+    let generated_total: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM tasks WHERE tenant_id = $1 AND source = 'score_threshold'",
+    )
+    .bind(t)
+    .fetch_one(&s.db)
+    .await?;
+    let generated_open: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM tasks \
+          WHERE tenant_id = $1 AND source = 'score_threshold' AND status = 'open'",
+    )
+    .bind(t)
+    .fetch_one(&s.db)
+    .await?;
+    Ok(Json(json!({
+        "settings": settings,
+        "generated_total": generated_total,
+        "generated_open": generated_open,
+        "bands": {
+            "interested_max": INTERESTED_MAX,
+            "qualified_max": QUALIFIED_MAX,
+            "hot_max": HOT_MAX,
+        },
+    })))
+}
+
+/// PUT /api/scoring/lead-tasks — change the bar. A field left out keeps its stored value; a value
+/// outside the bar's range is refused with the field named (`threshold must be between 1 and 100`).
+pub async fn update_lead_task_settings(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(req): Json<crate::tasks::models::UpdateHotLeadSettings>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let current = crate::tasks::settings::read(&s.db, t).await?;
+    let next = crate::tasks::settings::merge(&current, &req)?;
+    let saved = crate::tasks::settings::write(&s.db, t, &next).await?;
+    Ok(Json(json!({ "settings": saved })))
+}

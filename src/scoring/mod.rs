@@ -28,6 +28,13 @@ pub fn router(state: AppState) -> Router<AppState> {
             axum::routing::get(handlers::score_distribution),
         )
         .route("/thresholds", axum::routing::get(handlers::list_thresholds))
+        // The hot-lead bar (kanban t_97689541): what the scoring engine DOES at the top of the range.
+        // The tasks it produces are the tasks module's (`src/tasks/`).
+        .route(
+            "/lead-tasks",
+            axum::routing::get(handlers::get_lead_task_settings)
+                .put(handlers::update_lead_task_settings),
+        )
         .route(
             "/thresholds",
             axum::routing::post(handlers::create_threshold),
