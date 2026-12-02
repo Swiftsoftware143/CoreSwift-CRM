@@ -1011,6 +1011,12 @@ pub async fn list_all_users(
         /// truth — the console used to guess from the ADDRESS SHAPE, which both badged real
         /// people whose address looks probe-ish and could miss a probe with a plain address.
         is_probe: bool,
+        /// The plan this person's WORKSPACE is on, resolved the way the till resolves it: the
+        /// workspace's own `tenant_plans` row with status `active`, newest period first. `None`
+        /// when the workspace carries no plan row at all (entitlements then grant every key, so
+        /// "no plan" is a real state, never something to print as a guessed "Free").
+        plan_slug: Option<String>,
+        plan_name: Option<String>,
     }
 
     // ── PORTFOLIO IS NOT A CUSTOMER LIST (David, 2026-11-21) ──────────────────────────────────
@@ -1051,9 +1057,22 @@ pub async fn list_all_users(
                   u.name, u.email, u.role::text AS role, u.is_active, u.is_platform_admin,
                   u.created_at::text AS created_at,
                   EXISTS (SELECT 1 FROM portfolio_companies pc WHERE pc.account_tenant_id = u.tenant_id) AS is_portfolio,
-                  EXISTS (SELECT 1 FROM tenants pt WHERE pt.id = u.tenant_id AND pt.probe_harness IS NOT NULL) AS is_probe
+                  EXISTS (SELECT 1 FROM tenants pt WHERE pt.id = u.tenant_id AND pt.probe_harness IS NOT NULL) AS is_probe,
+                  pl.slug AS plan_slug, pl.name AS plan_name
            FROM users u
            LEFT JOIN tenants t ON t.id = u.tenant_id
+           -- THE PLAN THE WORKSPACE IS ON. An operator reading this list could not tell which
+           -- plan a customer was paying for without opening Billing & Plans and picking the
+           -- workspace one at a time. One row per workspace is the ACTIVE plan, newest period
+           -- first — the same fact the till and the entitlements read.
+           LEFT JOIN LATERAL (
+               SELECT p.slug, p.name
+                 FROM tenant_plans tp
+                 JOIN plans p ON p.id = tp.plan_id
+                WHERE tp.tenant_id = u.tenant_id AND tp.status = 'active'
+                ORDER BY tp.current_period_starts_at DESC
+                LIMIT 1
+           ) pl ON TRUE
            WHERE ($3 OR NOT EXISTS (SELECT 1 FROM portfolio_companies pc WHERE pc.account_tenant_id = u.tenant_id))
              AND ($5 OR NOT EXISTS (SELECT 1 FROM tenants pt WHERE pt.id = u.tenant_id AND pt.probe_harness IS NOT NULL))
              AND ($4::text IS NULL
