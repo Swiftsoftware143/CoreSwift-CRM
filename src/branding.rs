@@ -267,10 +267,22 @@ pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Option<Branding> {
         }
     };
     let branding = Branding {
-        brand_name: trimmed(s.branding_name)
-            .chars()
-            .take(MAX_BRAND_NAME)
-            .collect(),
+        brand_name: {
+            // A workspace that has set a support name or a logo but never a brand name still HAS a
+            // name of its own (`tenants.name`), and a message that renders "A quick reminder from "
+            // with nothing after it has no sender at all. Measured live 2026-12-01: the operator's
+            // workspace carries `brand_support_name` and no `branding_name`, so the review ask's
+            // reminder went out with an empty {{brand_name}}. The client-facing identity already
+            // resolves branding name -> support name -> the workspace's own name; the message
+            // identity follows the same order.
+            let chosen = trimmed(s.branding_name);
+            let chosen = if chosen.is_empty() {
+                s.name.trim().to_string()
+            } else {
+                chosen
+            };
+            chosen.chars().take(MAX_BRAND_NAME).collect()
+        },
         brand_color: trimmed(s.accent_color),
         logo_url: trimmed(s.logo_url),
         support_name: trimmed(s.support_name)
