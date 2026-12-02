@@ -40,6 +40,15 @@ const GOOGLE_CALENDAR_API: &str = "https://www.googleapis.com/calendar/v3";
 /// this slot because `migrations/070_google_calendar_tenant_slot.sql` added it to
 /// `available_providers`.
 async fn google_oauth_config(s: &AppState, tid: Uuid) -> (String, String, Option<String>) {
+    oauth_config_for(&s.db, tid).await
+}
+
+/// The same resolution, from a pool: the sync worker has no `AppState`, and a second copy of this
+/// lookup is how two places end up with two different answers about the same tenant's client.
+pub(crate) async fn oauth_config_for(
+    db: &sqlx::PgPool,
+    tid: Uuid,
+) -> (String, String, Option<String>) {
     let nonempty = |v: Option<String>| v.filter(|x| !x.trim().is_empty());
 
     let row: Option<(String, serde_json::Value)> = sqlx::query_as(
@@ -49,7 +58,7 @@ async fn google_oauth_config(s: &AppState, tid: Uuid) -> (String, String, Option
          WHERE tenant_id = $1 AND provider = 'google_calendar' AND is_active = true",
     )
     .bind(tid)
-    .fetch_optional(&s.db)
+    .fetch_optional(db)
     .await
     .unwrap_or(None);
 
@@ -1098,12 +1107,23 @@ pub async fn calendar_status(
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
-async fn get_access_token(
-    s: &AppState,
+
+/// A fresh access token from a stored refresh token, using THIS tenant's OAuth client and THIS
+/// tenant's token endpoint. Returns a sentence on refusal (the sync reports it, never panics).
+pub(crate) async fn access_token_for(
+    db: &sqlx::PgPool,
     tid: Uuid,
     refresh_token: &str,
-) -> Result<String, AppError> {
-    let (client_id, client_secret, _redirect_uri) = google_oauth_config(s, tid).await;
+) -> Result<String, String> {
+    let (client_id, client_secret, _redirect_uri) = oauth_config_for(db, tid).await;
+    if client_id.trim().is_empty() || client_secret.trim().is_empty() {
+        return Err(
+            "no Google OAuth client is stored on this account — add your client ID and secret under \
+             Provider keys, then connect the calendar"
+                .to_string(),
+        );
+    }
+    let (_, token_url) = crate::calendar_sync::google::endpoints(db, tid).await;
 
     let params = json!({
         "client_id": client_id,
@@ -1112,28 +1132,39 @@ async fn get_access_token(
         "grant_type": "refresh_token",
     });
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
     let resp = client
-        .post(GOOGLE_TOKEN_URL)
+        .post(&token_url)
         .json(&params)
         .send()
         .await
-        .map_err(|e| AppError::BadRequest(format!("Token refresh failed: {}", e)))?;
+        .map_err(|e| format!("Google could not be reached to refresh the grant: {e}"))?;
 
     if !resp.status().is_success() {
         let err_text = resp.text().await.unwrap_or_default();
-        return Err(AppError::BadRequest(format!(
-            "Token refresh error: {}",
-            err_text
-        )));
+        let short: String = err_text.chars().take(200).collect();
+        return Err(format!("Google refused the refresh ({short})"));
     }
 
     let token_data: GoogleTokenResponse = resp
         .json()
         .await
-        .map_err(|e| AppError::BadRequest(format!("Failed to parse refresh response: {}", e)))?;
+        .map_err(|e| format!("Google's refresh response could not be read: {e}"))?;
 
     Ok(token_data.access_token)
+}
+
+async fn get_access_token(
+    s: &AppState,
+    tid: Uuid,
+    refresh_token: &str,
+) -> Result<String, AppError> {
+    access_token_for(&s.db, tid, refresh_token)
+        .await
+        .map_err(AppError::BadRequest)
 }
 
 #[cfg(test)]

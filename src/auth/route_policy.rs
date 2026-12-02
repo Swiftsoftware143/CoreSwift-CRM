@@ -728,6 +728,10 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/external/deals",
     "/api/external/deals/:external_ref/stage",
     "/api/external/deals/:external_ref/status",
+    // THE BOOKING INTAKE (kanban t_49566d49): a spoke creates a booking with the workspace's key,
+    // idempotent on external_ref. The key resolves the workspace, so a caller cannot book into
+    // another account; a `read_only` key is refused by the role check like every other write.
+    "/api/external/bookings",
     // The data-mapping intake: a sibling app reports one event with the account's issued key. The
     // tenant comes from the key, never from the payload, so a caller cannot name another tenant.
     "/api/data-mapping/events",
@@ -2112,6 +2116,10 @@ mod tests {
     /// deal-won trigger in one call) and `GET /api/campaigns/:id/preview` (the exact message the
     /// runner would send, rendered by the runner's own renderer). Both are session-only and neither
     /// is named on an allowlist; the 22 root-level mounts are unchanged.
+    /// 695 mounted / 673 on `/api**` / 22 root-level (2026-12-02, kanban t_49566d49, CALENDAR MIRROR):
+    /// +2 on `/api**` — `GET|POST /api/booking/calendars/:id/external-calendar` (the console's mirror
+    /// state + "sync now") and `POST /api/external/bookings` (the keyed intake a spoke books through,
+    /// named in `API_KEY_ROUTES`). The booking-page and admin doors are unchanged.
     /// 693 mounted / 671 on `/api**` / 22 root-level (2026-12-02, kanban t_95b5125d, GROWTH TOOLS):
     /// +25 on `/api**` — the growth module's 24 session routes PLUS its two ANONYMOUS surfaces
     /// (`GET|POST /api/public/growth/prequal/:slug` and `GET /api/public/growth/report/:token`).
@@ -2125,14 +2133,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            693,
+            695,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 671,
+            api, 673,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

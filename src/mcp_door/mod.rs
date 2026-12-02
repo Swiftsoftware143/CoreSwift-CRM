@@ -130,17 +130,20 @@ pub async fn door_for_bearer(
 }
 
 fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
-    let registry = register_booking_tools(
-        register_api_tool(
-            crate::growth::mcp::register(
-                crm::register(
-                    reads::register(custom_object_registry(state, allow_delete)?, state),
+    let registry = register_calendar_mirror_tools(
+        register_booking_tools(
+            register_api_tool(
+                crate::growth::mcp::register(
+                    crm::register(
+                        reads::register(custom_object_registry(state, allow_delete)?, state),
+                        state,
+                    ),
                     state,
                 ),
                 state,
+                allow_delete,
             ),
             state,
-            allow_delete,
         ),
         state,
     );
@@ -360,7 +363,7 @@ fn register_api_tool(reg: Registry, state: &AppState, allow_delete: bool) -> Reg
                       \"booking/orders/<id>/confirm\", \"booking/orders/<id>/cancel\", \
                       \"booking/calendars/<id>/form-fields\", \"booking/calendars/<id>/confirmation-email\", \
                       and booking/calendars/<id>/capture sets what a booking writes to the CRM: tags (templates using {product}, {city}, {calendar}), tag categories, and lists. A tag category with is_exclusive true keeps ONE tag per contact: applying a second removes the first after it is in place. \
-                      \"booking/calendars/<id>/clone\"; INBOX \"private-email/messages\" (add ?folder=inbox), \
+                      \"booking/calendars/<id>/clone\", and \"booking/calendars/<id>/external-calendar\" (GET: is the connected Google Calendar mirroring this calendar, its last push/pull, the busy windows it owns, and bookings by source; POST: sync now). A booking can also be pushed into a calendar from an outside system: \"POST /api/external/bookings\" with an issued key, idempotent on external_ref (see the coreswift_booking_create_external tool); INBOX \"private-email/messages\" (add ?folder=inbox), \
                       \"private-email/messages/counts\", \"private-email/messages/<id>\", \
                       \"private-email/messages/<id>/reply\" (body: {from_address: one of your own \
                       mailboxes from \"private-email/addresses\", body, mode: reply|reply_all|forward}), \
@@ -691,6 +694,177 @@ fn booking_write_specs() -> Vec<ToolSpec> {
             min_role: Role::Workspace,
         },
     ]
+}
+
+// ── the booking calendar mirror (kanban t_49566d49) ─────────────────────────────────────────────
+//
+// CoreSwift owns the booking; the connected calendar mirrors it. These three tools are how an agent
+// reads the mirror and books through it. They call the module's OWN functions (not a second
+// implementation), so the console, the API key and the agent cannot disagree about what happened.
+
+pub const CALENDAR_MIRROR_TOOL_NAMES: [&str; 3] = [
+    "coreswift_booking_calendar_mirror",
+    "coreswift_booking_calendar_sync",
+    "coreswift_booking_create_external",
+];
+
+fn calendar_mirror_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "coreswift_booking_calendar_mirror".to_string(),
+            description: "READ. What the connected Google Calendar mirror is doing for one booking \
+                          calendar: whether it is connected, when it last pulled and pushed, the errors \
+                          if any, and every window the owner's own calendar is busy in (with the \
+                          event's own title) between `from` and `to`. A slot missing from availability \
+                          because of an outside appointment shows here with its reason, plus how many \
+                          bookings arrived from each source (booking page, missed call, manual, API)."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."},
+                    "from": {"type": "string", "description": "YYYY-MM-DD. Defaults to today."},
+                    "to": {"type": "string", "description": "YYYY-MM-DD (exclusive). Defaults to today + 7 days."}
+                },
+                "required": ["calendar_id"]
+            }),
+            annotations: Annotations::read("Read the calendar mirror".to_string()),
+            min_role: Role::ReadOnly,
+        },
+        ToolSpec {
+            name: "coreswift_booking_calendar_sync".to_string(),
+            description: "WRITE. Sync one booking calendar with its connected calendar now: push every \
+                          booking that is not mirrored yet (retrying ones that failed) and refresh the \
+                          busy cache. Use it after connecting an account, or when the screen shows a \
+                          sync error. It cannot delete a booking or change a slot."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
+                },
+                "required": ["calendar_id"]
+            }),
+            annotations: Annotations::write("Sync a calendar mirror".to_string()),
+            min_role: Role::Workspace,
+        },
+        ToolSpec {
+            name: "coreswift_booking_create_external".to_string(),
+            description: "WRITE. Create a booking from an outside system (a missed call, a phone system, \
+                          another app) on one of your booking calendars. It lands on the same calendar, \
+                          timeline and contact capture as a booking-page order and is tagged with its \
+                          source. Idempotent on external_ref: the same ref again answers the existing \
+                          booking instead of booking twice. Refused when the time is not offered or the \
+                          slot is full."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."},
+                    "resource": {"type": "string", "description": "The position (resource) name, or omit when the calendar has one."},
+                    "starts_at": {"type": "string", "description": "RFC 3339 (2026-12-10T15:00:00Z) or local time in the calendar's timezone (2026-12-10 15:00). Must be a slot the calendar offers."},
+                    "customer": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "email": {"type": "string", "description": "Send it to capture a CRM contact; without it the booking still lands and no contact is invented."},
+                            "phone": {"type": "string"}
+                        }
+                    },
+                    "external_ref": {"type": "string", "description": "Your own id for this booking (the dedupe key). Omit and one is minted."},
+                    "source": {"type": "string", "enum": ["booking_page", "missed_call", "manual", "external_api"]},
+                    "notes": {"type": "string"},
+                    "confirm": {"type": "boolean", "description": "Default true."}
+                },
+                "required": ["calendar_id", "starts_at"]
+            }),
+            annotations: Annotations::write("Create a booking from an outside system".to_string()),
+            min_role: Role::Workspace,
+        },
+    ]
+}
+
+fn register_calendar_mirror_tools(mut reg: Registry, state: &AppState) -> Registry {
+    for spec in calendar_mirror_specs() {
+        let name = spec.name.clone();
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            let name = name.clone();
+            Box::pin(async move { calendar_mirror_call(&st, &ctx, &name, args).await })
+        });
+    }
+    reg
+}
+
+async fn calendar_mirror_call(
+    st: &AppState,
+    ctx: &Ctx,
+    name: &str,
+    args: Value,
+) -> Result<Value, ToolError> {
+    let tenant = ctx
+        .scope
+        .ids()
+        .first()
+        .copied()
+        .ok_or(ToolError::NotFound)?;
+    match name {
+        "coreswift_booking_calendar_mirror" => {
+            let calendar_id = uuid_arg(&args, "calendar_id")?;
+            let parse = |k: &str| -> Result<Option<chrono::NaiveDate>, ToolError> {
+                match args.get(k).and_then(|v| v.as_str()).map(str::trim) {
+                    None | Some("") => Ok(None),
+                    Some(v) => chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d")
+                        .map(Some)
+                        .map_err(|_| ToolError::Invalid(format!("{k} must be YYYY-MM-DD"))),
+                }
+            };
+            let body = crate::calendar_sync::mirror_status(
+                &st.db,
+                tenant,
+                calendar_id,
+                parse("from")?,
+                parse("to")?,
+            )
+            .await
+            .map_err(app_error_to_tool)?;
+            Ok(json!({ "status": 200, "body": body }))
+        }
+        "coreswift_booking_calendar_sync" => {
+            let calendar_id = uuid_arg(&args, "calendar_id")?;
+            let body = crate::calendar_sync::sync_now(&st.db, tenant, calendar_id)
+                .await
+                .map_err(app_error_to_tool)?;
+            Ok(json!({ "status": 200, "body": body }))
+        }
+        "coreswift_booking_create_external" => {
+            let mut body: crate::calendar_sync::intake::IntakeBody = serde_json::from_value(args)
+                .map_err(|e| {
+                ToolError::Invalid(format!(
+                    "the arguments do not match this tool's schema: {e}"
+                ))
+            })?;
+            let external_ref = if body.external_ref.trim().is_empty() {
+                format!("mcp-{}", Uuid::new_v4())
+            } else {
+                body.external_ref.trim().to_string()
+            };
+            body.external_ref = external_ref.clone();
+            let (status, value) = crate::calendar_sync::intake::create_for_tenant(
+                &st.db,
+                tenant,
+                body,
+                &external_ref,
+            )
+            .await
+            .map_err(app_error_to_tool)?;
+            Ok(json!({ "status": status.as_u16(), "body": value.0 }))
+        }
+        other => Err(ToolError::Internal(format!(
+            "calendar mirror tool {other} has no handler"
+        ))),
+    }
 }
 
 /// Register the four writers. The handler is chosen by the registered name, so the registry the crate

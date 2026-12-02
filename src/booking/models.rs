@@ -188,6 +188,11 @@ pub struct Booking {
     pub status: String,
     pub hold_expires_at: DateTime<Utc>,
     pub meta: Value,
+    /// How this booking arrived: booking_page | missed_call | manual | external_api | unknown.
+    /// Written by the door that took it, so attribution reads one column instead of guessing.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub source: String,
     pub created_at: DateTime<Utc>,
 }
 

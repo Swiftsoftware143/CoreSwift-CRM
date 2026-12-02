@@ -1131,6 +1131,13 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/deals/:external_ref/stage", patch(external_deal_stage))
         .route("/deals/:external_ref/status", post(external_deal_status))
+        // THE BOOKING INTAKE (kanban t_49566d49). A spoke — MissedCall's light booking, a phone
+        // system, any future app — books with the workspace's own key. Idempotent on external_ref,
+        // lands on the same calendar and timeline as a booking-page order, tagged with its source.
+        .route(
+            "/bookings",
+            post(crate::calendar_sync::intake::create_external_booking),
+        )
 }
 
 /// The hub's pipeline label on a PUSHED identity (kanban t_538195c3). The three positives are the

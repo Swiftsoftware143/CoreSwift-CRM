@@ -2935,6 +2935,36 @@ on.</li>
 <p>The tags and lists are applied the moment the booking is <em>held</em>, not when it is paid: somebody who filled in the form and then abandoned it is still a lead worth keeping. If a tag name is rejected the booking is never lost &mdash; the tag is skipped and the order stands.</p>
 <p>The single <strong>Sponsor tag</strong> field above the button still works and still shows; every calendar that had one was carried across as a one-row tag set, so nothing changed until you add to it.</p>
 
+<h2 id="calendar-is-the-record">The calendar is where bookings live &mdash; and Google Calendar mirrors it</h2>
+<p>A booking has to exist in exactly one place, or the same ten o'clock slot gets sold twice: once on your booking page, once by phone. So <strong>CoreSwift is the record</strong>. A connected Google Calendar is a <em>mirror</em>, in both directions, and it never owns the truth.</p>
+<p>Open a booking calendar (Booking tab &rarr; open a calendar). The last card is <strong>Connected calendar</strong> and it says what the mirror is doing right now:</p>
+<ul>
+<li><strong>Out.</strong> Every booking on that calendar becomes <em>one</em> timed event in your Google Calendar &mdash; the customer's name, the position they booked, the exact start and end, and how the booking arrived. Rescheduling <em>moves that same event</em>; cancelling removes it. It never writes a second event for the same booking, so your calendar does not fill with duplicates after a change.</li>
+<li><strong>In.</strong> Your Google Calendar's own events &mdash; the dentist, the school run, a meeting booked by someone else &mdash; are read back and taken out of what the booking page offers. The card lists each blocked window with the event's own title, so a slot that is missing has a visible reason instead of looking like a bug. Busy time is re-read every couple of minutes; <strong>Sync now</strong> reads it immediately.</li>
+<li><strong>Not connected yet?</strong> The card says so. Bookings are still taken and still sold correctly on CoreSwift &mdash; they are simply not mirrored out, and your outside appointments are not subtracted until you connect.</li>
+</ul>
+<p>To connect: <strong>Calendar tab &rarr; Connect Google Calendar</strong> on the calendar's row. It needs a Google OAuth client stored on the account first (Integration Center &rarr; Provider keys &rarr; Google Calendar: the client ID and secret), and the screen prints the exact redirect address to register on that client. If you connect with the <em>primary</em> calendar, that is the calendar mirrored.</p>
+
+<h2 id="bookings-from-another-app">Bookings from another app &mdash; the intake door</h2>
+<p>MissedCall's light booking, a phone answering system, or any app you build can push the booking it took into CoreSwift. It lands on the <strong>same calendar, the same availability and the same timeline</strong> as a booking-page order, so it blocks the slot and appears in Orders like any other booking. It is tagged with the source it came from &mdash; <em>booking page</em>, <em>missed call</em>, <em>manual</em>, or <em>external API</em> &mdash; and the Orders table has a <strong>Source</strong> column that says so.</p>
+<p>The card also carries a <strong>Copy the request</strong> button with this calendar's own address already filled in. The endpoint is:</p>
+<pre>POST https://coreswiftcrm.com/api/external/bookings
+Authorization: Bearer &lt;your workspace API key&gt;
+{
+  "external_ref": "call-12345",
+  "source": "missed_call",
+  "calendar": "consultations",
+  "starts_at": "2026-12-10T15:00:00Z",
+  "customer": { "name": "Ada Lovelace", "email": "ada@example.com", "phone": "+1 305 555 0100" },
+  "notes": "Booked by phone"
+}</pre>
+<ul>
+<li><strong>external_ref is the dedupe key.</strong> It is the calling app's own id for the booking (its call id, its order id). Sending the same reference again answers the booking that already exists and creates nothing &mdash; so a timeout and a retry cannot double-book.</li>
+<li><strong>calendar</strong> is the calendar's web address (or its id). <strong>starts_at</strong> is the exact slot: either a UTC time (<code>2026-12-10T15:00:00Z</code>) or a local time in the calendar's own time zone (<code>2026-12-10 15:00</code>). If the time is not one this calendar offers &mdash; outside your hours, already taken, or blocked by an outside event &mdash; the call is refused with a sentence saying so, and nothing is booked.</li>
+<li><strong>customer.email</strong> is what turns the caller into a CRM contact. Without an email the booking still lands, but no contact is invented: a phone-only booking gets a reserved placeholder address and the answer says plainly that no contact was captured.</li>
+<li><strong>source</strong> is optional and defaults to <code>external_api</code>. Use <code>missed_call</code> for a phone booking so attribution is honest.</li>
+<li>The key is a workspace API key (Settings &rarr; API keys). A read-only key is refused, because booking is a write.</li>
+</ul>
 <h2 id="exclusive-tag-categories">One tag at a time &mdash; and why the old rule left people with two temperatures</h2>
 <p>Some tags describe the same thing and cannot both be true. A contact is <strong>Hot</strong> or <strong>Warm</strong> or <strong>Cold</strong> &mdash; never two of them. Assigning Hot to somebody who already held Warm used to leave both, which does not merely look untidy: every count, score and routing rule that reads that group is then wrong, and the screen disagrees with the automation.</p>
 <p>The fix is a switch on the category. On the <strong>Tags</strong> screen, when you create a category (or with the one-press toggle on any row), choose <strong>&ldquo;Only one tag from this category at a time&rdquo;</strong>. From then on:</p>

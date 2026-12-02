@@ -13647,7 +13647,7 @@ function gcRender() {
   });
 
   el.innerHTML = card('📅 Booking calendars &rarr; Google Calendar',
-      '<p style="color:var(--text-secondary);margin:0">CoreSwift pushes a calendar\'s bookings OUT as Google Calendar events and pulls busy times back IN. ' +
+      '<p style="color:var(--text-secondary);margin:0">CoreSwift keeps the booking and mirrors it: each booking becomes ONE timed event in the connected Google Calendar, a cancellation or reschedule updates that same event, and the calendar\'s own busy time is taken out of the slots this page offers. ' +
       (GC.configured
         ? 'A Google OAuth client is stored on this account, so consent can start now.'
         : '<strong>No Google OAuth client is stored on this account yet.</strong> Add your client ID and secret under <em>Provider keys</em> in the ' +
@@ -13731,13 +13731,18 @@ async function gcSync(calendarId, btn) {
   const flow = document.getElementById('gcFlow');
   if (btn) btn.disabled = true;
   try {
-    const r = await API.post('/google-calendar/sync/' + encodeURIComponent(calendarId), { full_sync: true });
-    const pushed = (r && r.pushed_events) || [];
-    const pulled = (r && r.pulled_events) || [];
-    toast('Sync complete — pushed ' + pushed.length + ', pulled ' + pulled.length, 'success');
+    // ONE sync path (kanban t_49566d49): the mirror's own endpoint pushes each booking as a TIMED
+    // event, keeps the event id so a reschedule updates rather than duplicates, and refreshes the
+    // busy cache availability subtracts. The older bulk sync could only re-create events wholesale.
+    const r = await API.post('/booking/calendars/' + encodeURIComponent(calendarId) + '/external-calendar', {});
+    const p = (r && r.push) || {}, q = (r && r.pull) || {};
+    const changed = (p.created || 0) + (p.updated || 0) + (p.removed || 0);
+    toast('Sync complete — ' + changed + ' change(s), ' + (q.busy || 0) + ' busy event(s)', 'success');
     if (flow) {
       flow.innerHTML = card('🔄 Last sync',
-        '<p style="color:var(--text-secondary);margin:0">pushed ' + pushed.length + ' · pulled ' + pulled.length + '</p>');
+        '<p style="color:var(--text-secondary);margin:0">pushed ' + (p.created || 0) +
+        ' · updated ' + (p.updated || 0) + ' · removed ' + (p.removed || 0) +
+        ' · failed ' + (p.failed || 0) + ' · busy read ' + (q.busy || 0) + '</p>');
     }
   } catch (e) {
     toast('Sync failed: ' + e.message, 'error');
@@ -17368,7 +17373,7 @@ window.appGuidePages = {
   'tasks': { title: 'Tasks', desc: 'Follow-ups this workspace owes: the ones the score engine raised when a lead crossed the hot-lead bar, and the ones you add yourself. Soonest due first.', actions: ['See what is owed and what is overdue', 'Mark a task done or re-open it', 'Set the score a lead must reach before a follow-up task is created'] },
   dashboard:       { title: "Dashboard", desc: "Your account at a glance — contacts, deals, activity and what needs attention today.", actions: ["Scan the counters and recent activity", "Jump to anything that needs a follow-up", "Use the account switcher (🗂️ top bar) to move between accounts"] },
   mcp:             { requires: ["An API key for this account, created on the API Keys screen."], title: "MCP", desc: "Connect your AI tools to this account. Point an MCP client (Claude Code, Cursor, Hermes, or your own agent) at https://app.coreswiftcrm.com/api/mcp, using your API key as the token. Its tools read AND write, scoped to this account and running the same handlers the console uses — a tool per object, not one blunt tool: contacts, companies, deals, pipelines, bookings, tags, lists and their members, campaigns, portal files, portal clients, tickets, billing and mail, plus named writers for contacts, deals, lists, tags and a campaign draft. No deletes, no sending mail or starting a campaign, no credential screens, and no free-form SQL door. The same key can also WRITE through this app's own agent routes (/api/agent/…): add and edit contacts and deals, move a deal's stage, add a task, add a contact to a list, assign a tag, and change booking and redirect settings — it can never delete anything, and it can never mark a booking paid. A key created as read + write, no delete is not offered a delete tool at all, on either door.", actions: ["Copy the endpoint", "Press View to see your key (one click, and the view is recorded)", "Press Copy to put the key on your clipboard without showing it", "Replace or revoke a key on the API Keys card in the Integration Center", "Paste both into your MCP client", "Point an agent at /api/agent/… with the same key when you want it to write"] },
-  "booking":       { title: "Booking", requires: ["At least one booking calendar, and a position on it."], desc: "One booking engine, three kinds of calendar. Pick the type when you create it: appointment times (a Calendly replacement), dated slots you sell (newsletter placements, ad spots), or a date range (a featured listing or a rental). Set your open hours once and use the shortcuts to fill a whole week; generate a quarter of dated slots in one run with a different price per weekday; add a bulk price. Every calendar has its own public address, and the screen gives you two snippets to put it on your own site — inline in the page, or a popup button that opens over it.", actions: ["Create a calendar and pick its type", "Add what customers can book, with a price and a length", "Set open hours, or generate dated slots", "Add a bulk-pricing rule", "Copy the link or an embed snippet"] },
+  "booking":       { title: "Booking", requires: ["At least one booking calendar, and a position on it."], desc: "One booking engine, three kinds of calendar. Pick the type when you create it: appointment times (a Calendly replacement), dated slots you sell (newsletter placements, ad spots), or a date range (a featured listing or a rental). Set your open hours once and use the shortcuts to fill a whole week; generate a quarter of dated slots in one run with a different price per weekday; add a bulk price. Every calendar has its own public address, and the screen gives you two snippets to put it on your own site — inline in the page, or a popup button that opens over it. Open a calendar and the last card is the CONNECTED CALENDAR: CoreSwift keeps the booking and a connected Google Calendar mirrors it — one timed event per booking, moved when a booking is rescheduled and removed when it is cancelled — and that calendar's own busy time is taken out of what this page offers, so a slot you are busy in elsewhere is never sold twice. The blocked slots are listed there with the event that blocks them. That card also gives you the intake door: another app (MissedCall's light booking, a phone system) posts a booking to /api/external/bookings with this account's API key, and it lands on this calendar and timeline tagged with its source; a retry with the same external_ref creates nothing twice. Every order says where it came from: booking page, missed call, manual, or external API.", actions: ["Create a calendar and pick its type", "Add what customers can book, with a price and a length", "Set open hours, or generate dated slots", "Add a bulk-pricing rule", "Copy the link or an embed snippet", "Open a calendar and press Sync now on Connected calendar to push its bookings and refresh its busy time", "Read the Blocked by your connected calendar list to see which slots your own calendar is holding", "Copy the intake request and give it to another app with this account's API key", "Read the Source column on Orders to see where each booking arrived from"] },
   "data-mapping":  { title: "Data mapping", desc: "Bring another SwiftSoftware app's leads into this CRM without code. Pick the source app, then drop its fields into your contact fields as data pills — the preview shows exactly what CoreSwift would receive before anything is saved. If the app has already sent you data, the field list is built from what actually arrived.", actions: ["Pick the source app and the kind of row", "Click a source field to drop it into a destination", "Test with a sample row, then Save", "Check Runs to see what was refused and why"] },
   contacts:        { title: "Contacts", desc: "The people and companies you do business with. Each contact carries its history, tags and deals.", actions: ["Add a contact", "Open one to see its full record", "Search by name or email", "A purchase sent to your CRM shows the buyer here with the product’s tag — an existing contact is updated, never duplicated"] },
   duplicates:      { title: "Duplicates", desc: "Contacts in this account that look like the same person — the same phone number, or the same first and last name. Pick a group, choose the record you keep, preview what moves, then merge. Nothing is merged for you.", actions: ["Open a group and press Merge two of these…", "Choose the record to keep, then Preview what moves", "Press Merge records: the other record is retired and its history moves to the one you kept", "Every merge is listed under Recently merged"] },
@@ -17388,7 +17393,7 @@ window.appGuidePages = {
   branding:        { title: "Branding", desc: "ONE page and one record: your business display name, logo, accent colour, support name, email from-name and signature. Everything a customer sees is painted from it \u2014 the client portal sign-in page, every page inside the portal, your public booking page, the customer support portal, the header and footer of every email you send, and the signature under every message. Upload the logo once (PNG, JPEG, GIF or WebP, up to 2 MB \u2014 the app resizes it, so it is sharp on a phone and on a desktop) and the app refuses anything a browser could not safely draw: no SVG, and a colour must be a six-digit hex value such as #4f46e5. With no logo set, every page falls back to your name in plain text \u2014 never a broken image. The portal address field names the host your clients sign in at; the site only opens for a workspace whose plan includes the client portal.", actions: ["Type the business display name, support name and email from-name", "Pick the accent colour (the picker and the hex box are the same value)", "Upload the logo, or remove it to fall back to plain text", "Set the portal address your clients sign in at", "Fill in the signature and press Save signature", "Read the preview: it is the message the mailer really produces, and the sign-in page drawn from your values", "Send yourself a test email to see it in your own inbox"] },
   inbox:           { requires: ["A domain or subdomain with its DNS records, added on Email Domains and Sending. Until then this box can neither receive a reply nor send one."], title: "Shared Inbox", desc: "Your mail in one place: every message that arrived at your account's addresses. CoreSwift does not host your mail \u2014 you bring your own domain, and sending and receiving are TWO separate choices: send through your own Mailgun account or any SMTP service (Amazon SES, SendGrid, Postmark, Google Workspace), and receive through Mailgun or SendGrid, or straight from your own IMAP mailbox \u2014 CoreSwift logs in and reads what has arrived every sixty seconds. The setup page is three steps: the domain plus the keys those choices need, the mail records (MX, SPF/DKIM) each with a Copy button and a live Active / Waiting / Needs attention badge, then the inbox itself. The API key is the sending key (Mailgun \u2192 Settings \u2192 API Keys \u2192 Private API key, it starts key-) and the webhook signing key is the receiving key (Mailgun \u2192 Send \u2192 Domains \u2192 your domain \u2192 Webhook signing key); without the second one the domain can only send. One extra CNAME makes inbox.yourbusiness.com open your mail, and it is the only record that must be Proxied (orange cloud) \u2014 the mail records stay grey. Nothing is charged and no mailbox exists until the records verify, and the 30-day clock starts at your first verified inbox. When it ends the address still receives and only sending pauses: Keep inbox \u2014 $1/mo or Upgrade CRM brings sending back on the spot, and nothing is ever deleted. The meter at the bottom of the left column is your storage, with a banner and one email at 50, 75 and 99 per cent. Machine mail \u2014 bounce reports, disposable mailboxes, our own notifications and bulk advertising \u2014 stays in the inbox without creating a contact; a person writing in still does.", actions: ["Pick an address to narrow the list", "Open a message, star it, or file it under a label", "Received files: press a file's chip to open it in place (a picture or PDF draws on screen, with Download beside it), or press the ↓ arrow to save a copy", "Follow the three setup steps and press Check again when the records show Active", "LOG IN on an inbox row opens your branded address once it is live", "Receive-only? Use Keep inbox \u2014 $1/mo or Upgrade CRM to restore sending", "Catch-all is switched on Email Domains & Sending, not here", "Change how a domain RECEIVES (Mailgun, SendGrid, or nowhere) under the domain on the setup page \u2014 sending is untouched by it"] },
   "email-settings":{ title: "Email Domains & Sending", requires: ["A domain you control, with the DNS records this screen gives you."], desc: "The sending half of your mail: the domains you send from with their Catch-all switch and their keys, the mailboxes on each domain, auto-replies and a form to send from a mailbox. The Catch-all column accepts mail for addresses that do not exist on the domain and files it under Everything else (MISC); it is sold by the plan \u2014 on this ladder from Professional ($79) upward \u2014 and the plan is checked when mail arrives, so an account moved down keeps the setting remembered while unmatched mail is refused: the cell then reads \u201coff \u2014 not on your plan\u201d with a Clear button. Mailboxes are counted per plan, and at the ceiling the answer names the plan that adds more and charges nothing.", actions: ["Enable or disable catch-all on a domain", "Add a domain, choose how it sends and how it receives, and paste only the keys those choices need; Check again after the records go Active", "DNS records shows the exact MX, SPF and DKIM values a domain needs, with a Copy button, for any domain \u2014 not just while the account has no inbox", "Remove this domain deletes a domain you no longer want (and the inboxes on it; mail already received stays) after you type its name to confirm", "Create a mailbox \u2014 the button stays disabled until receiving and sending both verify"] },
-  calendar:        { requires: ["A booking calendar with at least one position and its opening hours."], title: "Calendar", desc: "Your public calendar address, the booking calendars it shows, and the Google Calendar each one mirrors into. The card at the top is your address \u2014 <your-workspace>.coreswiftcrm.com \u2014 and it works the moment your account exists: anyone with it sees your open booking calendars and can reserve a place without an account. Change the name in front of the domain, or point a domain you own at the same calendar; the system address keeps answering either way, so a DNS mistake can never take your calendar away. Below it are your booking calendars with the Google Calendar each one pushes bookings into. Each calendar is also its own page under your address (for example acme.coreswiftcrm.com/consultations), and Give it its own address gives one calendar its own subdomain; a name already taken is refused with a plain sentence plus a suggested free one.", actions: ["Copy your calendar address, or open it to see what a visitor sees", "Change the calendar address name and press Save name", "To use your own domain: type it, press Save domain, point a CNAME at the address shown, then press Check now", "Open or create a booking calendar below, and connect Google Calendar to push its bookings into", "Give one calendar its own address (or remove it)"] },
+  calendar:        { requires: ["A booking calendar with at least one position and its opening hours."], title: "Calendar", desc: "Your public calendar address, the booking calendars it shows, and the Google Calendar each one mirrors into — bookings go OUT as one timed event each, and the calendar's own busy time comes back IN so those slots are not offered. The card at the top is your address \u2014 <your-workspace>.coreswiftcrm.com \u2014 and it works the moment your account exists: anyone with it sees your open booking calendars and can reserve a place without an account. Change the name in front of the domain, or point a domain you own at the same calendar; the system address keeps answering either way, so a DNS mistake can never take your calendar away. Below it are your booking calendars with the Google Calendar each one pushes bookings into. Each calendar is also its own page under your address (for example acme.coreswiftcrm.com/consultations), and Give it its own address gives one calendar its own subdomain; a name already taken is refused with a plain sentence plus a suggested free one.", actions: ["Copy your calendar address, or open it to see what a visitor sees", "Change the calendar address name and press Save name", "To use your own domain: type it, press Save domain, point a CNAME at the address shown, then press Check now", "Open or create a booking calendar below, and connect Google Calendar to push its bookings into and pull its busy time back", "Give one calendar its own address (or remove it)"] },
   bookings:        { requires: ["Your availability hours, or nothing can be booked with you."], title: "Bookings", desc: "Appointment slots people can book with you, and the bookings they made.", actions: ["Set your availability", "Review upcoming bookings"] },
   "ai-assistant":  { title: "AI Assistant", desc: "Ranks your contacts by lead score, account health and inactivity, then answers per contact: churn risk, win probability, the best time to write, the suggested channel and a drafted follow-up — all from this workspace\'s own data.", actions: ["Press Re-score contacts to rank who to call first", "Pick Risk, Win %, Timing, Channel or Draft on a row", "Type a goal under Recommend a campaign and read the plan"] },
   "client-portal": { requires: ["A portal address on the Branding screen (portal.<your domain>), or the link has nowhere to point.", "The client portal on your plan, or granted to this workspace — inviting is refused, in words, until it is."], title: "Clients & portal", desc: "The tenant's own client-facing portal: each client of yours signs in to portal.<your domain> by an emailed one-use link, and sees only their own projects, files and messages — no password to choose or forget. This screen is the one place that answers, per client, whether a sign-in link was ever sent, whether it is still live, and when they last signed in; the state comes from the sign-in records themselves, never from a guess. Invite, Resend and Copy link share one writer, so sending again always cancels the previous link instead of leaving two working credentials in an inbox; Revoke ends the outstanding link AND any session already open. Invites are capped at three per client per hour, and every send, copy and revocation is recorded with who did it and when.", actions: ["Type a client's email and press Send sign-in link — it goes out branded as your business", "Copy a link instead when your mail is unreliable, or the client would rather be told in person", "Resend to replace a link that expired or was never received — the old one stops working", "Revoke to take a client's access away immediately", "Press the file count on a row to see the documents that client filed"] },
@@ -17801,6 +17806,7 @@ async function bkOpen(id) {
   await bkLoadNotify();
   await bkLoadOpenSlots();
   await bkLoadOrders();
+  await bkLoadMirror(id);
 }
 
 async function bkOpenDetail(id, quiet) {
@@ -17970,6 +17976,7 @@ function bkDetailPanel() {
   html += bkNotifyPanel();
   // The message a customer receives, beside the settings that decide who hears about a booking.
   html += bkConfirmationPanel();
+  html += bkMirrorPanel(cal);
   html += bkOrdersPanel();
   return html;
 }
@@ -19334,6 +19341,95 @@ async function bkAddBundle() {
 }
 
 /* ---- orders ------------------------------------------------------------------------------------ */
+// ── THE CONNECTED CALENDAR: mirror out, busy in (kanban t_49566d49) ───────────────────────────
+// CoreSwift keeps the booking; a third-party calendar is a MIRROR. This panel says what the mirror
+// is doing, which of this calendar's slots it is blocking, where bookings arrived from, and the one
+// endpoint another app (MissedCall's light booking, a phone system) posts a booking to.
+function bkMirrorPanel(cal) {
+  return '<div class="card" style="margin-top:10px"><div class="card-body">' +
+    '<strong>Connected calendar — bookings mirror out, busy time mirrors in</strong>' +
+    '<p class="muted" style="margin:4px 0 10px;font-size:12px">CoreSwift holds the booking. A connected Google Calendar gets one event per booking, and its own busy time is taken out of what this calendar offers — so a slot you are busy in elsewhere is never sold twice.</p>' +
+    '<div id="bkMirrorBox" class="muted">Loading…</div>' +
+    '<div class="bk-flash" id="bkMirrorFlash"></div>' +
+    '<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(128,128,128,.18)">' +
+      '<strong style="font-size:13px">Bookings from another app (the intake door)</strong>' +
+      '<p class="muted" style="margin:4px 0 8px;font-size:12px">MissedCall, a phone system or any future app pushes the booking it captured here with this account&#39;s API key. It lands on this calendar and timeline, tagged with its source, and a retry with the same <code>external_ref</code> creates nothing twice.</p>' +
+      '<pre id="bkMirrorCurl" style="white-space:pre-wrap;font-size:11.5px;background:rgba(128,128,128,.10);padding:10px;border-radius:8px;margin:0 0 8px">POST ' + escapeHtml(location.origin) + '/api/external/bookings\nAuthorization: Bearer &lt;your workspace API key&gt;\n{\n  "external_ref": "call-12345",\n  "source": "missed_call",\n  "calendar": "' + escapeHtml(cal.slug) + '",\n  "starts_at": "2026-12-10T15:00:00Z",\n  "customer": { "name": "Ada Lovelace", "email": "ada@example.com", "phone": "+1..." },\n  "notes": "Booked by phone"\n}</pre>' +
+      '<button class="btn btn-secondary btn-sm" onclick="bkMirrorCopy()">Copy the request</button>' +
+      '<span class="muted" style="font-size:12px;margin-left:8px">A key is minted under Settings &rarr; API keys.</span>' +
+    '</div></div></div>';
+}
+
+async function bkMirrorCopy() {
+  const el = document.getElementById('bkMirrorCurl');
+  if (!el) return;
+  try { await navigator.clipboard.writeText(el.innerText); toast('Copied', 'success'); }
+  catch (e) { toast('Select the text and copy it', 'error'); }
+}
+
+async function bkLoadMirror(id) {
+  const el = document.getElementById('bkMirrorBox');
+  if (!el || !id) return;
+  let m = null;
+  try { m = await API.get('/booking/calendars/' + encodeURIComponent(id) + '/external-calendar'); }
+  catch (e) {
+    el.innerHTML = '<span style="color:#b45309">Could not read the connected calendar: ' + escapeHtml(e.message) + '</span>';
+    return;
+  }
+  const sync = m.sync || {};
+  const busy = m.busy || [];
+  const sources = m.sources || [];
+  const stamp = function (v) { return v ? new Date(v).toLocaleString() : 'never'; };
+  const conn = m.connected
+    ? '<span class="badge badge-success">connected</span>'
+    : '<span class="badge badge-muted">not connected</span>' +
+      '<div class="muted" style="font-size:12px;margin-top:4px">Connect Google Calendar on the Calendar tab — until then bookings are still taken here, they are just not mirrored.</div>';
+  const errs = [];
+  if (sync.last_push_error) errs.push('Last push: ' + sync.last_push_error);
+  if (sync.last_pull_error) errs.push('Last pull: ' + sync.last_pull_error);
+  const busyRows = busy.map(function (b) {
+    return '<tr><td>' + escapeHtml((b.starts_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+      '<td>' + escapeHtml((b.ends_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+      '<td>' + escapeHtml(b.summary || 'busy') + '</td></tr>';
+  }).join('');
+  const srcChips = sources.length
+    ? sources.map(function (x) { return '<span class="badge">' + escapeHtml(x.label || x.source) + ': ' + x.count + '</span>'; }).join(' ')
+    : '<span class="muted">no bookings yet</span>';
+  el.innerHTML =
+    '<div>' + conn +
+      ' <button class="btn btn-secondary btn-sm" onclick="bkMirrorSync(\'' + escapeHtmlAttr(id) + '\', this)">Sync now</button></div>' +
+    '<div class="muted" style="font-size:12.5px;margin-top:8px">Last push: ' + escapeHtml(stamp(sync.last_push_at)) +
+      ' · Last pull: ' + escapeHtml(stamp(sync.last_pull_at)) +
+      ' · busy events held: ' + (sync.external_event_count || 0) + '</div>' +
+    (errs.length ? '<div style="color:#b45309;font-size:12.5px;margin-top:6px">' + errs.map(escapeHtml).join('<br>') + '</div>' : '') +
+    '<div style="margin-top:10px"><strong style="font-size:13px">Where these bookings came from</strong><div style="margin-top:4px">' + srcChips + '</div></div>' +
+    (busy.length
+      ? '<div style="margin-top:10px"><strong style="font-size:13px">Blocked by your connected calendar (next 7 days)</strong>' +
+        '<p class="muted" style="margin:2px 0 6px;font-size:12px">These slots are NOT offered on the booking page, because the calendar is busy with the event named here.</p>' +
+        '<table class="table"><thead><tr><th>From</th><th>To</th><th>Event</th></tr></thead><tbody>' + busyRows + '</tbody></table></div>'
+      : '<div class="muted" style="font-size:12.5px;margin-top:8px">No busy time from the connected calendar in the next 7 days.</div>');
+}
+
+async function bkMirrorSync(id, btn) {
+  const flash = document.getElementById('bkMirrorFlash');
+  if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
+  try {
+    const r = await API.post('/booking/calendars/' + encodeURIComponent(id) + '/external-calendar', {});
+    const p = (r && r.push) || {}, q = (r && r.pull) || {};
+    if (flash) {
+      flash.style.color = r && r.ok ? '#059669' : '#b45309';
+      flash.textContent = 'Pushed ' + ((p.created || 0) + (p.updated || 0) + (p.removed || 0)) +
+        ' change(s)' + (p.failed ? ' (' + p.failed + ' failed)' : '') +
+        ' · busy events read: ' + (q.busy || 0) + (q.cached ? ' (cached)' : '');
+    }
+    await bkLoadMirror(id);
+  } catch (e) {
+    if (flash) { flash.style.color = '#b45309'; flash.textContent = e.message; }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Sync now'; }
+  }
+}
+
 function bkOrdersPanel() {
   return '<div class="card"><h3 style="margin-top:0">Orders</h3>' +
     '<div id="bkOrders"><div class="loading-wrap"><div class="spinner"></div> Loading orders…</div></div></div>';
@@ -19378,7 +19474,7 @@ async function bkLoadOrders() {
     const res = await bkCall('GET', '/calendars/' + BK.current + '/orders');
     const rows = (res && res.orders) ? res.orders : (Array.isArray(res) ? res : []);
     if (!rows.length) { el.innerHTML = '<p class="muted">No orders yet.</p>'; return; }
-    el.innerHTML = '<table class="table"><thead><tr><th>Customer</th><th>CRM contact</th><th>Total</th><th>Booking</th><th>Payment</th><th>Came from</th><th>When</th><th></th></tr></thead><tbody>' +
+    el.innerHTML = '<table class="table"><thead><tr><th>Customer</th><th>CRM contact</th><th>Total</th><th>Booking</th><th>Payment</th><th>Source</th><th>Came from</th><th>When</th><th></th></tr></thead><tbody>' +
       rows.map(function (o) {
         const live = o.status === 'pending';
         // DID THIS ORDER MAKE A CONTACT? (David, 2026-11-26) A test booking on a reserved address is
@@ -19398,6 +19494,11 @@ async function bkLoadOrders() {
           // paid / unpaid, in plain words. Internal only: a sponsor is told "booked", never "purchased".
           '<td><span class="badge" style="' + (o.payment_status === 'paid' ? 'background:#065f46;color:#d1fae5' : o.payment_status === 'refunded' ? 'background:#7c2d12;color:#ffedd5' : '') + '">' +
             escapeHtml(o.payment_status || 'unpaid') + '</span></td>' +
+          // WHERE IT CAME FROM (kanban t_49566d49): the booking page, a missed call, an operator, or
+          // a spoke through the API. Read off the booking rows, so it cannot disagree with the data.
+          '<td>' + ((o.sources && o.sources.length)
+            ? o.sources.map(function (x) { return '<span class="badge">' + escapeHtml(x.label || x.source) + '</span>'; }).join(' ')
+            : '<span class="badge badge-muted">before source tracking</span>') + '</td>' +
           '<td class="muted" style="font-size:12px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
             (o.tracking_url ? '<a href="' + escapeHtml(o.tracking_url) + '" target="_blank" rel="noopener">' + escapeHtml(o.tracking_url) + '</a>' : '—') + '</td>' +
           '<td class="muted">' + escapeHtml((o.created_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +

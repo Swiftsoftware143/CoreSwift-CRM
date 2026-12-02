@@ -1059,6 +1059,20 @@ pub async fn availability(
             }
         }
         CalendarKind::Appointment => {
+            // BUSY TIME THE CONNECTED CALENDAR OWNS (kanban t_49566d49). The owner's own Google
+            // events are not inside `booking_bookings`, so without this a slot they are busy in
+            // elsewhere is still offered — and sold twice across channels. The rows are a short
+            // cache refreshed by `calendar_sync::run_tick`, so a page load never waits for Google.
+            let external: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+                "SELECT starts_at, ends_at FROM booking_external_busy \
+                  WHERE calendar_id = $1 AND ends_at > $2 AND starts_at < $3",
+            )
+            .bind(cal.id)
+            .bind(range_start - Duration::days(1))
+            .bind(range_end + Duration::days(1))
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap_or_default();
             for res in list_resources(&mut *conn, cal.id, true).await? {
                 let rules = rules_for(&mut *conn, res.id).await?;
                 let sql = "SELECT b.starts_at, b.ends_at, b.quantity FROM booking_bookings b
@@ -1069,6 +1083,10 @@ pub async fn availability(
                     .bind(range_end + Duration::days(1))
                     .fetch_all(&mut *conn)
                     .await?;
+                // An external busy window blocks the WHOLE position (it is the owner's own time,
+                // not one seat of it), so it enters the sum as `capacity` seats used.
+                let mut busy = busy;
+                busy.extend(external.iter().map(|(s, e)| (*s, *e, res.capacity)));
                 let earliest = now + Duration::minutes(res.min_notice_min as i64);
                 for day in from.iter_days().take_while(|d| *d <= to) {
                     for (s, e) in appointment_windows(&res, &rules, tz, day) {
@@ -1717,7 +1735,18 @@ pub async fn create_order(
         .await?;
         bookings.push(b);
     }
+    // EVERY BOOKING NAMES ITS TENANT (kanban t_49566d49): the row is what the idempotency index and
+    // the source counts read, and a null tenant means a replay cannot find its own booking.
+    sqlx::query(
+        "UPDATE booking_bookings SET tenant_id = $2 WHERE order_id = $1 AND tenant_id IS NULL",
+    )
+    .bind(order.id)
+    .bind(cal.tenant_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
+    // The connected calendar is a mirror: a new booking appears in it now, not at the next tick.
+    crate::calendar_sync::nudge(pool.clone(), cal.tenant_id, cal.id);
     // ── THE NEW CONTACT ANNOUNCES ITSELF (kanban t_d4396db5) ────────────────────────────────────────
     // A booking used to INSERT its contact silently, so a `ContactCreated` rule ("New lead — warm") never
     // ran for the main lead door — the public calendar. The same fire-and-forget call the three other
@@ -1918,6 +1947,8 @@ pub async fn confirm_order(
     // manual Evaluate. Cheap (one query per dynamic list) and AFTER the commit, so an evaluator
     // failure can never roll back a paid booking.
     crate::lists::evaluator::refresh_dynamic_lists(pool, order.tenant_id).await;
+    // A confirmation is what puts a real event in the connected calendar.
+    crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
     Ok(OrderWithBookings { order, bookings })
 }
 
@@ -1961,6 +1992,8 @@ pub async fn cancel_order(
     }
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // A cancelled booking's event leaves the connected calendar with it.
+    crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
     Ok(OrderWithBookings { order, bookings })
 }
 
@@ -2245,6 +2278,9 @@ pub async fn manage_reschedule(
 
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // A reschedule MOVES the mirrored event instead of writing a second one: the bookings row keeps
+    // its external event id, and `push` sees the new start/end and PATCHes it.
+    crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
     Ok(OrderWithBookings { order, bookings })
 }
 
@@ -2790,6 +2826,13 @@ pub async fn admin_create_booking(
         },
     )
     .await?;
+
+    // The operator filled this position by hand: that is a source, and it is not the booking page.
+    sqlx::query("UPDATE booking_bookings SET source = 'manual' WHERE order_id = $1")
+        .bind(order.order.id)
+        .execute(pool)
+        .await?;
+    crate::calendar_sync::nudge(pool.clone(), tenant, calendar_id);
 
     if confirm_now {
         return confirm_order(pool, order.order.id, Some(tenant), None).await;

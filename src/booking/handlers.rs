@@ -732,6 +732,23 @@ pub async fn list_orders(
     // deliberately NOT allowed to mint a contact, and until now that looked identical to a broken
     // capture. So each order carries its own verdict: captured, or the reason it was not.
     let orders = service::list_orders(&mut c, id).await?;
+    // WHERE EACH BOOKING CAME FROM (kanban t_49566d49), in ONE query for the whole calendar: a
+    // booking page order, a missed call, an operator typing it in, or a spoke pushing through the
+    // API. Attribution is read off the booking rows themselves, not guessed from a payload.
+    let sources: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT b.order_id, b.source, count(*)::bigint FROM booking_bookings b \
+           JOIN booking_orders o ON o.id = b.order_id \
+          WHERE o.calendar_id = $1 GROUP BY b.order_id, b.source",
+    )
+    .bind(id)
+    .fetch_all(&mut *c)
+    .await
+    .unwrap_or_default();
+    let mut by_order: std::collections::HashMap<Uuid, Vec<(String, i64)>> =
+        std::collections::HashMap::new();
+    for (order_id, source, n) in sources {
+        by_order.entry(order_id).or_default().push((source, n));
+    }
     let out: Vec<Value> = orders
         .into_iter()
         .map(|o| {
@@ -759,6 +776,18 @@ pub async fn list_orders(
             };
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("capture".to_string(), capture);
+                let list = by_order.remove(&o.id).unwrap_or_default();
+                obj.insert(
+                    "sources".to_string(),
+                    json!(list
+                        .into_iter()
+                        .map(|(s, n)| json!({
+                            "source": s,
+                            "label": crate::calendar_sync::google::source_label(&s),
+                            "count": n,
+                        }))
+                        .collect::<Vec<_>>()),
+                );
             }
             v
         })

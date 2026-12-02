@@ -26,6 +26,7 @@ pub mod bookings;
 pub mod branding;
 mod broadcasts;
 pub mod calendar_host;
+pub mod calendar_sync;
 pub mod campaigns;
 pub mod checklists;
 pub mod client_portal;
@@ -1300,6 +1301,18 @@ async fn main() -> anyhow::Result<()> {
         loop {
             crate::booking::notify::run_reminders(&db_for_reminders).await;
             tokio::time::sleep(crate::booking::notify::REMINDER_TICK).await;
+        }
+    });
+
+    // Booking mirror (kanban t_49566d49): push changed bookings into the connected calendar and
+    // refresh its busy cache. Its own tick, its own announcements — a task that dies silently is
+    // indistinguishable from one whose work is never due.
+    let db_for_mirror = state.db.clone();
+    tokio::spawn(async move {
+        tracing::info!("booking calendar mirror tick started");
+        loop {
+            crate::calendar_sync::run_tick(&db_for_mirror).await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
 

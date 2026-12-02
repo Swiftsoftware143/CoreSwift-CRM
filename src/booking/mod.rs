@@ -46,6 +46,14 @@ pub fn admin_router(pool: PgPool) -> Router {
             "/calendars/:id",
             get(h::get_calendar).patch(h::update_calendar),
         )
+        // THE MIRROR (kanban t_49566d49). GET: is this calendar connected, what busy time does it
+        // own, and which of my slots is it blocking. POST: sync now (push + pull, retrying failures).
+        // Mounted under the booking engine's own auth so the console and the engine agree on tenancy.
+        .route(
+            "/calendars/:id/external-calendar",
+            get(crate::calendar_sync::get_external_calendar)
+                .post(crate::calendar_sync::post_external_calendar),
+        )
         // COPY A CALENDAR INTO ANOTHER WORKSPACE (David, 2026-11-23). The console talks to THIS
         // module (/api/booking), so the door has to be here — the same implementation the legacy
         // /api/bookings route calls, never a second copy of it.

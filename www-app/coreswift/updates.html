@@ -107,6 +107,8 @@
       <li><b>A Growth tab with thirteen tools.</b> What to do next on a deal (with the numbers behind it), keyword reply triggers such as &ldquo;reply SAMPLE&rdquo;, lead enrichment from the email domain, fit scoring with a reason, drafted outreach a person approves, the Q1&ndash;Q8 qualification form, per-tag sync to FunnelSwift, city tags, campaign attribution, recurring task checklists, a pipeline forecast with its assumptions printed, and a shareable client monthly report.</li>
       <li><b>An automation can hand work to a person.</b> The CreateTask action writes a real task with an assignee and a due date, instead of only sending a notification.</li>
       <li><b>Every new screen carries its own instructions.</b> Each Growth section states in plain English what it does and what it will never do (for example: a typed value is never overwritten, and nothing is sent without approval).</li>
+      <li><b>Your calendar is the record, and Google Calendar mirrors it.</b> Each booking becomes one timed event in the connected calendar; a reschedule moves that same event and a cancellation removes it. Your calendar's own busy time is read back and taken out of the slots the booking page offers, and the calendar screen lists each blocked slot with the event holding it.</li>
+      <li><b>Another app can book into CoreSwift.</b> MissedCall&rsquo;s light booking, a phone system, or any app you build posts to <code>/api/external/bookings</code> with your workspace key. The booking lands on the same calendar and timeline, tagged with its source &mdash; booking page, missed call, manual or external API &mdash; and sending the same reference twice creates nothing twice. The Orders table now has a Source column.</li>
     </ul>
   </div>
 
