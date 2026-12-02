@@ -72,9 +72,13 @@ function renderDoNotMail() {
   html += dataTable(['Address', 'Why', 'Added by', 'Added', ''], rows,
     'Nobody has been added yet. An unsubscribe click, a hard bounce or a spam complaint lands an address here on its own.');
 
+  // The do-not-mail list deliberately has NO download: the route answers 410 by design (a file of
+  // people who asked not to be mailed is a liability with no operational use). Measured live
+  // 2026-12-02: the old button rendered and the click answered "The download failed." — a dead
+  // control, so the card states the rule and offers only the download that works.
   html += card('Take a copy',
-    '<p class="form-hint">The do-not-mail list itself as a file you can keep. The second download is a different thing: every contact address in this workspace, one per line, for pasting into an address checker.</p>',
-    '<button class="btn btn-secondary btn-sm" onclick="dnmDownload(\'suppressions\')">Download the do-not-mail list (CSV)</button> ' +
+    '<p class="form-hint">Every contact address in this workspace, one per line, for pasting into an address checker.</p>' +
+    '<p class="form-hint">The do-not-mail list itself cannot be downloaded: it is a record of people who asked not to be mailed, so it stays on this screen with each entry shown beside its reason.</p>',
     '<button class="btn btn-secondary btn-sm" onclick="dnmDownload(\'addresses\')">Download all contact addresses (CSV)</button>');
 
   wrap.innerHTML = html;
