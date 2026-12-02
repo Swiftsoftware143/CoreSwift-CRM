@@ -1,0 +1,173 @@
+/* CoreSwift console module: dashboard
+ * Extracted verbatim from the single-file console (kanban t_19b1ae8a); every statement
+ * below is byte-identical to the monolith. This file owns the screens, state and API
+ * calls of its feature: removing it (and its nav line) removes exactly that feature.
+ */
+
+let PL_CURRENCY = null;
+
+function plMoney(value, currency) {
+  if (value === null || value === undefined || value === '') return '—';
+  const n = Number(value);
+  if (!isFinite(n)) return '—';
+  // No currency, no dollar sign: an amount whose currency is unknown is not a dollar amount.
+  if (!currency) return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  try {
+    return n.toLocaleString(undefined, { style: 'currency', currency: currency, maximumFractionDigits: 2 });
+  } catch (_) {
+    return currency + ' ' + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  }
+}
+
+// Won value is per currency: an account selling in two currencies has two figures, never one
+// number that adds dollars to euros (David, 2026-11-20). `total_revenue` is null in that case.
+function dashWonValue(stats) {
+  if (!stats) return '—';
+  const rows = Array.isArray(stats.revenue_by_currency) ? stats.revenue_by_currency : [];
+  if (rows.length > 1) {
+    return rows.map(function (r) { return plMoney(r.value, r.currency); }).join(' + ');
+  }
+  if (rows.length === 1) return plMoney(rows[0].value, rows[0].currency);
+  // No currency named anywhere → no currency symbol: `plMoney` with a blank code prints the
+  // number alone. (`money()` was never defined; this tile threw before the deal tab's own
+  // formatter existed, and the dashboard showed a red "money is not defined" instead of a figure.)
+  return stats.total_revenue === null || stats.total_revenue === undefined
+    ? '—'
+    : plMoney(stats.total_revenue, PL_CURRENCY || '');
+}
+/* tab registry entry moved out of the base literal */
+TAB_RENDERERS['dashboard'] = () => {
+    return pageHeader('Dashboard', 'Overview of your CRM performance') +
+    '<div id="firstSteps"></div>' +
+    '<div class="stats-grid" id="statsGrid"><div class="loading-wrap"><div class="spinner"></div> Loading stats...</div></div>' +
+    '<div id="dashboardExtra"></div>';
+  };
+
+/* tab registry entry moved out of the base literal */
+TAB_LOADERS['dashboard'] = async () => {
+    const statsGridEl = document.getElementById('statsGrid');
+    if (!statsGridEl) return;
+    // EVERY tile names its SOURCE OF TRUTH and only ever renders a number that came back from it.
+    // This loader used to render eight tiles, six of them from keys GET /api/dashboard/stats has
+    // never answered (`stats.active_deals || stats.deals || 0`), so every tenant was shown a hard 0
+    // it could not tell from a real one — and the route's real won value had no surface at all
+    // (kanban t_02c55c8c).
+    //   total_contacts / total_companies / total_opportunities / total_revenue -> GET /api/dashboard/stats
+    //   Pipelines     -> GET /api/pipelines       (the tenant's ACTIVE pipelines — the read its tab makes)
+    //   Open Tickets  -> GET /api/tickets/stats   (count of status = 'open')
+    //   Tracked Links -> GET /api/tracked-links   (the tenant's links)
+    // A source that does not answer (module off -> 402, endpoint down) renders '—', never a fabricated
+    // 0. Two tiles were DROPPED because there is no source to name: "Emails Sent" (nothing in this API
+    // exposes a sent-email count) and "Events This Week" (GET /api/events filters by source /
+    // event_type only — there is no week window, so "this week" could only be guessed). The admin
+    // console carries the SAME tiles from the SAME keys: change the two shells together.
+    // A source BLOCKED BY THE PLAN is not a failure: 402 carries the server's own sentence
+    // ("Support tickets is not available on your current plan. Upgrade to access it."). Rendering a
+    // mute '—' for it made every Free account's Open Tickets tile look broken, with no way to tell
+    // a plan gate from an outage (measured in Chromium 2026-10-23, app.coreswiftcrm.com). A gated
+    // source now renders the tile with the plan note under its label and the server's sentence as
+    // its tooltip; a genuine failure still renders the bare '—'.
+    const source = async (p) => {
+      try { return { value: await API.get(p) }; }
+      catch (e) { return { value: null, gated: !!(e && e.planGate), note: (e && e.planMessage) || '' }; }
+    };
+    const cnt = (v) => (typeof v === 'number' && isFinite(v)) ? v : '—';
+    const money = (v) => (typeof v === 'number' && isFinite(v)) ? '$' + v.toFixed(2) : '—';
+    try {
+      const [statsS, pipesS, ticketsS, linksS] = await Promise.all([
+        source('/dashboard/stats'), source('/pipelines'), source('/tickets/stats'),
+        source('/tracked-links')
+      ]);
+      const stats = statsS.value, pipes = pipesS.value, tickets = ticketsS.value, links = linksS.value;
+      // The tile that IS gated names the LEVEL that carries it, and nothing else: the plan row
+      // settles it (support_tickets is false on Free and present on every paid plan), so the note
+      // does not depend on checkPlan() having landed yet — first paint said "this plan" otherwise.
+      const gateNote = ticketsS.gated ? 'On paid plans' : '';
+      let html = '';
+      if (stats || pipes || tickets || links || ticketsS.gated) {
+        const items = [
+          { icon:'👥', label:'Total Contacts', value: cnt(stats && stats.total_contacts) },
+          { icon:'🏢', label:'Companies', value: cnt(stats && stats.total_companies) },
+          { icon:'🎯', label:'Opportunities', value: cnt(stats && stats.total_opportunities) },
+          { icon:'💰', label:'Won Deal Value', value: dashWonValue(stats) },
+          { icon:'📈', label:'Pipelines', value: cnt(pipes && Array.isArray(pipes.pipelines) ? pipes.pipelines.length : null) },
+          { icon:'🎫', label:'Open Tickets', value: cnt(tickets && tickets.open), note: gateNote, tip: ticketsS.note },
+          { icon:'🔗', label:'Tracked Links', value: cnt(links && Array.isArray(links.links) ? links.links.length : null) },
+        ];
+        items.forEach(it => {
+          html += `<div class="stat-card${it.icon==='👥'?' accent':''}"${it.tip ? ` title="${escapeHtml(it.tip)}"` : ''}>
+            <div class="stat-icon">${it.icon}</div>
+            <div class="stat-value">${it.value}</div>
+            <div class="stat-label">${it.label}</div>
+            ${it.note ? `<div class="stat-note" style="font-size:11px;color:var(--text-secondary);margin-top:2px">${escapeHtml(it.note)}</div>` : ''}
+          </div>`;
+        });
+      }
+      statsGridEl.innerHTML = html || '<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Dashboard stats unavailable — no source answered.</p></div></div>';
+
+    // ── GET SET UP: what is actually true in this account ──────────────────────────────────────
+    // This card used to be a special case: it painted ONLY when seven counters were all zero, and it
+    // listed three hard-coded steps. So an account half set up — a domain added but never verified, a
+    // calendar with nothing bookable, no automation rule, a revoked API key — saw NOTHING and was
+    // told nothing, which is the "empty tables look like a broken product" trap. It now asks the
+    // server what is true: GET /api/account/setup answers nine checks from real rows, each with the
+    // console screen that closes it, so this is a to-do list with doors rather than advice.
+    (async function paintSetupCard(){
+      const box = document.getElementById('firstSteps');
+      if (!box) return;
+      let s = null;
+      try { s = await API.get('/account/setup'); } catch (_) { box.innerHTML = ''; return; }
+      if (!s || typeof s.done !== 'number' || !Array.isArray(s.steps)) { box.innerHTML = ''; return; }
+
+      const HIDDEN_KEY = 'crm_setup_hidden';
+      if (s.all_done) {
+        box.innerHTML = '<div class="card" data-setup-card="done" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:10px;align-items:center">' +
+          '<span style="font-size:18px">&#9989;</span>' +
+          '<div style="flex:1"><div style="font-weight:600">Everything is set up</div>' +
+          '<div style="color:var(--text-secondary);font-size:12px">All ' + s.total + ' checks pass: sending domain, inbox, booking, tags, automation, pipeline, contacts, API key and team.</div></div></div></div>';
+        return;
+      }
+      if (localStorage.getItem(HIDDEN_KEY) === '1') {
+        // Hidden is a COLLAPSE, never a delete: one line, and the way back is on it.
+        box.innerHTML = '<div class="card" data-setup-card="bar" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:10px;align-items:center;font-size:13px">' +
+          '<span style="flex:1;color:var(--text-secondary)">' + s.done + ' of ' + s.total + ' setup steps done' +
+          (s.next ? ' &mdash; next: <strong>' + escapeHtml(s.next.title) + '</strong>' : '') + '</span>' +
+          '<button type="button" class="btn btn-ghost btn-xs" data-setup-show="1">Show setup</button></div></div>';
+        return;
+      }
+
+      let h = '<div class="card" data-setup-card="full" style="margin-bottom:16px"><div class="card-body">';
+      h += '<div style="display:flex;align-items:flex-start;gap:12px;margin-bottom:6px">';
+      h += '<div style="flex:1"><h3 style="margin:0 0 4px">Get set up</h3>';
+      h += '<p style="color:var(--text-secondary);font-size:13px;margin:0">' + s.done + ' of ' + s.total +
+           ' done. Each line here is checked against your real data, not against whether anyone clicked it.' +
+           (s.next ? ' <strong>Next: ' + escapeHtml(s.next.title) + '.</strong>' : '') + '</p></div>';
+      h += '<button type="button" class="btn btn-ghost btn-xs" data-setup-hide="1" title="Hide this list — the count stays on the dashboard">Hide</button>';
+      h += '</div>';
+      s.steps.forEach(function (st, i) {
+        const dot = st.done
+          ? '<span style="flex:0 0 22px;height:22px;border-radius:50%;background:#dcfce7;color:#15803d;font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center">&#10003;</span>'
+          : '<span style="flex:0 0 22px;height:22px;border-radius:50%;background:var(--surface-2,#eef2ff);color:var(--text-secondary);font-weight:700;font-size:12px;display:flex;align-items:center;justify-content:center">' + (i + 1) + '</span>';
+        h += '<div data-setup-step="' + escapeHtmlAttr(st.key) + '" style="display:flex;gap:12px;align-items:flex-start;padding:10px 0' + (i ? ';border-top:1px solid var(--border,#e2e8f0)' : '') + '">';
+        h += dot;
+        h += '<div style="flex:1"><div style="font-weight:600;font-size:14px' + (st.done ? ';opacity:.65' : '') + '">' + escapeHtml(st.title) + '</div>';
+        h += '<div style="color:var(--text-secondary);font-size:12px;margin:2px 0 4px;max-width:62ch">' + escapeHtml(st.why) + '</div>';
+        h += '<div style="font-size:12px;color:var(--text-secondary)"><strong>' + escapeHtml(st.detail || '') + '</strong></div></div>';
+        if (!st.done && st.tab) {
+          h += '<button type="button" class="btn btn-primary btn-sm" data-setup-go="' + escapeHtmlAttr(st.tab) + '">Open</button>';
+        }
+        h += '</div>';
+      });
+      h += '</div></div>';
+      box.innerHTML = h;
+    })();
+    } catch(e) {
+      statsGridEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Dashboard stats unavailable: ${escapeHtml(String(e.message || e))}</p></div></div>`;
+    }
+    // The plan notices live in #dashboardExtra, which this loader RE-CREATES on every visit to the
+    // tab — so the usage readout has to be re-painted here, or a notice (the contacts ceiling, and
+    // the help desk's unreadable intake, kanban t_969f576a) renders at boot and then disappears the
+    // moment the tenant leaves the Dashboard and comes back. Same GET the boot issues, so the number
+    // is also current each time the tab opens.
+    loadUsage();
+  };

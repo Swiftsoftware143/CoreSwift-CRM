@@ -1,0 +1,799 @@
+/* CoreSwift console module: contacts
+ * Extracted verbatim from the single-file console (kanban t_19b1ae8a); every statement
+ * below is byte-identical to the monolith. This file owns the screens, state and API
+ * calls of its feature: removing it (and its nav line) removes exactly that feature.
+ */
+
+
+// Placeholder modal stubs
+// Contact create — POST /api/contacts (kanban t_fbb30c16). Until then this modal rendered its
+// inputs with NO ids and its Save button only called toast('Contact added'), so a contact could
+// never be created by hand and `company` could only arrive via a CSV import or a sister-app
+// capture.
+function showAddContactModal() {
+  showModal('Add Contact',
+    '<div class="form-group"><label>First name *</label><input type="text" id="ctAddFirst"></div>' +
+    '<div class="form-group"><label>Last name *</label><input type="text" id="ctAddLast"></div>' +
+    '<div class="form-group"><label>Email</label><input type="email" id="ctAddEmail"></div>' +
+    '<div class="form-group"><label>Phone</label><input type="text" id="ctAddPhone"></div>' +
+    '<div class="form-group"><label>Company</label><input type="text" id="ctAddCompany"></div>' +
+    // City and State are carried by every imported lead and by the directory onboarding flows, so
+    // they belong on the form that creates a contact by hand (they were missing entirely).
+    '<div class="form-group"><label>City</label><input type="text" id="ctAddCity"></div>' +
+    '<div class="form-group"><label>State</label><input type="text" id="ctAddState" placeholder="FL"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary btn-sm" data-ops="contact-create" onclick="saveNewContact()">Save</button>');
+}
+
+function ctModalValue(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
+
+async function saveNewContact() {
+  const first = ctModalValue('ctAddFirst'), last = ctModalValue('ctAddLast');
+  if (!first || !last) { toast('First and last name are required', 'error'); return; }
+  const body = { first_name: first, last_name: last };
+  const email = ctModalValue('ctAddEmail'), phone = ctModalValue('ctAddPhone'), company = ctModalValue('ctAddCompany');
+  if (email) body.email = email;
+  if (phone) body.phone = phone;
+  if (company) body.company = company;
+  const city = ctModalValue('ctAddCity'), state = ctModalValue('ctAddState');
+  if (city) body.city = city;
+  if (state) body.state = state;
+  try {
+    await API.post('/contacts', body);
+    closeModal();
+    toast('Contact created', 'success');
+    if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+  } catch (e) {
+    toast('Create failed: ' + e.message, 'error');
+  }
+}
+let CT_EDIT_ID = null;
+
+// Contact editor — GET /api/contacts/{id} then PATCH, so an existing contact (its company
+// included) can be corrected by hand. Until t_fbb30c16 this was
+// toast('Editing contact: ' + id): the per-row Edit button fetched nothing and saved nothing.
+// THE CONTACT CARD (David, 2026-11-25). "First and last name at the top but the person's title might be
+// right under it even before phone number and email... contact cards only show cards that's filled... if a
+// user opens a contact card and has to add a field specifically there's a button to do it."
+//
+// So the order is fixed for every user — name, title, phone, email, then the rest — and the CUSTOM fields
+// rendered are only the ones that hold a value. A contact with two custom values shows two rows, not
+// twenty blanks. The button at the bottom creates a field and re-opens the card with it ready to fill.
+async function editContact(id) {
+  let c;
+  try { c = await API.get('/contacts/' + encodeURIComponent(id)); }
+  catch (e) { toast('Could not load contact: ' + e.message, 'error'); return; }
+  if (!c || !c.id) { toast('Contact not found', 'error'); return; }
+  CT_EDIT_ID = id;
+  // Filled custom fields only. A failure here must not stop the card opening: the built-in fields are the
+  // reason somebody clicked.
+  let filled = [];
+  try { const d = await API.get('/contacts/' + encodeURIComponent(id) + '/fields'); filled = d.fields || []; }
+  catch (e) { filled = []; }
+  const customRows = filled.map(function (f) {
+    return '<div class="form-group" data-cf="' + escapeHtmlAttr(f.key) + '">' +
+      '<label>' + escapeHtml(f.label) + '</label>' +
+      '<input type="text" data-cfkey="' + escapeHtmlAttr(f.key) + '" value="' + escapeHtmlAttr(f.value || '') + '">' +
+      '</div>';
+  }).join('');
+  showModal('Contact',
+    '<div class="form-group"><label>First name *</label><input type="text" id="ctEditFirst" value="' + escapeHtmlAttr(c.first_name || '') + '"></div>' +
+    '<div class="form-group"><label>Last name *</label><input type="text" id="ctEditLast" value="' + escapeHtmlAttr(c.last_name || '') + '"></div>' +
+    // Title sits directly under the name, before phone and email.
+    '<div class="form-group"><label>Title</label><input type="text" id="ctEditTitle" value="' + escapeHtmlAttr(c.title || '') + '"></div>' +
+    '<div class="form-group"><label>Phone</label><input type="text" id="ctEditPhone" value="' + escapeHtmlAttr(c.phone || '') + '"></div>' +
+    '<div class="form-group"><label>Email</label><input type="email" id="ctEditEmail" value="' + escapeHtmlAttr(c.email || '') + '"></div>' +
+    '<div class="form-group"><label>Company</label><input type="text" id="ctEditCompany" value="' + escapeHtmlAttr(c.company || '') + '"></div>' +
+    '<div class="form-group"><label>City</label><input type="text" id="ctEditCity" value="' + escapeHtmlAttr(c.city || '') + '"></div>' +
+    '<div class="form-group"><label>State</label><input type="text" id="ctEditState" value="' + escapeHtmlAttr(c.state || '') + '"></div>' +
+    (customRows ? '<hr style="margin:12px 0;border:0;border-top:1px solid rgba(128,128,128,.25)">' + customRows : '') +
+    '<div class="form-group" style="margin-top:10px">' +
+      '<label style="font-weight:400;color:var(--text-secondary)">Add a field to this contact</label>' +
+      '<div style="display:flex;gap:8px">' +
+        '<input type="text" id="ctNewFieldLabel" placeholder="Field name, e.g. Sponsor tier" style="flex:1">' +
+        '<button class="btn btn-secondary btn-sm" onclick="addContactField()">Add a field</button>' +
+      '</div></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-danger btn-sm" data-ops="contact-delete-from-editor" onclick="deleteContactFromEditor()">Delete</button>' +
+    '<button class="btn btn-primary btn-sm" data-ops="contact-update" onclick="saveContactEdit()">Save</button>');
+}
+
+// Create a field on the fly from the card, then re-open the card so it can be filled immediately. The field
+// is a real account field from this moment: it appears on every contact's card that carries a value.
+async function addContactField() {
+  const label = (ctModalValue('ctNewFieldLabel') || '').trim();
+  if (!label) { toast('Name the field first', 'error'); return; }
+  try {
+    await API.post('/contacts/custom-fields', { label: label, field_type: 'text' });
+    toast('Field added — fill it in', 'success');
+    editContact(CT_EDIT_ID);
+  } catch (e) { toast('Could not add the field: ' + e.message, 'error'); }
+}
+
+// ── CONTACT FIELDS (2026-12-02) ──────────────────────────────────────────────────────
+// GET/POST /api/contacts/custom-fields had callers (the card's field list and "Add a field"),
+// but PATCH/DELETE /api/contacts/custom-fields/:id had none: a field could be created from a
+// contact card and then never renamed or retired, and the deal side of the same feature has had
+// both since 2026-11-21. This is the same manager, on the page whose records carry the fields.
+var CTF = { rows: [] };
+
+async function ctLoadFields() {
+  const el = document.getElementById('ctFieldsWrap');
+  if (!el) return;
+  let rows = [];
+  try {
+    const d = await API.get('/contacts/custom-fields');
+    rows = (d && Array.isArray(d.fields)) ? d.fields : [];
+  } catch (e) {
+    el.innerHTML = card('Contact fields', '<p style="color:var(--text-secondary)">Could not read your contact fields: ' + escapeHtml(e.message || String(e)) + '</p>');
+    return;
+  }
+  CTF.rows = rows;
+  const active = rows.filter(function (f) { return f.is_active !== false; });
+  const body = '<p style="color:var(--text-secondary);margin:0 0 10px">The extra details this account records on a contact. Retiring a field stops it appearing; the values already recorded are kept.</p>' +
+    (active.length
+      ? dataTable(['Name', 'Key', 'Type', ''], active.map(function (f) {
+          return [
+            '<strong>' + escapeHtml(f.label) + '</strong>',
+            '<code>' + escapeHtml(f.key) + '</code>',
+            escapeHtml(f.field_type || 'text'),
+            '<button type="button" class="btn btn-ghost btn-xs" data-ctf-rename="' + escapeHtmlAttr(String(f.id)) + '" data-ctf-label="' + escapeHtmlAttr(f.label) + '">Rename</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-ctf-retire="' + escapeHtmlAttr(String(f.id)) + '" data-ctf-label="' + escapeHtmlAttr(f.label) + '">Retire</button>'
+          ];
+        }), '')
+      : '<p style="color:var(--text-secondary);font-size:13px">No contact fields yet. Add one from any contact card ("Add a field to this contact").</p>');
+  el.innerHTML = card('Contact fields', body);
+}
+
+function ctFieldRename(id, label) {
+  showModal('Rename this contact field',
+    '<div class="form-group"><label>Name</label><input type="text" id="ctfLabel" value="' + escapeHtmlAttr(label) + '" autofocus></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">The key used by imports and agents does not change.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="ctfSave">Save</button>');
+  document.getElementById('ctfSave').onclick = async function () {
+    const v = (document.getElementById('ctfLabel').value || '').trim();
+    if (!v) { toast('Give the field a name', 'error'); return; }
+    try {
+      await API.patch('/contacts/custom-fields/' + encodeURIComponent(id), { label: v });
+      closeModal(); toast('Field renamed', 'success'); ctLoadFields();
+    } catch (e) { toast('Could not rename it: ' + (e.message || e), 'error'); }
+  };
+}
+
+async function ctFieldRetire(id, label) {
+  if (!confirm('Retire the contact field "' + label + '"? It stops appearing on cards and in the editor; values already recorded are kept.')) return;
+  try { await API.del('/contacts/custom-fields/' + encodeURIComponent(id)); toast('Field retired', 'success'); ctLoadFields(); }
+  catch (e) { toast('Could not retire it: ' + (e.message || e), 'error'); }
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target; if (!t || !t.closest) return;
+  const ren = t.closest('[data-ctf-rename]');
+  if (ren) { ev.preventDefault(); ctFieldRename(ren.getAttribute('data-ctf-rename'), ren.getAttribute('data-ctf-label')); return; }
+  const ret = t.closest('[data-ctf-retire]');
+  if (ret) { ev.preventDefault(); ctFieldRetire(ret.getAttribute('data-ctf-retire'), ret.getAttribute('data-ctf-label')); return; }
+});
+
+async function saveContactEdit() {
+  const id = CT_EDIT_ID;
+  if (!id) { toast('No contact selected', 'error'); return; }
+  const first = ctModalValue('ctEditFirst'), last = ctModalValue('ctEditLast');
+  if (!first || !last) { toast('First and last name are required', 'error'); return; }
+  try {
+    await API.patch('/contacts/' + encodeURIComponent(id), {
+      first_name: first, last_name: last,
+      email: ctModalValue('ctEditEmail'), phone: ctModalValue('ctEditPhone'),
+      title: ctModalValue('ctEditTitle'),
+      company: ctModalValue('ctEditCompany'),
+      city: ctModalValue('ctEditCity'), state: ctModalValue('ctEditState'),
+    });
+    // The custom fields on the card go to their own endpoint. Only the ones RENDERED are sent, which are the
+    // ones already filled — plus anything just typed. An empty box clears that field, which is how a value
+    // comes off a card without opening a manager.
+    const cfInputs = document.querySelectorAll('[data-cfkey]');
+    if (cfInputs.length) {
+      const values = {};
+      cfInputs.forEach(function (inp) { values[inp.getAttribute('data-cfkey')] = inp.value; });
+      try { await API.put('/contacts/' + encodeURIComponent(id) + '/fields', { values: values }); }
+      catch (e) { toast('Saved the contact, but a field was refused: ' + e.message, 'error'); }
+    }
+    closeModal();
+    toast('Contact updated', 'success');
+    if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+  } catch (e) {
+    toast('Update failed: ' + e.message, 'error');
+  }
+}
+// Delete a contact — DELETE /api/contacts/{id}, tenant-scoped and permanent. The console had no
+// caller for the endpoint, so a duplicate or a leftover test row could not be removed from the
+// product while the Duplicates screen tells the operator to "delete the others on the Contacts
+// screen". Same code as the served tree (/opt/swift/nginx/www-app/coreswift).
+function deleteContact(id) {
+  confirmThen('Delete this contact? This removes the record for good.', function () {
+    API.del('/contacts/' + encodeURIComponent(id))
+      .then(function () {
+        toast('Contact deleted', 'success');
+        if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+      })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
+}
+
+function deleteContactFromEditor() {
+  const id = CT_EDIT_ID;
+  if (!id) { toast('No contact selected', 'error'); return; }
+  confirmThen('Delete this contact? This removes the record for good.', function () {
+    API.del('/contacts/' + encodeURIComponent(id))
+      .then(function () {
+        closeModal();
+        CT_EDIT_ID = null;
+        toast('Contact deleted', 'success');
+        if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+      })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
+}
+
+// Company create + editor — POST /api/companies and GET/PATCH /api/companies/{id} (kanban
+// t_f582ff76). Both controls were toast-only: "+ Add Company" rendered three id-less inputs and
+// its Save was closeModal();toast('Company added') — no request, no row — and the per-row Edit
+// button was toast('Editing company: ' + id). A tenant could therefore neither create nor
+// correct a company from this tab, although the API has always supported both.
+const CO_FORM_FIELDS = [
+  { key: 'name',          label: 'Company name *', id: 'Name',     type: 'text' },
+  { key: 'domain',        label: 'Domain',         id: 'Domain',   type: 'text' },
+  { key: 'industry',      label: 'Industry',       id: 'Industry', type: 'text' },
+  { key: 'size',          label: 'Size',           id: 'Size',     type: 'text' },
+  { key: 'phone',         label: 'Phone',          id: 'Phone',    type: 'text' },
+  { key: 'email',         label: 'Email',          id: 'Email',    type: 'email' },
+  { key: 'website',       label: 'Website',        id: 'Website',  type: 'url' },
+  { key: 'address_line1', label: 'Address line 1', id: 'Addr1',    type: 'text' },
+  { key: 'address_line2', label: 'Address line 2', id: 'Addr2',    type: 'text' },
+  { key: 'city',          label: 'City',           id: 'City',     type: 'text' },
+  { key: 'state',         label: 'State',          id: 'State',    type: 'text' },
+  { key: 'postal_code',   label: 'Postal code',    id: 'Postal',   type: 'text' },
+  { key: 'country',       label: 'Country',        id: 'Country',  type: 'text' },
+  { key: 'description',   label: 'Description',    id: 'Description', type: 'textarea' },
+  { key: 'notes',         label: 'Notes',          id: 'Notes',    type: 'textarea' },
+];
+
+function coModalValue(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
+
+function coFieldHtml(prefix, f, val) {
+  const v = (val === null || val === undefined) ? '' : String(val);
+  const control = f.type === 'textarea'
+    ? '<textarea rows="3" id="' + prefix + f.id + '">' + escapeHtml(v) + '</textarea>'
+    : '<input type="' + f.type + '" id="' + prefix + f.id + '" value="' + escapeHtmlAttr(v) + '">';
+  return '<div class="form-group"><label>' + f.label + '</label>' + control + '</div>';
+}
+
+function showAddCompanyModal() {
+  showModal('Add Company',
+    CO_FORM_FIELDS.map(f => coFieldHtml('coAdd', f, '')).join(''),
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary btn-sm" data-ops="company-create" onclick="saveNewCompany()">Save</button>');
+}
+
+async function saveNewCompany() {
+  const name = coModalValue('coAddName');
+  if (!name) { toast('Company name is required', 'error'); return; }
+  // POST /api/companies takes every profile column as OPTIONAL (CreateCompanyRequest; only `name`
+  // is required), so blanks are omitted instead of stored as empty strings.
+  const body = { name: name };
+  CO_FORM_FIELDS.forEach(f => {
+    if (f.key === 'name') return;
+    const v = coModalValue('coAdd' + f.id);
+    if (v) body[f.key] = v;
+  });
+  try {
+    await API.post('/companies', body);
+    closeModal();
+    toast('Company created', 'success');
+    if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['companies']) TAB_LOADERS['companies']();
+  } catch (e) {
+    toast('Create failed: ' + e.message, 'error');
+  }
+}
+
+let CO_EDIT = null;   // { id, orig } — the row the editor was opened on
+
+// Company editor — GET /api/companies/{id} prefills it, PATCH /api/companies/{id} saves it.
+// Until t_f582ff76 this was toast('Editing company: ' + id), so the row was unreadable and
+// uneditable from the tab.
+async function editCompany(id) {
+  let c;
+  try { c = await API.get('/companies/' + encodeURIComponent(id)); }
+  catch (e) { toast('Could not load company: ' + e.message, 'error'); return; }
+  if (!c || !c.id) { toast('Company not found', 'error'); return; }
+  CO_EDIT = { id: id, orig: c };
+  showModal('Edit Company',
+    CO_FORM_FIELDS.map(f => coFieldHtml('coEdit', f, c[f.key])).join(''),
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary btn-sm" data-ops="company-update" onclick="saveCompanyEdit()">Save</button>');
+}
+
+async function saveCompanyEdit() {
+  const cur = CO_EDIT;
+  if (!cur || !cur.id) { toast('No company selected', 'error'); return; }
+  const name = coModalValue('coEditName');
+  if (!name) { toast('Company name is required', 'error'); return; }
+  // Only CHANGED fields are sent: PATCH binds every column as COALESCE($n, column)
+  // (src/companies/handlers.rs::update), so NULL means "leave it alone" and an empty string is the
+  // one value that CLEARS a text column. That is survivable here because `companies.domain` is
+  // indexed but NOT unique — the contact editor's blank-email 500 (idx_contacts_tenant_email) has
+  // no counterpart on this table (measured: \d companies).
+  const body = {};
+  CO_FORM_FIELDS.forEach(f => {
+    const v = coModalValue('coEdit' + f.id);
+    const raw = cur.orig[f.key];
+    const was = (raw === null || raw === undefined) ? '' : String(raw);
+    if (v !== was) body[f.key] = v;
+  });
+  if (!Object.keys(body).length) { closeModal(); toast('No changes to save', 'info'); return; }
+  try {
+    await API.patch('/companies/' + encodeURIComponent(cur.id), body);
+    closeModal();
+    toast('Company updated', 'success');
+    if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['companies']) TAB_LOADERS['companies']();
+  } catch (e) {
+    toast('Update failed: ' + e.message, 'error');
+  }
+}
+
+
+// ========== CONTACTS: SERVER PAGING + SERVER SEARCH (2026-12-01) ==========
+// GET /api/contacts and /api/contacts/search both answer {contacts, page, per_page, total}.
+// This state is what makes page 2..N reachable: before it, the tab rendered the first 50 rows
+// and the search box filtered only those rows (so contact 51 was invisible and unfindable).
+const CT_STATE = { page: 1, per_page: 50, q: '', total: 0, seq: 0 };
+let CT_SEARCH_TIMER = null;
+
+function ctPagerHtml(total, page, perPage) {
+  const pages = Math.max(1, Math.ceil(total / perPage));
+  const from = total === 0 ? 0 : (page - 1) * perPage + 1;
+  const to = Math.min(page * perPage, total);
+  const label = 'Showing ' + from + '\u2013' + to + ' of ' + total + ' contact' + (total === 1 ? '' : 's') +
+    (CT_STATE.q ? ' matching \u201c' + escapeHtml(CT_STATE.q) + '\u201d' : '');
+  let controls = '';
+  if (pages > 1) {
+    controls = '<span style="display:flex;gap:8px;align-items:center">' +
+      '<button class="btn btn-ghost btn-sm" type="button"' + (page <= 1 ? ' disabled' : '') + ' onclick="ctGo(' + (page - 1) + ')">\u2190 Previous</button>' +
+      '<span style="font-size:13px;color:var(--text-secondary)">Page ' + page + ' of ' + pages + '</span>' +
+      '<button class="btn btn-ghost btn-sm" type="button"' + (page >= pages ? ' disabled' : '') + ' onclick="ctGo(' + (page + 1) + ')">Next \u2192</button>' +
+      '</span>';
+  }
+  return '<div class="card" style="margin-top:12px"><div class="card-body" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">' +
+    '<span style="color:var(--text-secondary);font-size:13px">' + label + '</span>' + controls + '</div></div>';
+}
+
+async function ctLoadContacts() {
+  const el = document.getElementById('contactsTable');
+  const pager = document.getElementById('contactsPager');
+  if (!el) return;
+  const seq = ++CT_STATE.seq;
+  const q = CT_STATE.q;
+  const paging = 'page=' + CT_STATE.page + '&per_page=' + CT_STATE.per_page;
+  try {
+    const data = q
+      ? await API.get('/contacts/search?q=' + encodeURIComponent(q) + '&' + paging)
+      : await API.get('/contacts?' + paging);
+    if (seq !== CT_STATE.seq) return; // a newer keystroke or page already asked
+    const contacts = famList(data, 'contacts');
+    const list = Array.isArray(contacts) ? contacts : [];
+    CT_STATE.total = Number((data && data.total) || list.length) || 0;
+    const rows = list.map(c => [
+      escapeHtml(c.name || c.full_name || ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || '\u2014'),
+      escapeHtml(c.email || '\u2014'),
+      escapeHtml(c.phone || '\u2014'),
+      escapeHtml(c.company || c.company_name || '\u2014'),
+      escapeHtml(c.city || '\u2014'),
+      `<button class="btn btn-ghost btn-xs" onclick="editContact('${c.id}')">Edit</button> <button class="btn btn-ghost btn-xs" onclick="ctOpenTags('${c.id}')">Tags</button> <button class="btn btn-ghost btn-xs" data-ops="contact-delete" onclick="deleteContact('${c.id}')">Delete</button>`
+    ]);
+    el.innerHTML = dataTable(
+      ['Name','Email','Phone','Company','City','Actions'], rows,
+      q ? 'No contacts match \u201c' + escapeHtml(q) + '\u201d.' : 'No contacts yet. Add your first contact to get started.'
+    );
+    if (pager) pager.innerHTML = ctPagerHtml(CT_STATE.total, CT_STATE.page, CT_STATE.per_page);
+  } catch (e) {
+    if (seq !== CT_STATE.seq) return;
+    el.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('your contacts'))}</p></div></div>`;
+    if (pager) pager.innerHTML = '';
+  }
+}
+
+function ctGo(page) {
+  if (!page || page < 1) return;
+  CT_STATE.page = page;
+  ctLoadContacts();
+}
+
+function ctSearch(value) {
+  clearTimeout(CT_SEARCH_TIMER);
+  CT_SEARCH_TIMER = setTimeout(() => {
+    const q = (value || '').trim();
+    if (q === CT_STATE.q) return;
+    CT_STATE.q = q;
+    CT_STATE.page = 1;
+    ctLoadContacts();
+  }, 300);
+}
+
+// Contact/company filters
+function filterContacts(query) {
+  // Simple client-side filter on table text
+  const table = document.querySelector('#contactsTable table');
+  if (!table) return;
+  const rows = table.querySelectorAll('tbody tr');
+  const q = query.toLowerCase();
+  rows.forEach(row => {
+    row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+function filterCompanies(query) {
+  const table = document.querySelector('#companiesTable table');
+  if (!table) return;
+  const rows = table.querySelectorAll('tbody tr');
+  const q = query.toLowerCase();
+  rows.forEach(row => {
+    row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
+  });
+}
+async function loadTagsTab() {
+  const el = document.getElementById('tagsTable');
+  if (!el) return;
+  try {
+    const cats = famList(await API.get('/tags/categories'), 'categories');
+    const tags = famList(await API.get('/tags'), 'tags');
+    let h = card('Categories (' + cats.length + ')',
+      dataTable(['Name', 'Colour', 'Created', 'Actions'],
+        cats.map(function (c) {
+          return [
+            fh(c.name),
+            '<span class="badge" style="background:' + (c.color || 'var(--accent-subtle)') + ';color:#fff">' + fh(c.color) + '</span>',
+            c.created_at ? new Date(c.created_at).toLocaleDateString() : '—',
+            '<button class="btn btn-ghost btn-xs" onclick="tgToggleExclusive(\'' + c.id + '\',' + (c.is_exclusive ? 'false' : 'true') + ')">'
+            + (c.is_exclusive ? 'Allow several' : 'Only one at a time') + '</button>' +
+          '<button class="btn btn-ghost btn-xs" onclick="tgDeleteCategory(\'' + c.id + '\')">Delete</button>'
+          ];
+        }), 'No categories yet — create one to group your tags.'), '');
+    h += '<br>' + card('Tags (' + tags.length + ')',
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        (tags.length ? tags.map(function (t) {
+          const cat = cats.find(function (c) { return c.id === t.category_id; });
+          return '<span class="badge" style="background:' + (t.color || '#6366f1') + ';color:' + csBadgeInk(t.color) + ';padding:6px 12px">' +
+            escapeHtml(t.name) + (cat ? ' · ' + escapeHtml(cat.name) : '') +
+            ' <a href="#" style="color:inherit" onclick="tgDeleteTag(\'' + t.id + '\');return false" title="Delete tag">✕</a></span>';
+        }).join('') : '<span class="config-desc">No tags yet.</span>') + '</div>', '');
+    el.innerHTML = h;
+  } catch (e) { famErr(el, 'Tags', e); }
+}
+function tgToggleExclusive(id, on) {
+  API.patch('/tags/categories/' + id, { is_exclusive: on })
+    .then(function () {
+      toast(on ? 'One tag at a time from now on.' : 'Several tags from this category allowed.', 'success');
+      loadTagsTab();
+    })
+    .catch(function (e) { toast('Could not change: ' + e.message, 'error'); });
+}
+function tgDeleteCategory(id) {
+  confirmThen('Delete this category? Tags keep their name but lose the grouping.', function () {
+    API.del('/tags/categories/' + id)
+      .then(function () { toast('Category deleted', 'success'); loadTagsTab(); })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
+}
+function tgDeleteTag(id) {
+  confirmThen('Delete this tag?', function () {
+    API.del('/tags/' + id)
+      .then(function () { toast('Tag deleted', 'success'); loadTagsTab(); })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
+}
+
+// ── Tags on a contact (assign / unassign / read the entity's tags) ──────────
+// ── CSV import / export — guide.html §19 (kanban t_d1b3f5c4) ────────────────
+// The API is POST /api/csv/preview, POST /api/csv/import/contacts and
+// GET /api/csv/export/contacts. API.call() is JSON-only (it prefixes /api and
+// JSON.stringify()s the body), so these talk to the CSV routes with a raw
+// fetch and carry the tenant's own bearer token.
+let CT_CSV_PENDING = null;
+
+const CT_CSV_FIELDS = [
+  ['first_name', ['firstname', 'givenname', 'fname']],
+  ['last_name', ['lastname', 'surname', 'familyname', 'lname']],
+  ['email', ['email', 'emailaddress', 'mail']],
+  ['phone', ['phone', 'phonenumber', 'mobile', 'tel', 'telephone']],
+  ['title', ['title', 'jobtitle', 'position']],
+  ['company', ['company', 'companyname', 'organization', 'organisation']],
+  ['notes', ['notes', 'note', 'comments']],
+  ['address_line1', ['address', 'addressline1', 'street']],
+  ['city', ['city', 'town']],
+  ['state', ['state', 'province', 'region']],
+  ['postal_code', ['postalcode', 'zip', 'zipcode']],
+  ['country', ['country']]
+];
+
+function ctCsvNorm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, ''); }
+
+function ctCsvMap(headers) {
+  const used = {};
+  const out = [];
+  headers.forEach(function (h) {
+    const n = ctCsvNorm(h);
+    let field = null;
+    CT_CSV_FIELDS.forEach(function (pair) {
+      if (field || used[pair[0]]) return;
+      if (ctCsvNorm(pair[0]) === n || pair[1].indexOf(n) >= 0) field = pair[0];
+    });
+    if (field) { used[field] = true; out.push({ csv_header: String(h), contact_field: field }); }
+  });
+  return out;
+}
+
+async function ctCsvFetch(path, opts) {
+  const o = opts || {};
+  o.headers = Object.assign({}, o.headers || {}, { Authorization: 'Bearer ' + STATE.token });
+  const res = await fetch('/api/csv/' + path, o);
+  if (res.status === 401) { logout(true); throw new Error('Session expired'); }
+  if (!res.ok) {
+    let msg = 'HTTP ' + res.status;
+    try { const e = await res.json(); if (typeof e.message === 'string') msg = e.message; } catch (_) {}
+    throw new Error(msg);
+  }
+  return res;
+}
+
+function ctCsvPreviewBody(headers, map, sample) {
+  const mapped = {};
+  map.forEach(function (m) { mapped[m.csv_header] = m.contact_field; });
+  let chips = '';
+  headers.forEach(function (h) {
+    const f = mapped[h];
+    chips += '<span class="badge ' + (f ? 'badge-success' : 'badge-muted') +
+      '" style="margin:2px;display:inline-block">' + escapeHtml(h) +
+      (f ? ' &rarr; ' + escapeHtml(f) : ' (skipped)') + '</span>';
+  });
+  let table = '';
+  if (sample && sample.length) {
+    table = '<div class="table-wrap" style="margin-top:12px"><table><thead><tr>' +
+      headers.map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('') +
+      '</tr></thead><tbody>' +
+      sample.map(function (r) {
+        return '<tr>' + headers.map(function (_, i) {
+          return '<td>' + escapeHtml(r[i] || '') + '</td>';
+        }).join('') + '</tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  return '<p style="margin:0 0 8px">CoreSwift read the header row. Columns map like this; unmatched ones are skipped.</p>' +
+    '<div>' + chips + '</div>' + table +
+    '<p style="margin:12px 0 0;color:var(--text-secondary)">Up to 500 rows per import.</p>';
+}
+
+function ctCsvImportPick() {
+  let inp = document.getElementById('ctCsvFile');
+  if (!inp) {
+    inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.csv,text/csv';
+    inp.id = 'ctCsvFile';
+    inp.style.display = 'none';
+    document.body.appendChild(inp);
+    inp.addEventListener('change', function () {
+      if (inp.files && inp.files[0]) ctCsvPreview(inp.files[0]);
+    });
+  }
+  inp.value = '';
+  inp.click();
+}
+
+async function ctCsvPreview(file) {
+  CT_CSV_PENDING = null;
+  showModal('Import contacts from CSV',
+    '<div id="ctCsvBody"><div class="loading-wrap"><div class="spinner"></div> Reading ' +
+      escapeHtml(file.name) + '...</div></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="ctCsvGo" disabled onclick="ctCsvImport()">Import</button>');
+  const fd = new FormData();
+  fd.append('file', file);
+  const body = document.getElementById('ctCsvBody');
+  let d;
+  try {
+    d = await (await ctCsvFetch('preview', { method: 'POST', body: fd })).json();
+  } catch (e) {
+    if (body) body.innerHTML = icErr('Could not read the CSV', e.message);
+    return;
+  }
+  const headers = (d && d.headers) || [];
+  const map = ctCsvMap(headers);
+  if (body && !map.length) {
+    body.innerHTML = icErr('No importable columns found',
+      'None of these headers match a contact field: ' + headers.join(', '));
+    return;
+  }
+  CT_CSV_PENDING = { file: file, map: map };
+  if (body) body.innerHTML = ctCsvPreviewBody(headers, map, (d && d.sample_rows) || []);
+  const go = document.getElementById('ctCsvGo');
+  if (go) go.disabled = false;
+}
+
+async function ctCsvImport() {
+  if (!CT_CSV_PENDING) return;
+  const fd = new FormData();
+  fd.append('file', CT_CSV_PENDING.file);
+  fd.append('mappings', JSON.stringify(CT_CSV_PENDING.map));
+  const body = document.getElementById('ctCsvBody');
+  if (body) body.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Importing...</div>';
+  let d;
+  try {
+    d = await (await ctCsvFetch('import/contacts', { method: 'POST', body: fd })).json();
+  } catch (e) {
+    if (body) body.innerHTML = icErr('Import failed', e.message);
+    return;
+  }
+  closeModal();
+  CT_CSV_PENDING = null;
+  toast('Imported ' + d.imported + ' contact' + (d.imported === 1 ? '' : 's') +
+    (d.skipped ? ' (' + d.skipped + ' skipped)' : ''), d.skipped ? 'info' : 'success');
+  if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+}
+
+async function csvExportContacts() {
+  try {
+    const res = await ctCsvFetch('export/contacts');
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'contacts_export.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+    toast('Contacts exported', 'success');
+  } catch (e) {
+    toast('Export failed: ' + e.message, 'error');
+  }
+}
+
+async function ctOpenTags(cid) {
+  showModal('Tags on this contact',
+    '<div id="ctTagsBody"><div class="loading-wrap"><div class="spinner"></div> Loading tags...</div></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  let who = '';
+  try { const c = await API.get('/contacts/' + encodeURIComponent(cid));
+        who = (c && (c.name || ((c.first_name || '') + ' ' + (c.last_name || '')).trim())) || ''; } catch (e) {}
+  const title = document.querySelector('#modalContainer h3');
+  if (title && who) title.textContent = 'Tags — ' + who;
+  await ctLoadTags(cid);
+}
+
+async function ctLoadTags(cid) {
+  const body = document.getElementById('ctTagsBody');
+  if (!body) return;
+  let all = [], mine = [];
+  try {
+    all = famList(await API.get('/tags'), 'tags');
+    const d = await API.get('/tags/entity/contact/' + encodeURIComponent(cid));
+    mine = (d && (d.assignments || d.tags)) || [];
+    if (d && d.assignments) {
+      // `assignments` carries the assignment id the DELETE route needs; `tags` is the
+      // tag rows themselves (kept unchanged for existing consumers).
+      mine = d.assignments.map(function (a) {
+        const t = (d.tags || []).filter(function (x) { return x.id === a.tag_id; })[0] || {};
+        return { assignment_id: a.id, tag_id: a.tag_id, id: a.tag_id, name: t.name, color: t.color };
+      });
+    } else {
+      mine = mine.map(function (t) { return { assignment_id: null, tag_id: t.id, id: t.id, name: t.name, color: t.color }; });
+    }
+  } catch (e) { body.innerHTML = icErr('Could not read tags', e.message); return; }
+
+  const assignedIds = mine.map(function (m) { return m.tag_id; });
+  const avail = all.filter(function (t) { return assignedIds.indexOf(t.id) < 0; });
+  body.innerHTML =
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
+      (mine.length ? mine.map(function (m) {
+        return '<span class="badge" style="background:' + escapeHtmlAttr(m.color || '#6366f1') +
+          ';color:' + csBadgeInk(m.color) + ';padding:6px 12px">' + escapeHtml(m.name || m.tag_id) +
+          (m.assignment_id ? ' <a href="#" style="color:inherit" onclick="ctUnassignTag(\'' + escapeHtmlAttr(cid) + '\',\'' +
+            escapeHtmlAttr(m.assignment_id) + '\');return false" title="Remove tag">✕</a>' : '') +
+          '</span>';
+      }).join('') : '<span class="config-desc">No tags on this contact yet.</span>') +
+    '</div>' +
+    '<div style="display:flex;gap:8px;align-items:flex-end">' +
+      '<div style="flex:1"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Add a tag</label>' +
+      '<select id="ctTagPick">' + (avail.length
+        ? avail.map(function (t) { return '<option value="' + escapeHtmlAttr(t.id) + '">' + escapeHtml(t.name) + '</option>'; }).join('')
+        : '<option value="">No tags left to add</option>') + '</select></div>' +
+      '<button class="btn btn-primary btn-sm" id="ctTagAdd"' + (avail.length ? '' : ' disabled') + '>Assign</button>' +
+    '</div>' +
+    (all.length ? '' : '<p style="color:var(--text-secondary);margin-top:10px">No tags exist yet — create some on the Tags tab.</p>');
+  const add = document.getElementById('ctTagAdd');
+  if (add) add.addEventListener('click', function () {
+    const sel = document.getElementById('ctTagPick');
+    if (sel && sel.value) ctAssignTag(cid, sel.value);
+  });
+}
+
+async function ctAssignTag(cid, tagId) {
+  try {
+    await API.post('/tags/assign', { tag_id: tagId, entity_type: 'contact', entity_id: cid });
+    toast('Tag assigned', 'success');
+  } catch (e) { toast('Could not assign: ' + e.message, 'error'); }
+  await ctLoadTags(cid);
+  if (typeof loadTagsTab === 'function' && document.getElementById('tagsTable')) loadTagsTab();
+}
+
+async function ctUnassignTag(cid, assignmentId) {
+  try {
+    await API.del('/tags/assign/' + encodeURIComponent(assignmentId));
+    toast('Tag removed', 'success');
+  } catch (e) { toast('Could not remove: ' + e.message, 'error'); }
+  await ctLoadTags(cid);
+  if (typeof loadTagsTab === 'function' && document.getElementById('tagsTable')) loadTagsTab();
+}
+/* tab registry entry moved out of the base literal */
+TAB_RENDERERS['contacts'] = () => {
+    return pageHeader('Contacts', 'Manage your contacts and leads',
+      '<button class="btn btn-primary btn-sm" onclick="showAddContactModal()">+ Add Contact</button>' +
+      '<button class="btn btn-secondary btn-sm" onclick="ctCsvImportPick()">⬆ Import CSV</button>' +
+      '<button class="btn btn-secondary btn-sm" onclick="csvExportContacts()">⬇ Export CSV</button>') +
+    '<div class="search-bar"><input type="text" id="contactsSearch" placeholder="Search contacts..." oninput="ctSearch(this.value)"></div>' +
+    '<div id="contactsTable"><div class="loading-wrap"><div class="spinner"></div> Loading contacts...</div></div>' +
+    '<div id="contactsPager"></div>' +
+    '<div id="ctFieldsWrap" style="margin-top:16px"></div>';
+  };
+
+/* tab registry entry moved out of the base literal */
+TAB_RENDERERS['companies'] = () => {
+    return pageHeader('Companies', 'Organizations in your CRM',
+      '<button class="btn btn-primary btn-sm" onclick="showAddCompanyModal()">+ Add Company</button>') +
+    '<div class="search-bar"><input type="text" placeholder="Search companies..." oninput="filterCompanies(this.value)"></div>' +
+    '<div id="companiesTable"><div class="loading-wrap"><div class="spinner"></div> Loading companies...</div></div>';
+  };
+
+/* tab registry entry moved out of the base literal */
+TAB_LOADERS['contacts'] = async () => {
+    // SERVER-PAGED list (2026-12-01). This loader used to fetch `/contacts` with no page
+    // argument and render `contacts.slice(0, 50)`, so a workspace with more than 50 contacts
+    // could never SEE or SEARCH the rest: the table stopped at 50 and the search box filtered
+    // only the rows already on screen. GET /api/contacts now answers `total` beside the page,
+    // and the search box asks the server (/contacts/search) instead of hiding DOM rows.
+    const contactsTableEl = document.getElementById('contactsTable');
+    if (!contactsTableEl) return;
+    CT_STATE.page = 1;
+    await ctLoadContacts();
+    ctLoadFields();
+  };
+
+/* tab registry entry moved out of the base literal */
+TAB_LOADERS['companies'] = async () => {
+    const companiesTableEl = document.getElementById('companiesTable');
+    if (!companiesTableEl) return;
+    try {
+      const companies = famList(await API.get('/companies'), 'companies');
+      let rows = [];
+      if (Array.isArray(companies)) {
+        rows = companies.slice(0, 50).map(c => [
+          escapeHtml(c.name || '—'),
+          escapeHtml(c.industry || '—'),
+          escapeHtml(c.email || '—'),
+          escapeHtml(c.website || '—'),
+          c.contact_count || c.contacts_count || '0',
+          // The Status cell that used to sit here is gone: it rendered `c.status || 'active'`,
+          // a key GET /api/companies has never returned — `companies` has no `status` column and
+          // `Company` (src/companies/models.rs) has no `status` field — so the badge showed the same
+          // muted text on every row of every tenant. It is deliberately NOT re-fed from `is_active`:
+          // the list (src/companies/handlers.rs:21) filters `WHERE is_active = true`, so a rendered
+          // row is active by construction and a PATCH that clears it makes the row leave the table
+          // (measured live). Removing the column is the honest arm (kanban t_4b1081bf).
+          `<button class="btn btn-ghost btn-xs" onclick="editCompany('${c.id}')">Edit</button>`
+        ]);
+      }
+      companiesTableEl.innerHTML = dataTable(
+        ['Name','Industry','Email','Website','Contacts',''], rows,
+        'No companies yet. Add your first company.'
+      );
+    } catch(e) {
+      companiesTableEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('your companies'))}</p></div></div>`;
+    }
+  };

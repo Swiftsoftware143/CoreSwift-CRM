@@ -1,0 +1,1500 @@
+/* CoreSwift console module: core
+ * Extracted verbatim from the single-file console (kanban t_19b1ae8a); every statement
+ * below is byte-identical to the monolith. This file owns the screens, state and API
+ * calls of its feature: removing it (and its nav line) removes exactly that feature.
+ */
+
+
+
+
+const STATE = {
+  token: null,
+  user: null,
+  activeTab: 'dashboard',
+  portalUrl: '',   // CS-22: the customer "My Support" URL, filled from GET /api/tickets
+  ticketView: 'open',   // which saved view the ticket list is showing (server-side predicate)
+  ticketQuery: '',      // the search box: a number, an email, a name or words from the subject
+  sidebarCollapsed: false,
+  planName: '',    // set by checkPlan() from the tenant's OWN plan row; '' = not known, never a guess
+  planId: null,    // that plan's id — the upgrade modal's Current badge keys off this, not off a name
+  providers: {},
+  integrations: {},
+  workspace: null  // the workspace this session is working in {id,name,is_default}; set by loadWorkspaces()
+};
+
+// A module the workspace's plan does not include must not offer its own write action: the button
+// can only answer 402. Measured 2026-10-16 in Chromium (Free workspace, app.coreswiftcrm.com): the
+// Round Robin pane printed the lock AND its "+ New Team" opened a working Create form, whose POST
+// was then refused — the customer filled in a form that could never save.
+//
+// Called from BOTH 402 doors: `API.call` and the Webhooks loader's own fetch (`err.locked`), which
+// predates API.call and does not go through it. Gated on the pane body actually carrying the
+// server's sentence, so a 402 raised by a single TILE (the dashboard's /tickets/stats) never hides
+// a pane's unrelated actions. The observer re-applies the hide for a bounded window because a pane
+// can render its lock and then re-render its own header, which would put the button straight back.
+function hideLockedPaneActions(planMessage) {
+  const panels = document.getElementById('tabPanels');
+  if (!panels || !planMessage) return;
+  const hide = function () {
+    if ((panels.innerText || '').indexOf(planMessage) === -1) return;
+    panels.querySelectorAll('.page-actions .btn').forEach(function (b) {
+      // A control explicitly marked as navigation stays usable: the Support Tickets pane's
+      // "My Support" opens the customer portal, whose intake is deliberately NOT plan-gated.
+      if (b.hasAttribute('data-keep-on-lock')) return;
+      if (b.style.display !== 'none') b.style.display = 'none';
+    });
+  };
+  hide();
+  const obs = new MutationObserver(hide);
+  obs.observe(panels, { childList: true, subtree: true, characterData: true });
+  setTimeout(function () { obs.disconnect(); }, 8000);
+}
+
+const API = {
+  // Exchange the stored refresh token for a new access token. Returns true when the session was
+  // extended, false when the refresh token is gone or refused (then the caller signs out).
+  async tryRefresh() {
+    let rt = null;
+    try { rt = localStorage.getItem('crm_refresh'); } catch (_) { return false; }
+    if (!rt) return false;
+    try {
+      const r = await fetch('/api/auth/refresh', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refresh_token: rt })
+      });
+      if (!r.ok) return false;
+      const d = await r.json();
+      const tok = d.token || d.access_token || d.accessToken;
+      if (!tok) return false;
+      STATE.token = tok;
+  csSyncSessionCookie(tok);
+      localStorage.setItem('crm_token', tok);
+      if (d.refresh_token) localStorage.setItem('crm_refresh', d.refresh_token);
+      return true;
+    } catch (_) { return false; }
+  },
+  async call(method, path, body) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (STATE.token) headers['Authorization'] = `Bearer ${STATE.token}`;
+    const opts = { method, headers };
+    if (body) opts.body = JSON.stringify(body);
+    let res = await fetch('/api' + path, opts);
+    // ONE SILENT REFRESH (2026-11-21). POST /api/auth/refresh existed with no caller, so an
+    // expiring token ended the session in the middle of a form. Try the refresh token once, replay
+    // the request, and only sign out if THAT fails — a live session should not be interrupted by a
+    // clock.
+    if (res.status === 401 && !opts.__retried) {
+      const fresh = await API.tryRefresh();
+      if (fresh) {
+        opts.__retried = true;
+        headers['Authorization'] = `Bearer ${STATE.token}`;
+        res = await fetch('/api' + path, opts);
+      }
+    }
+    if (res.status === 401) { logout(true); throw new Error('Session expired'); }
+    if (res.status === 402) {
+      showUpgradeBanner();
+      // The gate answers a human sentence on every module and every ceiling: "Support tickets is not
+      // available on your current plan. Upgrade to access it." (measured 2026-10-11). That sentence
+      // now goes on BOTH planMessage and message, so a panel or toast that prints e.message names the
+      // limit instead of the old internal words "Payment required" — which a free-tier workspace used
+      // to see on the Rules panel, on ticket creation and on the Industries ceiling toast (all three
+      // measured in Chromium 2026-10-12). `planGate` is the flag to test; do NOT test the old string.
+      let planMessage = 'This feature is not included in your current plan. Upgrade to access it.';
+      try {
+        const d = await res.clone().json();
+        const pick = [d.error, d.message, d.detail].find(function (v) {
+          return typeof v === 'string' && v.trim();
+        });
+        if (pick) planMessage = pick;
+      } catch (_) {}
+      const err = new Error(planMessage);
+      err.planGate = true;
+      err.planMessage = planMessage;
+      hideLockedPaneActions(planMessage);
+      throw err;
+    }
+    if (!res.ok) {
+      let msg = `HTTP ${res.status}`;
+      // Failures answer {"error": true, "message": "<human text>"} (src/errors.rs) — a BOOLEAN
+      // `error` flag with the text in `message`. Reading `e.error` first therefore threw the flag
+      // and every failed request in the workspace reported the literal string "true" instead of
+      // the reason (e.g. 404 "No affiliate profile" rendered as "true"). Only strings are usable.
+      try {
+        const e = await res.json();
+        const pick = [e.error, e.message, e.detail, e.error_description]
+          .find(v => typeof v === 'string' && v.trim());
+        msg = pick || msg;
+      } catch(_){}
+      throw new Error(msg);
+    }
+    return res.status === 204 ? null : res.json();
+  },
+  get(path) { return this.call('GET', path); },
+  post(path, body) { return this.call('POST', path, body); },
+  put(path, body) { return this.call('PUT', path, body); },
+  patch(path, body) { return this.call('PATCH', path, body); },
+  del(path) { return this.call('DELETE', path); }
+};
+
+// `enabled === null` clears the override (the plan decides again). The server answers with the
+// RESOLVED state, which is printed verbatim — the console never claims a grant it did not write.
+// Operator-facing words, not schema words (David reads these panels).
+function plainKey(key) {
+  return String(key || '').replace(/_/g, ' ').replace(/\b[a-z]/g, function (c) { return c.toUpperCase(); });
+}
+function plainSource(source) {
+  switch (source) {
+    case 'tenant_override': return 'set for this workspace';
+    case 'plan_module': return 'included in the plan';
+    case 'plan_feature': return 'included in the plan';
+    case 'no_plan': return 'no plan on this workspace';
+    case 'unassigned': return 'not included in this plan';
+    default: return String(source || '?');
+  }
+}
+function plainStatus(status) {
+  switch (status) {
+    case 'active': return 'active';
+    case 'trialing': return 'on trial';
+    case 'past_due': return 'payment past due';
+    case 'canceled': return 'cancelled';
+    default: return String(status || '');
+  }
+}
+function plainCycle(cycle) {
+  switch (cycle) {
+    case 'monthly': return 'billed monthly';
+    case 'yearly': case 'annual': case 'annually': return 'billed yearly';
+    default: return '';
+  }
+}
+// What the operator reads: the plan by NAME, its state and how it is billed — never the slug.
+function planLine(d) {
+  if (!d) return 'none';
+  if (d.plan) {
+    const bits = [d.plan.name || plainKey(d.plan.slug)];
+    const st = plainStatus(d.plan.status);
+    if (st) bits.push(st);
+    // A free plan is not billed, whatever cycle the row carries.
+    const free = (d.plan.slug || '') === 'free' || /free/i.test(d.plan.name || '');
+    const cycle = free ? '' : plainCycle(d.plan.billing_cycle);
+    const line = bits.join(' · ');
+    return cycle ? line + ' — ' + cycle : line;
+  }
+  return d.no_plan ? 'no plan — every feature is granted' : 'none';
+}
+
+// Toast
+function toast(msg, type='info') {
+  const c = document.getElementById('toastContainer');
+  const icons = { success:'✓', error:'✕', info:'ℹ', warning:'⚠' };
+  const t = document.createElement('div');
+  t.className = 'toast toast-'+type;
+  t.innerHTML = `<span>${icons[type]||''}</span><span>${escapeHtml(msg)}</span><button class="toast-close" onclick="this.parentElement.remove()">✕</button>`;
+  c.appendChild(t);
+  setTimeout(() => { if(t.parentElement) t.remove(); }, 5000);
+}
+
+function escapeHtml(s) {
+  const d = document.createElement('div');
+  d.textContent = s;
+  return d.innerHTML;
+}
+
+// Tag chips carry a COLOUR THE USER PICKED, so a fixed white label cannot be guaranteed to clear
+// WCAG AA: white on indigo-500 is 4.46:1 (axe, kanban t_ba8d1cbf). Pick the ink that actually has
+// the higher contrast against the stored colour, so every chip a customer creates is readable in
+// both themes. Unknown/non-hex values fall back to the theme accent.
+function csBadgeInk(colour) {
+  var c = String(colour || '').trim();
+  if (!/^#[0-9a-fA-F]{6}$/.test(c)) return '#fff';
+  function ch(i) { return parseInt(c.substr(i, 2), 16) / 255; }
+  function lin(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+  var L = 0.2126 * lin(ch(1)) + 0.7152 * lin(ch(3)) + 0.0722 * lin(ch(5));
+  var whiteInk = 1.05 / (L + 0.05);        // contrast of #fff text on this colour
+  var blackInk = (L + 0.05) / 0.05;        // contrast of #111827 text on this colour
+  return blackInk >= whiteInk ? '#000000' : '#fff';
+}
+
+// Human-readable labels for the user_role enum. The admin Users panel used to print the raw DB
+// enum (`agency_admin`, `company_admin`, `team_member`, …) and, when a role was missing, fell
+// back to the bare word "user" — so an operator read database internals instead of a role.
+// Known values get a proper label; an unknown value is shown as-is (honest, no invented role);
+// a MISSING one shows an em-dash, never a made-up "user".
+const ROLE_LABELS = {
+  owner: 'Owner', admin: 'Admin', super_admin: 'Super admin',
+  agency_admin: 'Agency admin', client_admin: 'Client admin', company_admin: 'Company admin',
+  team_member: 'Team member', member: 'Member', user: 'Member'
+};
+function roleLabel(r) {
+  if (!r) return '—';
+  return ROLE_LABELS[r] || r;
+}
+
+// Modal
+function showModal(title, bodyHtml, footerHtml, large) {
+  const c = document.getElementById('modalContainer');
+  c.innerHTML = `
+    <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+      <div class="modal${large?' modal-lg':''}">
+        <div class="modal-header">
+          <h3>${title}</h3>
+          <button class="btn-icon" onclick="closeModal()">✕</button>
+        </div>
+        <div class="modal-body">${bodyHtml}</div>
+        ${footerHtml ? `<div class="modal-footer">${footerHtml}</div>` : ''}
+      </div>
+    </div>`;
+  a11yBindLabels(c);
+}
+function closeModal() { document.getElementById('modalContainer').innerHTML = ''; }
+
+/* The rules editor's modal shell. Kept beside closeModal so the two ways of opening a dialog in this file
+ * stay in one place. */
+function lsRulesModal() {
+  showModal('Membership rules',
+    // The list's own name, written by lsRules() once the read lands. This element was referenced
+    // but never defined (found 2026-11-29 in the served bytes: the write threw, so the rules the
+    // server returned were never painted AND Save rules posted an empty set over them).
+    '<h3 id="lsRulesTitle" style="margin:0 0 6px;font-size:15px"></h3>' +
+    '<p style="color:var(--text-secondary);font-size:13px;margin-top:0">Every rule must match. Membership is ' +
+      'recomputed as things happen &mdash; a deal, a tag, a lead score, an email opened or clicked, a reply, ' +
+      'a confirmed booking, an edited contact &mdash; so the list maintains itself.</p>' +
+    '<div id="lsRulesBody"></div>' +
+    '<button class="btn btn-secondary btn-sm" style="margin-top:10px" onclick="lsAddRule()">Add a rule</button>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-secondary" onclick="lsEvaluateNow()">Evaluate now</button>' +
+    '<button class="btn btn-primary" onclick="lsSaveRules()">Save rules</button>', true);
+}
+
+function a11yWords(id) {
+  var s = String(id || '').replace(/^[a-z]{1,4}(?=[A-Z])/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+function a11yBindLabels(root) {
+  if (!root || !root.querySelectorAll) return;
+  root.querySelectorAll('label:not([for])').forEach(function (l) {
+    if (l.querySelector('input,select,textarea')) return;   // wrapped label already names its control
+    var n = l.nextElementSibling, hops = 0;
+    while (n && hops < 3 && !/^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName)) { n = n.nextElementSibling; hops++; }
+    if (n && /^(INPUT|SELECT|TEXTAREA)$/.test(n.tagName) && n.id) l.setAttribute('for', n.id);
+  });
+  root.querySelectorAll('input,select,textarea').forEach(function (c) {
+    if (c.type === 'hidden') return;
+    if (c.getAttribute('aria-label') || c.getAttribute('aria-labelledby')) return;
+    if (c.closest('label')) return;
+    if (c.id && root.querySelector('label[for="' + c.id.replace(/"/g, '\\"') + '"]')) return;
+    if (c.id && document.querySelector('label[for="' + c.id.replace(/"/g, '\\"') + '"]')) return;
+    var word = a11yWords(c.id) || a11yWords(c.getAttribute('name')) || 'Field';
+    c.setAttribute('aria-label', word);
+  });
+}
+// Async panels (contact tags, integration targets, mail client) fill a loading placeholder AFTER
+// showModal returned, so the render-time pass above never sees them. One childList observer sweeps
+// whatever gets inserted; it watches childList only (never attributes), so the for/aria-label writes
+// it makes cannot re-trigger it.
+(function () {
+  if (window.__crmA11yObserver) return;
+  window.__crmA11yObserver = true;
+  var queued = false;
+  function sweep() { queued = false; try { a11yBindLabels(document); } catch (e) {} }
+  function schedule() { if (queued) return; queued = true; setTimeout(sweep, 120); }
+  try { new MutationObserver(schedule).observe(document.documentElement, { childList: true, subtree: true }); } catch (e) {}
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', schedule);
+  else schedule();
+})();
+
+// Auth
+// A sign-in must never post twice: Enter is now wired on both fields as well as the
+// button, and a held key would otherwise fire a request per repeat.
+let loginBusy = false;
+async function doLogin() {
+  if (loginBusy) return;
+  const email = document.getElementById('loginEmail').value.trim();
+  const password = document.getElementById('loginPassword').value;
+  const errEl = document.getElementById('loginError');
+  if (!email || !password) { errEl.textContent = 'Please enter email and password.'; errEl.style.display='block'; return; }
+  loginBusy = true;
+  try {
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({email, password})
+    });
+    if (!res.ok) {
+      let msg = 'Invalid credentials';
+      // The envelope is {"error": true, "message": "<human text>"} — `error` is a BOOLEAN, so
+      // reading it first rendered every refusal as the literal string "true". Read strings only.
+      try {
+        const e = await res.json();
+        const pick = [e.error, e.message, e.detail, e.error_description]
+          .find(v => typeof v === 'string' && v.trim());
+        msg = pick || msg;
+      } catch(_){}
+      throw new Error(msg);
+    }
+    const data = await res.json();
+    STATE.token = data.access_token || data.token;
+  csSyncSessionCookie(data.access_token || data.token);
+    // The API returns `team_member` and NEVER `user`, so `data.user || {...role:'agency_admin'}`
+    // always fell through and stamped EVERY login as a platform admin — which silently
+    // defeated the role-filtered nav (every tenant rendered the platform menu).
+    // Read the real role; a missing role must never default to a platform one.
+    const acct = data.team_member || data.user || {};
+    STATE.user = Object.assign({ email: email, name: email.split('@')[0] }, acct);
+    if (!STATE.user.role) STATE.user.role = 'member';
+    localStorage.setItem('crm_token', STATE.token);
+    // The sign-in response has always carried a refresh token and nothing stored it, so a session
+    // simply DIED mid-work ("Session expired" - measured twice in one sitting). Keep it.
+    try { if (data && data.refresh_token) localStorage.setItem('crm_refresh', data.refresh_token); } catch (_) {}
+    localStorage.setItem('crm_user', JSON.stringify(STATE.user));
+    showApp();
+    toast('Welcome back, ' + (STATE.user.name || STATE.user.email), 'success');
+  } catch(e) {
+    errEl.textContent = e.message;
+    errEl.style.display = 'block';
+  } finally {
+    loginBusy = false;
+  }
+}
+
+// ── NIGHT / DAY MODE (David, 2026-11-21) ─────────────────────────────────────────────────────────
+// The theme is one attribute on <html>, so every screen follows without a single component knowing
+// about it. It is read from storage and applied in the <head> BEFORE the body paints: without that,
+// a person who chose day mode gets a black flash on every reload, which reads as a broken setting.
+var THEME_KEY = 'crm_theme';
+function themeApply(name) {
+  var t = (name === 'light') ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+  try { localStorage.setItem(THEME_KEY, t); } catch (e) {}
+  // And the SHARED value, so the choice made here holds on booking./inbox. and in the guides — the
+  // cookie is the only store every *.coreswiftcrm.com origin can read (CEO correction, 2026-11-21).
+  try { document.cookie = 'cs_theme=;path=/;max-age=0'; } catch (e) {}
+  try { document.cookie = 'cs_theme=' + t + ';domain=coreswiftcrm.com;path=/;max-age=31536000;SameSite=Lax'; } catch (e) {}
+  var b = document.getElementById('themeToggle');
+  if (b) { b.textContent = (t === 'light') ? '\uD83C\uDF19' : '\uD83C\uDF12'; b.title = (t === 'light') ? 'Switch to night mode' : 'Switch to day mode'; }
+  var s2 = document.getElementById('themeToggleSide');
+  if (s2) s2.textContent = (t === 'light') ? '\uD83C\uDF19' : '\uD83C\uDF12';
+}
+function themeToggle() {
+  themeApply(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
+}
+(function themeBoot() {
+  // THE SHARED COOKIE WINS (CEO correction, 2026-11-21). This function runs AFTER the <head> boot, so
+  // reading localStorage first here would undo a choice made on another CoreSwift address — which is
+  // exactly what happened: pressing night on the booking page, then opening the console, answered day.
+  var cookie = null;
+  try { var m = document.cookie.match(/(?:^|;\s*)cs_theme=(dark|light)/); cookie = m ? m[1] : null; } catch (e) {}
+  var saved = cookie;
+  if (!saved) { try { saved = localStorage.getItem(THEME_KEY); } catch (e) {} }
+  // Nothing anywhere: follow the operating system, so a Mac or Windows user in light mode is not
+  // handed a black console on their first visit.
+  if (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) saved = 'light';
+  document.documentElement.setAttribute('data-theme', saved === 'light' ? 'light' : 'dark');
+})();
+
+
+// ===== THE COOKIE THE WEB SERVER CHECKS (David, 2026-11-26) =====
+// The guides and the setup walk-through are static documents. A static request carries no Authorization
+// header, so the app cannot tell a signed-in reader from a stranger - which meant the whole setup
+// documentation was readable before anybody logged in. So the session token is mirrored into a cookie and
+// nginx asks the app about it before serving those pages. It is written on every path that sets a token,
+// and cleared on logout, so the two can never disagree for longer than one request.
+function csSyncSessionCookie(token) {
+  try {
+    if (token) {
+      document.cookie = 'cs_token=' + encodeURIComponent(token) + '; path=/; max-age=43200; Secure; SameSite=Lax';
+    } else {
+      document.cookie = 'cs_token=; path=/; max-age=0; Secure; SameSite=Lax';
+    }
+  } catch (e) { /* a blocked cookie must never break the console */ }
+}
+
+// ── THE SETUP DOCUMENTS ARE READ INSIDE THE CONSOLE (2026-11-29) ─────────────────────────────
+// These three documents used to open in a new tab as a blob URL, and every link BETWEEN them died:
+// the guide links `/onboarding.html`, and the web server closes that path on purpose (the setup
+// docs must not be readable before login), so a reader who pressed "The setup order that works"
+// was answered 404 by this app's own vhost — measured live 2026-11-29 on app.coreswiftcrm.com for
+// anon AND for a caller carrying the session cookie, while `/api/docs/guide` (200) carried the
+// dead href. The document now renders in an overlay INSIDE the console and a click on any of the
+// three names opens that document in the same overlay: the session door is the only one that works.
+const DOC_TITLES = { guide: 'User guide', onboarding: 'The setup order that works', help: 'Help' };
+const DOC_NAME_RE = /^(?:https?:\/\/[^/]+)?\/?(guide|onboarding|help)\.html(?:#.*)?$/;
+
+function csDocOverlay() {
+  let ov = document.getElementById('csDocOverlay');
+  if (ov) return ov;
+  ov = document.createElement('div');
+  ov.id = 'csDocOverlay';
+  ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#fff;display:flex;flex-direction:column';
+  ov.innerHTML =
+    '<div style="display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid #e5e7eb;background:#fff">' +
+      '<strong id="csDocTitle" style="flex:1;font-size:15px"></strong>' +
+      '<button class="btn btn-secondary btn-sm" id="csDocClose" type="button">Close</button>' +
+    '</div>' +
+    '<iframe id="csDocFrame" title="Setup document" style="flex:1;width:100%;border:0"></iframe>';
+  document.body.appendChild(ov);
+  ov.querySelector('#csDocClose').addEventListener('click', function () { ov.remove(); });
+  return ov;
+}
+
+// The document is same-origin (srcdoc), so its own links can be read and re-routed into the
+// viewer instead of navigating to a path this app answers 404 for.
+function csBindDocLinks(frameDoc) {
+  if (!frameDoc || frameDoc.__csDocBound) return;
+  frameDoc.__csDocBound = true;
+  frameDoc.addEventListener('click', function (e) {
+    const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    const m = DOC_NAME_RE.exec((a.getAttribute('href') || '').trim());
+    if (!m) return;
+    e.preventDefault();
+    csOpenDoc(m[1]);
+  });
+}
+
+async function csOpenDoc(name) {
+  try {
+    const res = await fetch('/api/docs/' + encodeURIComponent(name), {
+      headers: { 'Authorization': 'Bearer ' + STATE.token }
+    });
+    if (res.status === 401) { toast('Sign in again to read the guide.', 'error'); return; }
+    if (!res.ok) { toast('Could not open that document (' + res.status + ').', 'error'); return; }
+    const html = await res.text();
+    const ov = csDocOverlay();
+    ov.querySelector('#csDocTitle').textContent = DOC_TITLES[name] || name;
+    const frame = ov.querySelector('#csDocFrame');
+    frame.onload = function () {
+      try { csBindDocLinks(frame.contentDocument); } catch (e) { /* never block the document */ }
+    };
+    frame.srcdoc = html;
+  } catch (e) { toast('Could not open that document: ' + e.message, 'error'); }
+}
+
+function logout(silent) {
+  // Server-side session invalidation. POST /api/auth/logout blacklists this token in
+  // Redis for its remaining TTL; clearing the token client-side alone left the session
+  // replayable until it expired. Fire-and-forget with keepalive: the local state MUST be
+  // cleared even if the call fails (a dead backend must never trap the user in the shell),
+  // and keepalive lets the request outlive the page transition.
+  if (STATE.token) {
+    try {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + STATE.token },
+        keepalive: true
+      }).catch(function(){});
+    } catch (_) { /* never block sign-out */ }
+  }
+  stopNotifPoll();
+  STATE.token = null;
+  csSyncSessionCookie(null);
+  STATE.user = null;
+  localStorage.removeItem('crm_token');
+  localStorage.removeItem('crm_user');
+  // The impersonation label is session state; leaving it behind describes a session that has ended.
+  localStorage.removeItem('crm_impersonating');
+  document.getElementById('appWrap').style.display = 'none';
+  document.getElementById('loginScreen').style.display = 'flex';
+  if (!silent) toast('Signed out', 'info');
+}
+
+// ── SESSION RECONCILE ON BOOT (cron 2026-11-26) ────────────────────────────────────────────────
+// `crm_user` is a CACHE of who the server said this person was at their last sign-in. Roles, the
+// platform-admin flag, the display name and the avatar are all decided server-side and can change
+// afterwards, and every reload used to re-read the same stale copy: measured 2026-11-26, a user
+// granted platform admin (users.is_platform_admin=true) reloaded the console and saw NO ADMIN menu,
+// because the stored blob still said platform_admin:false — the menu only came back after a fresh
+// sign-in. Ask the server once per boot and repaint when the answer differs. Best-effort by
+// design: a transient failure keeps the cached session, and only a 401 (a genuinely dead token)
+// ends it — this call must never be able to block a working console.
+async function reconcileSession() {
+  if (!STATE.token) return;
+  try {
+    const res = await fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + STATE.token } });
+    if (res.status === 401) { logout(true); return; }
+    if (!res.ok) return;
+    const d = await res.json();
+    const m = d.team_member || d.user || d.account || null;
+    if (!m) return;
+    const before = JSON.stringify(STATE.user);
+    const next = Object.assign({}, STATE.user, {
+      email: m.email != null ? m.email : STATE.user.email,
+      name: (m.name != null && m.name !== '') ? m.name : STATE.user.name,
+      role: m.role != null ? m.role : STATE.user.role,
+      company: m.company !== undefined ? m.company : STATE.user.company,
+      avatar_url: m.avatar_url !== undefined ? m.avatar_url : STATE.user.avatar_url,
+      username: m.username !== undefined ? m.username : STATE.user.username
+    });
+    // The platform flag is authoritative from the TOP of the payload (resolved from the database by
+    // the token subject), and falls back to the team_member copy only if the top field is absent.
+    if (typeof d.platform_admin === 'boolean') next.platform_admin = d.platform_admin;
+    else if (m.platform_admin !== undefined) next.platform_admin = m.platform_admin;
+    if (d.account_id) next.account_id = d.account_id;
+    else if (m.account_id) next.account_id = m.account_id;
+    STATE.user = next;
+    if (JSON.stringify(STATE.user) !== before) {
+      try { localStorage.setItem('crm_user', JSON.stringify(STATE.user)); } catch (_) {}
+      window.CS_ACCOUNT_ADMIN = ['owner','account_owner','admin','agency_admin'].indexOf(STATE.user.role) >= 0;
+      paintAvatar();
+      if (typeof renderSidebar === 'function') renderSidebar();
+      if (typeof checkPlan === 'function') checkPlan();
+    }
+  } catch (_) { /* a failed reconcile must never break the console */ }
+}
+
+// A stored token with a missing (or unreadable) profile copy is a LIVE session. Before 2026-11-29
+// the boot asked only localStorage, so such a browser got the sign-in screen while its token still
+// worked. Here the SERVER names the person (/api/auth/me, the same call reconcileSession uses); a
+// 401 is the only answer that ends the session, and a network failure never logs anybody out.
+async function resumeFromServer(token) {
+  let res;
+  try {
+    res = await fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + token } });
+  } catch (e) { return; }                       // offline: keep the token, leave the sign-in screen up
+  if (res.status === 401) { logout(true); return; }
+  if (!res.ok) return;
+  let d;
+  try { d = await res.json(); } catch (e) { return; }
+  const m = d.team_member || d.user || d.account || null;
+  if (!m) return;
+  STATE.token = token;
+  csSyncSessionCookie(token);
+  STATE.user = Object.assign({ role: 'member' }, m);
+  // The platform flag is authoritative from the TOP of the payload (resolved from the database by
+  // the token subject), the same rule reconcileSession applies.
+  if (typeof d.platform_admin === 'boolean') STATE.user.platform_admin = d.platform_admin;
+  try { localStorage.setItem('crm_user', JSON.stringify(STATE.user)); } catch (e) {}
+  showApp();
+  reconcileSession();
+}
+
+function showApp() {
+  document.getElementById('loginScreen').style.display = 'none';
+  // NOTE: #appWrap ships with class="hidden" and the stylesheet has
+  // `.hidden{display:none!important}` — that !important beats any inline style, so clearing
+  // the inline display alone left the whole workspace invisible (a blank dark page after every
+  // login). Drop the class as well as the inline style.
+  var appWrap = document.getElementById('appWrap');
+  appWrap.classList.remove('hidden');
+  appWrap.style.display = '';
+  document.getElementById('userEmail').textContent = STATE.user.email;
+  // ONE answer the tab modules can read: is this person an account administrator? The server
+  // enforces it (auth::middleware::require_account_admin_for); this only keeps a control that
+  // would always be refused off the screen.
+  window.CS_ACCOUNT_ADMIN = ['owner','account_owner','admin','agency_admin'].indexOf(STATE.user.role) >= 0;
+  paintAvatar();
+  renderSidebar();
+  switchTab('dashboard');
+  // DEEP LINK (?tab=billing). The mail client's storage banner has to send an owner to the screen
+  // that sells more storage; before this the console ignored the query string, so the only door was
+  // "sign in, then find Plans & Billing yourself". Only a REAL tab id is honoured, so a typo can
+  // never paint an empty screen.
+  try {
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    const known = [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU, ...BOTTOM_MENU].flatMap(it => it.type === 'group' && it.children ? it.children.map(c => c.id) : [it.id]);
+    if (wanted && known.indexOf(wanted) >= 0) switchTab(wanted);
+  } catch (_) { /* a malformed query string must never block the console */ }
+  checkPlan();
+  loadUsage();
+  loadWorkspaces();
+  loadNotifCount();
+  startNotifPoll();
+}
+
+// Sidebar
+function toggleSidebar() {
+  STATE.sidebarCollapsed = !STATE.sidebarCollapsed;
+  document.getElementById('sidebar').classList.toggle('collapsed', STATE.sidebarCollapsed);
+  document.getElementById('mainWrap').classList.toggle('expanded', STATE.sidebarCollapsed);
+  document.getElementById('collapseIcon').textContent = STATE.sidebarCollapsed ? '▶' : '◀';
+}
+
+function toggleUserMenu() {
+  document.getElementById('userMenu').classList.toggle('show');
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest('.dropdown')) {
+    document.getElementById('userMenu').classList.remove('show');
+    document.getElementById('wsMenu').classList.remove('show');
+  }
+});
+
+// ===== SIDEBAR MENU DEFINITION =====
+const MENU = [
+  { id:'dashboard', icon:'📊', label:'Dashboard' },
+  { id:'contacts', icon:'👥', label:'Contacts' },
+  // Duplicate detection (kanban 2026-11-01). GET /api/account-match/duplicates has existed since
+  // migration 113 and is granted to every paid plan, but nothing in this console ever called it —
+  // the report an operator needs to keep the pipeline clean was reachable only by hand with a token.
+  // It is a top-level entry next to Contacts because that is the screen it reports on.
+  // CLIENTS & PORTAL (David, 2026-11-30): the tenant's own client-facing product. The API could
+  // invite, revoke and list files; nothing on any screen called it, so a tenant had no way to give
+  // a client a sign-in. It sits beside Contacts because that is the list it acts on.
+  { id:'client-portal', icon:'🗂️', label:'Clients & portal' },
+  { id:'duplicates', icon:'🧬', label:'Duplicates' },
+  { id:'industries', icon:'🏭', label:'Industries' },
+  { type:'group', icon:'💰', label:'Sales', children:[
+    { id:'pipelines', icon:'📈', label:'Pipelines & Deals' },
+    { id:'companies', icon:'🏢', label:'Companies' }
+  ]},
+  { type:'group', icon:'📣', label:'Marketing', children:[
+    { id:'campaigns', icon:'📢', label:'Campaigns' },
+    // The entry MUST carry an icon: the sidebar paints `<span class="nav-icon">${it.icon}</span>`
+    // for every entry, so a child without one rendered the literal word `undefined` beside
+    // "Broadcast" on every customer's console (measured live 2026-11-27).
+    { id:'broadcast', icon:'📨', label:'Broadcast' },
+    { id:'lists', icon:'📋', label:'Lists' },
+    { id:'analytics', icon:'📊', label:'Analytics' }
+  ]},
+  { type:'group', icon:'⚡', label:'Automation', children:[
+    { id:'rules', icon:'⚙️', label:'Rules' },
+    { id:'tags', icon:'🏷️', label:'Tags' },
+    { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' }
+  ]},
+  { type:'group', icon:'💬', label:'Communication', children:[
+    { id:'email-templates', icon:'✉️', label:'Email Templates' },
+    { id:'messages', icon:'💬', label:'Messages' },
+    { id:'notifications', icon:'🔔', label:'Notifications' },
+    { id:'telnyx', icon:'📱', label:'Telnyx SMS/Voice' },
+  ]},
+  // A TOP-LEVEL DEALS TAB (David, 2026-11-20): "they should be a whole separate tab that says deals".
+  // The deal writer is its own job — pricing, stages, owned money — not a sub-page of pipeline setup,
+  // so it gets its own entry that opens the deals workspace directly.
+  { id:'deals', icon:'💰', label:'Deals' },
+  // The thirteen growth tools (kanban t_95b5125d) in ONE place: next step, reply triggers,
+  // enrichment, fit score, drafted outreach, the Q1–Q8 form, per-tag sync, city tags,
+  // attribution, recurring checklists, forecast and the client report.
+  { id:'growth', icon:'🚀', label:'Growth' },
+  // The workspace task list (kanban t_97689541): where a hot lead's follow-up lands, and where a
+  // person can put work by hand. The bar that raises them is editable on this same screen.
+  { id:'tasks', icon:'✅', label:'Tasks' },
+  { id:'tickets', icon:'🎫', label:'Support Tickets' },
+  // THE ACTION AGENT (ticketing suite item 1). Its own screen because what it does — acting on a
+  // customer's record — deserves to be visible, with its limits and its waiting list in one place.
+  { id:'agent', icon:'🤖', label:'Agent' },
+  { id:'knowledge', icon:'📚', label:'Knowledge Base' },
+  { type:'group', icon:'📬', label:'Inbox', children:[
+    { id:'inbox', icon:'📬', label:'Shared Inbox' },
+    // The settings half of private email: the domains you send from (with their catch-all switch,
+    // provider credential and inbound signing key), mailboxes, auto-replies and the send form. It
+    // used to be the 'inbox' tab, which the mail client now owns — see the TAB_RENDERERS note below.
+    // Owner/admin only: this screen manages the account's sending infrastructure (domains,
+    // inboxes, the provider sending key, the support address) — the same class as the
+    // credential screens. A member reads and sends mail in Shared Inbox, which stays visible.
+    { id:'email-settings', icon:'🌐', label:'Email Domains & Sending', roles:['owner','account_owner','admin','agency_admin'] }
+  ]},
+  { id:'ai-assistant', icon:'🤖', label:'AI Assistant' },
+  { id:'tracked-links', icon:'🔗', label:'Tracked Links' },
+  // PRODUCTS & LIFETIME VALUE (kanban C8, David 2026-12-01): the catalogue, the purchases per
+  // contact, and the computed lifetime value. A tag can say someone bought something; only a
+  // product knows what it was worth.
+  { id:'products', icon:'💳', label:'Products & Lifetime Value' },
+  // CUSTOM OBJECTS (the no-code backend): /api/objects/** shipped with no screen on either
+  // console, so objects, fields and records were reachable only with a hand-made token or an agent.
+  { id:'custom-objects', icon:'🧱', label:'Custom Objects' },
+  { type:'group', icon:'🔄', label:'Workflow', children:[
+    { id:'checklists', icon:'✅', label:'Checklists' },
+    { id:'round-robin', icon:'🔄', label:'Round Robin' }
+  ]},
+  // (MCP used to sit here, directly above Settings. Owner ruling 2026-11-21 moved it to the BOTTOM
+  // of the user's own menu — see BOTTOM_MENU below and docs/fleet-mcp-screen-design-spec.md.)
+];
+
+// THE BOTTOM SLOT (owner, 2026-11-21): "the MCP tab must be in the USER's left-hand menu, at the
+// BOTTOM of it — reachable by every signed-in user, not only the operator, and not buried in
+// settings." It renders after SETTINGS and after the platform-only ADMIN group, so its position is
+// the same for a customer and for an operator. Every tool CoreSwift exposes is a SELECT: there is no
+// write door and no free-form SQL tool.
+const BOTTOM_MENU = [
+  { id:'mcp', icon:'🔌', label:'MCP' }
+];
+
+const SETTINGS_MENU = [
+  { id:'profile', icon:'👤', label:'Profile' },
+  { id:'integrations', icon:'🔌', label:'Integration Center' },
+  // The visual field mapper (spec: docs/coreswift-data-mapping-spec-2026-11-13.md).
+  // It sits with the Integration Center because it consumes the same per-app connections.
+  { id:'data-mapping', icon:'🧩', label:'Data mapping' },
+  // Booking engine (one model, three calendar types). Sits under Settings because it is
+  // workspace configuration, not something a member touches.
+  { id:'booking', icon:'📅', label:'Booking' },
+  // TAB_RENDERERS['bookings'] and TAB_LOADERS['bookings'] have existed since the slot engine
+  // landed, but no MENU entry ever pointed at them, so the bookings a customer actually made
+  // (and the only Cancel control) were unreachable from the console (measured 2026-11-21).
+  { id:'bookings', icon:'🗂', label:'Bookings taken' },
+  // Tenant-side team management. roles[] hides the nav entry from a 'member': the API
+  // answers 403 for any non-owner/admin token, so offering it would only dead-end.
+  // The SAME four workspace-admin roles the API's `is_account_admin` accepts — a bare
+  // ['owner','admin'] pair hid this screen from every `agency_admin`/`owner`-variant token and
+  // named a role the vocabulary does not carry.
+  { id:'team', icon:'👥', label:'Team & Invites', roles:['owner','account_owner','admin','agency_admin'] },
+  // Webhooks (kanban t_c6049ec8). The nav entry used to sit in ADMIN_MENU's Platform group, but
+  // GET/POST/PATCH/DELETE /api/integrations/webhooks are scoped to the SIGNED-IN workspace's own
+  // claims.aid (src/integrations/handlers.rs) and gated by the Enterprise-only `webhooks` module —
+  // there is no platform-wide webhook list and no route that reads another workspace's endpoints.
+  // A platform-operator-only screen therefore had nothing of its own to show and every press would
+  // have hit the operator's OWN workspace. Tenant scope it is: this is the arm (a) decision.
+  { id:'webhooks', icon:'🔗', label:'Webhooks' },
+  // ONE branding record per workspace (David, 2026-11-30). Every surface reads it: the client
+  // portal sign-in page, the portal, the booking page, transactional email and invoices.
+  { id:'branding', icon:'🎨', label:'Branding' },
+  // Mail compliance (kanban t_bec0f198): the delivery evidence, the per-account do-not-mail
+  // list, its remove arm and the two CSV downloads. The API has shipped all of it since
+  // migration 181 and no console screen called any of it. It sits with the account's OWN
+  // settings because the suppression list is PER ACCOUNT (one customer's opt-out must never
+  // silence another customer's mail to the same human).
+  { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' }
+];
+
+const ADMIN_MENU = [
+  { id:'portfolio', icon:'🏢', label:'Portfolio Companies' },
+  { id:'users', icon:'👥', label:'Users' },
+  // POST /api/admin/chat-action + GET .../intents: three operator actions, one of which CREATES A
+  // CUSTOMER ACCOUNT. Measured 2026-11-21: no console offered them and neither console could create
+  // an account at all, so an operator capability existed only for curl.
+  { id:'operator-actions', icon:'🛠', label:'Operator Actions' },
+  // GET/PUT /api/admin/provisioning-config shipped with NO console caller (measured 2026-11-27): the
+  // two knobs that decide whether an agreed tag mints a free account — and which plan it lands on —
+  // were reachable only by curl. Two apps hand tags into this one, so the switch belongs on a screen.
+  { id:'provisioning', icon:'🔗', label:'Tag Provisioning' },
+  { type:'group', icon:'💰', label:'Revenue', children:[
+    { id:'billing', icon:'💳', label:'Billing & Plans' },
+  ]},
+  { type:'group', icon:'🔧', label:'Platform', children:[
+    { id:'widgets', icon:'🧩', label:'Widgets' },
+    { id:'native-apps', icon:'📱', label:'Native Apps' },
+    { id:'audit-log', icon:'📝', label:'Audit Log' },
+    { id:'monitoring', icon:'📡', label:'Monitoring' }
+  ]},
+  { type:'group', icon:'📡', label:'Communication Admin', children:[
+    { id:'telnyx-admin', icon:'☎️', label:'Telnyx Admin' },
+    { id:'email-admin', icon:'📧', label:'Private Email Admin' }
+  ]},
+  { id:'features-plans', icon:'🧩', label:'Features & Plans' },
+  { type:'group', icon:'⚙️', label:'Admin Settings', children:[
+    { id:'configuration', icon:'⚙️', label:'Configuration' }
+  ]}
+];
+
+function renderSidebar() {
+  const nav = document.getElementById('sidebarNav');
+  let h = '';
+  function item(it, indent) {
+    if (it.roles && (!STATE.user || it.roles.indexOf(STATE.user.role) < 0)) return;
+    const isGroup = it.type === 'group';
+    if (isGroup) {
+      const gid = 'group-'+it.label.toLowerCase().replace(/[^a-z]/g,'');
+      h += `<button type="button" class="nav-item" onclick="toggleGroup('${gid}')" data-group="${gid}" aria-label="${it.label}">
+        <span class="nav-icon">${it.icon}</span>
+        <span class="nav-text">${it.label}</span>
+        <span class="nav-arrow">▶</span>
+      </button>`;
+      h += `<div class="nav-group-items" id="${gid}">`;
+      it.children.forEach(c => item(c, true));
+      h += '</div>';
+    } else {
+      h += `<button type="button" class="nav-item${STATE.activeTab===it.id?' active':''}" onclick="switchTab('${it.id}')" data-tab="${it.id}" aria-label="${it.label}">
+        <span class="nav-icon">${it.icon}</span>
+        <span class="nav-text">${it.label}</span>
+      </button>`;
+    }
+  }
+  MENU.forEach(it => item(it, false));
+  h += '<div class="nav-divider">── SETTINGS ──</div>';
+  SETTINGS_MENU.forEach(it => item(it, false));
+  // The SERVER decides platform authority from users.is_platform_admin, resolved from the
+  // DATABASE by the token subject (src/auth/platform_admin.rs) — every /api/admin/* route 403s
+  // for anyone else. The role string is not authority: 'owner'/'admin' are TENANT vocabularies
+  // (every real tenant user is 'owner'), so including them exposed the whole platform menu
+  // (Features & Plans, Site Configuration, Telnyx/Email admin, Billing, Users) to customers.
+  // The nav must follow the SERVER's answer, or the two disagree after the first grant/revoke:
+  // invisible menu for a freshly-granted operator, or a menu whose every page 403s after a
+  // revoke. Keep tenant-visible items in MENU or SETTINGS_MENU instead.
+  const PLATFORM_ROLES = ['agency_admin', 'platform_admin', 'superadmin'];
+  // `platform_admin` rides in the auth payload (data.team_member -> STATE.user). An ABSENT
+  // field means UNKNOWN — a session stored in localStorage before this field shipped — and only
+  // then is the old role list consulted, so an already-signed-in operator keeps their menu.
+  const isPlatform = STATE.user && (STATE.user.platform_admin === undefined
+    ? PLATFORM_ROLES.indexOf(STATE.user.role) >= 0
+    : STATE.user.platform_admin === true);
+  if (isPlatform) {
+    h += '<div class="nav-divider">── ADMIN ──</div>';
+    ADMIN_MENU.forEach(it => item(it, false));
+  }
+  // MCP is the LAST entry in the menu for every signed-in user, customer or operator alike.
+  BOTTOM_MENU.forEach(it => item(it, false));
+  nav.innerHTML = h;
+
+  // Restore expanded groups
+  document.querySelectorAll('.nav-group-items').forEach(g => {
+    if (STATE.expandedGroups && STATE.expandedGroups[g.id]) {
+      g.classList.add('expanded');
+      const btn = g.previousElementSibling;
+      if (btn) btn.classList.add('group-expanded');
+    }
+  });
+}
+
+// ── FIND A SCREEN (2026-11-20) ───────────────────────────────────────────────────────────────
+// 61 sidebar entries (54 for a customer) with no way to jump to one by name. This filters what is
+// already rendered — it fetches nothing and stores nothing — and it remembers which groups were
+// open so clearing the box gives the operator back exactly the sidebar they had.
+function filterSidebar(raw) {
+  const q = String(raw || '').trim().toLowerCase();
+  const nav = document.getElementById('sidebarNav');
+  if (!nav) return;
+  const divider = nav.querySelectorAll('.nav-divider');
+  const groups = Array.prototype.slice.call(nav.querySelectorAll('.nav-group-items'));
+  const empty = document.getElementById('sidebarSearchEmpty');
+  if (!q) {
+    nav.querySelectorAll('.nav-item').forEach(function (el) { el.style.display = ''; });
+    divider.forEach(function (el) { el.style.display = ''; });
+    groups.forEach(function (g) {
+      g.style.display = '';
+      const wasOpen = !!(filterSidebar._open && filterSidebar._open[g.id]);
+      g.classList.toggle('expanded', wasOpen);
+      const btn = nav.querySelector('[data-group="' + g.id + '"]');
+      if (btn) btn.classList.toggle('group-expanded', wasOpen);
+    });
+    if (empty) empty.style.display = 'none';
+    filterSidebar._open = null;
+    return;
+  }
+  if (!filterSidebar._open) {
+    filterSidebar._open = {};
+    groups.forEach(function (g) { filterSidebar._open[g.id] = g.classList.contains('expanded'); });
+  }
+  divider.forEach(function (el) { el.style.display = 'none'; });
+  let shown = 0;
+  nav.querySelectorAll('.nav-item[data-tab]').forEach(function (el) {
+    const label = String(el.getAttribute('aria-label') || el.textContent || '').toLowerCase();
+    const hit = label.indexOf(q) > -1;
+    el.style.display = hit ? '' : 'none';
+    if (hit) shown++;
+  });
+  groups.forEach(function (g) {
+    const btn = nav.querySelector('[data-group="' + g.id + '"]');
+    const groupLabel = btn ? String(btn.getAttribute('aria-label') || '').toLowerCase() : '';
+    // A group whose own NAME matches keeps all of its screens: searching "admin" should show the
+    // Admin Settings drawer, not hide it because no child is literally called "admin".
+    const children = Array.prototype.slice.call(g.querySelectorAll('.nav-item[data-tab]'));
+    if (groupLabel.indexOf(q) > -1) {
+      children.forEach(function (el) { el.style.display = ''; shown++; });
+    }
+    const any = children.some(function (el) { return el.style.display !== 'none'; });
+    g.style.display = any ? '' : 'none';
+    g.classList.toggle('expanded', any);
+    if (btn) {
+      btn.style.display = any ? '' : 'none';
+      btn.classList.toggle('group-expanded', any);
+    }
+  });
+  if (empty) empty.style.display = shown ? 'none' : '';
+}
+
+// "/" jumps to the box from anywhere except a field the user is already typing in.
+document.addEventListener('keydown', function (e) {
+  if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  const box = document.getElementById('sidebarSearch');
+  if (!box) return;
+  e.preventDefault();
+  box.focus();
+  box.select();
+});
+
+function toggleGroup(gid) {
+  const items = document.getElementById(gid);
+  const btn = document.querySelector(`[data-group="${gid}"]`);
+  if (!items) return;
+  const isExpanded = items.classList.toggle('expanded');
+  if (btn) btn.classList.toggle('group-expanded', isExpanded);
+  if (!STATE.expandedGroups) STATE.expandedGroups = {};
+  STATE.expandedGroups[gid] = isExpanded;
+}
+
+function switchTab(tabId) {
+  STATE.activeTab = tabId;
+  document.getElementById('pageTitle').textContent = getTabLabel(tabId);
+  // Update sidebar active
+  document.querySelectorAll('.nav-item[data-tab]').forEach(el => {
+    el.classList.toggle('active', el.dataset.tab === tabId);
+  });
+  renderTab(tabId);
+  // Tell the inline guide which console screen is now open. The tab switch changes no path and no
+  // hash, so the widget cannot follow it on its own — it needs this forced key (fleet standard).
+  if (window.inlineGuidePage) window.inlineGuidePage(tabId);
+  // Close user menu
+  document.getElementById('userMenu').classList.remove('show');
+}
+
+
+// The setup card's three controls. Delegated, because the card is rebuilt on every Dashboard visit and
+// because an inline onclick carrying a server-supplied string is how this console has been broken.
+document.addEventListener('click', function (ev) {
+  const t = ev.target;
+  if (!t || !t.closest) return;
+  const go = t.closest('[data-setup-go]');
+  if (go) { ev.preventDefault(); switchTab(go.getAttribute('data-setup-go')); return; }
+  if (t.closest('[data-setup-hide]')) {
+    ev.preventDefault();
+    localStorage.setItem('crm_setup_hidden', '1');
+    switchTab('dashboard');
+    return;
+  }
+  if (t.closest('[data-setup-show]')) {
+    ev.preventDefault();
+    localStorage.removeItem('crm_setup_hidden');
+    switchTab('dashboard');
+  }
+});
+
+function getTabLabel(id) {
+  const all = [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU, ...BOTTOM_MENU];
+  for (const it of all) {
+    if (it.id === id) return it.label;
+    if (it.type === 'group' && it.children) {
+      for (const c of it.children) if (c.id === id) return c.label;
+    }
+  }
+  return id.replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
+}
+
+
+
+// ===== UPGRADE BANNER =====
+async function checkPlan() {
+  try {
+    // SOURCE OF TRUTH for "this account's plan": GET /api/billing/subscription answers the tenant's
+    // OWN tenant_plans row and its plan_id IS the plan the account is on; a tenant with no row gets
+    // the route's own declared default (default_plan = the Free row). The display NAME is then read BY
+    // ID from GET /api/billing/plans/:id — never by position, never hardcoded. This replaces
+    // plans.find(p => p.is_current || p.is_default) || plans[0], which fell back to plans[0] because no
+    // plan carries is_current/is_default — every paid workspace was told it was on Free and upsold.
+    // (GET /api/billing/features was measured as an alternative source and 404s for the 58 tenants with
+    // no tenant_plans row, so it cannot be used here.)
+    const sub = await API.get('/billing/subscription');
+    const mine = (sub && sub.plan_id)
+      ? await API.get('/billing/plans/' + sub.plan_id)
+      : ((sub && sub.default_plan) || null);
+    STATE.planId = (mine && mine.id) ? String(mine.id) : null;
+    STATE.planName = (mine && mine.name) ? String(mine.name) : '';
+    const label = document.getElementById('currentPlanName');
+    if (label) label.textContent = STATE.planName;
+    // The account chip's LEVEL badge: the REAL plan name, or nothing. Never a literal.
+    const badge = document.getElementById('userPlanBadge');
+    if (badge) { badge.textContent = STATE.planName; badge.style.display = STATE.planName ? '' : 'none'; }
+    // The "You're on the X plan." half shows ONLY when a plan was really read: showUpgradeBanner()
+    // also runs on the 402 path (API.call), before/without this, and may not claim a plan it never read.
+    const wrap = document.getElementById('currentPlanWrap');
+    if (wrap) wrap.style.display = STATE.planName ? '' : 'none';
+    // the banner's whole job: upsell an account that really is on free/starter. Unknown -> silent.
+    const tier = STATE.planName.toLowerCase();
+    if ((tier === 'free' || tier === 'starter') && !localStorage.getItem('crm_banner_dismissed')) {
+      showUpgradeBanner();
+    }
+  } catch(e) {
+    // No source, no claim: with no plan read we name none, badge none and upsell none.
+  }
+}
+
+function showUpgradeBanner() {
+  // kanban cron 2026-10-31: a dismissal is the USER's answer and it must outrank the upsell.
+  // Every plan-gated call answers 402 and the 402 path calls this function, and a Free workspace
+  // fires six gated calls on load — so removing the class unconditionally re-showed the banner on
+  // every reload even though dismissBanner() had written `crm_banner_dismissed`. Respect the flag;
+  // the gated pane's own lock card still explains the gate to whoever lands on it.
+  if (localStorage.getItem('crm_banner_dismissed')) return;
+  document.getElementById('upgradeBanner').classList.remove('dismissed');
+}
+
+function dismissBanner() {
+  document.getElementById('upgradeBanner').classList.add('dismissed');
+  localStorage.setItem('crm_banner_dismissed', '1');
+}
+async function requestPlanChange(idx, btn) {
+  const p = (window.__csUpgradePlans || [])[idx];
+  if (!p || !btn || btn.disabled) return;
+  const user = STATE.user || {};
+  if (!user.account_id) { toast('Please sign in again to send a plan request', 'error'); return; }
+  const name = p.name || p.slug || 'this';
+  const price = p.price_monthly || p.price || 0;
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    // THE SIGNED-IN DOOR (kanban t_42872c18). This button used to post to the ANONYMOUS public
+    // support intake, which wrote a tenantless ticket whose only marker was its subject prose — so
+    // the operator's cross-tenant plan queue could not show it as a plan request and nothing on the
+    // row recorded WHICH plan was picked. POST /api/v1/plan-requests files the ask against the
+    // CALLER'S workspace, with the plan's slug, after the server checks the slug against the
+    // catalogue; it answers {status:'filed'|'existing', id, plan_slug, notified} and the row is
+    // committed BEFORE the operator is mailed.
+    const onInbox = String(STATE.planName || '').toLowerCase() === 'inbox';
+    const d = await API.call('POST', '/v1/plan-requests', {
+      plan_slug: p.slug || '',
+      note: 'Asked from Plans & Billing while on ' + (STATE.planName || 'no plan') + ' today.'
+        + (onInbox
+          ? ' IMPORTANT: this upgrade must cancel the $1 Inbox subscription in the same step — the '
+            + 'workspace must never be billed $1 on top of the new plan.'
+          : '')
+        + ' Workspace: ' + (user.company || user.account_name || '(unnamed)') + '.'
+    });
+    btn.textContent = '✓ Request sent';
+    btn.disabled = true;
+    const note = document.querySelector('[data-plan-request-note]');
+    if (note) {
+      note.style.display = 'block';
+      // THE PROMISE IS THE SERVER'S TO MAKE (2026-11-25). This screen used to answer the same
+      // sentence whatever happened — "CoreSwift has been notified … and will email you" — while the
+      // intake withholds the operator alert whenever sending is stopped (EMAIL_SENDING_PAUSED), when
+      // the request comes from the operator's own workspace, or from a test identity. The row is
+      // always in the queue; only the mail differs, so the copy branches on `notified`.
+      const notified = d && d.notified === true;
+      // A REPEAT PRESS IS NOT A NEW REQUEST (2026-11-25). The intake answers status:'existing'
+      // for the same address and subject while a ticket is still open, and that arm attempts no
+      // alert at all — so `notified` is simply absent, and the old copy told a customer who had
+      // pressed Upgrade twice that no notification email went out, about a request already in
+      // the queue. `status` is read first because it decides what the sentence is about.
+      const already_filed = String((d && d.status) || '') === 'existing';
+      note.textContent = already_filed
+        ? 'Already with our team — this account’s request for the ' + name
+          + ' plan was filed earlier and is in CoreSwift’s queue, so there is nothing'
+          + ' more to send. Nothing was charged.'
+        : notified
+        ? 'Request sent — CoreSwift has been notified and will review this account'
+          + ' for the ' + name + ' plan and email you. Nothing was charged.'
+        : 'Request sent — it is in CoreSwift’s queue for the ' + name + ' plan, and the team reads'
+          + ' it there. No notification email went out for this request, so nothing is waiting in'
+          + ' your inbox. Nothing was charged.';
+    }
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Request this plan';
+    toast('The request could not be sent: ' + e.message, 'error');
+  }
+}
+
+
+// A hosted payment page a buyer can actually be SENT to. A URL-syntax test alone is not enough:
+// the fleet's probe/reserved hosts (`*.invalid`, `*.test`, `*.example`, localhost, test.com, x.com)
+// are exactly what a leftover probe row points at, and `https://example.invalid/probe-pay-...`
+// passes every syntax check while resolving to nothing. MEASURED 2026-11-17: the live `starter`
+// plan carried such a link, so it counted as a payable plan and a buyer who pressed "Open payment
+// page" landed on a host that does not resolve. Server-verified `dead` verdicts are the other half
+// (`/billing/readiness` on the admin console); this helper refuses what a link obviously is not.
+async function openUpgradeModal() {
+  let plansHtml = '<div class="loading-wrap"><div class="spinner"></div> Loading plans...</div>';
+  showModal('Compare Plans', plansHtml, '', true);
+  try {
+    // same envelope: without the unwrap `plans.forEach` did not exist and the modal could not list a
+    // single plan (it painted an error instead of "No plans available")
+    const plansRes = await API.get('/billing/plans');
+    const plans = famList(plansRes, 'plans');
+    // CARD RAIL (kanban t_da0e10b9). The server says whether THIS install can mint a card
+    // checkout straight from the plan row. True means every active paid tier can be paid for by
+    // card without the operator pasting a hosted link anywhere, so the card door is offered.
+    const cardCheckout = !!(plansRes && plansRes.card_checkout);
+    // The Inbox door ($1/mo, $10/yr): a STANDALONE plan, not a rung of the CRM ladder. It ships
+    // inactive until a payment page exists, so `GET /plans` (active only) never returns it — the
+    // console still has to SHOW it, with its own annual price and a request path, or the receive-only
+    // banner's "Keep inbox — $1/mo" would lead nowhere. Best-effort: if the read fails the modal
+    // simply lists the active plans.
+    try {
+      const inbox = await API.get('/billing/plans/slug/inbox');
+      const inboxPlan = inbox && (inbox.plan || inbox);
+      if (inboxPlan && inboxPlan.id && !plans.some(x => String(x.id) === String(inboxPlan.id))) {
+        plans.splice(Math.min(1, plans.length), 0, inboxPlan);
+      }
+    } catch (e) { /* the active ladder still renders */ }
+    if (plans.length === 0) {
+      document.querySelector('#modalContainer .modal-body').innerHTML = '<p class="empty-state">No plans available</p>';
+      return;
+    }
+    plansHtml = '<div class="plans-grid">';
+    plans.forEach((p, i) => {
+      // the workspace's OWN plan row decides the badge (STATE.planId from checkPlan); a name match can
+      // badge two rows, and the plans[0] fallback badged Free for every tenant
+      const isCurrent = String(p.id) === String(STATE.planId);
+      const price = p.price_monthly || p.price || 0;
+      // The Inbox door is priced as a standalone door: monthly first, then the annual saving, and it
+      // must never be described as free (brief §5).
+      const isInbox = String(p.slug || '') === 'inbox';
+      const features = isInbox
+        ? ['One private inbox on your own domain', 'Send and receive with your own Mailgun account',
+           'Mailbox only — no CRM, calendar or campaigns']
+        : planFeatureList(p.features);
+      // THE ANNUAL PRICE IS OFFERED ON EVERY TIER (2026-11-29). `plans.price_yearly` is set on
+      // every active rung (starter 290, professional 790, enterprise 1190, agency 1490 — two months
+      // free on each) and `POST /api/billing/checkout/session` already mints a yearly session, but
+      // this modal printed the annual figure only for the standalone Inbox door and always asked the
+      // server for `month`. A customer could therefore never buy the yearly plan the catalogue prices.
+      const yearly = Math.round(Number(p.price_yearly) || 0);
+      const priceLine = isInbox
+        ? `${price}<span>/mo</span><div style="font-size:12px;opacity:.75;margin-top:2px">$${p.price_yearly || 10}/yr — two months free</div>`
+        : `${price}<span>/mo</span>` + (yearly > 0
+            ? `<div style="font-size:12px;opacity:.75;margin-top:2px">or $${yearly}/yr — two months free</div>`
+            : '');
+      plansHtml += `<div class="plan-card${isCurrent?' current':''}">
+        ${isCurrent ? '<span class="badge badge-primary plan-badge">Current</span>' : ''}
+        <div class="plan-name">${escapeHtml(p.name)}</div>
+        <div class="plan-price">$${priceLine}</div>
+        <ul class="plan-features">
+          ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
+        </ul>
+        ${isCurrent ? '' : `<button class="btn btn-primary btn-sm" data-request-plan="${i}" style="margin-top:10px">Request this plan</button>`}
+        ${(!isCurrent && p.is_active !== false && cardCheckout
+            && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0))
+          ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" style="margin-top:8px;display:inline-block">Pay by card</button>`
+          : ''}
+        ${(!isCurrent && p.is_active !== false && cardCheckout && yearly > 0)
+          ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" data-pay-interval="year" style="margin-top:8px;display:inline-block">Pay yearly — $${yearly}</button>`
+          : ''}
+        <div data-pay-note="${i}" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
+        ${(!isCurrent && p.is_active === false)
+          ? `<div data-plan-not-on-sale="1" style="font-size:12px;opacity:.8;margin-top:8px">Sales are not open for this plan yet — pressing Request reaches our team, and nothing is charged.</div>`
+          : ''}
+      </div>`;
+    });
+    plansHtml += '</div>';
+    // No press on a non-current card: checkout and both provider webhooks are retired (t_0fe500d4)
+    // and the plan writers are operator-only -- POST/PATCH /api/billing/subscription answers 403 for
+    // every tenant token (t_8d91f70c) -- so a per-plan press could never complete a change. It used
+    // to render with no handler at all (kanban t_fa43f3e8). The comparison is informational and
+    // CoreSwift assigns the plan to the workspace (PUT /api/admin/tenants/:id/plan).
+    // 2026-11-08: a plan the operator has given a hosted payment page (`plans.checkout_url`) ALSO
+    // shows that page as a second door. Nothing about it runs on this installation -- the buyer pays
+    // on the operator's own page and the workspace is switched on by hand -- which is exactly why the
+    // request button stays first and stays wired. If the page does not open, the request still works.
+    // THE STANDALONE $1 RULE (kanban t_5d1d6d31). A workspace on Inbox that upgrades must be told
+    // the $1 ENDS in the same step — never $30, no stacked subscriptions, no proration surprise.
+    // The server enforces it (one open plan line, closed by the plan write itself); this sentence
+    // is how the customer knows it BEFORE pressing anything.
+    var onInbox = plans.some(function (p) {
+      return String(p.slug || '').toLowerCase() === 'inbox' && String(p.id) === String(STATE.planId);
+    });
+    if (onInbox) {
+      plansHtml += '<p data-inbox-upgrade-note="1" style="color:var(--text-secondary);font-size:13px;'
+        + 'margin-top:14px;text-align:center;border:1px solid rgba(128,128,128,.3);border-radius:8px;padding:10px">'
+        + '<strong>Upgrading cancels your Inbox subscription in the same step.</strong> You pay only the '
+        + 'new plan’s price — never $1 on top of it — and the new period starts today, so there is no '
+        + 'proration. Moving back down to Inbox returns you to $1, and your mailbox and all its mail stay '
+        + 'exactly where they are.</p>';
+    }
+    // ONE LIVE DOOR (kanban t_d1a19cf8). The pasted hosted page is retired — its control, its save
+    // handler and its helper are gone from this file: a plan charges on ITS OWN processor, and the
+    // account is switched on when that processor's signed webhook confirms the payment.
+    var cardDoor = cardCheckout && plans.some(function (p) {
+      return String(p.id) !== String(STATE.planId) && p.is_active !== false
+        && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0);
+    });
+    plansHtml += '<p style="color:var(--text-secondary);font-size:13px;margin-top:14px;text-align:center">'
+      + (cardDoor
+        ? '<strong>Pay by card</strong> takes you to our secure card checkout for the plan you picked, and your account is switched onto that plan once the payment lands. Prefer to pay another way, or want our team to do it? Press <strong>Request this plan</strong>.'
+        : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> and it reaches our team.')
+      + '</p>';
+    plansHtml += '<p id="planRequestNote" data-plan-request-note style="display:none;color:var(--success);font-size:13px;margin-top:8px;text-align:center"></p>';
+    document.querySelector('#modalContainer .modal-body').innerHTML = plansHtml;
+    // THE ASK IS NOT LOST WHEN THE MODAL CLOSES (2026-11-28). "Request this plan" wrote the row into
+    // the operator's queue and then no screen ever showed it again: a buyer who came back a day later
+    // could not tell whether their request had reached us, and pressing again just re-filed the same
+    // ask. GET /api/v1/plan-requests now answers from the SESSION's own workspace (the server scopes
+    // it on the claim, never on anything this page sends). A failed read paints nothing — a plan
+    // screen must never turn a network blip into an error — and a closed request is shown as closed
+    // rather than quietly dropped.
+    fetch('/api/v1/plan-requests', { headers: { 'Authorization': 'Bearer ' + STATE.token } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var items = (d && Array.isArray(d.items)) ? d.items : [];
+        var body = document.querySelector('#modalContainer .modal-body');
+        if (!items.length || !body || body.querySelector('[data-my-plan-requests]')) return;
+        var words = { open: 'with our team', contacted: 'we have been in touch', closed: 'closed' };
+        var rows = items.slice(0, 3).map(function (it) {
+          var when = it.created_at ? new Date(it.created_at).toLocaleDateString() : '';
+          var name = it.plan_name || it.plan_slug || 'this plan';
+          return '<li>' + escapeHtml(name) + ' — ' + escapeHtml(words[it.state] || 'with our team')
+            + (when ? ' (asked ' + escapeHtml(when) + ')' : '') + '</li>';
+        }).join('');
+        var box = document.createElement('div');
+        box.setAttribute('data-my-plan-requests', '1');
+        box.style.cssText = 'margin:0 0 14px;padding:12px 14px;border:1px solid rgba(128,128,128,.35);'
+          + 'border-left:4px solid #2563eb;border-radius:8px;text-align:left;font-size:13px';
+        box.innerHTML = '<div style="font-weight:700;margin-bottom:6px">Your plan requests</div>'
+          + '<ul style="margin:0;padding-left:18px">' + rows + '</ul>';
+        body.insertBefore(box, body.firstChild);
+      })
+      .catch(function () { /* the ladder below still works */ });
+    // HOW TO PAY (kanban t_3f4c16a7). This installation has no card till, so a buyer who asks for a
+    // paid plan is told a person will switch the workspace on — and nothing ever said WHERE the money
+    // goes. The operator's own words are read from the ANONYMOUS price list (the same payload the
+    // public pricing page reads), so one box in the admin console reaches every buyer. A failed read
+    // shows nothing: a buy screen must never turn a network blip into an error, and empty = off.
+    fetch('/api/v1/public/plans', { headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var words = (d && typeof d.payment_instructions === 'string') ? d.payment_instructions.trim() : '';
+        var body = document.querySelector('#modalContainer .modal-body');
+        if (!words || !body || body.querySelector('[data-how-to-pay]')) return;
+        var box = document.createElement('div');
+        box.setAttribute('data-how-to-pay', '1');
+        box.style.cssText = 'margin-top:16px;padding:14px 16px;border:1px solid rgba(128,128,128,.35);border-left:4px solid #2563eb;border-radius:8px;text-align:left';
+        var h = document.createElement('div');
+        h.style.cssText = 'font-weight:700;margin-bottom:6px';
+        h.textContent = 'How to pay for a paid plan';
+        var para = document.createElement('p');
+        para.style.cssText = 'margin:0;font-size:13px;white-space:pre-wrap;color:var(--text-secondary)';
+        para.textContent = words;
+        box.appendChild(h);
+        box.appendChild(para);
+        body.appendChild(box);
+      })
+      .catch(function () { /* the plan ladder above still works */ });
+    // Wire the request buttons AFTER the markup exists (the pane is rebuilt on every open, so a
+    // per-render listener cannot go stale). The plan list is kept on window because the handler is
+    // called from an inline attribute-free listener and needs the row, not a name match.
+    window.__csUpgradePlans = plans;
+    document.querySelectorAll('#modalContainer [data-request-plan]').forEach(b => {
+      b.addEventListener('click', () => requestPlanChange(Number(b.getAttribute('data-request-plan')), b));
+    });
+    // The card door: one press mints a real provider session for THIS plan and sends the buyer
+    // to the provider's own page (the money never touches this app). A refusal is painted in the
+    // card's own note, verbatim, and the Request button stays available beside it.
+    document.querySelectorAll('#modalContainer [data-card-pay]').forEach(b => {
+      b.addEventListener('click', () => payByCard(Number(b.getAttribute('data-card-pay')), b));
+    });
+  } catch(e) {
+    document.querySelector('#modalContainer .modal-body').innerHTML = `<p style="color:var(--error)">Failed to load plans: ${escapeHtml(e.message)}</p>`;
+  }
+}
+
+// ===== TAB RENDERING =====
+function renderTab(tabId) {
+  const container = document.getElementById('tabPanels');
+  const fn = TAB_RENDERERS[tabId];
+  if (fn) {
+    container.innerHTML = fn();
+    a11yBindLabels(container);
+    // If there's an async loader, call it
+    if (TAB_LOADERS[tabId]) {
+      TAB_LOADERS[tabId]();
+    }
+  } else {
+    container.innerHTML = placeholderPanel(getTabLabel(tabId), 'This feature is under development.', '🚧');
+  }
+}
+
+function placeholderPanel(title, desc, icon) {
+  return `<div class="placeholder-panel">
+    <div class="placeholder-icon">${icon||'🚧'}</div>
+    <h3>${title}</h3>
+    <p>${desc||'Configure this feature to get started.'}</p>
+    <button class="btn btn-secondary" onclick="switchTab('integrations')">🔌 Open Integration Center</button>
+  </div>`;
+}
+
+function pageHeader(title, desc, actions) {
+  return `<div class="page-header">
+    <h2>${title}</h2>
+    ${desc ? `<p>${desc}</p>` : ''}
+    ${actions ? `<div class="page-actions">${actions}</div>` : ''}
+  </div>`;
+}
+
+function card(header, body, footer, elId) {
+  return `<div class="card"${elId ? ` id="${elId}"` : ''}>
+    ${header ? `<div class="card-header">${header}</div>` : ''}
+    ${body ? `<div class="card-body">${body}</div>` : ''}
+    ${footer ? `<div class="card-footer">${footer}</div>` : ''}
+  </div>`;
+}
+
+function dataTable(headers, rows, emptyMsg) {
+  if (!rows || rows.length === 0) {
+    return `<div class="card"><div class="card-body"><div class="empty-state">
+      <div class="empty-icon">📭</div>
+      <h3>No data yet</h3>
+      <p>${emptyMsg || 'Nothing to display right now.'}</p>
+    </div></div></div>`;
+  }
+  return `<div class="card"><div class="table-wrap"><table>
+    <thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>
+    <tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>
+  </table></div></div>`;
+}
+
+const TAB_RENDERERS = {};
+
+
+/* A FAILED READ MUST SPEAK TO A CUSTOMER, NOT A DEVELOPER (2026-11-18). Eleven panels in this
+   console printed "<Thing> endpoint: <raw error text>" — measured live copies of that pattern, e.g.
+   "Contacts endpoint: HTTP 500" — which tells a business owner nothing they can act on and leaks
+   our own vocabulary into the product. One sentence everywhere; it never claims data was lost,
+   only that this read did not answer. */
+function readFailed(what) {
+  return 'We could not load ' + what + ' just now. Nothing was changed — reload the page to try again.';
+}
+
+function escapeHtmlAttr(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+const TAB_LOADERS = {};
+
+// A 402 from API.call is the PLAN GATE, not a failed load. The client collapses every 402 onto the
+// sentinel message 'Payment required' (it fires the upgrade banner first) and carries the SERVER's
+// own sentence on err.planMessage — so a panel that prints e.message raw shows the customer the
+// internal words instead of naming the limit. This returns the sentence to show. The sentinel itself
+// is deliberately left intact: the AI panel (loadAiTab) and the Tracked Links panel still test it.
+function planGateText(e){
+  if (e && e.planGate) return e.planMessage || 'This feature is not included in your current plan.';
+  return String((e && e.message) || e);
+}
+
+// ========== TEAM & INVITES (POST /api/auth/invite, GET /api/auth/invites) ==========
+// The API is the real gate: create_invite/list_invites answer 403 for any role other than
+// owner/admin. canManageTeam() only decides whether the controls are rendered at all, so a
+// member never sees a button that would dead-end on an error.
+function canManageTeam() {
+  // The SAME four workspace-admin roles the API's `is_account_admin` accepts. A literal
+  // owner/admin pair here told an `agency_admin` (the platform operator) that the API
+  // refused them, while the API had already been fixed to admit them — the screen and the
+  // route must agree, or the sentence it renders is a lie.
+  const r = STATE.user && STATE.user.role;
+  return !!(r === 'owner' || r === 'account_owner' || r === 'admin' || r === 'agency_admin');
+}
+
+// Payment history (item 2 of t_05d1f961): measured, not assumed, on 2026-09-22.
+// GET /billing/checkout/sessions stays DELETED — it read a `checkout_sessions` table that did not
+// exist (guaranteed 500), and it was never re-registered. The whole checkout surface followed it on
+// 2026-09-25 (t_0fe500d4): the checkout-create route, the four provider session helpers, the two
+// public provider webhooks and migration 097 dropped the table.
+//   - There is no payments/invoices table in this schema at all.
+//   - `payment_webhook_events` (provider_type, event_type, event_id, raw_body, headers, status,
+//     error_message, created_at) has NO tenant_id column — it is an ops record of inbound provider
+//     events, so it cannot honestly be rendered as one tenant's payment history.
+//   - The only tenant-scoped money ledger is `credit_transactions`, and it is already on this tab
+//     (loadCredits() renders action / credits / description / date for the signed-in tenant).
+// So payment history = the Credits ledger above; no new route was wired to a non-existent table.
+
+// ={20,}
+// WIRED FAMILIES — every family below was a registered, live backend block that no
+// shipped surface called, sitting under a tab that was a placeholder or a fake.
+// Each surface here renders real rows from the family's own endpoints and every
+// control performs a real request (no toast-only buttons).
+// Server counterpart repaired in the same change: src/pipelines/*, src/scoring/*,
+// src/tags/*, src/integrations/*, src/automation/actions.rs.
+// ============================================================================
+
+function famList(res, key) {
+  if (Array.isArray(res)) return res;
+  if (res && Array.isArray(res[key])) return res[key];
+  if (res && res.data && Array.isArray(res.data)) return res.data;
+  return [];
+}
+function fh(v) { return escapeHtml(String(v === null || v === undefined || v === '' ? '—' : v)); }
+function famErr(el, label, e) {
+  // A 402 is the plan gate, not a failed load: name the limit (the SERVER's own sentence) instead
+  // of printing the request's own words. Same treatment the Webhooks panel gives its 402.
+  if (e && e.planGate) {
+    el.innerHTML = card(label, '<p style="color:var(--text-secondary)">\u{1F512} ' +
+      escapeHtml(e.planMessage || 'This feature is not included in your current plan.') + '</p>');
+    return;
+  }
+  el.innerHTML = card(label, '<p style="color:var(--text-secondary)">' + escapeHtml(readFailed(String(label || 'this screen').toLowerCase())) + '</p>');
+}
+function confirmThen(msg, fn) { if (window.confirm(msg)) fn(); }
+
+async function loadWorkspaces() {
+  try {
+    const d = await API.get('/workspaces');
+    WS.items = (d && Array.isArray(d.workspaces)) ? d.workspaces : [];
+  } catch (e) {
+    WS.items = [];
+  }
+  let cur = null;
+  try { cur = JSON.parse(localStorage.getItem('crm_workspace') || 'null'); } catch (e) {}
+  let match = null;
+  if (cur && cur.id) match = WS.items.filter(function (w) { return w.id === cur.id; })[0];
+  if (!match) match = WS.items.filter(function (w) { return w.is_default; })[0] || WS.items[0] || null;
+  WS.current = match;
+  if (match) { try { localStorage.setItem('crm_workspace', JSON.stringify(match)); } catch (e) {} }
+  paintSwitcher();
+}
+
+function paintSwitcher() {
+  const el = document.getElementById('wsCurrentName');
+  if (el) el.textContent = WS.current ? WS.current.name : 'Workspace';
+}
+
+function toggleWsMenu() {
+  const menu = document.getElementById('wsMenu');
+  if (!menu) return;
+  document.getElementById('userMenu').classList.remove('show');
+  if (menu.classList.contains('show')) { menu.classList.remove('show'); return; }
+  renderWsMenu();
+  menu.classList.add('show');
+}
+
+async function renderWsMenu() {
+  const menu = document.getElementById('wsMenu');
+  if (!menu) return;
+  try {
+    const d = await API.get('/workspaces');
+    WS.items = (d && Array.isArray(d.workspaces)) ? d.workspaces : [];
+  } catch (e) { /* keep the last known list; the buttons still name the server's refusal */ }
+  const admin = wsCanManage();
+  let h = '<div style="padding:10px 14px 4px;font-size:.72rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.4px">Workspaces</div>';
+  if (!WS.items.length) {
+    h += '<div style="padding:6px 14px;font-size:.82rem;color:var(--text-secondary)">No workspaces yet.</div>';
+  }
+  WS.items.forEach(function (w, i) {
+    const cur = WS.current && WS.current.id === w.id;
+    h += '<div style="display:flex;align-items:center;gap:6px;padding:6px 14px 2px">' +
+      '<span style="flex:1;font-weight:' + (cur ? '600' : '400') + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(w.name) + '</span>' +
+      (w.is_default ? '<span style="font-size:.68rem;color:var(--text-secondary)">default</span>' : '') +
+      (cur ? '<span style="font-size:.8rem">&#10003;</span>' : '') +
+      '</div>';
+    h += '<div style="display:flex;gap:4px;padding:2px 14px 8px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+      (cur ? '' : '<button class="btn btn-ghost btn-xs" onclick="wsSwitch(' + i + ')">Switch</button>') +
+      (admin ? '<button class="btn btn-ghost btn-xs" onclick="wsRename(' + i + ')">Rename</button>' : '') +
+      (admin && !w.is_default ? '<button class="btn btn-ghost btn-xs" onclick="wsMakeDefault(' + i + ')">Make default</button>' : '') +
+      // A control that can only ever answer 409 is worse than no control. The server now says whether
+      // this workspace can be deleted, and why not when it cannot, so the row explains itself in place.
+      (admin
+        ? (w.can_delete === false
+            ? '<button class="btn btn-ghost btn-xs" disabled title="' + escapeHtmlAttr(w.delete_blocked_reason || 'This account must keep at least one workspace') + '">Delete</button>'
+            : '<button class="btn btn-danger btn-xs" onclick="wsDelete(' + i + ')" data-can-delete="1">Delete</button>')
+        : '') +
+      '</div>';
+  });
+  h += '<div class="dropdown-divider"></div>';
+  h += '<button class="dropdown-item" onclick="wsAdd()">➕ Add workspace</button>';
+  if (STATE.user && STATE.user.platform_admin === true) {
+    h += '<div class="dropdown-divider"></div>';
+    h += '<div style="padding:8px 14px 4px;font-size:.72rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.4px">Switch business</div>';
+    h += '<div id="wsBizList" style="padding:2px 14px 8px"><span style="font-size:.8rem;color:var(--text-secondary)">Loading…</span></div>';
+  }
+  menu.innerHTML = h;
+  if (STATE.user && STATE.user.platform_admin === true) wsLoadBusinesses();
+}
+
+async function dmCall(method, path, body) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (STATE.token) headers['Authorization'] = 'Bearer ' + STATE.token;
+  const opts = { method: method, headers: headers };
+  if (body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch('/api' + path, opts);
+  let data = null;
+  try { data = await res.json(); } catch (_) {}
+  if (res.status === 401) { logout(true); throw new Error('Session expired'); }
+  if (!res.ok) {
+    const pick = data ? [data.error, data.message, data.detail].find(function (v) {
+      return typeof v === 'string' && v.trim();
+    }) : null;
+    throw new Error(pick || ('Request failed (' + res.status + ')'));
+  }
+  return data || {};
+}

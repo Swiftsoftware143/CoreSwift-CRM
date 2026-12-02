@@ -1,0 +1,770 @@
+/* CoreSwift console module: billing
+ * Extracted verbatim from the single-file console (kanban t_19b1ae8a); every statement
+ * below is byte-identical to the monolith. This file owns the screens, state and API
+ * calls of its feature: removing it (and its nav line) removes exactly that feature.
+ */
+
+
+// ── Features & Plans: per-plan feature toggles ───────────────────────────────
+// Source of truth is GET /api/billing/plans/registry (the same 21-key registry the
+// server enforces). The server denies with 402 when a plan's flag is explicitly false;
+// an ABSENT key means allowed.
+let FP_DATA = null;
+
+async function loadFeatureMatrix() {
+  const wrap = document.getElementById('fpWrap');
+  if (!wrap) return;
+  try {
+    const d = await API.get('/billing/plans/registry');
+    FP_DATA = d;
+    const plans = d.plans || [], feats = d.features || [];
+    if (!plans.length || !feats.length) {
+      wrap.innerHTML = '<div style="padding:20px;color:var(--text-muted)">Registry returned no plans or no features.</div>';
+      return;
+    }
+    let h = '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;min-width:820px">' +
+      '<thead><tr><th style="text-align:left;padding:10px;border-bottom:2px solid var(--border,#333)">Feature</th>';
+    plans.forEach(p => {
+      h += '<th style="text-align:center;padding:10px;border-bottom:2px solid var(--border,#333)">' +
+           escapeHtml(p.name || p.slug) + '</th>';
+    });
+    h += '</tr></thead><tbody>';
+    feats.forEach(f => {
+      h += '<tr><td style="padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+        '<strong>' + escapeHtml(f.label) + '</strong><br>' +
+        '<span style="color:var(--text-muted);font-size:12px">' + escapeHtml(f.key) +
+        ' &middot; ' + escapeHtml(f.module) + '</span></td>';
+      plans.forEach(p => {
+        const v = (p.features || {})[f.key];
+        const on = v === true;
+        h += '<td style="text-align:center;padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+          '<input type="checkbox" style="width:18px;height:18px;cursor:pointer"' +
+          ' data-kind="feature" data-plan="' + escapeHtml(p.id) + '" data-slug="' + escapeHtml(p.slug) + '"' +
+          ' data-key="' + escapeHtml(f.key) + '"' + (on ? ' checked' : '') +
+          ' onchange="toggleFeature(this)" title="' +
+          (v === undefined ? 'not set on this plan (refused until set)' : (on ? 'enabled' : 'disabled')) + '">' +
+          (v === undefined ? '<div style="font-size:11px;color:var(--text-muted)">unset</div>' : '') +
+          '</td>';
+      });
+      h += '</tr>';
+    });
+    h += '</tbody></table></div>' +
+      '<p style="color:var(--text-secondary);margin-top:14px;max-width:820px">' +
+      'A <strong>ticked</strong> box grants the capability to every workspace on that plan. An ' +
+      '<strong>unset</strong> box means the plan carries no entry at all, and the server <em>refuses</em> ' +
+      'it (fail-closed) — so the sentence a customer gets and the box you tick always agree. ' +
+      'Changes save immediately and apply to the next request.</p>';
+
+    // WHOLE MODULES (David, 2026-11-30). The client portal is sold as a MODULE, and a features-only
+    // matrix had no box for it at all. Each module row writes `plan_modules.enabled` through the
+    // admin endpoint — the same row `module_registry::resolve` reads — so this is the control that
+    // actually hands "this feature" to "whatever plan I want".
+    const mods = d.modules || [];
+    if (mods.length) {
+      let mh = '<h3 style="margin:22px 0 8px">Modules</h3>' +
+        '<p style="color:var(--text-secondary);margin:0 0 10px;max-width:820px">A module is a whole ' +
+        'capability (for example the client portal). Ticking it here sells it on that plan.</p>' +
+        '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;min-width:820px">' +
+        '<thead><tr><th style="text-align:left;padding:10px;border-bottom:2px solid var(--border,#333)">Module</th>';
+      plans.forEach(p => {
+        mh += '<th style="text-align:center;padding:10px;border-bottom:2px solid var(--border,#333)">' +
+              escapeHtml(p.name || p.slug) + '</th>';
+      });
+      mh += '</tr></thead><tbody>';
+      mods.forEach(m => {
+        mh += '<tr><td style="padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+          '<strong>' + escapeHtml(m.label) + '</strong><br>' +
+          '<span style="color:var(--text-muted);font-size:12px">' + escapeHtml(m.key) + '</span></td>';
+        plans.forEach(p => {
+          const v = (m.plans || {})[p.slug];
+          const on = v === true;
+          mh += '<td style="text-align:center;padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+            '<input type="checkbox" style="width:18px;height:18px;cursor:pointer"' +
+            ' data-kind="module" data-slug="' + escapeHtml(p.slug) + '"' +
+            ' data-key="' + escapeHtml(m.key) + '"' + (on ? ' checked' : '') +
+            ' onchange="toggleFeature(this)" title="' +
+            (v === undefined ? 'not set on this plan (refused until set)' : (on ? 'enabled' : 'disabled')) + '">' +
+            (v === undefined ? '<div style="font-size:11px;color:var(--text-muted)">unset</div>' : '') +
+            '</td>';
+        });
+        mh += '</tr>';
+      });
+      mh += '</tbody></table></div>';
+      h = mh + h;
+    }
+    wrap.innerHTML = h + fpPayInstructionsSection();
+    fpLoadPayInstructions();
+  } catch (e) {
+    wrap.innerHTML = '<div style="padding:20px;color:var(--danger,#f66)">Could not load the registry: ' +
+      escapeHtml(e.message) + '</div>';
+  }
+}
+
+// A plan's payment door is its PROCESSOR, not a pasted page (kanban t_d1a19cf8). The editor lives on
+// ONE screen — the admin console's Plans & Billing → "Payment processor per plan".
+// ── (retired) Payment page per plan ───────────────────────────────────────────────────────
+
+
+// How customers pay you — the operator's own money instructions (2026-11-27) ─────────────────
+// GET|PUT /api/admin/billing-settings has been live since the fleet-parity work, and on this
+// install it is the ONLY way a buyer can be told how to send money: there is no card till, and
+// measured 2026-11-27 every hosted payment page was cleared (readiness: can_sell=false, 4 of 4
+// paid plans reason=no_link). No control on this console reached the route — a backend the
+// operator could not use. The words saved here are published on the anonymous price list and in
+// the customer's plan ladder under "How to pay for a paid plan".
+function fpPayInstructionsSection() {
+  return '<div style="margin-top:26px;max-width:980px">' +
+    '<h3 style="margin:0 0 6px">How customers pay you</h3>' +
+    '<p style="color:var(--text-secondary);margin:0 0 14px;font-size:13px">' +
+    'While a plan has no payment page, these are the only payment instructions a buyer sees: they ' +
+    'are published on your public price list and shown in the customer’s plan ladder under ' +
+    '<strong>How to pay for a paid plan</strong>. Put your real details here (bank transfer, Zelle, ' +
+    'cheque, an invoice address); you switch the workspace onto the plan once the money lands.</p>' +
+    '<textarea id="fpPayInstr" rows="4" style="width:100%;padding:10px;border:1px solid var(--border,#333);' +
+    'border-radius:6px;background:transparent;color:inherit;font-family:inherit;box-sizing:border-box" ' +
+    'placeholder="e.g. Pay by Zelle to billing@yourcompany.com and reply to this request with the reference."></textarea>' +
+    '<div style="display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap">' +
+    '<button class="btn btn-primary btn-sm" id="fpPayInstrSave">Save instructions</button>' +
+    '<span id="fpPayInstrState" style="font-size:12px;color:var(--text-secondary)">Loading…</span></div>' +
+    '</div>';
+}
+
+function fpLoadPayInstructions() {
+  const box = document.getElementById('fpPayInstr');
+  const st = document.getElementById('fpPayInstrState');
+  const btn = document.getElementById('fpPayInstrSave');
+  if (!box || !btn) return;
+  API.get('/admin/billing-settings').then(function (d) {
+    box.value = (d && d.payment_instructions) || '';
+    if (st) {
+      st.textContent = d && d.payment_instructions_set
+        ? ('Saved. Buyers read these words. Up to ' + (d.max_length || '') + ' characters.')
+        : 'Nothing is shown to a buyer until this is filled in.';
+    }
+  }).catch(function (e) {
+    if (st) {
+      st.style.color = '#dc2626';
+      st.textContent = 'Could not load: ' + (e && e.message ? e.message : e);
+    }
+  });
+  btn.addEventListener('click', async function () {
+    btn.disabled = true;
+    if (st) { st.style.color = 'var(--text-secondary)'; st.textContent = 'Saving…'; }
+    try {
+      const d = await API.put('/admin/billing-settings', { payment_instructions: box.value });
+      const saved = (d && d.payment_instructions) || '';
+      box.value = saved;
+      if (st) {
+        st.style.color = '#16a34a';
+        st.textContent = saved
+          ? 'Saved. Buyers now read these instructions on their plan ladder.'
+          : 'Cleared. Buyers see no payment instructions.';
+      }
+    } catch (e) {
+      if (st) {
+        st.style.color = '#dc2626';
+        st.textContent = 'Could not save: ' + (e && e.message ? e.message : e);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+
+async function toggleFeature(el) {
+  const planId = el.dataset.plan, slug = el.dataset.slug, key = el.dataset.key;
+  const kind = el.dataset.kind || 'feature';
+  const on = el.checked;
+  el.disabled = true;
+  try {
+    // THE ROW THE GATE READS, through the admin endpoint that writes it (David, 2026-11-30).
+    // It used to PATCH `plans.features` — a legacy jsonb blob `module_registry::resolve` no longer
+    // reads — so the box moved and nothing else did. A feature writes `plan_module_features`, a
+    // module writes `plan_modules`; both are what the door checks on the next request.
+    if (kind === 'module') {
+      await API.post('/admin/plans/' + encodeURIComponent(slug) + '/modules', { module_key: key, enabled: on });
+    } else {
+      await API.post('/admin/plans/' + encodeURIComponent(slug) + '/features', { feature_key: key, enabled: on });
+    }
+    toast(key + ' turned ' + (on ? 'ON' : 'OFF') + ' for ' + slug, 'success');
+    await loadFeatureMatrix();
+  } catch (e) {
+    el.checked = !on;
+    toast('Save failed: ' + e.message, 'error');
+  } finally {
+    el.disabled = false;
+  }
+}
+
+// ── One workspace: the per-workspace override (David, 2026-11-30) ────────────────────────────
+// The list is the SERVER's resolution (`GET /api/admin/tenants/:id/entitlements`), not a second
+// opinion drawn here: the state shown is the state the door will answer with, and the source says
+// WHY (override, plan module, plan feature, or no plan at all).
+let ENT_TENANTS = [];
+
+async function loadEntTenantOptions() {
+  const sel = document.getElementById('entTenant');
+  if (!sel) return;
+  if (!ENT_TENANTS.length) {
+    try {
+      const d = await API.get('/admin/tenants');
+      ENT_TENANTS = (d && d.tenants) || [];
+    } catch (_) { ENT_TENANTS = []; }
+  }
+  sel.innerHTML = '<option value="">— pick a workspace —</option>' + ENT_TENANTS.map(function (t) {
+    return '<option value="' + escapeHtmlAttr(t.id) + '">' + escapeHtml(t.name || t.slug || t.id) + '</option>';
+  }).join('');
+}
+
+async function loadEntitlements() {
+  const sel = document.getElementById('entTenant');
+  const box = document.getElementById('entList');
+  const ref = document.getElementById('entResolved');
+  if (!sel || !box) return;
+  const id = sel.value;
+  if (!id) { box.textContent = 'Pick a workspace to see what it is entitled to.'; if (ref) ref.textContent = ''; return; }
+  box.textContent = 'Loading…';
+  try {
+    const d = await API.get('/admin/tenants/' + encodeURIComponent(id) + '/entitlements');
+    const ents = d.entitlements || [];
+    // One row per key, de-duplicated (a key registered as both module and feature answers twice).
+    const seen = {};
+    const rows = [];
+    ents.forEach(function (e) {
+      if (seen[e.key]) return;
+      seen[e.key] = true;
+      rows.push(e);
+    });
+    // The capability this work is about is always first, whether or not the server lists it.
+    rows.sort(function (a, b) {
+      if (a.key === 'client_portal') return -1;
+      if (b.key === 'client_portal') return 1;
+      return a.key.localeCompare(b.key);
+    });
+    box.innerHTML =
+      '<div class="form-hint" style="margin-bottom:8px">Plan: <strong>' +
+        escapeHtml(planLine(d)) +
+      '</strong></div>' +
+      '<table style="width:100%;border-collapse:collapse">' +
+      rows.map(function (e) {
+        return '<tr><td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+            '<strong title="' + escapeHtmlAttr(e.key) + '">' + escapeHtml(plainKey(e.key)) + '</strong>' +
+            '<span style="color:var(--text-muted);font-size:12px"> &middot; ' + escapeHtml(plainSource(e.source)) + '</span></td>' +
+          '<td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a);text-align:right">' +
+            (e.enabled ? '<span style="color:#16a34a">granted</span>' : '<span style="color:#dc2626">refused</span>') + '</td>' +
+          '<td style="padding:6px 8px;border-bottom:1px solid var(--border,#2a2a2a);text-align:right">' +
+            (e.source === 'tenant_override'
+              ? '<button class="btn btn-ghost btn-xs" onclick="setOverride(\'' + id + '\',\'' + escapeHtmlAttr(e.key) + '\',null)">Clear override</button>'
+              : (e.enabled
+                  ? '<button class="btn btn-ghost btn-xs" onclick="setOverride(\'' + id + '\',\'' + escapeHtmlAttr(e.key) + '\',false)">Refuse</button>'
+                  : '<button class="btn btn-secondary btn-xs" onclick="setOverride(\'' + id + '\',\'' + escapeHtmlAttr(e.key) + '\',true)">Grant</button>')) +
+          '</td></tr>';
+      }).join('') + '</table>';
+    const resolved = document.getElementById('entResolved');
+    if (resolved) {
+      resolved.textContent = rows.length
+        ? rows.length + ' registered key(s). “no plan” grants every key; an explicit override always wins over the plan.'
+        : 'The catalogue returned no keys.';
+    }
+  } catch (e) {
+    box.textContent = 'Could not load entitlements: ' + e.message;
+  }
+}
+async function setOverride(tenantId, key, enabled) {
+  try {
+    // `enabled === null` is the CLEAR arm: the override is deleted and the plan decides again.
+    const body = { feature_key: key, enabled: enabled === null ? false : enabled };
+    if (enabled === null) body.clear = true;
+    const d = await API.post('/admin/tenants/' + encodeURIComponent(tenantId) + '/overrides', body);
+    const r = (d && d.resolved) || {};
+    toast(plainKey(key) + ' ' + (r.enabled ? 'granted' : 'refused') + ' for this workspace (' + plainSource(r.source) + ')', 'success');
+    await loadEntitlements();
+  } catch (e) {
+    toast('Override failed: ' + e.message, 'error');
+  }
+}
+
+// ===== ACCOUNT USAGE (GET /api/auth/me/usage) =====
+// Server-side counts for the tenant. The endpoint existed for months with no caller.
+async function loadUsage() {
+  const el = document.getElementById('userUsage');
+  if (!el || !STATE.token) return;
+  try {
+    const u = await API.get('/auth/me/usage');
+    // `industries` is the count the Industries tab's own gate enforces (same expression,
+    // server-side), so this line and that panel can never disagree.
+    //
+    // Contacts carry the plan's CEILING (kanban t_3e3965fc). The ceiling is a hard stop only where
+    // the TENANT adds a contact (this console, CSV import) — a lead another app captured keeps
+    // landing either way — so an account over its ceiling is a normal state, and this readout is
+    // where its owner is told. `contacts_limit` is absent from a server that predates the field, so
+    // fall back to the bare count rather than printing `undefined`.
+    const contacts = (u.contacts || 0);
+    const hasCeiling = (typeof u.contacts_limit === 'number');
+    const over = (u.contacts_over_limit === true);
+    // Every count on this line agrees with its noun. The tickets arm below has always done this;
+    // the rest of the line printed "1 users" for every workspace — i.e. every workspace at signup.
+    const cnt = (n, one, many) => Number(n || 0) + ' ' + (Number(n || 0) === 1 ? one : many);
+    const contactsTxt = hasCeiling
+      ? (contacts + '/' + u.contacts_limit + ' ' + (Number(u.contacts_limit) === 1 ? 'contact' : 'contacts'))
+      : cnt(contacts, 'contact', 'contacts');
+    // The help desk's readout (kanban t_969f576a, decision (a)). The public intake is NOT plan-gated
+    // while the ticket queue IS, so an account without Support tickets can collect real customer
+    // requests its own queue refuses to open. `support_intake_unreadable` is that state, and it is
+    // decided server-side by the SAME resolve the gate enforces. Zero tickets prints nothing.
+    const tk = (u.tickets || 0);
+    const tkUnreadable = (u.support_intake_unreadable === true);
+    const tkTxt = (tk > 0)
+      ? (' · ' + tk + (tk === 1 ? ' ticket' : ' tickets') + (tkUnreadable ? ' ⚠ cannot open' : ''))
+      : '';
+    el.textContent = 'Usage: ' + contactsTxt + (over ? ' ⚠ over plan limit' : '') + ' · ' + cnt(u.users, 'user', 'users') + ' · ' + cnt(u.pipelines, 'pipeline', 'pipelines') + ' · ' + cnt(u.industries, 'industry', 'industries') + tkTxt;
+    el.style.color = (over || tkUnreadable) ? 'var(--warning,#f59e0b)' : '';
+    renderPlanNotices(u, over);
+  } catch (_) { el.textContent = 'Usage: unavailable'; }
+}
+
+// Plan notices on the Dashboard — ONE composer, because both notices share the same slot.
+//
+// 1. The contact ceiling: it refuses a contact the TENANT adds, while a lead a sibling app already
+//    captured is still accepted (capture-over-ceiling, kanban t_3e3965fc), so an account can sit
+//    above its ceiling and has to be told.
+// 2. The help desk's PUBLIC INTAKE (kanban t_969f576a, decision (a)): the intake arms are NOT
+//    plan-gated while the ticket queue IS, so an account whose plan excludes Support tickets can
+//    collect customer requests it cannot read. The decision was to keep accepting them — the caller
+//    is the workspace's OWN customer, and refusing would lose the request outright — and to end the
+//    silence instead, which is what this notice does.
+// Both are driven by the SAME GET /api/auth/me/usage readout the dropdown renders, so a notice can
+// never disagree with the number the gate enforces; each clears itself when its state goes away.
+function renderPlanNotices(u, over) {
+  const el = document.getElementById('dashboardExtra');
+  if (!el) return;
+  let html = '';
+  if (over) {
+    html += card('⚠ Over your plan\u2019s contact limit',
+      '<p style="color:var(--text-secondary);margin-bottom:10px">This account holds <strong>' + (u.contacts || 0) + ' of ' + u.contacts_limit + '</strong> contacts. Leads captured by your connected apps keep arriving, so the count can pass the limit — but a new contact you add here, or by CSV import, is refused until the workspace is under the limit or on a bigger plan.</p>',
+      '<button class="btn btn-primary btn-sm" onclick="switchTab(&#39;billing&#39;)">💳 See plans</button>');
+  }
+  if (u.support_intake_unreadable === true) {
+    const n = (u.tickets || 0);
+    html += card('⚠ Customer requests you cannot open',
+      '<p style="color:var(--text-secondary);margin-bottom:10px">This account is holding <strong>' + n + (n === 1 ? ' customer request' : ' customer requests') + '</strong> in a support queue this plan refuses to open. The intake is not plan-gated, so requests keep arriving through the 💬 <strong>My Support</strong> portal and the embed widget — nothing is lost. They appear in <strong>Support Tickets</strong> as soon as the plan includes it.</p>',
+      '<button class="btn btn-primary btn-sm" onclick="switchTab(&#39;billing&#39;)">💳 See plans</button>');
+  }
+  el.innerHTML = html;
+}
+
+// ===== BILLING: SUBSCRIPTION =====
+// ===== BILLING: YOUR BILL (kanban t_5d1d6d31) =====
+// Inbox is a STANDALONE $1/mo door, not an add-on: upgrading to a CRM plan ENDS the $1 line in
+// the same action, so a customer is never billed $30 and never holds two subscriptions.
+// GET /api/billing/summary is the ONE read behind this card — the amount due comes from the plan
+// the workspace is on; "your $1 ended" comes from the append-only ledger the database keeps, where
+// a partial unique index makes more than one OPEN line physically impossible.
+function planLabel(slug) {
+  const s = String(slug || '');
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
+}
+
+// A stored period end that is already in the PAST must never be printed as an upcoming event.
+// Measured 2026-11-19: every workspace whose paid period had ended was told "The next charge is on
+// <a date two weeks ago>" — the sentence asserts a future the calendar has already passed.
+function periodEndInPast(iso) {
+  if (!iso) return false;
+  const t = new Date(iso).getTime();
+  if (isNaN(t)) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return t < today.getTime();
+}
+function periodEndDate(iso) {
+  try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
+}
+
+// ── YOUR PLAN REQUESTS ON THE BILLING SCREEN (2026-11-30) ────────────────────────────────────────
+// A customer who pressed "Request this plan" was told it reached the team, and the ask became a
+// row in the operator's queue (POST /api/v1/plan-requests) — but the screen they land on said
+// nothing, so a buyer on Free had no way to tell whether their ask survived, and pressing again
+// is what they did. The upgrade modal already read the rows back; this paints the same rows,
+// in plain words, under the bill. The server scopes them on the session's own claim, so nothing
+// here can show another workspace's asks. A failed read paints NOTHING: a network blip must
+// never look like "your request is gone".
+async function loadMyPlanRequests() {
+  const el = document.getElementById('myPlanRequests');
+  if (!el) return;
+  let items = [];
+  try {
+    const d = await API.get('/v1/plan-requests');
+    items = (d && Array.isArray(d.items)) ? d.items : [];
+  } catch (e) { el.innerHTML = ''; return; }
+  if (!items.length) { el.innerHTML = ''; return; }
+  const words = {
+    open: 'with our team \u2014 nothing has been charged',
+    contacted: 'we have been in touch about it',
+    closed: 'closed'
+  };
+  const when = function (iso) {
+    try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
+  };
+  const rows = items.slice(0, 3).map(function (it) {
+    const name = it.plan_name || it.plan_slug || 'a plan';
+    const state = words[it.state] || 'with our team';
+    const asked = when(it.created_at);
+    return '<li data-plan-request-state="' + escapeHtml(String(it.state || '')) + '"><strong>'
+      + escapeHtml(name) + '</strong> \u2014 ' + escapeHtml(state)
+      + (asked ? ' (asked ' + escapeHtml(asked) + ')' : '') + '</li>';
+  }).join('');
+  el.innerHTML = card('Your plan requests',
+    '<ul style="margin:0;padding-left:18px">' + rows + '</ul>'
+    + '<p class="config-desc" style="margin-top:10px">Your plan does not change until our team '
+    + 'switches it, and asking charges nothing. To ask for another plan, press <strong>Upgrade Now</strong>.</p>');
+}
+
+async function loadBillState() {
+  const el = document.getElementById('billCard');
+  if (!el) return;
+  try {
+    const b = await API.get('/billing/summary');
+    const p = b && b.plan;
+    const amount = Number((b && b.amount_due) || 0);
+    const period = (b && b.amount_due_period) || 'month';
+    const money = function (n) { return '$' + Number(n || 0).toFixed(2); };
+    const when = function (iso) {
+      try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
+    };
+    const prev = b && b.previous_line;
+    let prevHtml = '';
+    if (prev && amount > 0) {
+      const line = money(prev.price_monthly) + ' ' + planLabel(prev.plan_slug);
+      if (prev.move === 'upgrade') {
+        prevHtml = '<p class="config-desc" data-bill-previous="upgrade"><strong>' + escapeHtml(line)
+          + ' subscription ended the moment you upgraded'
+          + (prev.ended_at ? ' (' + escapeHtml(when(prev.ended_at)) + ')' : '')
+          + '.</strong> It is gone from the bill — you pay ' + escapeHtml(money(amount)) + ' a '
+          + escapeHtml(period) + ', never both.</p>';
+      } else if (prev.move === 'downgrade') {
+        prevHtml = '<p class="config-desc" data-bill-previous="downgrade"><strong>You moved down from '
+          + escapeHtml(line) + ' on ' + escapeHtml(when(prev.ended_at)) + '.</strong> You pay '
+          + escapeHtml(money(amount)) + ' a ' + escapeHtml(period)
+          + ', and your mailbox and every message stay exactly where they are.</p>';
+      } else if (prev.move === 'canceled') {
+        prevHtml = '<p class="config-desc" data-bill-previous="canceled">Your ' + escapeHtml(line)
+          + ' subscription ended on ' + escapeHtml(when(prev.ended_at)) + '.</p>';
+      }
+    }
+    if (!p || amount === 0) {
+      el.innerHTML = card('Your bill',
+        '<div class="stat-card accent" data-bill-amount="0"><div class="stat-value">$0.00</div>'
+        + '<div class="stat-label">Free plan — nothing is billed</div></div>'
+        + '<p class="config-desc" style="margin-top:10px">No subscription is charged to this account. '
+        + 'One plan at a time, always.</p>' + prevHtml);
+      return;
+    }
+    const next = b.current_period_ends_at
+      ? (periodEndInPast(b.current_period_ends_at)
+          ? ' The period this plan was paid for ended on ' + periodEndDate(b.current_period_ends_at)
+            + ', and no renewal has been recorded since \u2014 so nothing has been charged for the time after it.'
+          : ' The next charge is on ' + periodEndDate(b.current_period_ends_at) + '.')
+      : '';
+    el.innerHTML = card('Your bill',
+      '<div class="stats-grid">'
+      + '<div class="stat-card accent" data-bill-amount="' + escapeHtml(String(amount)) + '">'
+      + '<div class="stat-value">' + escapeHtml(money(amount))
+      + '<span style="font-size:14px">/' + escapeHtml(period) + '</span></div>'
+      + '<div class="stat-label">You pay — ' + escapeHtml(p.name || planLabel(p.slug)) + '</div></div>'
+      + '<div class="stat-card" data-bill-lines="' + escapeHtml(String(b.open_lines || 0)) + '">'
+      + '<div class="stat-value">' + escapeHtml(String(b.one_subscription === false ? (b.open_lines || 0) : 1)) + '</div>'
+      + '<div class="stat-label">Subscription' + (b.one_subscription === false ? 's' : '') + '</div></div>'
+      + '</div>'
+      + '<p class="config-desc" style="margin-top:10px"><strong>One subscription.</strong> A workspace holds '
+      + 'one plan at a time, so nothing is ever charged on top of this amount.' + escapeHtml(next) + '</p>'
+      + prevHtml);
+  } catch (e) {
+    el.innerHTML = card('Your bill',
+      '<p class="config-desc">' + escapeHtml(e.message || String(e)) + '</p>');
+  }
+}
+
+// GET /api/billing/subscription and POST /api/billing/subscription/cancel exist and are live;
+// neither had a caller, so a tenant had no way to see or cancel its plan.
+// Fields shown are the ones the API actually returns (captured live 2026-09-22): id, tenant_id,
+// plan_id, status, billing_cycle, current_period_*, canceled_at, trial_ends_at. There is no
+// plan_name/plan_slug in this response, so no plan name is invented here.
+//
+// kanban t_8d91f70c — "Billing cycle" is DELIBERATELY not shown any more. The panel printed it
+// while NO served surface could set it: both writers of tenant_plans.billing_cycle
+// (POST/PATCH /api/billing/subscription) gate on the tenant's plan/billing record, which is an
+// OPERATOR write (plan_id + feature_overrides are entitlement writes and there is no payment path
+// in this app — checkout was retired 2026-09-25), and the tenants' own tokens answered 403.
+// For every live row the stat could only ever print the free seat's literal default ('monthly'),
+// i.e. it advertised a billing arrangement the workspace does not have. Cancel stays: cancelling
+// to Free is a tenant-scoped action (is_tenant_billing_owner) and still works.
+// kanban t_36824987 — a Free seat's OWN tenant_plans row is status='active' (all three live
+// tenant_plans rows are free|active|monthly), so `status` alone CANNOT tell a paid subscription from
+// the Free plan: the card used to offer an already-Free workspace a Cancel button whose confirm()
+// read "This account drops to the Free plan immediately." — a paid subscription that does not exist.
+// Which plan is Free is resolved HERE, from the plan list itself (`slug` is its only stable handle)
+// and never from STATE.planId/planName: checkPlan() is async and runs beside this loader, and the
+// shell re-renders on every keystroke, so a STATE read would make the card depend on a race. Compare
+// the plan ID, never the name. A paid seat still gets the Cancel button and the real sentence.
+async function loadSubscriptionState() {
+  const el = document.getElementById('subscriptionCard');
+  if (!el) return;
+  try {
+    const s = await API.get('/billing/subscription');
+    const status = (s && s.status) || 'none';
+    const ends = s && (s.current_period_ends_at || s.canceled_at);
+    const planId = (s && s.plan_id) ? String(s.plan_id) : null;
+    let freePlanId = null;
+    try {
+      const plans = famList(await API.get('/billing/plans'), 'plans');
+      const free = (plans || []).find(function (p) {
+        return String((p && p.slug) || '').toLowerCase() === 'free';
+      });
+      if (free && free.id) freePlanId = String(free.id);
+    } catch (e) { /* no plan list, no determination: fall through to the status-only reading */ }
+    const onFree = planId !== null && freePlanId !== null && planId === freePlanId;
+    const active = !onFree && (status === 'active' || status === 'trialing');
+    el.innerHTML = card('Subscription',
+      '<div class="stats-grid">' +
+        '<div class="stat-card accent"><div class="stat-value">' + escapeHtml(String(status)) + '</div><div class="stat-label">Status</div></div>' +
+      '</div>' +
+      '<p class="config-desc" style="margin-top:10px">' +
+        (onFree
+          ? 'You are on the Free plan \u2014 there is no paid subscription to cancel.'
+          : active
+            ? 'Cancelling drops this account to the Free plan immediately. '
+              + (ends
+                  ? (periodEndInPast(ends)
+                      ? 'The period that was paid for ended on ' + periodEndDate(ends)
+                        + ', and no renewal has been recorded since.'
+                      : 'Current period ends ' + periodEndDate(ends) + '.')
+                  : '')
+            : 'No paid subscription is active.') +
+      '</p>');
+    const btn = document.getElementById('cancelSubBtn');
+    if (btn) btn.style.display = active ? '' : 'none';
+  } catch (e) {
+    el.innerHTML = card('Subscription',
+      '<p class="config-desc">' + escapeHtml(e.message || String(e)) + '</p>');
+  }
+}
+
+async function cancelSubscription() {
+  if (!confirm('Cancel your subscription? This account drops to the Free plan immediately.')) return;
+  const btn = document.getElementById('cancelSubBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Cancelling…'; }
+  try {
+    await API.post('/billing/subscription/cancel', {});
+    toast('Subscription cancelled — you are on the Free plan', 'success');
+    await loadSubscriptionState();
+    await loadCredits();
+  } catch (e) {
+    toast(e.message || 'Could not cancel the subscription', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Cancel subscription'; }
+  }
+}
+
+// ===== BILLING: CREDITS =====
+// Credits endpoints (balance / usage) had no caller; the billing page only ever listed plans.
+async function loadCredits() {
+  const el = document.getElementById('creditsCard');
+  if (!el) return;
+  try {
+    const b = await API.get('/billing/credits/balance');
+    const u = await API.get('/billing/credits/usage?per_page=10');
+    const allowance = b.allowance || 0, consumed = b.consumed || 0, remaining = b.remaining || 0;
+    const pct = allowance > 0 ? Math.min(100, Math.round((consumed / allowance) * 100)) : 0;
+    // A fake "0 of 0" is worse than no number (2026-12-01): the server now says whether the plan
+    // actually meters credits (`metered`) and whether AI is on it (`ai_included`). An Agency
+    // workspace was shown "0 remaining / 0 of 0 used" while its plan included AI and nothing
+    // consumed a credit, so the card states the real situation instead of a zero.
+    const metered = b.metered === true;
+    const aiIncluded = b.ai_included === true;
+    const meterHtml = metered
+      ? ('<div class="stat-card accent"><div class="stat-value">' + remaining + '</div><div class="stat-label">Remaining</div></div>' +
+         '<div class="stat-card"><div class="stat-value">' + consumed + ' / ' + allowance + '</div><div class="stat-label">Used this period (' + pct + '%)</div></div>')
+      : (aiIncluded
+        ? '<div class="stat-card accent"><div class="stat-value">Included</div><div class="stat-label">AI is on your plan — no credit cap</div></div>'
+        : '<div class="stat-card"><div class="stat-value">Not included</div><div class="stat-label">AI is not on your plan</div></div>');
+    const meterDesc = metered
+      ? 'Credits are consumed by the features above. There is no self-serve purchase route: the old \u201cbuy credits\u201d route granted credits with no payment attached and was removed, and the unfinished checkout route it pointed at was retired rather than shipped (2026-09-25).'
+      : 'This plan does not meter credits, so there is no balance to run down.';
+    const txns = (u && u.transactions) || [];
+    let rows;
+    if (txns.length) {
+      rows = '<table style="width:100%;border-collapse:collapse;font-size:.82rem"><thead><tr>' +
+        '<th style="text-align:left;padding:6px">Action</th><th style="text-align:right;padding:6px">Credits</th>' +
+        '<th style="text-align:left;padding:6px">Description</th><th style="text-align:left;padding:6px">Date</th>' +
+        '</tr></thead><tbody>' +
+        txns.map(function (t) {
+          // The API serialises each row as a 5-tuple: [id, action_type, credits, description, created_at]
+          const action = Array.isArray(t) ? t[1] : (t.action_type || '');
+          const credits = Array.isArray(t) ? t[2] : (t.credits || 0);
+          const desc = Array.isArray(t) ? t[3] : (t.description || '');
+          const when = Array.isArray(t) ? t[4] : t.created_at;
+          const col = credits < 0 ? 'var(--error,#e5484d)' : 'var(--success,#3fb950)';
+          return '<tr><td style="padding:6px;border-top:1px solid var(--border,#2a2a2a)">' + escapeHtml(String(action)) + '</td>' +
+            '<td style="padding:6px;text-align:right;border-top:1px solid var(--border,#2a2a2a);color:' + col + '">' + credits + '</td>' +
+            '<td style="padding:6px;border-top:1px solid var(--border,#2a2a2a)">' + escapeHtml(String(desc || '')) + '</td>' +
+            '<td style="padding:6px;border-top:1px solid var(--border,#2a2a2a)">' + (when ? new Date(when).toLocaleString() : '—') + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    } else {
+      rows = '<div class="empty-state" style="padding:12px"><p>No credit transactions yet.</p></div>';
+    }
+    el.innerHTML = card('Credits',
+      '<div class="stats-grid">' + meterHtml + '</div>' + rows +
+      '<p class="config-desc" style="margin-top:10px">' + meterDesc + '</p>');
+  } catch (e) {
+    el.innerHTML = card('Credits', '<p style="color:var(--text-secondary)">' + escapeHtml(readFailed('your credit balance')) + '</p>');
+  }
+}
+
+// ONE feature shape for every plan card in this shell. GET /api/billing/plans returns each plan's
+// `features` as a JSONB OBJECT ({"max_contacts":100,"api_access":true, …}) — NOT a list — so
+// (p.features || []).slice(0, 6) threw "slice is not a function" and no plan card could paint.
+// Show what the plan really enables (true) or sizes (a positive number); a plain array is still
+// honoured for a plan that stores a list.
+// A plan card is read by a BUYER, so the JSONB object in `plans.features` is translated into plain
+// English ONCE, here, for both shells (the tenant's Compare Plans card and the admin Billing tab).
+// It used to print the machine key itself — "max users (1)", "api calls per day (100)",
+// "account health monitoring" — with a ✓ in front of a LIMIT, which reads as a benefit. A ceiling
+// now reads as a ceiling ("Up to 100 contacts"), a module reads in the words the console itself
+// uses ("Support tickets"), and the numbers a buyer compares first come first.
+const PLAN_NUM = (n) => Number(n).toLocaleString('en-US');
+const PLAN_FEATURE_COPY = {
+  max_contacts: (n) => 'Up to ' + PLAN_NUM(n) + ' contacts',
+  max_users: (n) => (n === 1 ? '1 user' : 'Up to ' + PLAN_NUM(n) + ' users'),
+  campaigns: () => 'Email campaigns',
+  catch_all: () => 'Catch-all mailboxes',
+  email_templates: () => 'Email templates',
+  support_tickets: () => 'Support tickets',
+  ai_enabled: () => 'AI assistant',
+  automation_enabled: () => 'Automation rules',
+  private_email: () => 'Your own private email domain',
+  agency_workspace: () => 'Agency workspace',
+  pipelines: (n) => (n === 1 ? '1 pipeline' : 'Up to ' + PLAN_NUM(n) + ' pipelines'),
+  integrations: (n) => (n === 1 ? '1 integration' : 'Up to ' + PLAN_NUM(n) + ' integrations'),
+  email_domains: (n) => (n === 1 ? '1 email domain' : 'Up to ' + PLAN_NUM(n) + ' email domains'),
+  email_mailboxes: (n) => (n === 1 ? '1 mailbox' : 'Up to ' + PLAN_NUM(n) + ' mailboxes'),
+  max_widgets: (n) => (n === 1 ? '1 website widget' : 'Up to ' + PLAN_NUM(n) + ' website widgets'),
+  storage_gb: (n) => (n < 1 ? Math.round(n * 1000) + ' MB' : PLAN_NUM(n) + ' GB') + ' of file storage',
+  api_calls_per_day: (n) => PLAN_NUM(n) + ' API calls a day',
+  email_history_days: (n) => 'Up to ' + PLAN_NUM(n) + ' days of email history',
+  onboarding_checklists: () => 'Onboarding checklists',
+  account_health_monitoring: () => 'Account health monitoring',
+};
+// Three numbers, then the modules that actually differ between plans, then the remaining ceilings:
+// six lines have to carry the whole comparison, so the top of the card is the part a buyer decides on.
+const PLAN_FEATURE_ORDER = ['max_contacts', 'max_users', 'pipelines', 'ai_enabled', 'automation_enabled',
+  'campaigns', 'catch_all', 'email_templates', 'support_tickets', 'private_email', 'agency_workspace',
+  'integrations', 'email_domains', 'email_mailboxes', 'max_widgets', 'storage_gb',
+  'api_calls_per_day', 'email_history_days', 'onboarding_checklists', 'account_health_monitoring'];
+
+function planFeatureKeyLabel(k) {
+  const s = String(k).replace(/_/g, ' ');
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function planFeatureList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.slice(0, 6).map(f => (typeof f === 'string' ? f : (f && (f.name || f.key)) || '')).filter(Boolean);
+  }
+  if (!raw || typeof raw !== 'object') return [];
+  // false / 0 / null means the plan does NOT include it: printing a ✓ there is a promise the app
+  // does not keep, so those keys stay off the card entirely.
+  const say = (k) => {
+    const v = raw[k];
+    if (v === true) return PLAN_FEATURE_COPY[k] ? PLAN_FEATURE_COPY[k]() : planFeatureKeyLabel(k);
+    if (typeof v === 'number' && v > 0) {
+      return PLAN_FEATURE_COPY[k] ? PLAN_FEATURE_COPY[k](v) : planFeatureKeyLabel(k) + ' (' + PLAN_NUM(v) + ')';
+    }
+    return null;
+  };
+  const known = PLAN_FEATURE_ORDER.filter(k => Object.prototype.hasOwnProperty.call(raw, k)).map(say).filter(Boolean);
+  const rest = Object.keys(raw)
+    .filter(k => PLAN_FEATURE_ORDER.indexOf(k) === -1)
+    .map(say).filter(Boolean);
+  return known.concat(rest).slice(0, 6);
+}
+/* tab registry entry moved out of the base literal */
+TAB_RENDERERS['billing'] = () => {
+    // NOTE: payment history is still absent on purpose — GET /api/billing/checkout/sessions read
+    // a table that does not exist and was deleted. The CANCEL action, by contrast, works now:
+    // its role gate used to require 'client_admin', which no registration path assigns, so every
+    // real tenant got 403. Fixed + proved live 2026-09-22 (owner -> 200, plan drops to Free).
+    return pageHeader('Billing & Plans', 'Manage subscription plans and pricing',
+      '<button class="btn btn-ghost btn-sm" id="cancelSubBtn" onclick="cancelSubscription()">Cancel subscription</button>') +
+    '<div id="billCard"><div class="loading-wrap"><div class="spinner"></div> Loading your bill...</div></div>' +
+    // The customer's OWN plan asks, read back from GET /api/v1/plan-requests (2026-11-30).
+    '<div id="myPlanRequests"></div>' +
+    '<div id="subscriptionCard"><div class="loading-wrap"><div class="spinner"></div> Loading subscription...</div></div>' +
+    '<div id="creditsCard"><div class="loading-wrap"><div class="spinner"></div> Loading credits...</div></div>' +
+    '<div id="plansContent"><div class="loading-wrap"><div class="spinner"></div> Loading plans...</div></div>';
+  };
+
+/* tab registry entry moved out of the base literal */
+TAB_RENDERERS['features-plans'] = () => {
+    let html = pageHeader('Features & Plans', 'Turn modules on or off per plan — enforced on every request') +
+      '<div id="fpWrap"><div style="text-align:center;padding:40px;color:var(--text-muted)">Loading feature registry...</div></div>' +
+      '<br>' +
+      // ONE WORKSPACE (David, 2026-11-30): the same gate, overridden for a single customer without
+      // touching the plan. Writes `tenant_plans.feature_overrides` — resolution step 1, which wins
+      // over the plan — so the button and the door cannot disagree.
+      card('One workspace — grant or refuse a feature',
+        '<p class="form-hint" style="margin-top:0">Use this when one customer needs a capability their plan does not sell, or must lose one their plan does. It writes the per-workspace override the app checks before the plan, and it changes no other workspace.</p>' +
+        '<div class="form-group"><label for="entTenant">Workspace</label><select id="entTenant" data-ops="entitlement-tenant" onchange="loadEntitlements()"></select></div>' +
+        '<div id="entList" data-ops="entitlement-list" class="form-hint">Pick a workspace to see what it is entitled to.</div>') +
+      '<br>' +
+      card('Per-plan feature map (reference)',
+        '<p class="form-hint" style="margin-top:0">Every registered key as the resolver answers it for this workspace, with the source of the answer (override beats plan; no plan grants everything).</p>' +
+        '<div id="entResolved" class="form-hint"></div>');
+    // A RENDERER RUNS BEFORE ITS HTML IS INSERTED (`renderTab` assigns `container.innerHTML = fn()`,
+    // so `#fpWrap` does not exist while this function is still returning). Calling the loader directly
+    // here found no element, returned early, and the panel said "Loading feature registry..." for ever
+    // on the FIRST visit to the screen (measured 2026-11-18; a second visit only worked because the
+    // previous render's node was still in the DOM). Defer one tick so the node exists.
+    setTimeout(loadFeatureMatrix, 0);
+    setTimeout(loadEntTenantOptions, 0);
+    return html;
+  };
+
+/* tab registry entry moved out of the base literal */
+TAB_LOADERS['billing'] = async () => {
+    const plansContentEl = document.getElementById('plansContent');
+    if (!plansContentEl) return;
+    await loadCredits();
+    await loadBillState();
+    await loadMyPlanRequests();
+    await loadSubscriptionState();
+    try {
+      // GET /api/billing/plans answers an ENVELOPE ({page,per_page,plans,total}) with the 6 real plans
+      // under `plans`; the reader tested Array.isArray() on that envelope, so this tab painted "No
+      // plans defined" for every caller. Behind it sat a SECOND defect the envelope hid: a plan's
+      // `features` is a JSONB OBJECT, so (p.features || []).slice(0, 6) threw "slice is not a
+      // function" and not one card could paint. Both are fixed here, in the console's Billing tab shape.
+      const plans = famList(await API.get('/billing/plans'), 'plans');
+      let html = '';
+      if (plans.length > 0) {
+        html = '<div class="plans-grid">';
+        plans.forEach(p => {
+          const price = p.price_monthly || p.price || 0;
+          const features = planFeatureList(p.features);
+          html += `<div class="plan-card">
+            <div class="plan-name">${escapeHtml(p.name)}</div>
+            <div class="plan-price">$${price}<span>/mo</span></div>
+            <ul class="plan-features">
+              ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
+            </ul>
+          </div>`;
+        });
+        html += '</div>';
+      } else {
+        html = '<div class="card"><div class="card-body"><div class="empty-state"><div class="empty-icon">💳</div><h3>No plans defined</h3><p>Create subscription plans for your platform.</p></div></div></div>';
+      }
+      plansContentEl.innerHTML = html;
+    } catch(e) {
+      plansContentEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('the plans'))}</p></div></div>`;
+    }
+  };
