@@ -6033,7 +6033,9 @@ function showAddRuleModal(){
       '<div style="display:flex;gap:8px;margin-top:8px">' +
       '<input type="number" id="ruleTaskDays" value="1" min="0" style="flex:1" placeholder="Due in days">' +
       '<select id="ruleTaskPriority" style="flex:1"><option value="normal">Normal priority</option><option value="high">High priority</option><option value="low">Low priority</option></select></div>' +
-      '<small style="color:var(--text-secondary)">The task is linked to the contact that fired the rule and appears on the Tasks screen.</small></div>' +
+      '<label style="margin-top:8px">Assign to (optional)</label>' +
+      '<select id="ruleTaskAssignee"><option value="">Nobody in particular</option></select>' +
+      '<small style="color:var(--text-secondary)">The task is linked to the contact that fired the rule, carries this person and due date, and appears on the Tasks screen.</small></div>' +
     '<div class="form-group"><label>Wait before acting</label>' +
       '<div style="display:flex;gap:8px"><input type="number" id="ruleDelayValue" value="0" min="0" style="flex:1">' +
       '<select id="ruleDelayUnit" style="flex:1"><option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option></select></div>' +
@@ -6053,6 +6055,17 @@ function showAddRuleModal(){
     });
     ruleConfigChanged();
   }).catch(() => ruleConfigChanged());
+  // The people a rule may hand work to (kanban t_95b5125d). Same list the Tasks screen offers,
+  // so a task raised by a rule can be assigned the moment the rule is saved.
+  API.get('/auth/team/members').then(d => {
+    const el = document.getElementById('ruleTaskAssignee');
+    if (!el) return;
+    const people = (d && d.members) || [];
+    el.innerHTML = '<option value="">Nobody in particular</option>' + people
+      .filter(p => p.is_active !== false)
+      .map(p => '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.name || p.email || p.id) + '</option>')
+      .join('');
+  }).catch(() => {});
 }
 // Wired to the real backend (POST /api/automation/rules -> src/automation/handlers.rs::create_rule).
 // This control used to close the modal and toast "Rule created" with NO request, so the operator was
@@ -6122,6 +6135,8 @@ async function createAutomationRule(saveAsDraft){
     if (notes) action_config.notes = notes;
     action_config.due_in_days = parseInt(((document.getElementById('ruleTaskDays')||{}).value||'1'), 10) || 0;
     action_config.priority = (document.getElementById('ruleTaskPriority')||{}).value || 'normal';
+    const assignee = ((document.getElementById('ruleTaskAssignee')||{}).value||'').trim();
+    if (assignee) action_config.assignee_id = assignee;
   }
 
   const btn=document.getElementById(saveAsDraft?'newRuleDraft':'newRuleActivate');
