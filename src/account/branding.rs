@@ -278,6 +278,29 @@ pub async fn save_branding(
     .await?;
 
     let identity = crate::branding::identity(&s.db, tenant_id).await;
+
+    // The saved-message must describe surfaces this workspace ACTUALLY has.
+    //
+    // Two overclaims were live here until 2026-12-02 (measured on the deployed binary: the PUT
+    // answer said "The portal sign-in page, the portal, the booking page, emails and invoices all
+    // read this one record"):
+    //   * `invoices` — this app renders no invoice document at all, which `get_branding`'s own
+    //     `where_it_shows` list already says in words; promising a surface that does not exist is
+    //     the same overclaim the copy card removed elsewhere.
+    //   * `the portal` — a workspace whose plan does not include the client portal
+    //     (`feature_gate_open(.., "client_portal")` false) was still told its branding appeared on
+    //     a portal it cannot open.
+    let portal_entitled = crate::features::feature_gate_open(&s.db, tenant_id, "client_portal")
+        .await
+        .unwrap_or(false);
+    let detail = if portal_entitled {
+        "Branding saved. The client portal sign-in page, every page inside the portal, the public \
+         booking page and every email you send all read this one record."
+    } else {
+        "Branding saved. The public booking page and every email you send read this one record. \
+         The client portal is not included in this workspace's plan."
+    };
+
     Ok(Json(json!({
         "saved": true,
         "brand_name": identity.name,
@@ -285,7 +308,8 @@ pub async fn save_branding(
         "email_from": identity.email_from,
         "brand_color": identity.color,
         "logo_url": identity.logo_url,
-        "detail": "Branding saved. The portal sign-in page, the portal, the booking page, emails and invoices all read this one record.",
+        "portal_entitled": portal_entitled,
+        "detail": detail,
     })))
 }
 
