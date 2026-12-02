@@ -268,19 +268,37 @@ pub async fn push(db: &PgPool, c: &Connection, retry_failed: bool) -> PushReport
                 match google::insert_event(&api_base, &token, &c.provider_calendar_id, &body).await
                 {
                     Ok(event_id) => {
-                        report.created += 1;
-                        let _ = sqlx::query(
+                        // COMPARE-AND-SET (measured: a create nudges the mirror twice — once from
+                        // `create_order`, once from the intake — so two pushes can see the same
+                        // booking with no event id and BOTH insert, leaving two events for one
+                        // booking). Only the push that wins this guarded UPDATE keeps its event; the
+                        // loser removes the one it just made, so the calendar holds exactly one.
+                        let claimed = sqlx::query(
                             "UPDATE booking_bookings SET external_event_id = $2, external_event_starts = $3,
                                     external_event_ends = $4, external_synced_at = now(),
                                     external_sync_state = 'synced', external_sync_error = NULL
-                              WHERE id = $1",
+                              WHERE id = $1 AND external_event_id IS NULL",
                         )
                         .bind(r.id)
                         .bind(&event_id)
                         .bind(r.starts_at)
                         .bind(r.ends_at)
                         .execute(db)
-                        .await;
+                        .await
+                        .map(|r| r.rows_affected())
+                        .unwrap_or(0);
+                        if claimed == 1 {
+                            report.created += 1;
+                        } else {
+                            let _ = google::delete_event(
+                                &api_base,
+                                &token,
+                                &c.provider_calendar_id,
+                                &event_id,
+                            )
+                            .await;
+                            report.unchanged += 1;
+                        }
                     }
                     Err(e) => {
                         report.failed += 1;
