@@ -18503,7 +18503,10 @@ async function bkLoadOpenSlots() {
   sel.innerHTML = '<option value="">Loading…</option>';
   var resId = document.getElementById('bkManRes').value;
   var today = new Date().toISOString().slice(0, 10);
-  var later = new Date(Date.now() + 120 * 864e5).toISOString().slice(0, 10);
+  // The API refuses a window wider than 92 days (src/booking/service.rs MAX_RANGE_DAYS). Asking for
+  // 120 made this dropdown answer 422 and paint "Could not load positions", so a booking by hand was
+  // impossible. 90 stays inside the cap. (Measured live: 92 -> 200, 93 -> 422 "range must be 0-92 days".)
+  var later = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
   try {
     var rows = await bkCall('GET', '/calendars/' + BK.current + '/availability?from=' + today + '&to=' + later);
     var open = (rows || []).filter(function (a) { return a.resource_id === resId && a.remaining > 0; });
