@@ -30,6 +30,42 @@ const TITLE_SUBJECT_MAX: usize = 80;
 /// the ticket; only the notice fan-out is bounded.
 const MAX_RECIPIENTS: i64 = 50;
 
+/// Which door the customer came through, so the notice says what actually happened.
+///
+/// The first version of this fan-out was written for inbound MAIL only (2026-11-30), and its
+/// wording says so ("New support email …", "wrote to your support inbox"). The public doors —
+/// a visitor submitting the embeddable support widget, or the `/s/<workspace>/ticket` form —
+/// filed the same kind of ticket and told nobody. Measured on this installation 2026-12-02:
+/// `support_widgets` had **0 rows**, so the gap had simply never been exercised; the first
+/// customer to switch the widget on would have had every visitor request land silently. The
+/// notice is written by the SAME function for every door, and the copy names the door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TicketDoor {
+    /// A real email to a workspace mailbox.
+    Mail,
+    /// The customer's own website form (`POST /s/<tenant>/ticket`, the conversational widget).
+    WebsiteForm,
+    /// The embeddable support widget (`POST /s/<tenant>/widgets/<widget>/submit`).
+    SupportWidget,
+}
+
+impl TicketDoor {
+    /// (title noun, the sentence between the sender and the subject).
+    fn wording(self) -> (&'static str, &'static str) {
+        match self {
+            TicketDoor::Mail => ("support email", "wrote to your support inbox about"),
+            TicketDoor::WebsiteForm => (
+                "support request",
+                "sent a request through your website’s support form about",
+            ),
+            TicketDoor::SupportWidget => (
+                "support request",
+                "sent a request through your support widget about",
+            ),
+        }
+    }
+}
+
 /// What the customer did, from the workspace's point of view.
 pub enum TicketNotice<'a> {
     /// The first message of a new conversation.
@@ -37,6 +73,7 @@ pub enum TicketNotice<'a> {
         number: i32,
         subject: &'a str,
         from: &'a str,
+        door: TicketDoor,
     },
     /// A further message on a conversation the workspace already has.
     Replied {
@@ -126,13 +163,17 @@ pub async fn notify_ticket_activity(
             number,
             subject,
             from,
-        } => (
-            format!("New support email #{}: {}", number, short(subject)),
-            format!(
-                "{from} wrote to your support inbox about ‘{}’. Open the ticket (#{number}) to read it and reply.",
-                short(subject)
-            ),
-        ),
+            door,
+        } => {
+            let (noun, phrase) = door.wording();
+            (
+                format!("New {} #{}: {}", noun, number, short(subject)),
+                format!(
+                    "{from} {phrase} ‘{}’. Open the ticket (#{number}) to read it and reply.",
+                    short(subject)
+                ),
+            )
+        }
         TicketNotice::Replied {
             number,
             subject,
@@ -173,7 +214,33 @@ pub async fn notify_ticket_activity(
 
 #[cfg(test)]
 mod tests {
-    use super::{probe_subject_marker, short};
+    use super::{probe_subject_marker, short, TicketDoor};
+
+    #[test]
+    fn the_mail_door_keeps_the_original_wording() {
+        // The inbound-mail notice shipped 2026-11-30 and is what the operator already recognises.
+        // Adding the public doors must not restyle it.
+        assert_eq!(
+            TicketDoor::Mail.wording(),
+            ("support email", "wrote to your support inbox about")
+        );
+    }
+
+    #[test]
+    fn a_public_door_names_itself_and_never_calls_itself_email() {
+        for door in [TicketDoor::WebsiteForm, TicketDoor::SupportWidget] {
+            let (noun, phrase) = door.wording();
+            assert_eq!(noun, "support request");
+            assert!(
+                !phrase.contains("email"),
+                "a web request is not an email: {phrase}"
+            );
+        }
+        assert_eq!(
+            TicketDoor::SupportWidget.wording().1,
+            "sent a request through your support widget about"
+        );
+    }
 
     #[test]
     fn an_empty_subject_still_names_the_mail() {

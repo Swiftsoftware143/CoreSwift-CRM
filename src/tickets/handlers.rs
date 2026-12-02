@@ -1274,6 +1274,7 @@ pub async fn public_submit_ticket(
     let message = crate::security::free_text::strip_nul(&body.message);
     let name = crate::security::free_text::strip_nul(&name);
 
+    let mut tx = s.db.begin().await?;
     let ticket = sqlx::query_as::<_, super::models::Ticket>(
         r#"INSERT INTO tickets (tenant_id, subject, description, status, priority, source, contact_email, contact_name)
            VALUES ($1, $2, $3, 'open', $4, 'form', $5, $6)
@@ -1285,8 +1286,39 @@ pub async fn public_submit_ticket(
     .bind(&priority)
     .bind(&email)
     .bind(&name)
-    .fetch_one(&s.db)
+    .fetch_one(&mut *tx)
     .await?;
+
+    // The visitor's request must reach the people who work this queue (`helpdesk::notify`,
+    // 2026-12-30's fan-out covered inbound MAIL only, so every request filed at this public door —
+    // the conversational widget on the customer's own site — landed silently). Same transaction as
+    // the ticket: the row and its notice commit together, and a notice failure is logged rather
+    // than losing the visitor's message.
+    let notice_from = if email.trim().is_empty() {
+        &name
+    } else {
+        &email
+    };
+    if let Err(e) = crate::helpdesk::notify::notify_ticket_activity(
+        &mut *tx,
+        tenant_id,
+        ticket.id,
+        crate::helpdesk::notify::TicketNotice::Opened {
+            number: ticket.number.unwrap_or_default(),
+            subject: &subject,
+            from: notice_from,
+            door: crate::helpdesk::notify::TicketDoor::WebsiteForm,
+        },
+    )
+    .await
+    {
+        tracing::warn!(
+            ticket = %ticket.id,
+            error = %e,
+            "website request filed, but the workspace notice was not written"
+        );
+    }
+    tx.commit().await?;
 
     Ok((
         StatusCode::CREATED,

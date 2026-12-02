@@ -668,9 +668,11 @@ pub async fn widget_submit(
     .ok_or_else(|| AppError::NotFound("Widget not found".into()))?;
 
     let ticket_id = Uuid::new_v4();
-    sqlx::query(
+    let mut tx = s.db.begin().await?;
+    let number: i32 = sqlx::query_scalar(
         r#"INSERT INTO tickets (id, tenant_id, widget_id, subject, description, status, priority, source, contact_name, contact_email)
-           VALUES ($1, $2, $3, $4, $5, 'open', 'medium', 'form', $6, $7)"#,
+           VALUES ($1, $2, $3, $4, $5, 'open', 'medium', 'form', $6, $7)
+           RETURNING number"#,
     )
     .bind(ticket_id)
     .bind(tenant_id)
@@ -679,7 +681,7 @@ pub async fn widget_submit(
     .bind(&req.message)
     .bind(&req.name)
     .bind(&req.email)
-    .execute(&s.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     // Add first message
@@ -689,8 +691,38 @@ pub async fn widget_submit(
     .bind(Uuid::new_v4())
     .bind(ticket_id)
     .bind(&req.message)
-    .execute(&s.db)
+    .execute(&mut *tx)
     .await?;
+
+    // A visitor's request must reach the people who work the queue (`helpdesk::notify`). The fan-out
+    // shipped 2026-11-30 covered inbound MAIL only, so a request filed through this embeddable
+    // widget landed silently. Same transaction as the ticket: they commit together, and a notice
+    // failure is logged rather than losing the visitor's message.
+    let notice_from = if req.email.trim().is_empty() {
+        &req.name
+    } else {
+        &req.email
+    };
+    if let Err(e) = crate::helpdesk::notify::notify_ticket_activity(
+        &mut *tx,
+        tenant_id,
+        ticket_id,
+        crate::helpdesk::notify::TicketNotice::Opened {
+            number,
+            subject: &req.subject,
+            from: notice_from,
+            door: crate::helpdesk::notify::TicketDoor::SupportWidget,
+        },
+    )
+    .await
+    {
+        tracing::warn!(
+            ticket = %ticket_id,
+            error = %e,
+            "widget request filed, but the workspace notice was not written"
+        );
+    }
+    tx.commit().await?;
 
     Ok(Json(json!({
         "success": true,

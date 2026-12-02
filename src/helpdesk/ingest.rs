@@ -274,6 +274,7 @@ pub async fn ingest_inbound(
             number,
             subject: &subject,
             from: &inbound.from,
+            door: super::notify::TicketDoor::Mail,
         },
     )
     .await
