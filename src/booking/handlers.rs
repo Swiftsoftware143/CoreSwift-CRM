@@ -1032,6 +1032,40 @@ fn workspace_of(headers: &axum::http::HeaderMap, q: &WsQuery) -> Option<String> 
         .map(str::to_string)
 }
 
+/// Resolve the calendar a PUBLIC link names, across the four public calendar doors
+/// (`/c/:slug`, its `/availability`, `/quote` and `/orders`).
+///
+/// A SINGLE-SEGMENT LINK MUST RESOLVE (measured live 2026-12-02). The platform's booking front door
+/// (`booking.coreswiftcrm.com`) pins `X-Booking-Workspace: swiftsoftware` on every public booking
+/// request. That is right for the BARE door (it needs a default workspace to answer `/host`) and
+/// wrong for a SLUG link: `/book/<slug>` then searched only the platform's own workspace and
+/// answered `calendar not found` for EVERY other owner's calendar — and that is the exact "Public
+/// link" the console hands out, so ZaarHub's and Giraudy's published booking addresses rendered
+/// "Calendar unavailable" instead of their slots (the picker resolved, then `/availability` refused
+/// and the page gave up). An EXPLICIT `?w=` (the workspace-scoped link) stays strict; a workspace
+/// that came only from the door's header is a DEFAULT, so when it does not own the slug we resolve
+/// it globally and let `calendar_by_slug` answer a real conflict (409) when the name genuinely
+/// exists in two workspaces.
+async fn calendar_for_public_link(
+    conn: &mut sqlx::PgConnection,
+    slug: &str,
+    q: &WsQuery,
+    headers: &axum::http::HeaderMap,
+) -> Result<Calendar> {
+    let explicit = q.w.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    if let Some(ws) = explicit {
+        return service::calendar_by_slug(conn, slug, Some(ws)).await;
+    }
+    let door = workspace_of(headers, q);
+    match service::calendar_by_slug(conn, slug, door.as_deref()).await {
+        Ok(cal) => Ok(cal),
+        Err(BookingError::NotFound(_)) if door.is_some() => {
+            service::calendar_by_slug(conn, slug, None).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// `?w=<workspace>` — only needed when the same calendar name exists in more than one workspace.
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct WsQuery {
@@ -1046,30 +1080,7 @@ pub async fn public_calendar(
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>> {
     let mut c = pool.acquire().await?;
-    // A SINGLE-SEGMENT LINK MUST RESOLVE (measured live 2026-12-02). The platform's booking front
-    // door (booking.coreswiftcrm.com) pins `X-Booking-Workspace: swiftsoftware` on every public
-    // booking request. That is right for the BARE door (it needs a default workspace to answer
-    // `/host`) and wrong for a SLUG link: `/book/<slug>` then searched only the platform's own
-    // workspace and answered `calendar not found` for EVERY other owner's calendar — and that is
-    // the exact "Public link" the console hands out, so ZaarHub's and Giraudy's published booking
-    // addresses rendered "Calendar unavailable" instead of their slots. An EXPLICIT `?w=` (the
-    // workspace-scoped link) stays strict; a workspace that came only from the door's header is a
-    // DEFAULT, so when it does not own the slug we resolve it globally and let `calendar_by_slug`
-    // answer a real conflict (409) when the name genuinely exists in two workspaces.
-    let explicit_ws = q.w.as_deref().map(str::trim).filter(|w| !w.is_empty());
-    let cal = match explicit_ws {
-        Some(ws) => service::calendar_by_slug(&mut c, &slug, Some(ws)).await?,
-        None => {
-            let door_ws = workspace_of(&headers, &q);
-            match service::calendar_by_slug(&mut c, &slug, door_ws.as_deref()).await {
-                Ok(cal) => cal,
-                Err(BookingError::NotFound(_)) if door_ws.is_some() => {
-                    service::calendar_by_slug(&mut c, &slug, None).await?
-                }
-                Err(e) => return Err(e),
-            }
-        }
-    };
+    let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
     let resources = service::list_resources(&mut c, cal.id, true).await?;
     let bundles = service::list_bundles(&mut c, cal.id, true).await?;
     // THE PAGE A READER LANDS ON SHOULD LOOK LIKE THE PUBLICATION (ZaarHub, 2026-11-23): the console's
@@ -1154,8 +1165,8 @@ pub async fn public_availability(
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Vec<Opening>>> {
     let mut c = pool.acquire().await?;
-    let ws = workspace_of(&headers, &WsQuery { w: q.w.clone() });
-    let cal = service::calendar_by_slug(&mut c, &slug, ws.as_deref()).await?;
+    let cal =
+        calendar_for_public_link(&mut c, &slug, &WsQuery { w: q.w.clone() }, &headers).await?;
     // a buyer sees the owner's limits; the operator does not (see admin_availability)
     Ok(Json(
         service::availability(&mut c, &cal, q.from, q.to, true).await?,
@@ -1170,8 +1181,7 @@ pub async fn public_quote(
     Json(body): Json<QuoteRequest>,
 ) -> Result<Json<Quote>> {
     let mut c = pool.acquire().await?;
-    let ws = workspace_of(&headers, &q);
-    let cal = service::calendar_by_slug(&mut c, &slug, ws.as_deref()).await?;
+    let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
     Ok(Json(service::quote(&mut c, &cal, &body.items).await?))
 }
 
@@ -1183,8 +1193,7 @@ pub async fn public_create_order(
     Json(body): Json<NewOrder>,
 ) -> Result<(StatusCode, Json<OrderWithBookings>)> {
     let mut c = pool.acquire().await?;
-    let ws = workspace_of(&headers, &q);
-    let cal = service::calendar_by_slug(&mut c, &slug, ws.as_deref()).await?;
+    let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
     drop(c);
     let created = service::create_order(&pool, &cal, body).await?;
     if created.order.status != "confirmed" && created.order.total_cents == 0 {
