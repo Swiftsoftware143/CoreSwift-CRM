@@ -87,9 +87,20 @@ function mcRender(ov, list, wrap) {
   if (rates.no_events_yet) {
     tiles = mcTile('Mail sent (30 days)', String(rates.sent || 0), 'No delivery events yet — rates appear once the provider reports.');
   } else {
+    // The percentage tiles divide by MAIL SENT, but a provider only ever reports on part of it —
+    // measured live 2026-12-02 on the operator's own account: 27 sent, 10 delivered, 0 bounced, so
+    // this screen read "Delivered 37% / 10 messages" with no hint that 17 messages had no verdict at
+    // all. Read cold, that is "your sending is broken", and the owner has no way to tell otherwise.
+    // Count the quiet ones out loud, so the number explains itself instead of alarming.
+    var awaiting = Math.max(0, (rates.sent || 0) -
+      ((rates.delivered || 0) + (rates.bounced || 0) + (rates.complained || 0) +
+       (rates.dropped || 0) + (rates.failed || 0)));
     tiles =
       mcTile('Mail sent (30 days)', String(rates.sent || 0)) +
-      mcTile('Delivered', (rates.delivery_rate || 0) + '%', String(rates.delivered || 0) + ' messages') +
+      mcTile('Delivered', (rates.delivery_rate || 0) + '%',
+        String(rates.delivered || 0) + ' of ' + String(rates.sent || 0) + ' sent') +
+      mcTile('Awaiting the provider\u2019s report', String(awaiting),
+        'Sent, with no delivery or bounce event yet — not a failure, and it fills in as reports arrive') +
       mcTile('Bounced', (rates.bounce_rate || 0) + '%', String(rates.bounced || 0) + ' messages') +
       mcTile('Complained', (rates.complaint_rate || 0) + '%',
         'Ceiling ' + (rates.complaint_rate_ceiling || 0.3) + '% — above it, mailbox providers start refusing this sender');
