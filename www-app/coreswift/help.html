@@ -156,7 +156,7 @@
   function index(){
     if(!W){
       // A help centre belongs to ONE business, so /help with no workspace used to answer a single
-      // grey line ("This help centre is not configured yet.") — a dead end for every signed-out
+      // grey line saying the help centre was not configured — a dead end for every signed-out
       // visitor the guide redirects send here. Give them the two real actions instead.
       main.innerHTML = '<div class="card"><h2>This address is a business\'s help centre</h2>' +
         '<div class="muted" style="margin:-4px 0 8px">A help centre always belongs to one business, so it needs that business\'s workspace name in the address.</div>' +
