@@ -16,6 +16,21 @@
 //! * `deal_stage`  — the contact has a live deal in one of these stages (`in` with an array, or `equals`).
 //! * `deal_date`   — a date custom field on the deal is inside a window (`this_week`, `this_month`,
 //!   `today`, otherwise "today or later"); `value` is the field key, e.g. `job_date`.
+//! * `email_opened`      — the contact opened a tracked email within the last N days (`within_days`).
+//! * `link_clicked`      — the contact clicked a tracked link within the last N days (`within_days`).
+//! * `email_replied`     — the contact replied within the last N days (`within_days`).
+//! * `booking_attended`  — the contact had a confirmed booking whose time has already come and gone
+//!   within the last N days (`within_days`).
+//! * `last_activity`     — the contact's most recent touch of ANY kind is inside/outside the last N
+//!   days (`within_days` / `not_within_days`).
+//!
+//! ## Behaviour, not memory
+//! The first six arms ask what somebody IS. The behaviour arms ask what somebody DID, and every one of
+//! them reads evidence the product already records (`email_events`, `link_clicks`,
+//! `private_email_messages`, `booking_orders`/`booking_bookings`, `outbound_messages`). A segment that
+//! can only say "has the tag somebody remembered to apply" is a filing cabinet; "opened in the last 30
+//! days AND score >= 50" is a live audience, and it stays live without anybody pressing Evaluate (the
+//! writers call `refresh_dynamic_lists` — see the bottom of this file).
 //!
 //! Membership is always a CONTACT: a list member is a contact, so every deal-based rule resolves the
 //! deal's `contact_id` and nothing else.
@@ -25,6 +40,23 @@ use crate::errors::AppError;
 use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
+
+/// The window, in days, of a behaviour rule.
+///
+/// A behaviour rule's value is a NUMBER OF DAYS (`{"field":"email_opened","operator":"within_days",
+/// "value":30}`). `{"days": N}` is accepted too so a console that grows a second control does not need
+/// a new arm here. A missing or non-positive window is refused at SAVE time (`lists::handlers`), and
+/// here it is clamped to 1 so a row written before that check cannot silently empty every list — the
+/// 2026-11-21 lesson from a junk `deal_date`: one unparseable rule stopped the whole refresh.
+fn days_of(rule: &ListRule) -> i64 {
+    let raw = rule
+        .value
+        .get("days")
+        .and_then(|v| v.as_i64())
+        .or_else(|| rule.value.as_i64())
+        .unwrap_or(0);
+    raw.clamp(1, 3650)
+}
 
 pub async fn evaluate_dynamic_list(
     db: &PgPool,
@@ -232,6 +264,126 @@ pub async fn evaluate_dynamic_list(
                 )
                 .bind(list.tenant_id)
                 .bind(field_key)
+                .bind(rule.operator.as_str())
+                .fetch_all(db)
+                .await?
+            }
+            // ── BEHAVIOUR ARMS (kanban t_d88caea0). Each one reads evidence the product ALREADY
+            // records rather than a field somebody remembered to fill in. `$2` is the window in days,
+            // always a BIND inside a constant statement (the deploy gate refuses built SQL).
+            "email_opened" => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT c.id FROM contacts c \
+                      WHERE c.tenant_id = $1 AND EXISTS ( \
+                        SELECT 1 FROM email_events ee \
+                         WHERE ee.tenant_id = $1 AND ee.event = 'opened' \
+                           AND ee.occurred_at >= now() - ($2::int * interval '1 day') \
+                           AND ( (c.email IS NOT NULL AND lower(ee.address) = lower(c.email)) \
+                                 OR EXISTS (SELECT 1 FROM email_message_log ml \
+                                              JOIN outbound_messages om ON om.id = ml.outbound_message_id \
+                                             WHERE ml.tenant_id = $1 \
+                                               AND ml.provider_message_id = ee.provider_message_id \
+                                               AND om.contact_id = c.id) ) )",
+                )
+                .bind(list.tenant_id)
+                .bind(days_of(rule))
+                .fetch_all(db)
+                .await?
+            }
+            "link_clicked" => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT c.id FROM contacts c \
+                      WHERE c.tenant_id = $1 AND ( \
+                        EXISTS (SELECT 1 FROM link_clicks lc \
+                                 WHERE lc.tenant_id = $1 AND lc.contact_id = c.id \
+                                   AND lc.clicked_at >= now() - ($2::int * interval '1 day')) \
+                        OR (c.email IS NOT NULL AND EXISTS ( \
+                              SELECT 1 FROM email_events ee \
+                               WHERE ee.tenant_id = $1 AND ee.event = 'clicked' \
+                                 AND lower(ee.address) = lower(c.email) \
+                                 AND ee.occurred_at >= now() - ($2::int * interval '1 day'))) )",
+                )
+                .bind(list.tenant_id)
+                .bind(days_of(rule))
+                .fetch_all(db)
+                .await?
+            }
+            // "Replied" is the same two-signal definition the campaign branch rules use
+            // (`campaigns::branch`): inbound mail in the app's own mailbox matched on the contact's
+            // address, plus a reply-shaped event in the event ledger. Defining it twice differently is
+            // how one screen says "they replied" and another says nobody has.
+            "email_replied" => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT c.id FROM contacts c \
+                      WHERE c.tenant_id = $1 AND ( \
+                        (c.email IS NOT NULL AND EXISTS ( \
+                          SELECT 1 FROM private_email_messages m \
+                           WHERE m.tenant_id = $1 AND m.direction = 'inbound' \
+                             AND lower(m.from_address) = lower(c.email) \
+                             AND m.received_at >= now() - ($2::int * interval '1 day'))) \
+                        OR EXISTS ( \
+                          SELECT 1 FROM events e \
+                           WHERE e.tenant_id = $1 AND e.entity_type = 'contact' AND e.entity_id = c.id \
+                             AND lower(e.event_type) IN ('email.reply','emailed.reply','reply','inbound.email','email_received') \
+                             AND e.created_at >= now() - ($2::int * interval '1 day')) )",
+                )
+                .bind(list.tenant_id)
+                .bind(days_of(rule))
+                .fetch_all(db)
+                .await?
+            }
+            // ATTENDED = a confirmed booking whose start time has already passed. A held or cancelled
+            // booking is not attendance, and a future one is a plan, not a fact.
+            "booking_attended" => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT DISTINCT c.id FROM contacts c \
+                       JOIN booking_orders o ON o.tenant_id = c.tenant_id \
+                            AND (o.contact_id = c.id \
+                                 OR (c.email IS NOT NULL AND lower(o.customer_email) = lower(c.email))) \
+                       JOIN booking_bookings b ON b.order_id = o.id \
+                      WHERE c.tenant_id = $1 AND o.status = 'confirmed' AND b.status = 'confirmed' \
+                        AND b.starts_at <= now() \
+                        AND b.starts_at >= now() - ($2::int * interval '1 day')",
+                )
+                .bind(list.tenant_id)
+                .bind(days_of(rule))
+                .fetch_all(db)
+                .await?
+            }
+            // LAST ACTIVITY = the contact's most recent touch of any kind. One definition, used by both
+            // directions (`within_days` finds the live ones, `not_within_days` finds the ones to wake
+            // up), so an "idle 30 days" list and an "active 30 days" list can never disagree.
+            "last_activity" => {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT t.id FROM ( \
+                        SELECT c.id, greatest( \
+                                 coalesce(c.last_contacted_at, '-infinity'::timestamptz), \
+                                 coalesce((SELECT max(m.sent_at) FROM outbound_messages m \
+                                            WHERE m.tenant_id = c.tenant_id AND m.contact_id = c.id), \
+                                          '-infinity'::timestamptz), \
+                                 coalesce((SELECT max(pm.received_at) FROM private_email_messages pm \
+                                            WHERE pm.tenant_id = c.tenant_id AND c.email IS NOT NULL \
+                                              AND lower(pm.from_address) = lower(c.email)), \
+                                          '-infinity'::timestamptz), \
+                                 coalesce((SELECT max(ee.occurred_at) FROM email_events ee \
+                                            WHERE ee.tenant_id = c.tenant_id AND c.email IS NOT NULL \
+                                              AND lower(ee.address) = lower(c.email)), \
+                                          '-infinity'::timestamptz), \
+                                 coalesce((SELECT max(lc.clicked_at) FROM link_clicks lc \
+                                            WHERE lc.tenant_id = c.tenant_id AND lc.contact_id = c.id), \
+                                          '-infinity'::timestamptz), \
+                                 coalesce((SELECT max(o.last_activity_at) FROM opportunities o \
+                                            WHERE o.tenant_id = c.tenant_id AND o.contact_id = c.id), \
+                                          '-infinity'::timestamptz) \
+                               ) AS last_touch \
+                          FROM contacts c WHERE c.tenant_id = $1 \
+                      ) t \
+                      WHERE CASE WHEN $3 = 'not_within_days' \
+                                 THEN t.last_touch <  now() - ($2::int * interval '1 day') \
+                                 ELSE t.last_touch >= now() - ($2::int * interval '1 day') END",
+                )
+                .bind(list.tenant_id)
+                .bind(days_of(rule))
                 .bind(rule.operator.as_str())
                 .fetch_all(db)
                 .await?

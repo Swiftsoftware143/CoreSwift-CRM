@@ -422,6 +422,12 @@ pub async fn update(
     )
     .await;
 
+    // AN EDIT CAN CHANGE WHO QUALIFIES (kanban t_d88caea0). Every rule vocabulary that names a contact
+    // property reads this row — and a behaviour rule matches on the contact's EMAIL, so correcting an
+    // address silently drops their opens and clicks from every list. Without this the console showed
+    // the new address while the segments still counted the old one until somebody pressed Evaluate.
+    crate::lists::evaluator::refresh_dynamic_lists(&state.db, account_id).await;
+
     Ok(Json(json!(contact)))
 }
 

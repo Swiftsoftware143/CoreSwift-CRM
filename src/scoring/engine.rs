@@ -149,10 +149,17 @@ pub async fn calculate_score(
         let _ = fire_scoring_webhooks(db, tenant_id, contact_id, final_score, category).await;
     }
 
+    // A SCORE CHANGE MOVES BEHAVIOUR LISTS (kanban t_d88caea0). "Opened in the last 30 days AND score
+    // >= 50" is the example every segment builder leads with, and half of it is a number this function
+    // just wrote. Without this call the list only moved when somebody else happened to touch the
+    // account — i.e. it was not self-maintaining. Direct await, not a spawn: the caller gets its
+    // answer once membership agrees with the score it just saved.
+    crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+
     Ok(updated)
 }
 
-/// Ensure a score record exists for a contact, creating one if needed.
+/// Apply the workspace's score thresholds to a contact that just crossed or landed in one.
 pub async fn apply_thresholds(
     db: &PgPool,
     tenant_id: Uuid,

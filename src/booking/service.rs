@@ -1903,6 +1903,11 @@ pub async fn confirm_order(
     .await?;
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // A CONFIRMED BOOKING IS BEHAVIOUR EVIDENCE (kanban t_d88caea0). "Attended a booking in the last
+    // N days" is a rule over exactly this row, so the list must move here rather than at the next
+    // manual Evaluate. Cheap (one query per dynamic list) and AFTER the commit, so an evaluator
+    // failure can never roll back a paid booking.
+    crate::lists::evaluator::refresh_dynamic_lists(pool, order.tenant_id).await;
     Ok(OrderWithBookings { order, bookings })
 }
 

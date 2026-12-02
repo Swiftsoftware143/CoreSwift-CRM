@@ -1135,6 +1135,16 @@ pub(crate) async fn ingest_inbound(
             }
         }
 
+        // A HUMAN ANSWERED, SO A BEHAVIOUR LIST MUST MOVE (kanban t_d88caea0). "Replied in the last 30
+        // days" and "last activity" are lists built on this exact row; they must not wait for somebody
+        // to press Evaluate. Fire-and-forget: the receiver still acknowledges the provider on time.
+        {
+            let list_db = state.db.clone();
+            tokio::spawn(async move {
+                crate::lists::evaluator::refresh_dynamic_lists(&list_db, tenant_id).await;
+            });
+        }
+
         // No contact → no contact-keyed event (kanban t_a48c8797). The stored message is the
         // record; the auto-reply arm below keeps behaving exactly as it did for machine senders.
         if let Some(contact_id) = contact_id {

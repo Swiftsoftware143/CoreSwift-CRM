@@ -27,13 +27,19 @@ pub async fn list(
 /// only these fields, but an API caller or an agent can send anything, and a saved rule that silently does
 /// nothing is worse than an error because it is believed.
 fn check_rules(rules: &[crate::lists::models::ListRule]) -> Result<(), AppError> {
-    const FIELDS: [&str; 6] = [
+    const FIELDS: [&str; 11] = [
         "tag",
         "score",
         "contact_field",
         "deal_source",
         "deal_stage",
         "deal_date",
+        // Behaviour: what the contact DID, from evidence the product already records.
+        "email_opened",
+        "link_clicked",
+        "email_replied",
+        "booking_attended",
+        "last_activity",
     ];
     // Which operators each field can actually run. A pair the engine does not implement would answer with an
     // empty set — indistinguishable from "nobody qualifies" — so it is refused here instead.
@@ -42,6 +48,11 @@ fn check_rules(rules: &[crate::lists::models::ListRule]) -> Result<(), AppError>
             "score" => &["gte", "lte", "equals"],
             "contact_field" => &["equals", "contains"],
             "deal_stage" => &["equals", "in"],
+            // The behaviour arms all take a window; only "last activity" reads in both directions.
+            "email_opened" | "link_clicked" | "email_replied" | "booking_attended" => {
+                &["within_days"]
+            }
+            "last_activity" => &["within_days", "not_within_days"],
             _ => &["equals"],
         }
     }
@@ -90,6 +101,29 @@ fn check_rules(rules: &[crate::lists::models::ListRule]) -> Result<(), AppError>
             {
                 return Err(AppError::Validation(format!(
                     "the rule on \"{column}\" has no value, so it can never match"
+                )));
+            }
+        }
+        // A BEHAVIOUR RULE'S VALUE IS A WINDOW IN DAYS (kanban t_d88caea0). "opened within 0 days"
+        // and "opened within -5 days" are rules nobody can mean, and both evaluate to an empty list —
+        // which is exactly what a malformed rule looks like from the console. Refuse them by name.
+        if matches!(
+            r.field.as_str(),
+            "email_opened"
+                | "link_clicked"
+                | "email_replied"
+                | "booking_attended"
+                | "last_activity"
+        ) {
+            let days = r
+                .value
+                .get("days")
+                .and_then(|v| v.as_i64())
+                .or_else(|| r.value.as_i64());
+            if !matches!(days, Some(d) if (1..=3650).contains(&d)) {
+                return Err(AppError::Validation(format!(
+                    "\"{}\" needs a number of days between 1 and 3650 (30 means \"within the last 30 days\")",
+                    r.field
                 )));
             }
         }
@@ -256,9 +290,38 @@ pub async fn list_members(
     Path(id): Path<Uuid>,
 ) -> ApiResult<impl IntoResponse> {
     let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
-    Ok(Json(
-        json!({"members": sqlx::query_as::<_,ListMember>("SELECT * FROM list_members WHERE list_id=$1 AND tenant_id=$2 ORDER BY added_at DESC").bind(id).bind(t).fetch_all(&s.db).await?}),
-    ))
+    // WHO is on the list, not which uuid is on the list (kanban t_d88caea0). The member rows carried
+    // only `contact_id`, so every list — and a behaviour list above all, where nobody chose the
+    // members by hand — showed a column of hex. The name and address travel WITH the row now, joined
+    // through the same tenant so a member can never print another workspace's contact.
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool, chrono::DateTime<chrono::Utc>, String, Option<String>)>(
+        "SELECT m.id, m.contact_id, m.added_manually, m.added_at, \
+                trim(both ' ' from coalesce(c.first_name,'') || ' ' || coalesce(c.last_name,'')) AS name, \
+                c.email \
+           FROM list_members m \
+           JOIN contacts c ON c.id = m.contact_id AND c.tenant_id = m.tenant_id \
+          WHERE m.list_id = $1 AND m.tenant_id = $2 \
+          ORDER BY m.added_at DESC",
+    )
+    .bind(id)
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+    let members: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(mid, cid, manual, added_at, name, email)| {
+            json!({
+                "id": mid,
+                "list_id": id,
+                "contact_id": cid,
+                "name": if name.is_empty() { None } else { Some(name) },
+                "email": email,
+                "added_manually": manual,
+                "added_at": added_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "members": members })))
 }
 pub async fn add_member(
     State(s): State<AppState>,

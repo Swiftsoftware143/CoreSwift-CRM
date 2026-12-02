@@ -1093,7 +1093,8 @@ function lsRulesModal() {
     // server returned were never painted AND Save rules posted an empty set over them).
     '<h3 id="lsRulesTitle" style="margin:0 0 6px;font-size:15px"></h3>' +
     '<p style="color:var(--text-secondary);font-size:13px;margin-top:0">Every rule must match. Membership is ' +
-      'recomputed whenever a deal or a tag changes, so the list maintains itself.</p>' +
+      'recomputed as things happen &mdash; a deal, a tag, a lead score, an email opened or clicked, a reply, ' +
+      'a confirmed booking, an edited contact &mdash; so the list maintains itself.</p>' +
     '<div id="lsRulesBody"></div>' +
     '<button class="btn btn-secondary btn-sm" style="margin-top:10px" onclick="lsAddRule()">Add a rule</button>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
@@ -10469,7 +10470,16 @@ var LS_FIELDS = [
   { id: 'deal_date',   label: 'Deal date is in a window',    ops: ['equals'], values: 'window' },
   // The contact's OWN fields — "everyone in Palm Bay", "job title Owner". The columns are the ones the
   // evaluator implements; anything else is refused by the server with the list of valid ones.
-  { id: 'contact_field', label: 'A contact field',            ops: ['equals', 'contains'], values: 'contact' }
+  { id: 'contact_field', label: 'A contact field',            ops: ['equals', 'contains'], values: 'contact' },
+  // WHAT THE CONTACT DID, not what somebody remembered to tag (kanban t_d88caea0). Every one of these
+  // reads evidence the product already records — provider opens/clicks, inbound mail, confirmed
+  // bookings — and the membership maintains itself at those writers, so the answer to "who opened my
+  // email in the last 30 days?" is a list, not a manual audit.
+  { id: 'email_opened',     label: 'Opened an email',          ops: ['within_days'], values: 'days' },
+  { id: 'link_clicked',     label: 'Clicked a link in an email', ops: ['within_days'], values: 'days' },
+  { id: 'email_replied',    label: 'Replied to an email',      ops: ['within_days'], values: 'days' },
+  { id: 'booking_attended', label: 'Attended a booking',       ops: ['within_days'], values: 'days' },
+  { id: 'last_activity',    label: 'Last activity',            ops: ['within_days', 'not_within_days'], values: 'days' }
 ];
 var LS_COLUMNS = ['city', 'state', 'country', 'job_title', 'title', 'company', 'source', 'score_category', 'gender'];
 var LS_WINDOWS = [
@@ -10526,6 +10536,12 @@ function lsPaintRules() {
         LS_WINDOWS.map(function (w) {
           return '<option value="' + w.id + '"' + (String(val) === w.id ? ' selected' : '') + '>' + w.label + '</option>';
         }).join('') + '</select>';
+    } else if (spec.values === 'days') {
+      // A behaviour rule's value is a WINDOW IN DAYS. min=1 is not decoration: "within 0 days" can
+      // never match anybody and would look exactly like a list nobody qualifies for.
+      valueInput = '<input type="number" min="1" max="3650" step="1" value="' + fh(val || 30) + '" ' +
+        'onchange="lsSetRule(' + i + ',\'value\',parseInt(this.value,10))" style="width:90px">' +
+        '<span style="font-size:12px;color:var(--text-secondary)">days</span>';
     } else if (spec.values === 'number') {
       valueInput = '<input type="number" value="' + fh(val) + '" onchange="lsSetRule(' + i + ',\'value\',parseFloat(this.value))" style="width:110px">';
     } else {
@@ -10539,7 +10555,7 @@ function lsPaintRules() {
       '</select>' +
       '<select onchange="lsSetRule(' + i + ',\'operator\',this.value)">' +
         spec.ops.map(function (o) {
-          return '<option value="' + o + '"' + (o === r.operator ? ' selected' : '') + '>' + (o === 'gte' ? 'at least' : o === 'lte' ? 'at most' : o) + '</option>';
+          return '<option value="' + o + '"' + (o === r.operator ? ' selected' : '') + '>' + (o === 'gte' ? 'at least' : o === 'lte' ? 'at most' : o === 'within_days' ? 'in the last' : o === 'not_within_days' ? 'not in the last' : o) + '</option>';
         }).join('') +
       '</select>' +
       valueInput +
@@ -10554,7 +10570,9 @@ function lsSetRule(i, key, val) {
   if (key === 'field') {
     var spec = LS_FIELDS.filter(function (f) { return f.id === val; })[0];
     LS_RULES[i].operator = spec.ops[0];
-    LS_RULES[i].value = '';
+    // A behaviour rule needs a WINDOW; default it to 30 days so the row is complete the moment the
+    // field is picked (an empty value is refused on save, and 30 is the window the guides use).
+    LS_RULES[i].value = spec.values === 'days' ? 30 : '';
   }
   lsPaintRules();
 }
@@ -10589,9 +10607,14 @@ async function lsSaveRules() {
       var o = (r.value && typeof r.value === 'object') ? r.value : {};
       return !o.equals || String(o.equals).trim() === '';
     }
+    var spec = LS_FIELDS.filter(function (f) { return f.id === r.field; })[0] || {};
+    if (spec.values === 'days') {
+      var d = parseInt(r.value, 10);
+      return !(d >= 1 && d <= 3650);
+    }
     return r.value === '' || r.value === null || r.value === undefined;
   });
-  if (bad.length) { toast('Every rule needs a value — ' + bad.length + ' is missing one.', 'error'); return; }
+  if (bad.length) { toast('Every rule needs a value — ' + bad.length + ' is missing one (a time window is a number of days, 1 or more).', 'error'); return; }
   try {
     await API.patch('/lists/' + LS_LIST_ID, { rules: LS_RULES });
     var res = await API.post('/lists/' + LS_LIST_ID + '/evaluate', {});

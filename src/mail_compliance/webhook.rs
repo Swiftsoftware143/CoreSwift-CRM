@@ -340,6 +340,17 @@ pub async fn mailgun_events(
             });
         }
     }
+    // BEHAVIOUR LISTS FOLLOW THE PROVIDER'S OWN EVENTS (kanban t_d88caea0). An open, a click or a
+    // delivery is evidence of what a contact DID, and a dynamic list built on "opened in the last 30
+    // days" must move on its own the moment that evidence lands. Bounded by the number of dynamic
+    // lists in the account and fire-and-forget, so the provider still gets its 200 promptly.
+    if matches!(event.as_str(), "opened" | "clicked" | "delivered") {
+        let list_db = state.db.clone();
+        tokio::spawn(async move {
+            crate::lists::evaluator::refresh_dynamic_lists(&list_db, tenant_id).await;
+        });
+    }
+
     // Both rows are written on purpose: the 'transactional' row stops even receipts and resets (the
     // provider has told us the mailbox does not exist, so continuing is pure reputation damage),
     // and the 'all' row stops the stoppable classes.

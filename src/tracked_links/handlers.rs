@@ -165,6 +165,16 @@ pub async fn redirect_tracked_link(
             .execute(&s.db)
             .await;
 
+            // A CLICK CAN MOVE A CONTACT ONTO (OR OFF) A BEHAVIOUR LIST (kanban t_d88caea0). The click
+            // row is written above; a dynamic list whose rules include "clicked a link in the last N
+            // days" must reflect it without anybody pressing Evaluate. Fire-and-forget on the same
+            // pool: the visitor's redirect must never wait on an evaluator.
+            let list_db = s.db.clone();
+            let list_tenant = link.tenant_id;
+            tokio::spawn(async move {
+                crate::lists::evaluator::refresh_dynamic_lists(&list_db, list_tenant).await;
+            });
+
             // A CLICK MOVES THE LEAD SCORE (2026-12-01). `link_clicks` recorded the click and
             // nothing ever moved a score: `calculate_score` had exactly one caller (a completed
             // booking), so the Lead Scoring screen's "Link clicked" event could only ever be fired
