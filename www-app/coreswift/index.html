@@ -2562,7 +2562,8 @@ const TAB_RENDERERS = {
       '<button class="btn btn-secondary btn-sm" onclick="csvExportContacts()">⬇ Export CSV</button>') +
     '<div class="search-bar"><input type="text" id="contactsSearch" placeholder="Search contacts..." oninput="ctSearch(this.value)"></div>' +
     '<div id="contactsTable"><div class="loading-wrap"><div class="spinner"></div> Loading contacts...</div></div>' +
-    '<div id="contactsPager"></div>';
+    '<div id="contactsPager"></div>' +
+    '<div id="ctFieldsWrap" style="margin-top:16px"></div>';
   },
 
   'companies': () => {
@@ -3208,6 +3209,7 @@ const TAB_LOADERS = {
     if (!contactsTableEl) return;
     CT_STATE.page = 1;
     await ctLoadContacts();
+    ctLoadFields();
   },
 
   'companies': async () => {
@@ -5680,6 +5682,71 @@ async function addContactField() {
   } catch (e) { toast('Could not add the field: ' + e.message, 'error'); }
 }
 
+// ── CONTACT FIELDS (2026-12-02) ──────────────────────────────────────────────────────
+// GET/POST /api/contacts/custom-fields had callers (the card's field list and "Add a field"),
+// but PATCH/DELETE /api/contacts/custom-fields/:id had none: a field could be created from a
+// contact card and then never renamed or retired, and the deal side of the same feature has had
+// both since 2026-11-21. This is the same manager, on the page whose records carry the fields.
+var CTF = { rows: [] };
+
+async function ctLoadFields() {
+  const el = document.getElementById('ctFieldsWrap');
+  if (!el) return;
+  let rows = [];
+  try {
+    const d = await API.get('/contacts/custom-fields');
+    rows = (d && Array.isArray(d.fields)) ? d.fields : [];
+  } catch (e) {
+    el.innerHTML = card('Contact fields', '<p style="color:var(--text-secondary)">Could not read your contact fields: ' + escapeHtml(e.message || String(e)) + '</p>');
+    return;
+  }
+  CTF.rows = rows;
+  const active = rows.filter(function (f) { return f.is_active !== false; });
+  const body = '<p style="color:var(--text-secondary);margin:0 0 10px">The extra details this account records on a contact. Retiring a field stops it appearing; the values already recorded are kept.</p>' +
+    (active.length
+      ? dataTable(['Name', 'Key', 'Type', ''], active.map(function (f) {
+          return [
+            '<strong>' + escapeHtml(f.label) + '</strong>',
+            '<code>' + escapeHtml(f.key) + '</code>',
+            escapeHtml(f.field_type || 'text'),
+            '<button type="button" class="btn btn-ghost btn-xs" data-ctf-rename="' + escapeHtmlAttr(String(f.id)) + '" data-ctf-label="' + escapeHtmlAttr(f.label) + '">Rename</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-ctf-retire="' + escapeHtmlAttr(String(f.id)) + '" data-ctf-label="' + escapeHtmlAttr(f.label) + '">Retire</button>'
+          ];
+        }), '')
+      : '<p style="color:var(--text-secondary);font-size:13px">No contact fields yet. Add one from any contact card ("Add a field to this contact").</p>');
+  el.innerHTML = card('Contact fields', body);
+}
+
+function ctFieldRename(id, label) {
+  showModal('Rename this contact field',
+    '<div class="form-group"><label>Name</label><input type="text" id="ctfLabel" value="' + escapeHtmlAttr(label) + '" autofocus></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">The key used by imports and agents does not change.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="ctfSave">Save</button>');
+  document.getElementById('ctfSave').onclick = async function () {
+    const v = (document.getElementById('ctfLabel').value || '').trim();
+    if (!v) { toast('Give the field a name', 'error'); return; }
+    try {
+      await API.patch('/contacts/custom-fields/' + encodeURIComponent(id), { label: v });
+      closeModal(); toast('Field renamed', 'success'); ctLoadFields();
+    } catch (e) { toast('Could not rename it: ' + (e.message || e), 'error'); }
+  };
+}
+
+async function ctFieldRetire(id, label) {
+  if (!confirm('Retire the contact field "' + label + '"? It stops appearing on cards and in the editor; values already recorded are kept.')) return;
+  try { await API.del('/contacts/custom-fields/' + encodeURIComponent(id)); toast('Field retired', 'success'); ctLoadFields(); }
+  catch (e) { toast('Could not retire it: ' + (e.message || e), 'error'); }
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target; if (!t || !t.closest) return;
+  const ren = t.closest('[data-ctf-rename]');
+  if (ren) { ev.preventDefault(); ctFieldRename(ren.getAttribute('data-ctf-rename'), ren.getAttribute('data-ctf-label')); return; }
+  const ret = t.closest('[data-ctf-retire]');
+  if (ret) { ev.preventDefault(); ctFieldRetire(ret.getAttribute('data-ctf-retire'), ret.getAttribute('data-ctf-label')); return; }
+});
+
 async function saveContactEdit() {
   const id = CT_EDIT_ID;
   if (!id) { toast('No contact selected', 'error'); return; }
@@ -6233,13 +6300,51 @@ async function loadMessagesTab(){
       const sub=escapeHtml(String(m.subject||'(no subject)'));
       const st=escapeHtml(String(m.status||''));
       const d=escapeHtml(String(m.created_at||'').replace('T',' ').slice(0,16));
-      return '<div class="config-item"><div class="config-info"><div class="config-label">'+sub+'</div><div class="config-desc">'+(d||'')+(st?' \u00b7 '+st:'')+'</div></div></div>';
+      // The row opens the message and offers the delete: GET/DELETE /api/messages/:id existed with
+      // no control, so a message could be composed, listed, and never read in full or removed.
+      const mid=escapeHtmlAttr(String(m.id||''));
+      return '<div class="config-item"><div class="config-info"><div class="config-label">'+sub+'</div><div class="config-desc">'+(d||'')+(st?' \u00b7 '+st:'')+'</div></div>'+
+        '<div style="white-space:nowrap"><button type="button" class="btn btn-ghost btn-xs" data-msg-view="'+mid+'">Open</button>'+
+        '<button type="button" class="btn btn-ghost btn-xs" data-msg-del="'+mid+'">Delete</button></div></div>';
     });
     el.innerHTML=rows.length?('<div class="config-list">'+rows.join('')+'</div>'):'<p style="color:var(--text-secondary)">No messages yet. Use &ldquo;Compose&rdquo;.</p>';
   } catch(e){
     el.innerHTML='<p style="color:var(--text-secondary)">Messages unavailable: '+escapeHtml(String(e.message||e))+'</p>';
   }
 }
+// ── MESSAGES: open + delete (2026-12-02) ─────────────────────────────────────────────
+// GET/PUT/DELETE /api/messages/:id shipped with no control; the list rendered a subject and a
+// date and stopped there. A unified inbox whose messages cannot be opened is a log, not an inbox.
+async function msgOpen(id){
+  if(!id){ toast('That message has no id','error'); return; }
+  let m=null;
+  try { m=await API.get('/messages/'+encodeURIComponent(id)); }
+  catch(e){ toast('Could not open the message: '+((e&&e.message)||e),'error'); return; }
+  const row=(m&&m.message)?m.message:m;
+  if(!row){ toast('That message is gone','error'); return; }
+  showModal(escapeHtml(String(row.subject||'(no subject)')),
+    '<div class="form-group"><label>From</label><div>'+escapeHtml(String(row.sender_name||''))+(row.sender_email?' &lt;'+escapeHtml(String(row.sender_email))+'&gt;':'')+'</div></div>'+
+    '<div class="form-group"><label>When</label><div>'+escapeHtml(String(row.created_at||'').replace('T',' ').slice(0,16))+(row.status?' \u00b7 '+escapeHtml(String(row.status)):'')+'</div></div>'+
+    '<div class="form-group"><label>Message</label><pre style="white-space:pre-wrap;max-height:340px;overflow:auto;margin:0">'+escapeHtml(String(row.body||''))+'</pre></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>'+
+    '<button class="btn btn-danger" data-msg-del="'+escapeHtmlAttr(String(row.id||id))+'">Delete</button>');
+}
+async function msgDelete(id){
+  if(!id){ toast('That message has no id','error'); return; }
+  if(!confirm('Delete this message from the inbox? The row is removed for good.')) return;
+  try {
+    await API.del('/messages/'+encodeURIComponent(id));
+    closeModal(); toast('Message deleted','success');
+    if(typeof TAB_LOADERS!=='undefined'&&TAB_LOADERS['messages']) TAB_LOADERS['messages']();
+  } catch(e){ toast('Could not delete it: '+((e&&e.message)||e),'error'); }
+}
+document.addEventListener('click',function(ev){
+  const t=ev.target; if(!t||!t.closest) return;
+  const v=t.closest('[data-msg-view]');
+  if(v){ ev.preventDefault(); msgOpen(v.getAttribute('data-msg-view')); return; }
+  const d=t.closest('[data-msg-del]');
+  if(d){ ev.preventDefault(); msgDelete(d.getAttribute('data-msg-del')); return; }
+});
 // ── Received mail (2026-11-19) ───────────────────────────────────────────────────────────────────
 // MEASURED WHY: the console's mail tab renders domains, mailboxes, auto-replies, keys and the send
 // card, and never a single received message — while this account held 78 in
@@ -8849,6 +8954,7 @@ function pipelinesShell() {
     '<button class="btn btn-secondary btn-sm" onclick="plDealSettings()">Deals settings</button> ' +
     '<button class="btn btn-secondary btn-sm" onclick="plDealWriterHelp()">Deal writer API</button>') +
   '<div id="dlFieldsWrap" style="margin-bottom:16px"></div>' +
+  '<div id="dlLostWrap" style="margin-bottom:16px"></div>' +
   '<div class="card" style="margin-bottom:16px"><div class="card-body">' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">' +
       '<div style="flex:2 1 220px"><label style="font-size:12px;color:var(--text-secondary)">Search</label>' +
@@ -11063,11 +11169,40 @@ async function loadChecklistsTab() {
           return [fh(i.entity_type) + ' ' + String(i.entity_id || '').slice(0, 8),
             i.current_stage, i.completed ? 'yes' : 'no',
             i.started_at ? new Date(i.started_at).toLocaleDateString() : '—',
-            '<button class="btn btn-secondary btn-xs" onclick="ckAdvance(\'' + i.id + '\',' + (i.current_stage || 0) + ')">Advance</button>'];
+            '<button class="btn btn-secondary btn-xs" onclick="ckAdvance(\'' + i.id + '\',' + (i.current_stage || 0) + ')">Advance</button>' +
+            '<button class="btn btn-ghost btn-xs" data-ck-open="' + escapeHtmlAttr(String(i.id)) + '">Open</button>'];
         }), 'No checklist instances are running.'), '');
     el.innerHTML = h;
   } catch (e) { famErr(el, 'Checklists', e); }
 }
+// GET /api/checklists/instances/:id — the running checklist, stage by stage. The list showed four
+// columns and could advance a stage; the progress rows (what this run has actually done) had no screen.
+async function ckOpenInstance(id) {
+  if (!id) { toast('That instance has no id', 'error'); return; }
+  let d = null;
+  try { d = await API.get('/checklists/instances/' + encodeURIComponent(id)); }
+  catch (e) { toast('Could not open it: ' + ((e && e.message) || e), 'error'); return; }
+  const inst = (d && d.instance) || {};
+  const prog = (d && Array.isArray(d.progress)) ? d.progress : [];
+  const rows = prog.map(function (p) {
+        return [escapeHtml(String(p.stage_order)), escapeHtml(String(p.label || p.name || '')),
+          p.completed_at ? '<span class="badge badge-success">done</span>' : '<span class="badge badge-muted">open</span>',
+          p.completed_at ? escapeHtml(new Date(p.completed_at).toLocaleString()) : '—'];
+      });
+  showModal('Checklist run',
+    '<div class="form-group"><label>Started</label><div>' + escapeHtml(inst.started_at ? new Date(inst.started_at).toLocaleString() : '—') +
+      ' · stage ' + escapeHtml(String(inst.current_stage == null ? '—' : inst.current_stage)) + (inst.completed ? ' · completed' : '') + '</div></div>' +
+    (rows.length ? dataTable(['Stage', 'Step', 'State', 'Done'], rows, '') : '<p style="color:var(--text-secondary)">This run has no recorded steps yet.</p>'),
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target && ev.target.closest ? ev.target.closest('[data-ck-open]') : null;
+  if (!t) return;
+  ev.preventDefault();
+  ckOpenInstance(t.getAttribute('data-ck-open'));
+});
+
 function ckNewTemplate() {
   showModal('New Checklist Template',
     '<div class="form-group"><label>Name</label><input type="text" id="ckName" placeholder="Client onboarding"></div>' +
@@ -11618,6 +11753,84 @@ async function dlDeleteField(id, label) {
   try { await API.del('/deals/custom-fields/' + encodeURIComponent(id)); toast('Field removed', 'success'); dlLoadFields(); }
   catch (e) { toast('Could not remove it: ' + (e.message || e), 'error'); }
 }
+
+// ── LOST REASONS (2026-12-02) ────────────────────────────────────────────────────────
+// GET/POST /api/deals/lost-reasons had a caller (the "Why was this deal lost?" picker) but
+// PATCH/DELETE /api/deals/lost-reasons/:id had none: an account could add a reason and never
+// rename a typo or retire one, so the picker grew a list nobody could curate.
+var DLLR = { rows: [] };
+
+async function dlLoadLostReasons() {
+  const el = document.getElementById('dlLostWrap');
+  if (!el) return;
+  let rows = [];
+  try {
+    const d = await API.get('/deals/lost-reasons');
+    rows = (d && Array.isArray(d.reasons)) ? d.reasons : [];
+  } catch (e) {
+    el.innerHTML = card('Lost reasons', '<p style="color:var(--text-secondary)">Could not read your lost reasons: ' + escapeHtml(e.message || String(e)) + '</p>');
+    return;
+  }
+  DLLR.rows = rows;
+  const body = '<p style="color:var(--text-secondary);margin:0 0 10px">The reasons offered when a deal is marked lost. Rename one to fix a typo; remove one you never use.</p>' +
+    '<div style="margin-bottom:10px"><button type="button" class="btn btn-primary btn-sm" data-dllr-add="1">+ Add a reason</button></div>' +
+    (rows.length
+      ? dataTable(['Reason', 'State', ''], rows.map(function (r) {
+          return [
+            '<strong>' + escapeHtml(r.label) + '</strong>',
+            r.is_active === false ? '<span class="badge badge-muted">off</span>' : '<span class="badge badge-success">on</span>',
+            '<button type="button" class="btn btn-ghost btn-xs" data-dllr-rename="' + escapeHtmlAttr(String(r.id)) + '" data-dllr-label="' + escapeHtmlAttr(r.label) + '">Rename</button>' +
+            '<button type="button" class="btn btn-ghost btn-xs" data-dllr-del="' + escapeHtmlAttr(String(r.id)) + '" data-dllr-label="' + escapeHtmlAttr(r.label) + '">Remove</button>'
+          ];
+        }), '')
+      : '<p style="color:var(--text-secondary);font-size:13px">No lost reasons yet. The picker will offer "No reason" until you add one.</p>');
+  el.innerHTML = card('Lost reasons', body);
+}
+
+function dlLostRename(id, label) {
+  showModal('Rename this lost reason',
+    '<div class="form-group"><label>Reason</label><input type="text" id="dllrLabel" value="' + escapeHtmlAttr(label) + '" autofocus></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="dllrSave">Save</button>');
+  document.getElementById('dllrSave').onclick = async function () {
+    const v = (document.getElementById('dllrLabel').value || '').trim();
+    if (!v) { toast('Give the reason a name', 'error'); return; }
+    try {
+      await API.patch('/deals/lost-reasons/' + encodeURIComponent(id), { label: v });
+      closeModal(); toast('Reason renamed', 'success'); dlLoadLostReasons();
+    } catch (e) { toast('Could not rename it: ' + (e.message || e), 'error'); }
+  };
+}
+
+function dlLostAdd() {
+  showModal('Add a lost reason',
+    '<div class="form-group"><label>Reason</label><input type="text" id="dllrNew" placeholder="Went with a competitor" autofocus></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="dllrAdd">Add</button>');
+  document.getElementById('dllrAdd').onclick = async function () {
+    const v = (document.getElementById('dllrNew').value || '').trim();
+    if (!v) { toast('Give the reason a name', 'error'); return; }
+    try {
+      await API.post('/deals/lost-reasons', { label: v });
+      closeModal(); toast('Reason added', 'success'); dlLoadLostReasons();
+    } catch (e) { toast('Could not add it: ' + (e.message || e), 'error'); }
+  };
+}
+
+async function dlLostDelete(id, label) {
+  if (!confirm('Remove the lost reason "' + label + '"? Deals already marked lost keep the reason they recorded.')) return;
+  try { await API.del('/deals/lost-reasons/' + encodeURIComponent(id)); toast('Reason removed', 'success'); dlLoadLostReasons(); }
+  catch (e) { toast('Could not remove it: ' + (e.message || e), 'error'); }
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target; if (!t || !t.closest) return;
+  if (t.closest('[data-dllr-add]')) { ev.preventDefault(); dlLostAdd(); return; }
+  const ren = t.closest('[data-dllr-rename]');
+  if (ren) { ev.preventDefault(); dlLostRename(ren.getAttribute('data-dllr-rename'), ren.getAttribute('data-dllr-label')); return; }
+  const del = t.closest('[data-dllr-del]');
+  if (del) { ev.preventDefault(); dlLostDelete(del.getAttribute('data-dllr-del'), del.getAttribute('data-dllr-label')); return; }
+});
 
 document.addEventListener('click', function (ev) {
   const t = ev.target; if (!t || !t.closest) return;
@@ -12722,7 +12935,8 @@ async function cportalShowFiles(email) {
       h += '<tr><td>' + escapeHtml(f.filename || 'file') + '</td>' +
         '<td style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(size) + '</td>' +
         '<td style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(cportalWhen(f.created_at)) + '</td>' +
-        '<td style="text-align:right"><button class="btn btn-secondary btn-xs" onclick="cportalDownload(' + JSON.stringify(f.id).replace(/"/g, '&quot;') + ')">Download</button></td></tr>';
+        '<td style="text-align:right"><button class="btn btn-secondary btn-xs" onclick="cportalDownload(' + JSON.stringify(f.id).replace(/"/g, '&quot;') + ')">Download</button>' +
+        '<button class="btn btn-ghost btn-xs" data-cportal-del="' + escapeHtmlAttr(String(f.id)) + '" data-cportal-name="' + escapeHtmlAttr(String(f.filename || 'this file')) + '" data-cportal-email="' + escapeHtmlAttr(String(email)) + '">Delete</button></td></tr>';
     });
     h += '</tbody></table></div></div>';
     cell.innerHTML = h;
@@ -12730,6 +12944,28 @@ async function cportalShowFiles(email) {
     cell.innerHTML = '<p style="margin:6px 0;color:var(--error)">' + escapeHtml((e && e.message) || 'The files could not be loaded.') + '</p>';
   }
 }
+
+// DELETE /api/portal-admin/files/:id — a file a client filed can be removed by the business. The
+// list and the download both had controls; the delete arm never did.
+async function cportalDeleteFile(id, name, email) {
+  // The drawer is repainted from the server, not patched locally: a deleted row that lingers until
+  // the next reload is the same lie as a file that was never deleted.
+  if (!id) { toast('That file has no id', 'error'); return; }
+  if (!confirm('Delete "' + name + '" from the client portal? The file is removed for good.')) return;
+  try {
+    await API.del('/portal-admin/files/' + encodeURIComponent(id));
+    toast('File deleted', 'success');
+    if (typeof CPORTAL !== 'undefined') CPORTAL.files = [];
+    if (email && typeof cportalShowFiles === 'function') cportalShowFiles(email);
+  } catch (e) { toast('Could not delete it: ' + ((e && e.message) || e), 'error'); }
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target && ev.target.closest ? ev.target.closest('[data-cportal-del]') : null;
+  if (!t) return;
+  ev.preventDefault();
+  cportalDeleteFile(t.getAttribute('data-cportal-del'), t.getAttribute('data-cportal-name') || 'this file', t.getAttribute('data-cportal-email') || '');
+});
 
 async function cportalDownload(id) {
   try {
@@ -15108,7 +15344,7 @@ TAB_LOADERS['email-settings'] = loadInboxTab;
 TAB_LOADERS['calendar'] = loadCalendarTab;
 
 TAB_LOADERS['pipelines'] = loadPipelinesTab;
-TAB_LOADERS['deals'] = function () { loadPipelinesTab(); dlLoadFields(); };
+TAB_LOADERS['deals'] = function () { loadPipelinesTab(); dlLoadFields(); dlLoadLostReasons(); };
 // The feed is loaded HERE, with the alert rules (measured 2026-11-29: this override replaced the
 // loader that called loadNotifications, so opening Notifications left 'Loading notifications...'
 // spinning for ever while the header bell counted 1 unread).
@@ -15445,10 +15681,41 @@ async function loadBookingsTab() {
           // confirm. The old POST /api/bookings/checkout route was retired for the same reason — a
           // control that can never appear, or a route no writer can feed, is a lie either way.
           b.status === 'cancelled' ? '' :
+            '<button class="btn btn-ghost btn-xs" data-bk-view="' + escapeHtmlAttr(b.id) + '">Open</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="bkCancelBooking(\'' + escapeHtmlAttr(b.id) + '\')">Cancel</button>'
         ];
       }), 'No bookings yet.'), '');
 }
+
+// GET /api/bookings/bookings/:id — one booking in full. The list carried enough to cancel, and the
+// route that answers "what exactly did they book" had no control, so an operator opening a booking
+// had to read the database.
+async function bkOpenBooking(id) {
+  if (!id) { toast('That booking has no id', 'error'); return; }
+  let d = null;
+  try { d = await API.get('/bookings/bookings/' + encodeURIComponent(id)); }
+  catch (e) { toast('Could not open the booking: ' + ((e && e.message) || e), 'error'); return; }
+  const b = (d && (d.booking || d)) || null;
+  if (!b) { toast('That booking is gone', 'error'); return; }
+  const row = function (label, value) {
+    return '<div class="form-group"><label>' + label + '</label><div>' + (value === null || value === undefined || value === '' ? '—' : escapeHtml(String(value))) + '</div></div>';
+  };
+  showModal('Booking ' + escapeHtml(String(b.business_name || b.contact_name || '')),
+    row('Contact', b.contact_name) + row('Email', b.contact_email) + row('Phone', b.contact_phone) +
+    row('Calendar', b.calendar_name || b.calendar_slug) + row('Slot', b.slot_name) +
+    row('Dates', (b.start_date || '') + ' → ' + (b.end_date || '')) +
+    row('Status', b.status) + row('Price paid', (b.price_paid == null ? '' : b.price_paid + ' ' + (b.currency || ''))) +
+    row('Booked', b.created_at ? new Date(b.created_at).toLocaleString() : '') +
+    (b.notes ? row('Notes', b.notes) : ''),
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target && ev.target.closest ? ev.target.closest('[data-bk-view]') : null;
+  if (!t) return;
+  ev.preventDefault();
+  bkOpenBooking(t.getAttribute('data-bk-view'));
+});
 
 function bkAdjustSlots(slug, slotId, current) {
   showModal('Slot inventory',
@@ -16728,12 +16995,13 @@ async function loadAuditTab() {
     const res = await API.get('/audit?per_page=100');
     const rows = famList(res, 'logs');
     AUDIT_ROWS = rows;
-    el.innerHTML = dataTable(['When', 'Action', 'Entity', 'Record', 'By', 'IP'],
+    el.innerHTML = dataTable(['When', 'Action', 'Entity', 'Record', 'By', 'IP', ''], 
       rows.map(function (r) {
         return [r.created_at ? new Date(r.created_at).toLocaleString() : '\u2014',
           fh(r.action), fh(r.entity_type), fh(auditRecord(r)),
           fh(r.user_id ? String(r.user_id).slice(0, 8) : 'the platform'),
-          fh(r.ip_address)];
+          fh(r.ip_address),
+          '<button type="button" class="btn btn-ghost btn-xs" data-audit-view="' + escapeHtmlAttr(String(r.id || '')) + '">View</button>'];
       }), 'Nothing recorded for this account yet \u2014 entries appear as people change things.');
   } catch (e) {
     el.innerHTML = '<div class="card"><div class="card-body"><div class="empty-state">' +
@@ -16741,6 +17009,37 @@ async function loadAuditTab() {
       escapeHtml((e && e.message) || String(e)) + '</p></div></div></div>';
   }
 }
+
+// One entry, in full: the changes JSON is the reason this route exists — the list column shows only
+// the record's name, and "what exactly changed" is the question an audit trail is opened to answer.
+async function auditView(id) {
+  if (!id) { toast('That entry has no id', 'error'); return; }
+  let entry = null;
+  try {
+    entry = await API.get('/audit/' + encodeURIComponent(id));
+  } catch (e) {
+    toast('Could not open the entry: ' + (e.message || e), 'error');
+    return;
+  }
+  if (!entry) { toast('That entry is gone', 'error'); return; }
+  let changes = entry.changes;
+  if (typeof changes === 'string') { try { changes = JSON.parse(changes); } catch (_) {} }
+  const pretty = (changes && typeof changes === 'object') ? JSON.stringify(changes, null, 2) : (changes || 'Nothing recorded for this entry.');
+  showModal('Audit entry',
+    '<div class="form-group"><label>When</label><div>' + escapeHtml(entry.created_at ? new Date(entry.created_at).toLocaleString() : '\u2014') + '</div></div>' +
+    '<div class="form-group"><label>Action</label><div><strong>' + escapeHtml(entry.action || '\u2014') + '</strong> on ' + escapeHtml(entry.entity_type || '\u2014') + '</div></div>' +
+    '<div class="form-group"><label>Record</label><div>' + escapeHtml(entry.entity_id || '\u2014') + (auditRecord(entry) ? ' \u2014 ' + escapeHtml(auditRecord(entry)) : '') + '</div></div>' +
+    '<div class="form-group"><label>By</label><div>' + escapeHtml(entry.user_id || 'the platform') + (entry.ip_address ? ' from ' + escapeHtml(entry.ip_address) : '') + '</div></div>' +
+    '<div class="form-group"><label>What changed</label><pre style="white-space:pre-wrap;max-height:320px;overflow:auto;font-size:12px;margin:0">' + escapeHtml(pretty) + '</pre></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+
+document.addEventListener('click', function (ev) {
+  const b = ev.target && ev.target.closest ? ev.target.closest('[data-audit-view]') : null;
+  if (!b) return;
+  ev.preventDefault();
+  auditView(b.getAttribute('data-audit-view'));
+});
 function auditExportCsv() {
   if (!AUDIT_ROWS.length) { toast('Nothing to export yet', 'error'); return; }
   // `changes` rides along: the name of what was removed lives nowhere else once the row is gone.
@@ -17205,7 +17504,7 @@ function bkDetailPanel() {
   html += bkFormPanel();
   html += bkManualPanel(res);
   if (cal.kind === 'appointment') html += bkHoursPanel();
-  if (cal.kind !== 'appointment') html += bkSlotsPanel(res);
+  if (cal.kind !== 'appointment') { html += bkSlotsPanel(res); setTimeout(bkLoadSlotInventory, 0); }
   html += bkBundlePanel(bundles);
   html += bkNotifyPanel();
   // The message a customer receives, beside the settings that decide who hears about a booking.
@@ -18401,8 +18700,82 @@ function bkSlotsPanel(res) {
       '<label>Label<input id="bkGenLabel" value="Morning issue"></label>' +
     '</div>' +
     '<button class="btn btn-primary" onclick="bkGenSlots()">Generate</button>' +
-    '<div id="bkSlotList" style="margin-top:14px"></div></div>';
+    '<div id="bkSlotList" style="margin-top:14px"></div>' +
+    '<div id="bkSlotInv" style="margin-top:18px"></div></div>';
 }
+
+// ── OPEN DATES: list + capacity (2026-12-02) ─────────────────────────────────────────
+// PATCH /api/booking/slots/:id (price, capacity, label, status) had no control AND no way to reach
+// it: nothing in the console ever showed a slot id. Generating dates was possible, curating them
+// was not — a date could not be closed when a sponsor pulled out, and capacity was fixed at
+// generation. The list reads the same availability the booking page reads, so a row is a date the
+// public can actually buy.
+async function bkLoadSlotInventory() {
+  var el = document.getElementById('bkSlotInv');
+  if (!el || !BK.current) return;
+  el.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading open dates…</div>';
+  var today = new Date().toISOString().slice(0, 10);
+  var later = new Date(Date.now() + 180 * 864e5).toISOString().slice(0, 10);
+  var rows = [];
+  try {
+    rows = await bkCall('GET', '/calendars/' + BK.current + '/availability?from=' + today + '&to=' + later);
+  } catch (e) {
+    el.innerHTML = '<p class="muted">Could not read the open dates — ' + escapeHtml((e && e.message) || e) + '</p>';
+    return;
+  }
+  if (!Array.isArray(rows)) rows = [];
+  if (!rows.length) {
+    el.innerHTML = '<h4 style="margin:0 0 6px">Open dates</h4><p class="muted">Nothing open yet — generate dates above.</p>';
+    return;
+  }
+  var body = rows.map(function (r) {
+    return '<tr><td>' + escapeHtml(new Date(r.starts_at).toLocaleDateString()) + '</td>' +
+      '<td>' + escapeHtml(r.label || '') + '</td>' +
+      '<td>' + escapeHtml(r.resource_name || '') + '</td>' +
+      '<td>' + bkMoney(r.price_cents) + '</td>' +
+      '<td>' + escapeHtml(String(r.remaining == null ? '' : r.remaining)) + '</td>' +
+      '<td style="text-align:right">' + (r.slot_id
+        ? '<button class="btn btn-secondary btn-xs" data-bkslot-edit="' + escapeHtmlAttr(String(r.slot_id)) + '" data-bkslot-label="' + escapeHtmlAttr(r.label || '') + '" data-bkslot-price="' + (r.price_cents || 0) + '">Edit</button>'
+        : '<span class="muted">—</span>') + '</td></tr>';
+  }).join('');
+  el.innerHTML = '<h4 style="margin:0 0 6px">Open dates (' + rows.length + ')</h4>' +
+    '<p class="muted" style="margin:0 0 8px;font-size:12px">Change a date&rsquo;s price or how many can be sold, or close it if it is no longer available.</p>' +
+    '<div style="overflow:auto"><table class="table"><thead><tr><th>Date</th><th>Label</th><th>Position</th><th>Price</th><th>Open</th><th></th></tr></thead><tbody>' + body + '</tbody></table></div>';
+}
+
+function bkEditSlot(slotId, label, priceCents) {
+  showModal('Edit this date',
+    '<div class="form-group"><label>Label</label><input type="text" id="bkEdLabel" value="' + escapeHtmlAttr(label || '') + '"></div>' +
+    '<div class="form-group"><label>Price (dollars)</label><input type="number" id="bkEdPrice" min="0" step="0.01" value="' + ((priceCents || 0) / 100).toFixed(2) + '"></div>' +
+    '<div class="form-group"><label>How many can be sold</label><input type="number" id="bkEdCap" min="0" placeholder="leave empty to keep current"></div>' +
+    '<div class="form-group"><label>Availability</label><select id="bkEdStatus"><option value="open">Open — on sale</option><option value="closed">Closed — withdrawn</option></select></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="bkEdSave">Save</button>');
+  var b = document.getElementById('bkEdSave');
+  if (!b) return;
+  b.addEventListener('click', async function () {
+    var body = {
+      label: (document.getElementById('bkEdLabel').value || '').trim() || null,
+      price_cents: Math.round((parseFloat(document.getElementById('bkEdPrice').value || '0') || 0) * 100),
+      status: document.getElementById('bkEdStatus').value
+    };
+    var cap = (document.getElementById('bkEdCap').value || '').trim();
+    if (cap !== '') body.capacity = parseInt(cap, 10);
+    b.disabled = true;
+    try {
+      await bkCall('PATCH', '/slots/' + encodeURIComponent(slotId), body);
+      closeModal(); bkFlash('Date updated.');
+      await bkLoadSlotInventory();
+    } catch (e) { bkFlash('Could not update the date: ' + ((e && e.message) || e), false); b.disabled = false; }
+  });
+}
+
+document.addEventListener('click', function (ev) {
+  var t = ev.target && ev.target.closest ? ev.target.closest('[data-bkslot-edit]') : null;
+  if (!t) return;
+  ev.preventDefault();
+  bkEditSlot(t.getAttribute('data-bkslot-edit'), t.getAttribute('data-bkslot-label'), parseInt(t.getAttribute('data-bkslot-price'), 10) || 0);
+});
 
 function bkGenToggleAll(on) {
   Array.prototype.forEach.call(document.querySelectorAll('.bk-gen-res'), function (el) { el.checked = !!on; });
@@ -18503,6 +18876,38 @@ function bkOrdersPanel() {
     '<div id="bkOrders"><div class="loading-wrap"><div class="spinner"></div> Loading orders…</div></div></div>';
 }
 
+// GET /api/booking/orders/:id — one order with its booked positions. The orders table could
+// confirm/cancel/mark-paid and never show what was actually booked or what the buyer entered.
+async function bkOpenOrder(id) {
+  if (!id) { toast('That order has no id', 'error'); return; }
+  let d = null;
+  try { d = await bkCall('GET', '/orders/' + encodeURIComponent(id)); }
+  catch (e) { toast('Could not open the order: ' + ((e && e.message) || e), 'error'); return; }
+  const o = (d && (d.order || d)) || {};
+  const bk = (d && (d.bookings || d.positions)) || [];
+  const rows = (Array.isArray(bk) ? bk : []).map(function (b) {
+    return [escapeHtml(String(b.label || b.product_name || b.slot_name || '')),
+      escapeHtml(String(b.start_date || b.start || '')), escapeHtml(String(b.end_date || b.end || '')),
+      escapeHtml(String(b.status || ''))];
+  });
+  const line = function (k, v) { return '<div class="form-group"><label>' + k + '</label><div>' + (v === null || v === undefined || v === '' ? '—' : escapeHtml(String(v))) + '</div></div>'; };
+  showModal('Order ' + escapeHtml(String(o.id || '').slice(0, 8)),
+    line('Customer', o.customer_name) + line('Email', o.customer_email) + line('Phone', o.customer_phone) +
+    line('Total', o.total_cents == null ? '' : bkMoney(o.total_cents)) +
+    line('Booking', o.status) + line('Payment', o.payment_status) +
+    line('Placed', o.created_at ? new Date(o.created_at).toLocaleString() : '') +
+    line('Reference', o.reference || o.payment_reference) +
+    (rows.length ? dataTable(['Position', 'From', 'To', 'State'], rows, '') : ''),
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target && ev.target.closest ? ev.target.closest('[data-bkord-open]') : null;
+  if (!t) return;
+  ev.preventDefault();
+  bkOpenOrder(t.getAttribute('data-bkord-open'));
+});
+
 async function bkLoadOrders() {
   const el = document.getElementById('bkOrders');
   if (!el) return;
@@ -18533,7 +18938,9 @@ async function bkLoadOrders() {
           '<td class="muted" style="font-size:12px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
             (o.tracking_url ? '<a href="' + escapeHtml(o.tracking_url) + '" target="_blank" rel="noopener">' + escapeHtml(o.tracking_url) + '</a>' : '—') + '</td>' +
           '<td class="muted">' + escapeHtml((o.created_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
-          '<td style="text-align:right">' + (live
+          '<td style="text-align:right">' +
+            '<button class="btn btn-ghost btn-sm" data-bkord-open="' + escapeHtmlAttr(String(o.id)) + '">Open</button> ' +
+            (live
             ? ((o.total_cents > 0 && o.payment_status !== 'paid')
                 // MONEY ALREADY RECEIVED OUTSIDE THE APP (David, 2026-12-01): cash, a transfer, a cheque.
                 // This records the payment AND confirms the booking in one action, so a paid booking is

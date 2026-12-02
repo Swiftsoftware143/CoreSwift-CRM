@@ -610,8 +610,6 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // workspace's own processor. Public by the same rule as the order read beside it — the buyer has no
     // account — and the row itself decides whether a charge already exists.
     "/api/public/booking/orders/:id/deposit",
-    "/api/public/booking/orders/:id",
-    "/api/public/booking/orders/:order_id/bookings/:booking_id/creative",
     // The manage link a confirmation carries. The 64-character token IS the credential, so these
     // are anonymous by design and scoped to one order - a caller cannot reach anyone else's.
     // the root of a booking address: where to send a visitor who opened it with no calendar
@@ -2085,6 +2083,11 @@ mod tests {
     /// already counted, because a second mount for the same tree would be a second auth path and a
     /// second body limit. `api` is unchanged: no new `/api` route (the console already had
     /// `GET /api/events`, which now also answers `?calendar=1`).
+    /// 668 mounted / 646 on `/api**` / 22 root-level (2026-12-02, kanban t_8bba7f5d): -2 on `/api**` —
+    /// `GET /api/public/booking/orders/:id` and `PUT .../bookings/:booking_id/creative` were retired.
+    /// Neither had a consumer anywhere in the fleet (no page, no email link, no script): the buyer's own
+    /// screen is the signed manage link and the confirmation email asks for artwork by reply. A public
+    /// read of any order by uuid that nothing links to is enumeration surface, not a feature.
     /// 670 mounted / 648 on `/api**` / 22 root-level (2026-12-01, kanban t_a43781bc, REVIEW REQUEST):
     /// +2 on `/api**` — `POST /api/campaigns/review-request` (build the ask + reminder and arm the
     /// deal-won trigger in one call) and `GET /api/campaigns/:id/preview` (the exact message the
@@ -2096,14 +2099,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            670,
+            668,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 648,
+            api, 646,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

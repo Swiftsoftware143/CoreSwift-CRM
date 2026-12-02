@@ -130,7 +130,10 @@ pub fn public_router(pool: PgPool) -> Router {
         .route("/c/:slug/form", get(h::public_form))
         .route("/c/:slug/quote", post(h::public_quote))
         .route("/c/:slug/orders", post(h::public_create_order))
-        .route("/orders/:id", get(h::public_get_order))
+        // RETIRED (kanban t_8bba7f5d, 2026-12-02): `GET /orders/:id` was a public read of any order by
+        // its uuid with NO consumer — the booking page posts an order and asks for its deposit, the
+        // buyer's own screen is the signed manage link below, and no email ever carried this address.
+        // An unauthenticated read that nothing links to is an enumeration surface, not a feature.
         // THE DEPOSIT, created by the workspace's own processor (kanban t_d1a19cf8). Public because the
         // buyer holds no session; the order id is the handle the booking page already has, and the row
         // itself decides whether a charge already exists.
@@ -138,10 +141,10 @@ pub fn public_router(pool: PgPool) -> Router {
         // A payment provider reports a completed sale. Public by necessity (a provider holds no
         // session), guarded by the calendar's own key — see handlers::public_payment_notice.
         .route("/payments/:provider", post(h::public_payment_notice))
-        .route(
-            "/orders/:order_id/bookings/:booking_id/creative",
-            put(h::public_submit_creative),
-        )
+        // RETIRED (kanban t_8bba7f5d, 2026-12-02): `PUT .../bookings/:booking_id/creative` was the
+        // artwork-upload arm and nothing ever called it — the confirmation email asks the sponsor to
+        // REPLY with the artwork (src/email.rs, "YOUR AD — ACTION NEEDED"), which is the flow that
+        // actually runs. Keeping a public write door for a flow nobody uses is surface without a user.
         // The manage link: the customer reschedules, cancels or rebooks with no account. The token
         // IS the credential and it is scoped to one order.
         // the root of a booking address: redirect where the owner said, or list what is bookable
