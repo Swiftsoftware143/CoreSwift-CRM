@@ -7,9 +7,10 @@ Checks (each printed PASS/FAIL with the number that decided it):
   2  A's contact id asked for with B's key  -> not_found (never forbidden)
   3  the same id with A's key               -> the row, with A's data
   4  a read-only key reads (contacts) and is REFUSED on a Custom Objects write (create_object)
-  4b the crate's ROLE FILTER: a read-only key's `tools/list` is exactly the 15 read-only tools and
-     its raw bytes carry NO write tool name (mcp-door 0.1.2), while a workspace key still sees 28
-     (11 Custom Objects + 12 domain reads + the generic API tool + the four named writers)
+  4b the crate's ROLE FILTER: a read-only key's `tools/list` is exactly the 21 read-only tools and
+     its raw bytes carry NO write tool name (mcp-door 0.1.2), while a workspace key still sees 43
+     (11 Custom Objects + 12 domain reads + 6 object reads + the generic API tool + the four named
+     booking writers + 9 object writers, kanban t_4c2c59c7)
   5  a revoked key                          -> 401
   6  a platform admin's key                 -> authenticated, protocol-era discovery answers
   7  the shared protocol probe               -> 14/14 (python3 <crate>/scripts/door-contract.py)
@@ -354,7 +355,7 @@ def main() -> int:
                        "coreswift_domain_set_redirect"]
         st_ro, raw_ro = rpc_raw(base, kro, "tools/list")
         ro_names = sorted(tool_names(raw_ro))
-        check("a read-only key's tools/list is exactly the read-only floor (15)",
+        check("a read-only key's tools/list is exactly the read-only floor (21)",
               st_ro == 200 and ro_names == ro_floor,
               f"status={st_ro} n={len(ro_names)} "
               f"extra={sorted(set(ro_names) - set(ro_floor))} "
@@ -364,7 +365,7 @@ def main() -> int:
               "leaked=" + ",".join(leaked))
         st_ws, raw_ws = rpc_raw(base, ka, "tools/list")
         ws_names = set(tool_names(raw_ws))
-        check("a workspace key still sees all 28 tools", st_ws == 200 and len(ws_names) == 28,
+        check("a workspace key still sees all 43 tools", st_ws == 200 and len(ws_names) == 43,
               f"status={st_ws} n={len(ws_names)}")
         check("a workspace key still sees every write tool", set(write_tools) <= ws_names,
               "missing=" + ",".join(sorted(set(write_tools) - ws_names)))
@@ -382,8 +383,8 @@ def main() -> int:
               f"status={st_admin} versions={versions[:1]}")
         _, tools_list = rpc(base, ka, "tools/list")
         names = [t.get("name") for t in ((tools_list.get("result") or {}).get("tools") or [])]
-        check("the door offers 28 tools (11 custom objects + 12 reads + the API tool + 4 named writers)",
-              len(names) == 28, f"n={len(names)}")
+        check("the door offers 43 tools (11 custom objects + 18 reads + the API tool + 13 writers)",
+              len(names) == 43, f"n={len(names)}")
 
         # 7 ── the shared protocol probe. The crate grows checks (14 -> 16 when tools/list became
         # role-filtered), so assert "none failed and most of them ran" instead of a frozen count.

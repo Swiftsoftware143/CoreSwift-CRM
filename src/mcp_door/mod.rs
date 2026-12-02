@@ -45,6 +45,7 @@ use crate::custom_objects::ObjCtx;
 use crate::errors::AppError;
 use crate::AppState;
 
+pub mod crm;
 pub mod reads;
 
 /// The generic write/read door, on top of the twelve domain reads below: every `/api/**` path this account
@@ -131,7 +132,10 @@ pub async fn door_for_bearer(
 fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     let registry = register_booking_tools(
         register_api_tool(
-            reads::register(custom_object_registry(state, allow_delete)?, state),
+            crm::register(
+                reads::register(custom_object_registry(state, allow_delete)?, state),
+                state,
+            ),
             state,
             allow_delete,
         ),
@@ -719,7 +723,7 @@ fn register_booking_tools(mut reg: Registry, state: &AppState) -> Registry {
 
 /// Hand a call to the app's own handler as this account, exactly as the console would. The
 /// `{status, body}` shape is the same one `coreswift_api` returns, so a model reads both the same way.
-async fn forward(
+pub(super) async fn forward(
     state: &AppState,
     ctx: &Ctx,
     method: &str,

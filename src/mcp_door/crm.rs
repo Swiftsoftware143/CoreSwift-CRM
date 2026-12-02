@@ -1,0 +1,803 @@
+//! The objects a customer actually manages, as named tools on CoreSwift's MCP door
+//! (kanban t_4c2c59c7).
+//!
+//! Why this module exists: the door could already reach every `/api/**` path through the generic
+//! [`crate::mcp_door::API_TOOL_NAME`] tool, and it had twelve *reads*. But an agent that has to
+//! discover the shape of `POST /api/lists` from the source is not the same product as one that is
+//! offered `coreswift_create_list` with a schema. A capability the console has and the door does not
+//! name is the defect this module closes: lists, tags, campaigns, portal files and portal clients now
+//! have their own tools, and the objects a customer verifies first — contacts, deals, lists, tags,
+//! campaigns — have writers.
+//!
+//! Two rules, identical to [`super::reads`]:
+//!
+//! 1. **The token is the tenancy boundary.** No read takes a workspace argument; the filter is inside
+//!    the statement (`tenant_id::text = any($1::text[])`) and an empty scope matches nothing.
+//! 2. **A writer runs the console's own handler.** Every write below goes through
+//!    [`super::forward`], which re-issues the call against `/api/<path>` as a real user of the
+//!    account — so tenancy, validation, audit and the app's own refusals are the ones the console
+//!    has, never a second implementation that can drift.
+//!
+//! Nothing here deletes: the key that may not delete is capped before any handler runs
+//! (`api_proxy::delete_refused`), and no tool in this module names a delete at all. Nothing here
+//! sends either: the four irreversible arms (`campaigns/:id/activate`, `.../enroll`,
+//! `.../triggers`, `comms/messages`) are refused at the one place both doors pass through.
+
+use mcp_door::{Ctx, Registry, Role, ToolError, ToolSpec};
+use serde_json::{json, Map, Value};
+use sqlx::Row;
+
+use super::forward;
+use super::reads::{count, db, like, limit, page, s, scope, ts};
+use crate::AppState;
+
+/// Every read name this module adds. The door's startup validation refuses a duplicate, and the
+/// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
+/// census and for the proof script.
+pub const OBJECT_READ_NAMES: [&str; 6] = [
+    "coreswift_list_lists",
+    "coreswift_list_list_members",
+    "coreswift_list_tags",
+    "coreswift_list_campaigns",
+    "coreswift_list_files",
+    "coreswift_list_portal_clients",
+];
+
+/// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
+pub const OBJECT_WRITE_NAMES: [&str; 9] = [
+    "coreswift_create_contact",
+    "coreswift_update_contact",
+    "coreswift_create_deal",
+    "coreswift_update_deal",
+    "coreswift_create_list",
+    "coreswift_add_list_members",
+    "coreswift_create_tag",
+    "coreswift_assign_tag",
+    "coreswift_create_campaign",
+];
+
+macro_rules! add_tool {
+    ($reg:expr, $state:expr, $spec:expr, $handler:path) => {{
+        let st = $state.clone();
+        $reg.with_fn($spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            Box::pin(async move { $handler(&st, &ctx, &args).await })
+        })
+    }};
+}
+
+pub fn register(reg: Registry, state: &AppState) -> Registry {
+    let reg = add_tool!(reg, state, list_lists_spec(), list_lists);
+    let reg = add_tool!(reg, state, list_members_spec(), list_members);
+    let reg = add_tool!(reg, state, list_tags_spec(), list_tags);
+    let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
+    let reg = add_tool!(reg, state, list_files_spec(), list_files);
+    let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
+    let reg = add_tool!(reg, state, create_contact_spec(), create_contact);
+    let reg = add_tool!(reg, state, update_contact_spec(), update_contact);
+    let reg = add_tool!(reg, state, create_deal_spec(), create_deal);
+    let reg = add_tool!(reg, state, update_deal_spec(), update_deal);
+    let reg = add_tool!(reg, state, create_list_spec(), create_list);
+    let reg = add_tool!(reg, state, add_list_members_spec(), add_list_members);
+    let reg = add_tool!(reg, state, create_tag_spec(), create_tag);
+    let reg = add_tool!(reg, state, assign_tag_spec(), assign_tag);
+    add_tool!(reg, state, create_campaign_spec(), create_campaign)
+}
+
+// ── writes: one body builder, one forwarder ──────────────────────────────────────────────────
+
+/// Copy the caller's arguments that the API actually accepts, dropping the absent ones so the
+/// handler keeps what it already has instead of receiving a field of `null`.
+fn body(args: &Value, keys: &[&str]) -> Map<String, Value> {
+    let mut out = Map::new();
+    if let Some(obj) = args.as_object() {
+        for key in keys {
+            if let Some(v) = obj.get(*key) {
+                out.insert((*key).to_string(), v.clone());
+            }
+        }
+    }
+    out
+}
+
+fn required(args: &Value, key: &str) -> Result<String, ToolError> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| ToolError::Invalid(format!("{key} is required")))
+}
+
+fn id_arg(args: &Value, key: &str) -> Result<String, ToolError> {
+    let raw = required(args, key)?;
+    uuid::Uuid::parse_str(&raw).map_err(|_| {
+        ToolError::Invalid(format!("{key} must be the id the API returns, not a name"))
+    })?;
+    Ok(raw)
+}
+
+/// The contact fields the console's create form sends. `first_name` and `last_name` are required by
+/// the handler itself, so requiring them here answers in the tool's own words instead of a 400.
+const CONTACT_FIELDS: [&str; 15] = [
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "title",
+    "company",
+    "company_id",
+    "address_line1",
+    "address_line2",
+    "city",
+    "state",
+    "postal_code",
+    "country",
+    "notes",
+    "metadata",
+];
+
+const DEAL_FIELDS: [&str; 18] = [
+    "name",
+    "pipeline_id",
+    "pipeline",
+    "stage_id",
+    "stage",
+    "contact_id",
+    "contact_email",
+    "contact_name",
+    "company_id",
+    "company_name",
+    "value",
+    "currency",
+    "probability",
+    "expected_close_date",
+    "owner_email",
+    "source",
+    "notes",
+    "status",
+];
+
+// ── reads ────────────────────────────────────────────────────────────────────────────────────
+
+fn list_lists_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_lists",
+        "The saved lists in this workspace: name, the kind (static, or dynamic with rules), how many \
+         contacts are in it right now, and whether it is active. Pass `q` to search the name. A \
+         dynamic list maintains its own membership; a static one only holds the people you added.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "q": { "type": "string", "description": "Optional case-insensitive search on the list name." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_lists(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rows = sqlx::query(
+        "SELECT l.id, l.name, l.description, l.list_type, l.member_count, l.is_active,
+                l.created_at, l.updated_at,
+                coalesce(jsonb_array_length(l.dynamic_rules), 0) AS rule_count
+           FROM lists l
+          WHERE l.tenant_id::text = any($1::text[])
+            AND ($2::text IS NULL OR l.name ILIKE $2)
+          ORDER BY l.created_at DESC
+          LIMIT $3",
+    )
+    .bind(scope(ctx))
+    .bind(like(args))
+    .bind(limit(ctx, args))
+    .fetch_all(&st.db)
+    .await
+    .map_err(db)?;
+
+    let items = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<uuid::Uuid, _>("id"),
+                "name": s(r, "name"),
+                "description": s(r, "description"),
+                "kind": s(r, "list_type"),
+                "member_count": r.get::<Option<i32>, _>("member_count"),
+                "rule_count": count(r, "rule_count"),
+                "is_active": r.get::<Option<bool>, _>("is_active"),
+                "created_at": ts(r, "created_at"),
+                "updated_at": ts(r, "updated_at"),
+            })
+        })
+        .collect();
+    Ok(page(items))
+}
+
+fn list_members_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_list_members",
+        "The contacts inside one list of this workspace, with the name, email and phone this account \
+         holds for each. A list id from another workspace answers not_found. A dynamic list answers \
+         the people its rules select right now.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "list_id": { "type": "string", "description": "The list id (a uuid) from coreswift_list_lists." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "q": { "type": "string", "description": "Optional case-insensitive search on name or email." }
+        },
+        "required": ["list_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_members(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let list_id = ctx.uuid_arg(args, "list_id")?;
+    // The list must belong to this token, or its members are not this caller's business: asking for
+    // a foreign list answers not_found rather than an empty page that implies the list exists.
+    let owned: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM lists WHERE id = $1 AND tenant_id::text = any($2::text[])",
+    )
+    .bind(list_id)
+    .bind(scope(ctx))
+    .fetch_optional(&st.db)
+    .await
+    .map_err(db)?;
+    if owned.is_none() {
+        return Err(ToolError::NotFound);
+    }
+    let rows = sqlx::query(
+        "SELECT c.id, c.first_name, c.last_name, c.email, c.phone, m.added_at, m.added_manually
+           FROM list_members m
+           JOIN contacts c ON c.id = m.contact_id
+          WHERE m.list_id = $2
+            AND m.tenant_id::text = any($1::text[])
+            AND c.tenant_id::text = any($1::text[])
+            AND ($3::text IS NULL
+                 OR c.first_name ILIKE $3 OR c.last_name ILIKE $3 OR c.email ILIKE $3)
+          ORDER BY m.added_at DESC
+          LIMIT $4",
+    )
+    .bind(scope(ctx))
+    .bind(list_id)
+    .bind(like(args))
+    .bind(limit(ctx, args))
+    .fetch_all(&st.db)
+    .await
+    .map_err(db)?;
+
+    let items = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<uuid::Uuid, _>("id"),
+                "first_name": s(r, "first_name"),
+                "last_name": s(r, "last_name"),
+                "email": s(r, "email"),
+                "phone": s(r, "phone"),
+                "added_at": ts(r, "added_at"),
+                "added_by_hand": r.get::<Option<bool>, _>("added_manually"),
+            })
+        })
+        .collect();
+    Ok(page(items))
+}
+
+fn list_tags_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_tags",
+        "The tags in this workspace, with the category each belongs to and how many contacts carry \
+         it. Tags classify contacts and are also the vocabulary another app in the suite uses to hand \
+         a lead over, so a tag the console calls agreed is the one that provisions.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "q": { "type": "string", "description": "Optional case-insensitive search on the tag name." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_tags(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rows = sqlx::query(
+        "SELECT t.id, t.name, t.color, t.is_dynamic, t.is_active, t.created_at,
+                tc.name AS category,
+                (SELECT count(*) FROM tag_assignments ta
+                  WHERE ta.tag_id = t.id AND ta.tenant_id::text = any($1::text[])) AS contacts
+           FROM tags t
+           LEFT JOIN tag_categories tc ON tc.id = t.category_id AND tc.tenant_id = t.tenant_id
+          WHERE t.tenant_id::text = any($1::text[])
+            AND ($2::text IS NULL OR t.name ILIKE $2)
+          ORDER BY t.name
+          LIMIT $3",
+    )
+    .bind(scope(ctx))
+    .bind(like(args))
+    .bind(limit(ctx, args))
+    .fetch_all(&st.db)
+    .await
+    .map_err(db)?;
+
+    let items = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<uuid::Uuid, _>("id"),
+                "name": s(r, "name"),
+                "category": s(r, "category"),
+                "color": s(r, "color"),
+                "dynamic": r.get::<Option<bool>, _>("is_dynamic"),
+                "is_active": r.get::<Option<bool>, _>("is_active"),
+                "contacts": count(r, "contacts"),
+                "created_at": ts(r, "created_at"),
+            })
+        })
+        .collect();
+    Ok(page(items))
+}
+
+fn list_campaigns_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_campaigns",
+        "The email campaigns of this workspace: name, status (draft until a person activates it), how \
+         many steps it holds and how many people are inside it. Creating and editing a campaign is \
+         allowed on this door; ACTIVATING it is not, because that starts sending.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "q": { "type": "string", "description": "Optional case-insensitive search on the campaign name." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_campaigns(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rows = sqlx::query(
+        "SELECT c.id, c.name, c.description, c.status, c.created_at, c.updated_at,
+                (SELECT count(*) FROM email_campaign_steps sp WHERE sp.campaign_id = c.id) AS steps,
+                (SELECT count(*) FROM email_campaign_enrollments e
+                  WHERE e.campaign_id = c.id) AS enrolled,
+                (SELECT count(*) FROM email_campaign_enrollments e
+                  WHERE e.campaign_id = c.id AND e.completed_at IS NULL) AS in_flight
+           FROM email_campaigns c
+          WHERE c.tenant_id::text = any($1::text[])
+            AND ($2::text IS NULL OR c.name ILIKE $2)
+          ORDER BY c.created_at DESC
+          LIMIT $3",
+    )
+    .bind(scope(ctx))
+    .bind(like(args))
+    .bind(limit(ctx, args))
+    .fetch_all(&st.db)
+    .await
+    .map_err(db)?;
+
+    let items = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<uuid::Uuid, _>("id"),
+                "name": s(r, "name"),
+                "description": s(r, "description"),
+                "status": s(r, "status"),
+                "steps": count(r, "steps"),
+                "enrolled": count(r, "enrolled"),
+                "in_flight": count(r, "in_flight"),
+                "created_at": ts(r, "created_at"),
+                "updated_at": ts(r, "updated_at"),
+            })
+        })
+        .collect();
+    Ok(page(items))
+}
+
+fn list_files_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_files",
+        "Files shared with clients through this workspace's portal: name, type, size, status and who \
+         it belongs to. The stored object key and hash are NOT returned — the download is the only \
+         way to the bytes, and it goes through the console.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "q": { "type": "string", "description": "Optional case-insensitive search on the file name." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_files(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rows = sqlx::query(
+        "SELECT f.id, f.filename, f.content_type, f.size_bytes, f.status, f.created_at,
+                f.uploaded_by_kind, f.uploaded_by_email,
+                c.first_name, c.last_name, c.email
+           FROM portal_files f
+           LEFT JOIN contacts c ON c.id = f.contact_id AND c.tenant_id = f.tenant_id
+          WHERE f.tenant_id::text = any($1::text[])
+            AND ($2::text IS NULL OR f.filename ILIKE $2)
+          ORDER BY f.created_at DESC
+          LIMIT $3",
+    )
+    .bind(scope(ctx))
+    .bind(like(args))
+    .bind(limit(ctx, args))
+    .fetch_all(&st.db)
+    .await
+    .map_err(db)?;
+
+    let items = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<uuid::Uuid, _>("id"),
+                "filename": s(r, "filename"),
+                "content_type": s(r, "content_type"),
+                "size_bytes": r.get::<Option<i64>, _>("size_bytes"),
+                "status": s(r, "status"),
+                "contact": {
+                    "first_name": s(r, "first_name"),
+                    "last_name": s(r, "last_name"),
+                    "email": s(r, "email"),
+                },
+                "uploaded_by": { "kind": s(r, "uploaded_by_kind"), "email": s(r, "uploaded_by_email") },
+                "created_at": ts(r, "created_at"),
+            })
+        })
+        .collect();
+    Ok(page(items))
+}
+
+fn portal_clients_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_portal_clients",
+        "Every client of this workspace and the state of their portal sign-in, exactly as the Clients \
+         screen reads it: invited, active, expired, revoked, or never invited, with the last link \
+         that was sent and the files that belong to them. Reading never sends anything — inviting a \
+         client is a person's click in the console.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn portal_clients(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    // Forwarded rather than re-stated: the console's handler derives each client's STATE from the
+    // sign-in records themselves (`portal_state`), and a second derivation here would be free to
+    // disagree with the screen the customer is looking at.
+    forward(st, ctx, "GET", "portal-admin/clients", json!({})).await
+}
+
+// ── writes ───────────────────────────────────────────────────────────────────────────────────
+
+fn create_contact_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_contact",
+        "WRITE. Add one person to this workspace. First and last name are required; everything else \
+         is optional, and an email that matches an existing contact is answered by the app's own \
+         duplicate rules rather than silently creating a second one. Scoped to your account, audited.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "first_name": { "type": "string" },
+            "last_name": { "type": "string" },
+            "email": { "type": "string" },
+            "phone": { "type": "string" },
+            "title": { "type": "string", "description": "Job title." },
+            "company": { "type": "string", "description": "Employer, free text." },
+            "city": { "type": "string" },
+            "state": { "type": "string" },
+            "country": { "type": "string" },
+            "notes": { "type": "string" }
+        },
+        "required": ["first_name", "last_name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_contact(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    required(args, "first_name")?;
+    required(args, "last_name")?;
+    let body = body(args, &CONTACT_FIELDS);
+    forward(st, ctx, "POST", "contacts", Value::Object(body)).await
+}
+
+fn update_contact_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_contact",
+        "WRITE. Change fields on one contact of this workspace. Only the fields you send change; a \
+         field you omit keeps its stored value. A contact in another workspace answers not_found.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The contact id (a uuid) from coreswift_list_contacts." },
+            "first_name": { "type": "string" },
+            "last_name": { "type": "string" },
+            "email": { "type": "string" },
+            "phone": { "type": "string" },
+            "title": { "type": "string" },
+            "company": { "type": "string" },
+            "city": { "type": "string" },
+            "state": { "type": "string" },
+            "country": { "type": "string" },
+            "notes": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_contact(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut fields = CONTACT_FIELDS.to_vec();
+    fields.push("id");
+    let body = body(args, &fields);
+    if body.len() < 2 {
+        return Err(ToolError::Invalid(
+            "name at least one field to change besides id".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("contacts/{id}"),
+        Value::Object(body),
+    )
+    .await
+}
+
+fn create_deal_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_deal",
+        "WRITE. Add one deal to a pipeline of this workspace. Give it a name and either a pipeline id \
+         or a pipeline name; a stage and the contact may name an id or a value, and the app links or \
+         creates the contact the same way the console does. Scoped to your account, audited.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "The deal name." },
+            "pipeline_id": { "type": "string" },
+            "pipeline": { "type": "string", "description": "The pipeline name, when no id is known." },
+            "stage_id": { "type": "string" },
+            "stage": { "type": "string", "description": "The stage name, when no id is known." },
+            "contact_id": { "type": "string" },
+            "contact_email": { "type": "string", "description": "An email the app matches to a contact." },
+            "value": { "type": "number" },
+            "currency": { "type": "string", "description": "ISO code; the account's own currency when omitted." },
+            "probability": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "expected_close_date": { "type": "string", "description": "YYYY-MM-DD." },
+            "notes": { "type": "string" }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_deal(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    required(args, "name")?;
+    let body = body(args, &DEAL_FIELDS);
+    forward(st, ctx, "POST", "opportunities", Value::Object(body)).await
+}
+
+fn update_deal_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_deal",
+        "WRITE. Change one deal of this workspace: its value, stage, owner, close date or status. Only \
+         the fields you send change. Moving a stage and marking the deal won or lost write the same \
+         history the console writes, because it is the console's handler.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The deal id (a uuid) from coreswift_list_deals." },
+            "name": { "type": "string" },
+            "stage_id": { "type": "string" },
+            "stage": { "type": "string" },
+            "value": { "type": "number" },
+            "currency": { "type": "string" },
+            "probability": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "expected_close_date": { "type": "string" },
+            "status": { "type": "string", "enum": ["open", "won", "lost"] },
+            "lost_reason": { "type": "string" },
+            "notes": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_deal(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut fields = DEAL_FIELDS.to_vec();
+    fields.push("id");
+    let payload = body(args, &fields);
+    if payload.len() < 2 {
+        return Err(ToolError::Invalid(
+            "name at least one field to change besides id".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("opportunities/{id}"),
+        Value::Object(payload),
+    )
+    .await
+}
+
+fn create_list_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_list",
+        "WRITE. Create a list of contacts in this workspace. A static list starts empty and you add \
+         people; a dynamic list carries rules and keeps its own membership. The list starts active.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "list_type": { "type": "string", "enum": ["static", "dynamic"] }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_list(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    required(args, "name")?;
+    let payload = body(args, &["name", "description", "list_type", "rules"]);
+    forward(st, ctx, "POST", "lists", Value::Object(payload)).await
+}
+
+fn add_list_members_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_add_list_members",
+        "WRITE. Put one contact into one list of this workspace, exactly as the console's Add member \
+         does. Call it once per contact. A contact or list of another workspace answers not_found.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "list_id": { "type": "string" },
+            "contact_id": { "type": "string" }
+        },
+        "required": ["list_id", "contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn add_list_members(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let list_id = id_arg(args, "list_id")?;
+    let contact_id = id_arg(args, "contact_id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("lists/{list_id}/members"),
+        json!({ "contact_id": contact_id }),
+    )
+    .await
+}
+
+fn create_tag_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_tag",
+        "WRITE. Create one tag in this workspace, optionally inside a tag category and with a colour. \
+         A tag in a one-tag-at-a-time category replaces the others in that category when applied.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "color": { "type": "string", "description": "A CSS colour, e.g. #4f46e5." },
+            "category_id": { "type": "string" }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    required(args, "name")?;
+    let payload = body(args, &["name", "color", "category_id", "parent_id"]);
+    forward(st, ctx, "POST", "tags", Value::Object(payload)).await
+}
+
+fn assign_tag_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_assign_tag",
+        "WRITE. Apply one existing tag to one contact of this workspace. Applying a tag is how a lead \
+         is marked for another app in the suite, so the app's category rules apply: a tag in a \
+         one-tag-at-a-time category removes the others in that category from the contact.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "tag_id": { "type": "string" },
+            "contact_id": { "type": "string" }
+        },
+        "required": ["tag_id", "contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn assign_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let tag_id = id_arg(args, "tag_id")?;
+    let contact_id = id_arg(args, "contact_id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        "tags/assign",
+        json!({ "tag_id": tag_id, "entity_type": "contact", "entity_id": contact_id }),
+    )
+    .await
+}
+
+fn create_campaign_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_campaign",
+        "WRITE. Create an email campaign as a DRAFT in this workspace, with optional steps. Nothing is \
+         sent and nobody is enrolled: activating a campaign is a person's click in the console and is \
+         refused on this door.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "steps": {
+                "type": "array",
+                "description": "Optional steps, in order.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "template_name": { "type": "string" },
+                        "subject": { "type": "string" },
+                        "body": { "type": "string" },
+                        "delay_days": { "type": "integer", "minimum": 0 }
+                    },
+                    "required": ["template_name", "body", "delay_days"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_campaign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    required(args, "name")?;
+    let payload = body(args, &["name", "description", "steps"]);
+    forward(st, ctx, "POST", "campaigns", Value::Object(payload)).await
+}

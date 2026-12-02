@@ -58,16 +58,16 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
 // ── shared helpers ────────────────────────────────────────────────────────────────────────────
 
 /// The tenant ids this call may touch, as the text array the statements bind.
-fn scope(ctx: &Ctx) -> Vec<String> {
+pub(crate) fn scope(ctx: &Ctx) -> Vec<String> {
     ctx.scope.as_text_array()
 }
 
-fn limit(ctx: &Ctx, args: &Value) -> i64 {
+pub(crate) fn limit(ctx: &Ctx, args: &Value) -> i64 {
     ctx.limit(args.get("limit"), 50, 200)
 }
 
 /// `%q%` for an optional case-insensitive search, or `None` when the caller did not search.
-fn like(args: &Value) -> Option<String> {
+pub(crate) fn like(args: &Value) -> Option<String> {
     args.get("q")
         .and_then(|v| v.as_str())
         .map(str::trim)
@@ -77,23 +77,23 @@ fn like(args: &Value) -> Option<String> {
 
 /// A database failure is the door's problem, not the caller's: the detail is audited, the caller
 /// sees "internal error".
-fn db(e: sqlx::Error) -> ToolError {
+pub(crate) fn db(e: sqlx::Error) -> ToolError {
     ToolError::Internal(format!("database: {e}"))
 }
 
-fn s(row: &PgRow, col: &str) -> Option<String> {
+pub(crate) fn s(row: &PgRow, col: &str) -> Option<String> {
     row.get::<Option<String>, _>(col)
 }
 
-fn ts(row: &PgRow, col: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn ts(row: &PgRow, col: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     row.get::<Option<chrono::DateTime<chrono::Utc>>, _>(col)
 }
 
-fn count(row: &PgRow, col: &str) -> i64 {
+pub(crate) fn count(row: &PgRow, col: &str) -> i64 {
     row.get::<Option<i64>, _>(col).unwrap_or(0)
 }
 
-fn page(items: Vec<Value>) -> Value {
+pub(crate) fn page(items: Vec<Value>) -> Value {
     json!({ "count": items.len(), "items": items })
 }
 
