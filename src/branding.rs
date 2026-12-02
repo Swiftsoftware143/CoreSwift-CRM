@@ -301,6 +301,32 @@ pub async fn load(pool: &PgPool, tenant_id: Uuid) -> Option<Branding> {
     }
 }
 
+/// Does this workspace carry an identity the OPERATOR wrote by hand?
+///
+/// [`load`] fills `brand_name` from `tenants.name` so a message is never sent from nobody, which
+/// makes every workspace look "branded". That derived name is not a brand: a customer who signed up
+/// a minute ago never chose the words above their own first email, and the product's own
+/// transactional mail must carry the PRODUCT's wordmark instead. This answers the narrower question
+/// the mail renderer needs — has anyone written a brand name, uploaded a logo, or set a support name
+/// or email from-name for this workspace? A read failure answers `true`, so a database hiccup keeps
+/// whatever `load` returned and never changes a send because a query failed.
+pub async fn has_own_identity(pool: &PgPool, tenant_id: Uuid) -> bool {
+    let row: Result<Option<bool>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT (COALESCE(NULLIF(btrim(branding_name), ''), '') <> '' \
+              OR COALESCE(NULLIF(btrim(logo_url), ''), '') <> '' \
+              OR COALESCE(NULLIF(btrim(brand_support_name), ''), '') <> '' \
+              OR COALESCE(NULLIF(btrim(brand_email_from), ''), '') <> '') \
+           FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await;
+    match row {
+        Ok(Some(v)) => v,
+        _ => true,
+    }
+}
+
 /// The identity a CLIENT-FACING page paints. Never `None`.
 ///
 /// Name: branding name → support name → the workspace's own name. Colour: a chosen accent, else the

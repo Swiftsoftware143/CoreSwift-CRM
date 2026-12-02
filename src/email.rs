@@ -482,7 +482,18 @@ async fn compose_body(
         return (text_body, html_body, is_html, branded, own_logo);
     }
 
-    let branding = stored.unwrap_or_else(app_default_branding);
+    // A WORKSPACE THAT CHOSE AN IDENTITY KEEPS IT; ONE THAT DID NOT GETS THE PRODUCT'S.
+    // `load` fills `brand_name` from `tenants.name`, so every brand-new workspace looked branded and
+    // its first mail printed the name it typed thirty seconds earlier with no image at all —
+    // measured live 2026-12-02 on the credentials mail for a fresh signup: no `<img>`, no wordmark,
+    // just the workspace name in text. The product's own transactional mail must carry the product's
+    // wordmark and logo unless the operator wrote an identity (name / logo / support name / from-name)
+    // of their own. A workspace that uploaded a logo always keeps its own.
+    let branding = match stored {
+        Some(b) if !b.logo_url.is_empty() => b,
+        Some(b) if crate::branding::has_own_identity(db, tenant_id).await => b,
+        _ => app_default_branding(),
+    };
     let (text_body, html_body, is_html) =
         apply_branding(Some(&branding), text_body, html_body, is_html);
     let (text_body, html_body) = with_support_footer(&text_body, &html_body);
