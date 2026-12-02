@@ -41,6 +41,35 @@ def fetch(url: str) -> str:
         return r.read().decode("utf-8", "replace")
 
 
+def module_sources(url: str, html: str) -> str:
+    """Every same-origin <script src> the shell loads, fetched in load order.
+
+    Kanban t_19b1ae8a: the console is no longer one file. The sidebar (MENU/SETTINGS_MENU/
+    ADMIN_MENU/BOTTOM_MENU) and `window.appGuidePages` now live in `modules/*.js`, so reading
+    the shell alone finds ZERO screens and reports a green "0 missing" — the exact false pass
+    this instrument exists to prevent. Read the shell AND every script it loads, in load order,
+    exactly as the browser does.
+    """
+    import os
+    from urllib.parse import urljoin, urlparse
+
+    out = []
+    for src in re.findall(r'<script[^>]*\bsrc=["\']([^"\']+)["\'][^>]*>', html):
+        if src.startswith(("http://", "https://")) and urlparse(src).netloc != urlparse(url).netloc:
+            continue
+        try:
+            if url.startswith("file://") or os.path.exists(url):
+                base = url[7:] if url.startswith("file://") else url
+                path = os.path.join(os.path.dirname(base), src.lstrip("/"))
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    out.append(fh.read())
+            else:
+                out.append(fetch(urljoin(url, src)))
+        except Exception as exc:  # noqa: BLE001 - name the file, never silently skip
+            raise SystemExit("could not read module %s: %s" % (src, exc))
+    return "\n".join(out)
+
+
 def array_block(src: str, name: str) -> str:
     """The text of `const <name> = [ ... ]`, bracket-matched (a regex stops at the first `]`)."""
     m = re.search(r"const %s\s*=\s*\[" % re.escape(name), src)
@@ -70,9 +99,13 @@ def nav_ids(src: str) -> list[str]:
 
 def guide_map(src: str) -> dict:
     """`window.appGuidePages`, evaluated in node so the object is parsed, not pattern-matched."""
-    i = src.find("window.appGuidePages")
-    if i < 0:
+    # The ASSIGNMENT, not the first mention: a module comment may say
+    # "window.appGuidePages['growth'] below" (measured in the split console), and starting there
+    # fed node a comment fragment.
+    m = re.search(r"window\.appGuidePages\s*=\s*\{", src)
+    if not m:
         return {}
+    i = m.start()
     j = src.find("\n};", i)
     block = src[i:j + 3] if j > 0 else src[i:i + 200000]
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
@@ -97,9 +130,14 @@ def main() -> int:
     ap.add_argument("--show", type=int, default=0, help="print the full text for the first N screens")
     args = ap.parse_args()
 
-    src = fetch(args.url)
+    html = fetch(args.url)
+    mods = module_sources(args.url, html)
+    # The shell keeps the router and menus; the modules keep the guide text. Read the shell
+    # INLINE scripts plus every module as one source, so a guide moved into a module is found.
+    shell_js = "\n".join(re.findall(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", html, re.S))
+    src = html + "\n" + shell_js + "\n" + mods
     screens = nav_ids(src)
-    guides = guide_map(src)
+    guides = guide_map(mods if "window.appGuidePages" in mods else src)
 
     rows = []
     for sid in screens:
