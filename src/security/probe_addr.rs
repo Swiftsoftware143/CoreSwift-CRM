@@ -354,6 +354,60 @@ pub fn machine_shaped_local(local: &str) -> bool {
             .any(|token| !token.is_empty() && MACHINE_LOCAL_TOKENS.contains(&token))
 }
 
+/// The fleet harness stem a RECIPIENT'S local part carries, if any — the OUTBOUND MAIL gate's
+/// question, and deliberately narrower than [`machine_shaped_local`] (which also answers for
+/// generic words such as `verify` that a legitimate mailbox can carry).
+///
+/// A stem counts at the START of the local part in the shapes the fleet's own probes mint
+/// (`probe-…`, `probe+…`, `canary-…`, `bounce+…`), and as a WHOLE `-`/`+`/`.`/`_` token anywhere —
+/// `owner.zzprobe-growth.<hex>` is machinery whatever domain it names, which is exactly the shape
+/// [`TEST_ROW_LOCAL_PREFIXES`] can only match at the start.
+///
+/// MEASURED 2026-12-02 on this deployment, live: a growth harness queued ELEVEN messages in five
+/// minutes to `owner.zzprobe-growth.<hex>@northwind-robotics.com` (`outbound_messages`, status
+/// `sent`, ids `…@mg.swiftsoftware.net`). The domain is not RFC-reserved and no harness domain
+/// list knew it, so every one of those sends left on a real sending identity and can only bounce —
+/// the same reputation damage that made a previous bounce alarm. The stems below are the fleet's
+/// own convention (`/opt/swift/docs/fleet-test-data-convention-2026-11-26.md` §2.1/§4.2), so a
+/// probe is refused here no matter which app or script queues it.
+pub const HARNESS_START_PREFIXES: &[&str] = &["probe-", "probe+", "canary-", "bounce+"];
+
+/// Harness words that name machinery as a WHOLE local-part token (measured shapes: `zzprobe`,
+/// `bcprobe`, `captureaudit`, `csproof`, `ceo-rule-probe`). Matched on the `-`/`+`/`.`/`_`
+/// boundary, so `zzhang`, `myprobelead` and `dana.buyer` remain people.
+pub const HARNESS_LOCAL_STEMS: &[&str] =
+    &["probe", "zzprobe", "bcprobe", "captureaudit", "csproof"];
+
+/// The harness stem `addr`'s local part carries, or `None` for an address that is not shaped like
+/// a test identity. See [`HARNESS_START_PREFIXES`] / [`HARNESS_LOCAL_STEMS`].
+pub fn harness_mail_stem(addr: &str) -> Option<&'static str> {
+    let (local, _domain) = addr.rsplit_once('@')?;
+    let local = local.trim().to_ascii_lowercase();
+    if local.is_empty() {
+        return None;
+    }
+    if let Some(p) = HARNESS_START_PREFIXES
+        .iter()
+        .copied()
+        .find(|p| local.starts_with(p))
+    {
+        return Some(p);
+    }
+    // A stem at the very start even without a delimiter (`bcprobe3a`, `captureaudit3a5840`,
+    // `zzprobe-profile-<ts>`), then the same words as a whole token anywhere.
+    if let Some(s) = HARNESS_LOCAL_STEMS
+        .iter()
+        .copied()
+        .find(|s| local.starts_with(s))
+    {
+        return Some(s);
+    }
+    local
+        .split(['-', '+', '.', '_'])
+        .filter(|t| !t.is_empty())
+        .find_map(|token| HARNESS_LOCAL_STEMS.iter().copied().find(|s| *s == token))
+}
+
 /// Fictitious numbers that can never receive a text.
 ///
 /// NANP reserves exchange `555` with subscriber `0100`–`0199` for fiction — `813-555-0101`,

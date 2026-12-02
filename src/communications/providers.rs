@@ -831,6 +831,28 @@ async fn deliver_email(cfg: &DeliveryConfig, headers: &[(String, String)]) -> De
             cfg.to, domain
         ));
     }
+    // ── A TEST IDENTITY IS NOT A RECIPIENT ON ANY DOMAIN (2026-12-02) ──────────────────────────
+    // The arm above knows the fleet's own DOMAINS. This one knows the harness STEMS, so an address
+    // built on a domain no list carries is still recognised as machinery. Measured live before this
+    // shipped: a growth harness queued eleven messages in five minutes to
+    // `owner.zzprobe-growth.<hex>@northwind-robotics.com`; the domain is not RFC-reserved and was
+    // not on the harness list, so every send left on a real identity and could only bounce. A
+    // bounce rate is shared by the whole sending domain, so a test mail is never harmless.
+    if let Some(stem) = crate::security::probe_addr::harness_mail_stem(&cfg.to) {
+        tracing::error!(
+            msg = %cfg.msg_id,
+            to = %cfg.to,
+            stem = %stem,
+            "refused to dispatch to a harness-shaped address (permanent, nothing sent to the provider)"
+        );
+        return DeliveryOutcome::cannot_exist(format!(
+            "destination '{}' is shaped like a fleet test identity ('{}' in the address), so it is \
+             a probe rather than a customer mailbox. Not dispatched — a send to it can only bounce \
+             and that bounce counts against this account's sending reputation. Use an address on a \
+             reserved test domain (for example @example.invalid) for test mail.",
+            cfg.to, stem
+        ));
+    }
     match cfg.email_provider.as_str() {
         "mailgun" => deliver_via_mailgun(cfg, headers).await,
         // SMTP.com's v4 API takes no arbitrary header block; its mail still carries the visible
@@ -2350,6 +2372,51 @@ mod tests {
             reserved_domain("a@x.example.invalid").as_deref(),
             Some("x.example.invalid")
         );
+    }
+
+    #[test]
+    fn a_harness_shaped_local_part_is_never_dispatched() {
+        // MEASURED 2026-12-02 (live, before this arm existed): eleven sends in five minutes to this
+        // exact shape, on a domain no harness list carries. The stem sits at a token boundary after
+        // a leading `owner.`, so a start-only prefix rule cannot see it — and the domain is not
+        // RFC-reserved, so the neighbouring arm does not refuse it either.
+        let measured = "owner.zzprobe-growth.a0d3ff@northwind-robotics.com";
+        assert!(
+            refuse_reserved_destination(measured).is_none(),
+            "the reserved arm alone does not see this address — the harness stem arm is what must"
+        );
+        assert_eq!(
+            crate::security::probe_addr::harness_mail_stem(measured),
+            Some("zzprobe")
+        );
+        // Other real-world harness shapes, and the boundaries that must stay people.
+        for (addr, stem) in [
+            ("probe-1794477000@some-business.com", "probe-"),
+            ("canary-abc@albert-tire.com", "canary-"),
+            ("bounce+deliverability@realco.com", "bounce+"),
+            ("bcprobe3a@coreswiftcrm.com", "bcprobe"),
+            ("captureaudit3a5840@coreswiftcrm.com", "captureaudit"),
+        ] {
+            assert_eq!(
+                crate::security::probe_addr::harness_mail_stem(addr),
+                Some(stem),
+                "{addr} must be refused as machinery"
+            );
+        }
+        for addr in [
+            "owner@albert-tire.com",
+            "dana.buyer@coreswiftcrm.com",
+            "david@swiftsoftware.net",
+            "zzhang@company.com",
+            "myprobelead@company.com",
+            "hello@coreswiftcrm.com",
+        ] {
+            assert_eq!(
+                crate::security::probe_addr::harness_mail_stem(addr),
+                None,
+                "{addr} is a person's mailbox and must still be dispatched"
+            );
+        }
     }
 
     #[test]
