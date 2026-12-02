@@ -132,8 +132,11 @@ pub async fn door_for_bearer(
 fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     let registry = register_booking_tools(
         register_api_tool(
-            crm::register(
-                reads::register(custom_object_registry(state, allow_delete)?, state),
+            crate::growth::mcp::register(
+                crm::register(
+                    reads::register(custom_object_registry(state, allow_delete)?, state),
+                    state,
+                ),
                 state,
             ),
             state,
@@ -723,7 +726,7 @@ fn register_booking_tools(mut reg: Registry, state: &AppState) -> Registry {
 
 /// Hand a call to the app's own handler as this account, exactly as the console would. The
 /// `{status, body}` shape is the same one `coreswift_api` returns, so a model reads both the same way.
-pub(super) async fn forward(
+pub(crate) async fn forward(
     state: &AppState,
     ctx: &Ctx,
     method: &str,

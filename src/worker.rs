@@ -99,6 +99,18 @@ pub async fn start_worker(
     })?;
     sched.add(job_scan).await?;
 
+    // Job 2d: Every 10 minutes — RECURRING TASK TEMPLATES (kanban t_95b5125d). A checklist with a
+    // cadence writes its tasks when its date arrives. The generation key on each task makes a second
+    // pass on the same date a no-op, so a restart cannot duplicate the week's work.
+    let dbtpl = db.clone();
+    let job_tpl = Job::new_async("40 */10 * * * *", move |_uuid, _lock| {
+        let db = dbtpl.clone();
+        Box::pin(async move {
+            crate::growth::handlers::run_due_templates(&db).await;
+        })
+    })?;
+    sched.add(job_tpl).await?;
+
     // Job 2c: Every 10 minutes — the CLOCK arm of Flawless Follow-Up: "did NOT open or click within
     // N hours". It reads the messages this account actually sent, keeps the ones a person had the
     // stated window to react to and did not open or click, and enrols those contacts into the

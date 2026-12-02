@@ -1,0 +1,553 @@
+//! The two ANONYMOUS surfaces of the growth module: the prequalification form a prospect fills, and
+//! the client report a shared link opens. Both are named in `auth::route_policy::PUBLIC_ROUTES`.
+//!
+//! The form is the only writer here. It resolves its workspace FROM THE FORM ROW (never from the
+//! caller), writes a contact, applies the answer→tag map, and creates or moves the deal — so a
+//! stranger can hand a workspace a lead and cannot name a different one.
+
+use super::capture::{self, Attribution};
+use super::report;
+use crate::errors::AppError;
+use crate::AppState;
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Response},
+    Json,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SubmitRequest {
+    pub name: Option<String>,
+    pub email: String,
+    pub answers: Option<Value>,
+    pub attribution: Option<Attribution>,
+}
+
+fn answer_matches(answer: Option<&Value>, expected: &str) -> bool {
+    match answer {
+        Some(Value::String(s)) => s.eq_ignore_ascii_case(expected),
+        Some(Value::Array(items)) => items.iter().any(|v| {
+            v.as_str()
+                .map(|s| s.eq_ignore_ascii_case(expected))
+                .unwrap_or(false)
+        }),
+        _ => false,
+    }
+}
+
+pub async fn prequal_get(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Result<Response, AppError> {
+    let row: Option<(Uuid, Uuid, String, Value, bool)> = sqlx::query_as(
+        "SELECT id, tenant_id, title, questions, is_active FROM prequal_forms
+         WHERE lower(slug) = lower($1)",
+    )
+    .bind(slug.trim())
+    .fetch_optional(&state.db)
+    .await?;
+    let (_, _tenant, title, questions, active) =
+        row.ok_or_else(|| AppError::NotFound("This form does not exist".to_string()))?;
+    if !active {
+        return Err(AppError::NotFound("This form is switched off".to_string()));
+    }
+    if q.get("format").map(|v| v == "json").unwrap_or(false) {
+        return Ok(Json(json!({"title": title, "questions": questions})).into_response());
+    }
+
+    let mut body = String::new();
+    if let Some(items) = questions.as_array() {
+        for (i, item) in items.iter().enumerate() {
+            let key = item.get("key").and_then(Value::as_str).unwrap_or("q");
+            let label = item
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("Question");
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("text");
+            body.push_str(&format!(
+                "<div class=\"q\"><label for=\"a{key}\">{n}. {label}</label>",
+                n = i + 1,
+                key = esc(key),
+                label = esc(label)
+            ));
+            if kind == "select" || kind == "multiselect" {
+                let multiple = if kind == "multiselect" {
+                    " multiple size=\"4\""
+                } else {
+                    ""
+                };
+                body.push_str(&format!("<select id=\"a{key}\" name=\"a{key}\"{multiple}>"));
+                if kind == "select" {
+                    body.push_str("<option value=\"\">Choose…</option>");
+                }
+                if let Some(options) = item.get("options").and_then(Value::as_array) {
+                    for o in options {
+                        if let Some(o) = o.as_str() {
+                            body.push_str(&format!(
+                                "<option value=\"{v}\">{v}</option>",
+                                v = esc(o)
+                            ));
+                        }
+                    }
+                }
+                body.push_str("</select>");
+            } else {
+                body.push_str(&format!(
+                    "<input id=\"a{key}\" name=\"a{key}\" type=\"text\" autocomplete=\"off\">"
+                ));
+            }
+            body.push_str("</div>");
+        }
+    }
+
+    let page = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<style>
+:root{{color-scheme:light}}
+body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7fb;margin:0;padding:32px 16px;color:#111827}}
+.card{{max-width:640px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:28px}}
+h1{{font-size:22px;margin:0 0 4px}}
+p.sub{{color:#6b7280;margin:0 0 20px;font-size:14px}}
+.q{{margin-bottom:16px}}
+label{{display:block;font-size:14px;font-weight:600;margin-bottom:6px}}
+input,select{{width:100%;box-sizing:border-box;padding:10px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;background:#fff}}
+button{{margin-top:8px;width:100%;padding:12px;border:0;border-radius:9px;background:#4f46e5;color:#fff;font-size:15px;font-weight:600;cursor:pointer}}
+.msg{{margin-top:14px;font-size:14px}}
+.ok{{color:#047857}} .err{{color:#b91c1c}}
+</style></head><body>
+<div class="card">
+<h1>{title}</h1>
+<p class="sub">Eight quick questions. We will reply with the right next step.</p>
+<form id="f">
+<div class="q"><label for="nm">Your name</label><input id="nm" required autocomplete="name"></div>
+<div class="q"><label for="em">Work email</label><input id="em" type="email" required autocomplete="email"></div>
+{body}
+<button type="submit">Send my answers</button>
+<div class="msg" id="m"></div>
+</form>
+</div>
+<script>
+document.getElementById('f').addEventListener('submit', async function (ev) {{
+  ev.preventDefault();
+  var m = document.getElementById('m');
+  m.className = 'msg'; m.textContent = 'Sending…';
+  var answers = {{}};
+  document.querySelectorAll('[name^="a"]').forEach(function (el) {{
+    if (el.multiple) {{
+      answers[el.id.slice(1)] = Array.from(el.selectedOptions).map(function (o) {{ return o.value; }}).filter(Boolean);
+    }} else {{
+      answers[el.id.slice(1)] = el.value;
+    }}
+  }});
+  var params = new URLSearchParams(location.search);
+  var attrib = {{}};
+  ['utm_source','utm_medium','utm_campaign','utm_term','utm_content'].forEach(function (k) {{
+    if (params.get(k)) attrib[k] = params.get(k);
+  }});
+  attrib.landing_url = location.href;
+  if (document.referrer) attrib.referrer = document.referrer;
+  try {{
+    var r = await fetch(location.pathname, {{
+      method: 'POST', headers: {{'Content-Type': 'application/json'}},
+      body: JSON.stringify({{ name: document.getElementById('nm').value, email: document.getElementById('em').value, answers: answers, attribution: attrib }})
+    }});
+    var j = await r.json();
+    if (!r.ok) throw new Error(j.message || j.error || 'Could not send');
+    m.className = 'msg ok'; m.textContent = 'Thank you — your answers are with us.';
+    document.getElementById('f').reset();
+  }} catch (e) {{
+    m.className = 'msg err'; m.textContent = e.message;
+  }}
+}});
+</script>
+</body></html>"#,
+        title = esc(&title),
+        body = body
+    );
+    Ok(Html(page).into_response())
+}
+
+pub async fn prequal_submit(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Json(req): Json<SubmitRequest>,
+) -> Result<Response, AppError> {
+    let email = req.email.trim().to_lowercase();
+    if !email.contains('@') || email.len() < 5 {
+        return Err(AppError::Validation("A valid email is required".into()));
+    }
+    let form: Option<(Uuid, Uuid, String, Value, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, tenant_id, title, answer_map, pipeline_id, stage_id FROM prequal_forms
+         WHERE lower(slug) = lower($1) AND is_active = true",
+    )
+    .bind(slug.trim())
+    .fetch_optional(&state.db)
+    .await?;
+    let (form_id, tenant, title, answer_map, pipeline_id, stage_id) =
+        form.ok_or_else(|| AppError::NotFound("This form does not exist".to_string()))?;
+
+    let answers = req.answers.unwrap_or_else(|| json!({}));
+    let (first_name, last_name) = match req.name.as_deref().map(str::trim).filter(|v| !v.is_empty())
+    {
+        Some(name) => {
+            let mut parts = name.splitn(2, ' ');
+            (
+                parts.next().unwrap_or("Lead").to_string(),
+                parts.next().unwrap_or("").trim().to_string(),
+            )
+        }
+        None => {
+            let local = email.split('@').next().unwrap_or("lead").to_string();
+            (local, String::new())
+        }
+    };
+
+    let mut tx = state.db.begin().await?;
+
+    // The person, by email, inside this workspace only.
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM contacts WHERE tenant_id = $1 AND email = $2")
+            .bind(tenant)
+            .bind(&email)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let contact_id = match existing {
+        Some(id) => {
+            sqlx::query(
+                "UPDATE contacts SET
+                    first_name = CASE WHEN btrim(first_name) = '' THEN $2 ELSE first_name END,
+                    last_name = CASE WHEN btrim(last_name) = '' THEN $3 ELSE last_name END,
+                    metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb,
+                    updated_at = NOW()
+                 WHERE id = $1 AND tenant_id = $5",
+            )
+            .bind(id)
+            .bind(&first_name)
+            .bind(&last_name)
+            .bind(json!({"prequal_form": slug.trim(), "prequal_answers": answers.clone()}))
+            .bind(tenant)
+            .execute(&mut *tx)
+            .await?;
+            id
+        }
+        None => {
+            sqlx::query_scalar(
+                "INSERT INTO contacts
+                (id, tenant_id, email, first_name, last_name, source, metadata)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+            )
+            .bind(Uuid::new_v4())
+            .bind(tenant)
+            .bind(&email)
+            .bind(&first_name)
+            .bind(&last_name)
+            .bind(format!("prequal:{}", slug.trim()))
+            .bind(json!({"prequal_form": slug.trim(), "prequal_answers": answers.clone()}))
+            .fetch_one(&mut *tx)
+            .await?
+        }
+    };
+
+    // Answer → tag map. Each entry is {question, equals, tag_id?, stage_id?}; a tag that does not
+    // belong to this workspace is skipped rather than attached.
+    let mut tags_applied = Vec::new();
+    let mut stage_to_apply: Option<Uuid> = stage_id;
+    if let Some(entries) = answer_map.as_array() {
+        for entry in entries {
+            let question = entry.get("question").and_then(Value::as_str).unwrap_or("");
+            let expected = entry.get("equals").and_then(Value::as_str).unwrap_or("");
+            if question.is_empty() || !answer_matches(answers.get(question), expected) {
+                continue;
+            }
+            if let Some(tag_id) = entry
+                .get("tag_id")
+                .and_then(Value::as_str)
+                .and_then(|v| Uuid::parse_str(v).ok())
+            {
+                let owned: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM tags WHERE id = $1 AND tenant_id = $2)",
+                )
+                .bind(tag_id)
+                .bind(tenant)
+                .fetch_one(&mut *tx)
+                .await?;
+                if owned {
+                    let exists: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM tag_assignments WHERE tag_id = $1
+                                       AND entity_type = 'contact' AND entity_id = $2
+                                       AND tenant_id = $3)",
+                    )
+                    .bind(tag_id)
+                    .bind(contact_id)
+                    .bind(tenant)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                    if !exists {
+                        sqlx::query(
+                            "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id)
+                             VALUES ($1, $2, 'contact', $3, $4)",
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(tag_id)
+                        .bind(contact_id)
+                        .bind(tenant)
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    tags_applied.push(json!(tag_id));
+                }
+            }
+            if let Some(stage) = entry
+                .get("stage_id")
+                .and_then(Value::as_str)
+                .and_then(|v| Uuid::parse_str(v).ok())
+            {
+                stage_to_apply = Some(stage);
+            }
+        }
+    }
+
+    // The deal: move the contact's open deal in this pipeline, or open one at the form's stage.
+    let mut opportunity_id: Option<Uuid> = None;
+    if let (Some(pipe), Some(stage)) = (pipeline_id, stage_to_apply) {
+        let open: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM opportunities
+             WHERE tenant_id = $1 AND contact_id = $2 AND pipeline_id = $3
+               AND is_won = false AND is_lost = false
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(tenant)
+        .bind(contact_id)
+        .bind(pipe)
+        .fetch_optional(&mut *tx)
+        .await?;
+        opportunity_id = Some(match open {
+            Some(id) => {
+                sqlx::query(
+                    "UPDATE opportunities SET stage_id = $1, stage_entered_at = NOW(),
+                                              last_activity_at = NOW(), updated_at = NOW()
+                     WHERE id = $2 AND tenant_id = $3",
+                )
+                .bind(stage)
+                .bind(id)
+                .bind(tenant)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "INSERT INTO opportunity_stage_history (id, opportunity_id, to_stage_id)
+                     VALUES ($1, $2, $3)",
+                )
+                .bind(Uuid::new_v4())
+                .bind(id)
+                .bind(stage)
+                .execute(&mut *tx)
+                .await?;
+                id
+            }
+            None => {
+                let name = format!("{} {} — {}", first_name, last_name, title.trim());
+                sqlx::query_scalar(
+                    "INSERT INTO opportunities
+                        (id, tenant_id, pipeline_id, stage_id, contact_id, name, value, source)
+                     VALUES ($1, $2, $3, $4, $5, $6, 0, $7) RETURNING id",
+                )
+                .bind(Uuid::new_v4())
+                .bind(tenant)
+                .bind(pipe)
+                .bind(stage)
+                .bind(contact_id)
+                .bind(name.trim().to_string())
+                .bind(format!("prequal:{}", slug.trim()))
+                .fetch_one(&mut *tx)
+                .await?
+            }
+        });
+    }
+
+    sqlx::query(
+        "INSERT INTO prequal_submissions
+            (id, tenant_id, form_id, contact_id, opportunity_id, email, name, answers, tags_applied)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant)
+    .bind(form_id)
+    .bind(contact_id)
+    .bind(opportunity_id)
+    .bind(&email)
+    .bind(req.name.as_deref())
+    .bind(&answers)
+    .bind(json!(tags_applied))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE prequal_forms SET submissions = submissions + 1, updated_at = NOW()
+         WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(form_id)
+    .bind(tenant)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    if let Some(a) = req.attribution.as_ref() {
+        if let Err(e) = capture::record_attribution(&state.db, tenant, contact_id, a).await {
+            tracing::warn!(error = %e, "prequal attribution could not be stored");
+        }
+    }
+    // Enrichment and the city tag run AFTER the commit, exactly as they do for a console create.
+    capture::after_contact_captured(&state.db, tenant, contact_id).await;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "submitted": true,
+            "next_step": "The next step is on its way.",
+        })),
+    )
+        .into_response())
+}
+
+pub async fn report_get(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Response, AppError> {
+    let found = report::report_by_token(&state.db, token.trim()).await?;
+    let Some(found) = found else {
+        return Err(AppError::NotFound(
+            "This report link is not valid, or it was withdrawn".to_string(),
+        ));
+    };
+    let p = &found["payload"];
+    let client = p
+        .get("client")
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("Your report");
+    let month = p.get("month").and_then(Value::as_str).unwrap_or("");
+
+    let num = |v: Option<&Value>| v.and_then(Value::as_i64).unwrap_or(0);
+    let leads = num(p.get("leads").and_then(|v| v.get("total")));
+    let calls = num(p.get("calls").and_then(|v| v.get("total")));
+    let minutes = num(p.get("calls").and_then(|v| v.get("minutes")));
+    let reviews = num(p.get("reviews").and_then(|v| v.get("asked")));
+
+    let mut sources = String::new();
+    if let Some(list) = p
+        .get("leads")
+        .and_then(|v| v.get("by_source"))
+        .and_then(Value::as_array)
+    {
+        for row in list {
+            sources.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td></tr>",
+                esc(row.get("source").and_then(Value::as_str).unwrap_or("—")),
+                num(row.get("count"))
+            ));
+        }
+    }
+    let mut deals = String::new();
+    if let Some(list) = p
+        .get("rankings")
+        .and_then(|v| v.get("top_deals"))
+        .and_then(Value::as_array)
+    {
+        for row in list {
+            deals.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc(row.get("deal").and_then(Value::as_str).unwrap_or("—")),
+                row.get("value").and_then(Value::as_f64).unwrap_or(0.0),
+                esc(row.get("stage").and_then(Value::as_str).unwrap_or("—")),
+                esc(row.get("status").and_then(Value::as_str).unwrap_or("—"))
+            ));
+        }
+    }
+    let mut contacts = String::new();
+    if let Some(list) = p
+        .get("rankings")
+        .and_then(|v| v.get("top_contacts"))
+        .and_then(Value::as_array)
+    {
+        for row in list {
+            contacts.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc(row.get("name").and_then(Value::as_str).unwrap_or("—")),
+                esc(row.get("email").and_then(Value::as_str).unwrap_or("—")),
+                num(row.get("score"))
+            ));
+        }
+    }
+
+    let page = format!(
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{client} — {month}</title>
+<style>
+body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7fb;margin:0;padding:32px 16px;color:#111827}}
+.wrap{{max-width:820px;margin:0 auto}}
+h1{{font-size:24px;margin:0 0 2px}} .sub{{color:#6b7280;margin:0 0 22px;font-size:14px}}
+.tiles{{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:22px}}
+.tile{{flex:1;min-width:150px;background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:16px}}
+.tile b{{display:block;font-size:26px}} .tile span{{color:#6b7280;font-size:12px;text-transform:uppercase;letter-spacing:.04em}}
+section{{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:18px;margin-bottom:16px}}
+h2{{font-size:16px;margin:0 0 10px}}
+table{{width:100%;border-collapse:collapse;font-size:14px}} td,th{{text-align:left;padding:7px 4px;border-bottom:1px solid #f1f5f9}}
+.note{{color:#6b7280;font-size:13px}}
+</style></head><body><div class="wrap">
+<h1>{client}</h1><p class="sub">Monthly report — {month}</p>
+<div class="tiles">
+<div class="tile"><b>{leads}</b><span>Leads</span></div>
+<div class="tile"><b>{calls}</b><span>Calls</span></div>
+<div class="tile"><b>{minutes}</b><span>Call minutes</span></div>
+<div class="tile"><b>{reviews}</b><span>Reviews asked</span></div>
+</div>
+<section><h2>Leads by source</h2><table>{sources}</table>
+<p class="note">{lead_note}</p></section>
+<section><h2>Rankings — top deals</h2><table>
+<tr><th>Deal</th><th>Value</th><th>Stage</th><th>Status</th></tr>{deals}</table></section>
+<section><h2>Rankings — top contacts</h2><table>
+<tr><th>Name</th><th>Email</th><th>Score</th></tr>{contacts}</table></section>
+<section><h2>Calls and reviews</h2><p class="note">{call_note}</p><p class="note">{review_note}</p></section>
+</div></body></html>"#,
+        client = esc(client),
+        month = esc(month),
+        leads = leads,
+        calls = calls,
+        minutes = minutes,
+        reviews = reviews,
+        sources = sources,
+        deals = deals,
+        contacts = contacts,
+        lead_note = esc(p
+            .get("leads")
+            .and_then(|v| v.get("note"))
+            .and_then(Value::as_str)
+            .unwrap_or("")),
+        call_note = esc(p
+            .get("calls")
+            .and_then(|v| v.get("note"))
+            .and_then(Value::as_str)
+            .unwrap_or("")),
+        review_note = esc(p
+            .get("reviews")
+            .and_then(|v| v.get("note"))
+            .and_then(Value::as_str)
+            .unwrap_or("")),
+    );
+    Ok(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response())
+}

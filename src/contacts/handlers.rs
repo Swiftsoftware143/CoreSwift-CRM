@@ -282,6 +282,11 @@ pub async fn create(
     // here, which is where a customer's own people add them.
     crate::automation::scan::contact_created(state.db.clone(), account_id, contact.id);
 
+    // CAPTURE-TIME GROWTH BEHAVIOURS (kanban t_95b5125d), on the ONE canonical create door: fill the
+    // empty company details from the domain (never overwriting a typed value), attach the city tag,
+    // and store the campaign/click that produced the lead when the capture carried it.
+    crate::growth::capture::after_contact_captured(&state.db, account_id, contact.id).await;
+
     Ok((StatusCode::CREATED, Json(json!(contact))))
 }
 

@@ -473,6 +473,11 @@ pub(crate) async fn upsert_contact(
     // (re-delivered lead) deliberately does not fire — the event is creation, not arrival.
     crate::automation::scan::contact_created(s.db.clone(), tenant_id, id);
 
+    // CAPTURE-TIME GROWTH BEHAVIOURS (kanban t_95b5125d): this is the door five spoke apps push
+    // their leads through, so it is the capture that enrichment, city tagging and attribution must
+    // run on. Only empty fields are filled; a value the spoke typed is left alone.
+    crate::growth::capture::after_contact_captured(&s.db, tenant_id, id).await;
+
     Ok(id)
 }
 

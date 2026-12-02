@@ -53,6 +53,7 @@ pub mod external_api;
 mod features;
 pub mod feedback;
 pub mod google_calendar;
+pub mod growth;
 pub mod helpdesk;
 pub mod image_store;
 pub mod inbound;
@@ -713,6 +714,12 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/tags", tags::router(state.clone()))
         .nest("/api/scoring", scoring::router(state.clone()))
         .nest("/api/tasks", tasks::router(state.clone()))
+        // The growth tools (kanban t_95b5125d): next-best-action, keyword reply triggers,
+        // enrichment, fit scoring, drafted outreach, prequal forms, per-tag sync, city tags,
+        // attribution, recurring templates, forecast and the client report. Session routes here;
+        // an issued key reaches the same handlers through /api/agent/growth/….
+        .nest("/api/growth", growth::router(state.clone()))
+        .nest("/api/public/growth", growth::public_router(state.clone()))
         .nest("/api/lists", lists::router(state.clone()))
         .nest(
             "/api/internal/lists",

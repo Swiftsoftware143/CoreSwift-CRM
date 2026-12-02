@@ -23,6 +23,12 @@ pub async fn execute_action(
         "send_email" => exec_send_email(db, rule, tenant_id, entity_type, entity_id).await,
         "send_sms" => exec_send_sms(db, rule, tenant_id, entity_type, entity_id).await,
         "scoring.update" => exec_scoring_update(db, rule, tenant_id, entity_id).await,
+        // 1. HAND THE WORK TO A PERSON (kanban t_95b5125d). Before this, the only actions were
+        // notifications and messages: a hot lead could be announced and still owe nobody anything.
+        // This writes a real task through the ONE task writer, with an assignee and a due date.
+        "CreateTask" | "create_task" => {
+            exec_create_task(db, rule, tenant_id, entity_type, entity_id).await
+        }
         _ => Ok(()),
     }
 }
@@ -616,4 +622,81 @@ mod guard_tests {
             "the shipped guard must propagate the lookup failure, got {new_exists:?}"
         );
     }
+}
+
+/// CreateTask — the automation hands work to a person.
+///
+/// Config: `title` (required), `notes`, `due_in_days`, `priority`, `assignee_id`. When the trigger's
+/// entity is a contact it is linked to the task, so the task list shows who it is about. The row is
+/// written by `tasks::writer::insert`, the same writer the console and the score engine use.
+async fn exec_create_task(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+) -> Result<(), AppError> {
+    let title = rule
+        .action_config
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| AppError::Validation("Missing title".into()))?;
+    let notes = rule
+        .action_config
+        .get("notes")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let due_in_days = rule
+        .action_config
+        .get("due_in_days")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1)
+        .clamp(0, 365);
+    let priority = match rule
+        .action_config
+        .get("priority")
+        .and_then(|v| v.as_str())
+        .unwrap_or("normal")
+    {
+        "low" => "low",
+        "high" => "high",
+        _ => "normal",
+    };
+    let assignee = rule
+        .action_config
+        .get("assignee_id")
+        .and_then(|v| v.as_str())
+        .and_then(|v| Uuid::parse_str(v).ok());
+    let due = chrono::Utc::now().date_naive() + chrono::Days::new(due_in_days as u64);
+    let new = crate::tasks::models::NewTask {
+        title: title.to_string(),
+        notes,
+        due_date: Some(due),
+        priority: priority.to_string(),
+        contact_id: if entity_type == "contact" {
+            Some(entity_id)
+        } else {
+            None
+        },
+        opportunity_id: if entity_type == "opportunity" {
+            Some(entity_id)
+        } else {
+            None
+        },
+        assigned_to: assignee,
+        created_by: None,
+        source: "automation".to_string(),
+        source_key: None,
+        trigger_score: None,
+        trigger_category: None,
+    };
+    if crate::tasks::writer::insert(db, tenant_id, &new)
+        .await?
+        .is_none()
+    {
+        tracing::debug!(rule = %rule.id, "CreateTask was already written");
+    }
+    Ok(())
 }

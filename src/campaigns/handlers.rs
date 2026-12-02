@@ -998,6 +998,22 @@ async fn sync_tag_to_funnelswift(
 ) -> Result<String, AppError> {
     use crate::native_apps::connectors::funnelswift;
 
+    // PER-TAG TOGGLE (kanban t_95b5125d): the campaign's `funnelswift_sync` is a whole-list switch.
+    // This subtracts ONE tag from the push when the workspace has switched that tag off, and it
+    // logs the skip so "why did this tag not arrive" has an answer on the screen.
+    if !crate::growth::capture::tag_sync_allowed(db, tenant_id, "funnelswift", tag_name).await {
+        log_sync(
+            db,
+            tenant_id,
+            tag_name,
+            action,
+            "skipped",
+            Some("this tag is switched off for FunnelSwift"),
+        )
+        .await;
+        return Ok("skipped: this tag is switched off for FunnelSwift".into());
+    }
+
     // Get tenant's FunnelSwift integration config
     let creds: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT integration_config->'funnelswift' FROM tenants WHERE id = $1")

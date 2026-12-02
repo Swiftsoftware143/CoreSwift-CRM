@@ -672,6 +672,12 @@ async fn sync_tag_to_funnelswift_internal(
 ) -> Result<String, String> {
     use crate::native_apps::connectors::funnelswift;
 
+    // PER-TAG TOGGLE (kanban t_95b5125d): the same decision the console's sync honours, so the
+    // operator door cannot push a tag the workspace switched off.
+    if !crate::growth::capture::tag_sync_allowed(db, tenant_id, "funnelswift", tag_name).await {
+        return Ok("skipped: this tag is switched off for FunnelSwift".into());
+    }
+
     let creds: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT integration_config->'funnelswift' FROM tenants WHERE id = $1")
             .bind(tenant_id)

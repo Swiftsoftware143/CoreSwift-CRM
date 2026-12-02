@@ -1581,6 +1581,10 @@ const MENU = [
   // The deal writer is its own job — pricing, stages, owned money — not a sub-page of pipeline setup,
   // so it gets its own entry that opens the deals workspace directly.
   { id:'deals', icon:'💰', label:'Deals' },
+  // The thirteen growth tools (kanban t_95b5125d) in ONE place: next step, reply triggers,
+  // enrichment, fit score, drafted outreach, the Q1–Q8 form, per-tag sync, city tags,
+  // attribution, recurring checklists, forecast and the client report.
+  { id:'growth', icon:'🚀', label:'Growth' },
   // The workspace task list (kanban t_97689541): where a hot lead's follow-up lands, and where a
   // person can put work by hand. The bar that raises them is editable on this same screen.
   { id:'tasks', icon:'✅', label:'Tasks' },
@@ -5940,7 +5944,10 @@ const RULE_ACTIONS = [
   ['AddToList', 'Add to a list'],
   ['RemoveFromList', 'Remove from a list'],
   ['NotifyUser', 'Notify a user'],
-  ['Webhook', 'Call a webhook']
+  ['Webhook', 'Call a webhook'],
+  // 1. HAND THE WORK TO A PERSON (kanban t_95b5125d): a notification is read and forgotten; a task
+  // has an owner and a due date.
+  ['CreateTask', 'Create a task for a person']
 ];
 let RULE_PICKERS = { tags: [], lists: [], templates: [] };
 
@@ -5974,6 +5981,7 @@ function ruleConfigChanged() {
   show('ruleCfgActionTag', a === 'AddTag' || a === 'RemoveTag');
   show('ruleCfgActionList', a === 'AddToList' || a === 'RemoveFromList');
   show('ruleCfgNotify', a === 'NotifyUser');
+  show('ruleCfgTask', a === 'CreateTask');
   show('ruleCfgWebhook', a === 'Webhook');
   const tpl = document.getElementById('ruleTplSubject');
   if (tpl) {
@@ -6016,6 +6024,16 @@ function showAddRuleModal(){
       '<input type="text" id="ruleNotifyMsg" placeholder="e.g. Call this new lead back today"></div>' +
     '<div class="form-group" id="ruleCfgWebhook" style="display:none"><label>Webhook URL</label>' +
       '<input type="text" id="ruleWebhookUrl" placeholder="https://..."></div>' +
+    // The task the rule hands to a person (kanban t_95b5125d). Written by the same task writer the
+    // Tasks screen uses, so the row looks identical however it was created.
+    '<div class="form-group" id="ruleCfgTask" style="display:none"><label>Task title</label>' +
+      '<input type="text" id="ruleTaskTitle" placeholder="e.g. Call this new lead back today">' +
+      '<label style="margin-top:8px">Notes (optional)</label>' +
+      '<input type="text" id="ruleTaskNotes" placeholder="What the person needs to know">' +
+      '<div style="display:flex;gap:8px;margin-top:8px">' +
+      '<input type="number" id="ruleTaskDays" value="1" min="0" style="flex:1" placeholder="Due in days">' +
+      '<select id="ruleTaskPriority" style="flex:1"><option value="normal">Normal priority</option><option value="high">High priority</option><option value="low">Low priority</option></select></div>' +
+      '<small style="color:var(--text-secondary)">The task is linked to the contact that fired the rule and appears on the Tasks screen.</small></div>' +
     '<div class="form-group"><label>Wait before acting</label>' +
       '<div style="display:flex;gap:8px"><input type="number" id="ruleDelayValue" value="0" min="0" style="flex:1">' +
       '<select id="ruleDelayUnit" style="flex:1"><option value="minutes">minutes</option><option value="hours">hours</option><option value="days">days</option></select></div>' +
@@ -6096,6 +6114,14 @@ async function createAutomationRule(saveAsDraft){
     const url = ((document.getElementById('ruleWebhookUrl')||{}).value||'').trim();
     if (!url) { toast('Webhook URL is required','error'); return; }
     action_config.url = url;
+  } else if (action_type === 'CreateTask') {
+    const title = ((document.getElementById('ruleTaskTitle')||{}).value||'').trim();
+    if (!title) { toast('A task title is required','error'); return; }
+    action_config.title = title;
+    const notes = ((document.getElementById('ruleTaskNotes')||{}).value||'').trim();
+    if (notes) action_config.notes = notes;
+    action_config.due_in_days = parseInt(((document.getElementById('ruleTaskDays')||{}).value||'1'), 10) || 0;
+    action_config.priority = (document.getElementById('ruleTaskPriority')||{}).value || 'normal';
   }
 
   const btn=document.getElementById(saveAsDraft?'newRuleDraft':'newRuleActivate');
@@ -16918,7 +16944,412 @@ async function createTaskFromModal() {
   }
 }
 
+/* ===== GROWTH TAB (kanban t_95b5125d) ===== */
+/* ── GROWTH (kanban t_95b5125d) ────────────────────────────────────────────────────────────────
+   One screen for the thirteen growth tools. Every control calls the /api/growth route the same
+   feature's MCP tool and API key reach, so the console is the first door and never a separate
+   implementation. Nothing here is a mock: a button that cannot reach its route paints the app's own
+   refusal. The per-screen help text lives in window.appGuidePages['growth'] below. */
+const GROWTH = { deals: [], tags: [], stages: [], contacts: [], companies: [], pipelines: [], drafts: [] };
+
+TAB_RENDERERS['growth'] = function growthRenderer() {
+  const sec = (id, title, help, body) =>
+    '<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:14px">' +
+      '<h3 style="margin:0 0 4px;font-size:16px">' + title + '</h3>' +
+      '<p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px">' + help + '</p>' +
+      body + '<div id="' + id + '" style="margin-top:10px;font-size:13px"></div></div>';
+  const contactSel = '<select id="gContact" style="min-width:280px"><option value="">Choose a contact…</option></select>';
+  const dealSel = '<select id="gDeal" style="min-width:280px"><option value="">Choose a deal…</option></select>';
+  return pageHeader('Growth',
+      'The thirteen growth tools: what to do next, what a reply should trigger, what a capture fills in, and what the pipeline will earn',
+      '<button class="btn btn-secondary btn-sm" onclick="growthLoadAll(true)">\uD83D\uDD04 Reload</button>') +
+    sec('gCapture', 'Capture behaviours',
+      'On every new contact: fill empty company details from the email domain (a typed value is never overwritten), attach a city tag from the address, and store the campaign that produced the lead.',
+      '<label><input type="checkbox" id="gSetEnrich" style="width:auto"> Fill empty company details from the domain</label><br>' +
+      '<label><input type="checkbox" id="gSetCity" style="width:auto"> Tag contacts with their city</label> ' +
+      '<input id="gSetPrefix" placeholder="City: " style="width:110px">' +
+      '<br><label><input type="checkbox" id="gSetAttr" style="width:auto"> Store campaign / click attribution</label><br>' +
+      '<button class="btn btn-primary btn-sm" onclick="growthSaveSettings()">Save capture settings</button>') +
+    sec('gNext', 'What to do next with a deal',
+      'Reads the deal\u2019s own state \u2014 days since the last touch, days in the stage, opens, clicks, lead score, open tasks \u2014 and names the next action with the numbers behind it.',
+      dealSel + ' <button class="btn btn-primary btn-sm" onclick="growthNext()">What next?</button>') +
+    sec('gTriggers', 'Keyword reply triggers',
+      'A word in a customer\u2019s reply can apply a tag, move their open deal and return canned copy (for example: reply SAMPLE). Matching is case-insensitive and runs on every new inbound message.',
+      '<div id="gTriggerList"></div><hr style="border:0;border-top:1px solid var(--border);margin:10px 0">' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      '<input id="gTrigWord" placeholder="keyword, e.g. SAMPLE" style="width:180px">' +
+      '<select id="gTrigTag" style="min-width:150px"><option value="">No tag</option></select>' +
+      '<select id="gTrigStage" style="min-width:170px"><option value="">No stage move</option></select>' +
+      '<input id="gTrigSubject" placeholder="reply subject (optional)" style="width:220px"></div>' +
+      '<textarea id="gTrigBody" placeholder="canned reply body (optional \u2014 left empty sends nothing)" style="width:100%;height:60px;margin-top:8px"></textarea>' +
+      '<button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="growthAddTrigger()">Add trigger</button> ' +
+      '<button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="growthTestTrigger()">Test it against the chosen contact</button>') +
+    sec('gEnrich', 'Lead enrichment',
+      'Fills a contact\u2019s EMPTY company details from the email domain and this workspace\u2019s own company record: website from the domain, industry from a word in the domain or company name, size only from a stored company record. A typed value is reported as kept.',
+      contactSel + ' <button class="btn btn-primary btn-sm" onclick="growthEnrich()">Enrich this contact</button>') +
+    sec('gFit', 'AI fit scoring',
+      'Scores how well a contact fits from its free text and capture answers (budget, urgency, decision-maker title, size, industry, a refusal) and moves the existing lead score by the result, with the reason in words.',
+      contactSel.replace('gContact', 'gFitContact') + ' <button class="btn btn-primary btn-sm" onclick="growthFit()">Score fit</button>') +
+    sec('gOutreach', 'AI-drafted outreach',
+      'Drafts the first touch, or the three-message onboarding sequence, from the contact\u2019s own record. A draft sends nothing: a person presses Approve, and only then is the message queued on the account\u2019s automation lane.',
+      contactSel.replace('gContact', 'gOutContact') + ' <select id="gOutKind"><option value="first_touch">First touch</option><option value="onboarding">Onboarding sequence</option></select> ' +
+      '<button class="btn btn-primary btn-sm" onclick="growthDraft()">Draft</button>' +
+      '<div id="gDraftList" style="margin-top:10px"></div>') +
+    sec('gPrequal', 'Q1\u2013Q8 qualification form',
+      'A public form with the eight questions and an answer\u2192tag map: an answer can apply a tag and move the deal, so the pipeline reflects what the prospect said. Share the path below.',
+      '<div id="gPrequalList"></div><hr style="border:0;border-top:1px solid var(--border);margin:10px 0">' +
+      '<input id="gPreSlug" placeholder="address, e.g. apply" style="width:180px"> ' +
+      '<input id="gPreTitle" placeholder="Form title" style="width:260px"> ' +
+      '<button class="btn btn-primary btn-sm" onclick="growthCreatePrequal()">Create form</button>') +
+    sec('gSync', 'Which tags push to the capture app',
+      'The whole-list switch stays where it is; this decides PER TAG. A tag switched off here is logged as skipped instead of pushed.',
+      '<div id="gSyncList"></div>') +
+    sec('gCity', 'Tag contacts by city',
+      'Applies the city tag to every contact whose address holds a city. The tag is created once per city and never duplicated. New contacts are tagged as they arrive.',
+      '<button class="btn btn-primary btn-sm" onclick="growthCity()">Tag every contact\u2019s city now</button>') +
+    sec('gAttr', 'Lead-source attribution',
+      'Records the campaign or click that produced a lead, not a free-text source. One row per contact; a later capture fills gaps without replacing what is known.',
+      contactSel.replace('gContact', 'gAttrContact') +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">' +
+      '<input id="gAttrSource" placeholder="utm_source" style="width:150px">' +
+      '<input id="gAttrMedium" placeholder="utm_medium" style="width:150px">' +
+      '<input id="gAttrCampaign" placeholder="utm_campaign" style="width:170px">' +
+      '<input id="gAttrUrl" placeholder="landing URL" style="width:220px"></div>' +
+      '<button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="growthAttribution()">Record attribution</button>' +
+      '<button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="growthReadAttribution()">Read what is stored</button>') +
+    sec('gTemplates', 'Recurring task templates',
+      'A checklist that repeats: daily, weekly or monthly. Running it writes one task per item, due on the run date, and advances the schedule. A second run on the same date creates nothing.',
+      '<div id="gTemplateList"></div><hr style="border:0;border-top:1px solid var(--border);margin:10px 0">' +
+      '<input id="gTplName" placeholder="Template name" style="width:220px"> ' +
+      '<select id="gTplCadence"><option value="weekly">Weekly</option><option value="daily">Daily</option><option value="monthly">Monthly</option></select>' +
+      '<textarea id="gTplItems" placeholder="One task per line" style="width:100%;height:60px;margin-top:8px"></textarea>' +
+      '<button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="growthCreateTemplate()">Create template</button>') +
+    sec('gForecast', 'Pipeline revenue forecast',
+      'Open value in each stage \u00d7 that stage\u2019s historical win rate, with the sample size and the fallback rule shown beside every number.',
+      '<select id="gForecastPipe" style="min-width:240px"><option value="">Choose a pipeline…</option></select> ' +
+      '<button class="btn btn-primary btn-sm" onclick="growthForecast()">Forecast</button>') +
+    sec('gReport', 'Client monthly report',
+      'Leads by source, calls and minutes, review requests sent, and the rankings of the client\u2019s top deals and contacts \u2014 shareable as a link the client opens without signing in.',
+      '<select id="gReportCompany" style="min-width:260px"><option value="">Choose a client company…</option></select> ' +
+      '<input id="gReportMonth" placeholder="2026-12" style="width:100px"> ' +
+      '<button class="btn btn-primary btn-sm" onclick="growthReport()">Show report</button> ' +
+      '<button class="btn btn-secondary btn-sm" onclick="growthShareReport()">Create share link</button>');
+};
+
+TAB_LOADERS['growth'] = function () { growthLoadAll(false); };
+
+async function growthLoadAll(force) {
+  try {
+    const [deals, tags, pipes, contacts, companies, settings, triggers, prequal, sync, templates] =
+      await Promise.all([
+        API.get('/deals?status=open&per_page=100').catch(() => ({ deals: [] })),
+        API.get('/tags').catch(() => ({ tags: [] })),
+        API.get('/pipelines').catch(() => ({ pipelines: [] })),
+        API.get('/contacts?limit=100').catch(() => ({ contacts: [] })),
+        API.get('/companies').catch(() => ({ companies: [] })),
+        API.get('/growth/settings').catch(() => null),
+        API.get('/growth/keyword-triggers').catch(() => ({ triggers: [] })),
+        API.get('/growth/prequal').catch(() => ({ forms: [] })),
+        API.get('/growth/sync-tags?app=funnelswift').catch(() => ({ app: 'funnelswift', tags: [] })),
+        API.get('/growth/task-templates').catch(() => ({ templates: [] })),
+      ]);
+    GROWTH.deals = deals.deals || [];
+    GROWTH.tags = tags.tags || [];
+    GROWTH.pipelines = pipes.pipelines || [];
+    GROWTH.contacts = contacts.contacts || [];
+    GROWTH.companies = companies.companies || [];
+    GROWTH.stages = [];
+    GROWTH.pipelines.forEach(p => (p.stages || []).forEach(s => GROWTH.stages.push({ id: s.id, name: (p.pipeline ? p.pipeline.name + ' — ' : '') + (s.name || '') })));
+    const opts = (rows, label, value) => rows.map(r => '<option value="' + escapeHtml(String(r[value])) + '">' + escapeHtml(r[label]) + '</option>').join('');
+    const dealOpts = opts(GROWTH.deals, 'name', 'id');
+    const contactOpts = GROWTH.contacts.map(c => '<option value="' + escapeHtml(c.id) + '">' + escapeHtml(((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || c.id) + '</option>').join('');
+    const tagOpts = opts(GROWTH.tags, 'name', 'id');
+    const stageOpts = opts(GROWTH.stages, 'name', 'id');
+    const pipeOpts = GROWTH.pipelines.map(p => '<option value="' + escapeHtml(p.pipeline.id) + '">' + escapeHtml(p.pipeline.name) + '</option>').join('');
+    const coOpts = opts(GROWTH.companies, 'name', 'id');
+    const set = (id, html, keepFirst) => { const el = document.getElementById(id); if (el) el.innerHTML = (keepFirst && el.querySelector('option') ? el.querySelector('option').outerHTML : '') + html; };
+    ['gDeal'].forEach(id => set(id, dealOpts, true));
+    ['gContact', 'gFitContact', 'gOutContact', 'gAttrContact'].forEach(id => set(id, contactOpts, true));
+    set('gTrigTag', tagOpts, true);
+    set('gTrigStage', stageOpts, true);
+    set('gForecastPipe', pipeOpts, true);
+    set('gReportCompany', coOpts, true);
+    if (settings) {
+      const on = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+      on('gSetEnrich', settings.enrichment_enabled);
+      on('gSetCity', settings.city_tags_enabled);
+      on('gSetAttr', settings.attribution_enabled);
+      const p = document.getElementById('gSetPrefix'); if (p) p.value = settings.city_tag_prefix || '';
+    }
+    growthRenderTriggers(triggers.triggers || []);
+    growthRenderPrequal(prequal.forms || []);
+    growthRenderSync(sync);
+    growthRenderTemplates(templates.templates || []);
+  } catch (e) {
+    const el = document.getElementById('gCapture');
+    if (el) el.innerHTML = '<span style="color:var(--error)">' + escapeHtml(e.message) + '</span>';
+  }
+}
+
+function growthRenderTriggers(rows) {
+  const el = document.getElementById('gTriggerList');
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No reply trigger yet.</span>'; return; }
+  el.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Keyword</th><th align="left">Tag</th><th align="left">Stage</th><th align="left">Reply</th><th align="left">Fired</th><th></th></tr>' +
+    rows.map(t => {
+      const tag = (GROWTH.tags.find(x => x.id === t.tag_id) || {}).name || '—';
+      const stage = (GROWTH.stages.find(x => x.id === t.stage_id) || {}).name || '—';
+      return '<tr><td><strong>' + escapeHtml(t.keyword) + '</strong></td><td>' + escapeHtml(tag) + '</td><td>' + escapeHtml(stage) + '</td><td>' + (t.reply_body ? 'yes' : '—') + '</td><td>' + (t.times_fired || 0) + '</td>' +
+        '<td><button class="btn btn-ghost btn-xs" onclick="growthDeleteTrigger(\'' + t.id + '\')">Remove</button></td></tr>';
+    }).join('') + '</table>';
+}
+
+function growthRenderPrequal(rows) {
+  const el = document.getElementById('gPrequalList');
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No form yet — create one below.</span>'; return; }
+  el.innerHTML = rows.map(f =>
+    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 0">' +
+    '<strong>' + escapeHtml(f.title) + '</strong><span style="color:var(--text-secondary)">' + f.submissions + ' answer(s)</span>' +
+    '<code style="font-size:12px">' + escapeHtml(f.public_path) + '</code>' +
+    '<button class="btn btn-ghost btn-xs" onclick="growthCopy(\'' + escapeHtml(f.public_path) + '\')">Copy path</button>' +
+    '<button class="btn btn-ghost btn-xs" onclick="window.open(\'' + escapeHtml(f.public_path) + '\',\'_blank\')">Open form</button></div>'
+  ).join('');
+}
+
+function growthRenderSync(sync) {
+  const el = document.getElementById('gSyncList');
+  if (!el) return;
+  const rows = (sync && sync.tags) || [];
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No tags in this workspace.</span>'; return; }
+  el.innerHTML = rows.map(t =>
+    '<label style="display:inline-block;min-width:220px;margin:2px 10px 2px 0"><input type="checkbox" style="width:auto" ' + (t.enabled ? 'checked' : '') +
+    ' onchange="growthSetSync(\'' + escapeHtml(t.name).replace(/'/g, "\\'") + '\', this.checked)"> ' + escapeHtml(t.name) + '</label>'
+  ).join('');
+}
+
+function growthRenderTemplates(rows) {
+  const el = document.getElementById('gTemplateList');
+  if (!el) return;
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No recurring checklist yet.</span>'; return; }
+  el.innerHTML = rows.map(t =>
+    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:4px 0">' +
+    '<strong>' + escapeHtml(t.name) + '</strong><span style="color:var(--text-secondary)">' + escapeHtml(t.cadence) + ', next ' + escapeHtml(String(t.next_run_on)) + ', ran ' + (t.runs || 0) + ' time(s)</span>' +
+    '<button class="btn btn-ghost btn-xs" onclick="growthRunTemplate(\'' + t.id + '\')">Run now</button></div>'
+  ).join('');
+}
+
+function growthOut(id, html, err) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.innerHTML = '<pre style="white-space:pre-wrap;margin:0;font-family:inherit;color:' + (err ? 'var(--error)' : 'var(--text-primary)') + '">' + escapeHtml(html) + '</pre>';
+}
+
+function growthCopy(text) {
+  try { navigator.clipboard.writeText(location.origin + text); toast('Copied', 'success'); }
+  catch (e) { toast(text, 'info'); }
+}
+
+window.growthSaveSettings = async function () {
+  try {
+    await API.put('/growth/settings', {
+      enrichment_enabled: document.getElementById('gSetEnrich').checked,
+      city_tags_enabled: document.getElementById('gSetCity').checked,
+      attribution_enabled: document.getElementById('gSetAttr').checked,
+      city_tag_prefix: document.getElementById('gSetPrefix').value,
+    });
+    toast('Capture settings saved', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthNext = async function () {
+  const id = (document.getElementById('gDeal') || {}).value;
+  if (!id) { toast('Choose a deal first', 'error'); return; }
+  try {
+    const r = await API.get('/growth/next-best-action/' + id);
+    growthOut('gNext', r.recommendation.title + '\n' + r.recommendation.reason + '\nUrgency: ' + r.recommendation.urgency +
+      '\n\nInputs: ' + JSON.stringify(r.inputs, null, 1));
+  } catch (e) { growthOut('gNext', e.message, true); }
+};
+
+window.growthAddTrigger = async function () {
+  const body = {
+    keyword: (document.getElementById('gTrigWord') || {}).value || '',
+    tag_id: (document.getElementById('gTrigTag') || {}).value || null,
+    stage_id: (document.getElementById('gTrigStage') || {}).value || null,
+    reply_subject: (document.getElementById('gTrigSubject') || {}).value || null,
+    reply_body: (document.getElementById('gTrigBody') || {}).value || null,
+  };
+  if (!body.keyword.trim()) { toast('A keyword is required', 'error'); return; }
+  try { await API.post('/growth/keyword-triggers', body); toast('Trigger saved', 'success'); growthLoadAll(true); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthDeleteTrigger = async function (id) {
+  try { await API.del('/growth/keyword-triggers/' + id); growthLoadAll(true); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthTestTrigger = async function () {
+  const contact = (document.getElementById('gContact') || {}).value;
+  const text = (document.getElementById('gTrigWord') || {}).value || '';
+  if (!contact) { toast('Choose a contact in the Enrichment card to test against', 'error'); return; }
+  try {
+    const r = await API.post('/growth/keyword-triggers/evaluate', { contact_id: contact, text: text });
+    growthOut('gTriggers', 'Fired ' + r.count + ' trigger(s):\n' + JSON.stringify(r.fired, null, 1));
+  } catch (e) { growthOut('gTriggers', e.message, true); }
+};
+
+window.growthEnrich = async function () {
+  const id = (document.getElementById('gContact') || {}).value;
+  if (!id) { toast('Choose a contact', 'error'); return; }
+  try {
+    const r = await API.post('/growth/enrich/' + id, {});
+    growthOut('gEnrich', 'Website: ' + (r.website || '—') + '\nIndustry: ' + (r.industry || '—') + '\nSize: ' + (r.size || '—') +
+      '\nFilled: ' + (r.filled.join(', ') || 'nothing') + '\nKept (typed): ' + (r.kept.join(', ') || 'none'));
+  } catch (e) { growthOut('gEnrich', e.message, true); }
+};
+
+window.growthFit = async function () {
+  const id = (document.getElementById('gFitContact') || {}).value;
+  if (!id) { toast('Choose a contact', 'error'); return; }
+  try {
+    const r = await API.post('/growth/fit/' + id, {});
+    growthOut('gFit', r.points + ' points — ' + r.reason + '\nScore ' + r.previous_score + ' → ' + r.score + ' (' + r.category + ')');
+  } catch (e) { growthOut('gFit', e.message, true); }
+};
+
+window.growthDraft = async function () {
+  const id = (document.getElementById('gOutContact') || {}).value;
+  if (!id) { toast('Choose a contact', 'error'); return; }
+  const kind = (document.getElementById('gOutKind') || {}).value || 'first_touch';
+  try {
+    await API.post('/growth/outreach/draft', { contact_id: id, kind: kind });
+    await growthLoadDrafts(id);
+    toast('Drafted — nothing sent until you approve', 'success');
+  } catch (e) { toast(e.message, 'error'); }
+};
+
+async function growthLoadDrafts(contactId) {
+  const el = document.getElementById('gDraftList');
+  if (!el) return;
+  try {
+    const r = await API.get('/growth/outreach?contact_id=' + contactId);
+    GROWTH.drafts = r.drafts || [];
+    if (!GROWTH.drafts.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No draft yet.</span>'; return; }
+    el.innerHTML = GROWTH.drafts.map(d =>
+      '<div style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:6px">' +
+      '<strong>' + escapeHtml(d.subject) + '</strong> <span style="color:var(--text-secondary)">(' + escapeHtml(d.kind) + ' step ' + d.step + ', ' + escapeHtml(d.status) + ')</span>' +
+      '<div style="white-space:pre-wrap;font-size:12px;color:var(--text-secondary);margin:4px 0">' + escapeHtml(d.body) + '</div>' +
+      (d.status === 'draft' ? '<button class="btn btn-primary btn-xs" onclick="growthApprove(\'' + d.id + '\',\'' + contactId + '\')">Approve &amp; queue</button> ' +
+        '<button class="btn btn-ghost btn-xs" onclick="growthDiscard(\'' + d.id + '\',\'' + contactId + '\')">Discard</button>' : '') +
+      '</div>').join('');
+  } catch (e) { el.innerHTML = '<span style="color:var(--error)">' + escapeHtml(e.message) + '</span>'; }
+}
+
+window.growthApprove = async function (id, contactId) {
+  try { const r = await API.post('/growth/outreach/' + id + '/approve', {}); toast('Queued to ' + r.to, 'success'); growthLoadDrafts(contactId); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthDiscard = async function (id, contactId) {
+  try { await API.post('/growth/outreach/' + id + '/discard', {}); growthLoadDrafts(contactId); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthCreatePrequal = async function () {
+  const slug = (document.getElementById('gPreSlug') || {}).value || '';
+  const title = (document.getElementById('gPreTitle') || {}).value || '';
+  if (!slug || !title) { toast('An address and a title are required', 'error'); return; }
+  try { const r = await API.post('/growth/prequal', { slug: slug, title: title }); toast('Form live at ' + r.public_path, 'success'); growthLoadAll(true); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthSetSync = async function (tagName, enabled) {
+  try { await API.put('/growth/sync-tags', { app: 'funnelswift', tag_name: tagName, enabled: enabled }); toast('Saved for ' + tagName, 'success'); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthCity = async function () {
+  try { const r = await API.post('/growth/city-tags/apply', {}); toast(r.tagged + ' contact(s) tagged', 'success'); growthOut('gCity', 'Tags: ' + (r.tags.join(', ') || 'none')); }
+  catch (e) { growthOut('gCity', e.message, true); }
+};
+
+window.growthAttribution = async function () {
+  const id = (document.getElementById('gAttrContact') || {}).value;
+  if (!id) { toast('Choose a contact', 'error'); return; }
+  const body = {
+    contact_id: id,
+    utm_source: (document.getElementById('gAttrSource') || {}).value || null,
+    utm_medium: (document.getElementById('gAttrMedium') || {}).value || null,
+    utm_campaign: (document.getElementById('gAttrCampaign') || {}).value || null,
+    landing_url: (document.getElementById('gAttrUrl') || {}).value || null,
+  };
+  try { await API.post('/growth/attribution', body); toast('Attribution recorded', 'success'); }
+  catch (e) { growthOut('gAttr', e.message, true); }
+};
+
+window.growthReadAttribution = async function () {
+  const id = (document.getElementById('gAttrContact') || {}).value;
+  if (!id) { toast('Choose a contact', 'error'); return; }
+  try { const r = await API.get('/growth/attribution/' + id); growthOut('gAttr', JSON.stringify(r.attribution, null, 1)); }
+  catch (e) { growthOut('gAttr', e.message, true); }
+};
+
+window.growthCreateTemplate = async function () {
+  const name = (document.getElementById('gTplName') || {}).value || '';
+  const cadence = (document.getElementById('gTplCadence') || {}).value || 'weekly';
+  const items = ((document.getElementById('gTplItems') || {}).value || '').split('\n').map(s => s.trim()).filter(Boolean);
+  if (!name || !items.length) { toast('A name and at least one item are required', 'error'); return; }
+  try { await API.post('/growth/task-templates', { name: name, cadence: cadence, items: items }); toast('Template created', 'success'); growthLoadAll(true); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthRunTemplate = async function (id) {
+  try { const r = await API.post('/growth/task-templates/' + id + '/run', {}); toast(r.tasks_created + ' task(s) created, next ' + r.next_run_on, 'success'); growthLoadAll(true); }
+  catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthForecast = async function () {
+  const id = (document.getElementById('gForecastPipe') || {}).value;
+  if (!id) { toast('Choose a pipeline', 'error'); return; }
+  try {
+    const r = await API.get('/growth/forecast?pipeline_id=' + id);
+    let out = 'Pipeline: ' + r.pipeline + '\n\n';
+    r.stages.forEach(s => {
+      out += s.stage + ': ' + s.open_deals + ' open, value ' + s.open_value + ', win rate ' + (s.historical_win_rate * 100).toFixed(1) + '% (' + s.basis + ') → expected ' + s.expected_value + '\n';
+    });
+    out += '\nOpen value ' + r.totals.open_value + ', expected ' + r.totals.expected_value + '\nAssumptions: ' + r.assumptions.method + '; ' + r.assumptions.win_rate + '; ' + r.assumptions.fallback;
+    growthOut('gForecast', out);
+  } catch (e) { growthOut('gForecast', e.message, true); }
+};
+
+window.growthReport = async function () {
+  const id = (document.getElementById('gReportCompany') || {}).value;
+  if (!id) { toast('Choose a client company', 'error'); return; }
+  const month = (document.getElementById('gReportMonth') || {}).value || '';
+  try {
+    const r = await API.get('/growth/client-report/' + id + (month ? '?month=' + encodeURIComponent(month) : ''));
+    growthOut('gReport', r.client.name + ' — ' + r.month + '\nLeads: ' + r.leads.total + ' (' + r.leads.by_source.map(s => s.source + ':' + s.count).join(', ') + ')\n' +
+      'Calls: ' + r.calls.total + ' (' + r.calls.minutes + ' min)\nReviews asked: ' + r.reviews.asked + '\n' +
+      'Top deals: ' + r.rankings.top_deals.map(d => d.deal + ' ' + d.value).join('; '));
+  } catch (e) { growthOut('gReport', e.message, true); }
+};
+
+window.growthShareReport = async function () {
+  const id = (document.getElementById('gReportCompany') || {}).value;
+  if (!id) { toast('Choose a client company', 'error'); return; }
+  const month = (document.getElementById('gReportMonth') || {}).value || '';
+  try {
+    const r = await API.post('/growth/client-report/' + id + '/share', { month: month || null });
+    growthOut('gReport', 'Share link: ' + location.origin + r.public_path);
+    growthCopy(r.public_path);
+  } catch (e) { growthOut('gReport', e.message, true); }
+};
+
+
 window.appGuidePages = {
+  growth: { title: "Growth", desc: "The thirteen growth tools on one screen. Capture behaviours run by themselves on every new contact: empty company details filled from the email domain (a typed value is never overwritten), a city tag from the address, and the campaign or click that produced the lead. What to do next with a deal is read from the deal's own state — days since the last touch, days in the stage, opens, clicks, lead score and open tasks. A keyword reply trigger applies a tag, moves the deal and returns canned copy. Fit scoring moves the lead score with a reason in words. Drafted outreach sends nothing until a person approves it. The Q1–Q8 form turns answers into tags and a deal. Per-tag switches decide which tags push to a capture app. Recurring checklists write their tasks on a cadence, the forecast shows open value × historical win rate with its assumptions, and the client report is shareable as a link.", actions: ["Set the capture behaviours and press Save capture settings", "Pick a deal and press What next?", "Add a keyword trigger, then test it against a contact", "Enrich a contact, then score its fit", "Draft the first touch or the onboarding sequence, then approve or discard each message", "Create the Q1–Q8 form and copy its public path", "Switch a tag off for the capture app", "Run a recurring checklist now", "Forecast a pipeline and read the assumptions under it", "Generate a client report and create its share link"] },
   'tasks': { title: 'Tasks', desc: 'Follow-ups this workspace owes: the ones the score engine raised when a lead crossed the hot-lead bar, and the ones you add yourself. Soonest due first.', actions: ['See what is owed and what is overdue', 'Mark a task done or re-open it', 'Set the score a lead must reach before a follow-up task is created'] },
   dashboard:       { title: "Dashboard", desc: "Your account at a glance — contacts, deals, activity and what needs attention today.", actions: ["Scan the counters and recent activity", "Jump to anything that needs a follow-up", "Use the account switcher (🗂️ top bar) to move between accounts"] },
   mcp:             { requires: ["An API key for this account, created on the API Keys screen."], title: "MCP", desc: "Connect your AI tools to this account. Point an MCP client (Claude Code, Cursor, Hermes, or your own agent) at https://app.coreswiftcrm.com/api/mcp, using your API key as the token. Its tools read AND write, scoped to this account and running the same handlers the console uses — a tool per object, not one blunt tool: contacts, companies, deals, pipelines, bookings, tags, lists and their members, campaigns, portal files, portal clients, tickets, billing and mail, plus named writers for contacts, deals, lists, tags and a campaign draft. No deletes, no sending mail or starting a campaign, no credential screens, and no free-form SQL door. The same key can also WRITE through this app's own agent routes (/api/agent/…): add and edit contacts and deals, move a deal's stage, add a task, add a contact to a list, assign a tag, and change booking and redirect settings — it can never delete anything, and it can never mark a booking paid. A key created as read + write, no delete is not offered a delete tool at all, on either door.", actions: ["Copy the endpoint", "Press View to see your key (one click, and the view is recorded)", "Press Copy to put the key on your clipboard without showing it", "Replace or revoke a key on the API Keys card in the Integration Center", "Paste both into your MCP client", "Point an agent at /api/agent/… with the same key when you want it to write"] },

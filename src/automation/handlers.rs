@@ -113,6 +113,9 @@ pub async fn create_rule(
         "send_sms",
         "pipeline.move",
         "scoring.update",
+        // The automation can hand work to a person (kanban t_95b5125d).
+        "CreateTask",
+        "create_task",
     ];
     if !valid_a.contains(&r.action_type.as_str()) {
         return Err(AppError::Validation("Invalid action_type".into()));

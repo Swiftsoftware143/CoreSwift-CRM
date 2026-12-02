@@ -392,6 +392,11 @@ pub async fn handle_tag_sync(
         .await;
     }
 
+    // GROWTH CAPTURE HOOK (kanban t_95b5125d): a spoke's tag sync is a capture — the lead arrives
+    // here with a company name and little else. Fill what it left empty from the domain, attach the
+    // city tag from the address and keep the campaign that produced it; a typed value stays.
+    crate::growth::capture::after_contact_captured(&s.db, tenant_id, contact_id).await;
+
     tracing::info!(
         "TagSync processed: contact={} tenant={} tags={:?} added={:?} removed={:?} triggered_by={}",
         contact_id,

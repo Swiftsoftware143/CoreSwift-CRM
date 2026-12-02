@@ -650,6 +650,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // on our side and then redirects. It cannot seat a plan — NMI's signed receiver above is the only
     // confirmation — so replaying this URL changes no entitlement.
     "/api/payment-webhooks/checkout-return",
+    // THE GROWTH SURFACES (kanban t_95b5125d): a prospect fills the qualification form, and a client
+    // opens the report link their agency shared. Neither carries a session; the form resolves its
+    // workspace FROM THE FORM ROW (never from the caller) and the report resolves it from an
+    // unguessable token. Both are POST/GET only and neither can name another tenant.
+    "/api/public/growth/prequal/:slug",
+    "/api/public/growth/report/:token",
 ];
 
 /// Service-to-service routes: reachable with the app's own shared key and nothing else.
@@ -977,6 +983,19 @@ mod tests {
     }
 
     const NESTS: &[Nest] = &[
+        // The growth module (kanban t_95b5125d): the session router and its two ANONYMOUS surfaces.
+        // Two rows, two prefixes, ONE file — without them the census cannot see either mount and the
+        // public allowlist entry reads as a route nothing serves.
+        Nest {
+            prefix: "/api/growth",
+            src: include_str!("../growth/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/public/growth",
+            src: include_str!("../growth/mod.rs"),
+            func: "public_router",
+        },
         Nest {
             prefix: "/api/auth",
             src: include_str!("../auth/mod.rs"),
@@ -2093,20 +2112,27 @@ mod tests {
     /// deal-won trigger in one call) and `GET /api/campaigns/:id/preview` (the exact message the
     /// runner would send, rendered by the runner's own renderer). Both are session-only and neither
     /// is named on an allowlist; the 22 root-level mounts are unchanged.
+    /// 693 mounted / 671 on `/api**` / 22 root-level (2026-12-02, kanban t_95b5125d, GROWTH TOOLS):
+    /// +25 on `/api**` — the growth module's 24 session routes PLUS its two ANONYMOUS surfaces
+    /// (`GET|POST /api/public/growth/prequal/:slug` and `GET /api/public/growth/report/:token`).
+    /// The walk counts a path once per `.route`, so the prequal pair is one path and the public
+    /// total is two. The session routes are session-only (an issued key reaches the same handlers
+    /// through `/api/agent/growth/…`); the two public paths are the only anonymous entries, both
+    /// named in `PUBLIC_ROUTES`.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            668,
+            693,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 646,
+            api, 671,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

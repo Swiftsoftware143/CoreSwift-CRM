@@ -1181,6 +1181,18 @@ pub(crate) async fn ingest_inbound(
         {
             tracing::warn!(error = %e, "inbound email processed, but recording the event failed");
         }
+
+            // KEYWORD REPLY TRIGGERS (kanban t_95b5125d): a person's reply can apply a tag, move the
+            // deal and return a canned answer ("reply SAMPLE"). Only a genuine, new, human message
+            // reaches here — the receiver's machine-mail filter ran above.
+            crate::growth::capture::on_inbound(
+                &state.db,
+                tenant_id,
+                contact_id,
+                &inbound.subject,
+                &inbound.body_plain,
+            )
+            .await;
         }
 
         // Fire auto-reply rules
