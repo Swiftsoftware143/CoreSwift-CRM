@@ -1651,7 +1651,7 @@ async function bkLoadRedirects() {
   const box = document.getElementById('bkRedirectList');
   if (!box) return;
   try {
-    const r = await API.get('/domain-redirects/');
+    const r = await API.get('/domain-redirects');
     const rows = r.addresses || [];
     if (!rows.length) { box.innerHTML = '<p class="muted">No addresses yet — add a workspace or custom domain and they appear here.</p>'; return; }
     box.innerHTML = rows.map(function (a, i) {
@@ -1684,7 +1684,7 @@ async function bkSaveRedirect(i, host) {
   var target = box ? String(box.value || '').trim() : '';
   if (!target) { bkFlash('Type a destination, or use Remove to stop redirecting.', false); return; }
   try {
-    await API.put('/domain-redirects/', { host: host, target_url: target, status_code: parseInt(code.value, 10) || 302 });
+    await API.put('/domain-redirects', { host: host, target_url: target, status_code: parseInt(code.value, 10) || 302 });
     await bkLoadRedirects();
     bkFlash('Saved — ' + host + ' now sends visitors to ' + target, true);
   } catch (e) { bkFlash(e.message, false); }
