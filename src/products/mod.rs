@@ -378,7 +378,10 @@ pub async fn record_booking_purchase(
         Option<String>,
         Option<chrono::DateTime<chrono::Utc>>,
     )> = sqlx::query_as(
-        "SELECT o.contact_id, COALESCE(o.total_cents,0), o.currency, c.name,
+        // booking_orders has NO currency column - it lives on the calendar. Asking for o.currency
+        // here failed the whole ledger write, and because the caller swallowed the error it looked like
+        // a feature that simply recorded nothing.
+        "SELECT o.contact_id, COALESCE(o.total_cents,0), c.currency, c.name,
                     COALESCE(o.paid_at, o.created_at)
                FROM booking_orders o
                LEFT JOIN booking_calendars c ON c.id = o.calendar_id
