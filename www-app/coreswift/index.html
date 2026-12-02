@@ -18715,7 +18715,9 @@ async function bkLoadSlotInventory() {
   if (!el || !BK.current) return;
   el.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading open dates…</div>';
   var today = new Date().toISOString().slice(0, 10);
-  var later = new Date(Date.now() + 180 * 864e5).toISOString().slice(0, 10);
+  // The API refuses a window wider than 92 days (src/booking/service.rs MAX_RANGE_DAYS); asking for
+  // 180 made this whole list answer 422 and the Edit control never render. 90 stays inside the cap.
+  var later = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
   var rows = [];
   try {
     rows = await bkCall('GET', '/calendars/' + BK.current + '/availability?from=' + today + '&to=' + later);
