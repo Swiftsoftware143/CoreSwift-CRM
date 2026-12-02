@@ -1,0 +1,2 @@
+FRONTEND-MIRROR FAIL FunnelSwift www/funnelswift/download-app.html  app repo HEAD:www/download-app.html is 11722 B, this push serves 11722 B
+FRONTEND-MIRROR FAIL missedcallrespondr www/missedcall/terms.html  app repo HEAD:www/terms.html is 8017 B, this push serves 7861 B

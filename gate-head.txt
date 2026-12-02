@@ -1,0 +1,3 @@
+FRONTEND-MIRROR FAIL CoreSwift-CRM www-app/coreswift/guide.html  app repo HEAD:www-app/coreswift/guide.html is 283457 B, this push serves 280739 B
+FRONTEND-MIRROR FAIL CoreSwift-CRM www-app/coreswift/index.html  app repo HEAD:www-app/coreswift/index.html is 1210570 B, this push serves 1205520 B
+FRONTEND-MIRROR FAIL CoreSwift-CRM www-mail/coreswift/guide.html  app repo HEAD:www-mail/coreswift/guide.html is 283457 B, this push serves 280739 B
