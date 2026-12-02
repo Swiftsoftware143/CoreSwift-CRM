@@ -837,6 +837,19 @@ pub async fn mark_order_paid(
     tx.commit().await?;
 
     let res = service::confirm_order(&pool, id, Some(t.0), reference.clone()).await?;
+    // Feed the ledger (kanban C8). This is the MARK-PAID arm: the console's plain Confirm above is a
+    // different function, and putting the call only there is why a marked-paid order recorded no
+    // purchase at all. The error is LOGGED, not swallowed - a silent no-op here looks exactly like a
+    // working feature while the lifetime value stays empty.
+    match crate::products::record_booking_purchase(&pool, t.0, id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::warn!(order = %id, "mark-paid: the ledger recorded nothing (no contact, or no money on the order)")
+        }
+        Err(e) => {
+            tracing::error!(order = %id, error = %e, "mark-paid: the ledger could not record this booking")
+        }
+    }
     // Feed the ledger (kanban C8): money the account has actually taken counts toward what this
     // customer is worth. Idempotent, so the processor's webhook can do the same without double-counting.
     crate::products::record_booking_purchase(&pool, t.0, id)
