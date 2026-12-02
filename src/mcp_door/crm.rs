@@ -182,7 +182,7 @@ async fn list_lists(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, Too
     let rows = sqlx::query(
         "SELECT l.id, l.name, l.description, l.list_type, l.member_count, l.is_active,
                 l.created_at, l.updated_at,
-                coalesce(jsonb_array_length(l.dynamic_rules), 0) AS rule_count
+                coalesce(jsonb_array_length(l.dynamic_rules), 0)::bigint AS rule_count
            FROM lists l
           WHERE l.tenant_id::text = any($1::text[])
             AND ($2::text IS NULL OR l.name ILIKE $2)

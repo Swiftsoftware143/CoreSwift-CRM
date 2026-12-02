@@ -89,8 +89,20 @@ pub(crate) fn ts(row: &PgRow, col: &str) -> Option<chrono::DateTime<chrono::Utc>
     row.get::<Option<chrono::DateTime<chrono::Utc>>, _>(col)
 }
 
+/// A count column, whatever width Postgres chose for it.
+///
+/// `count(*)` is INT8 but `jsonb_array_length()` is INT4, and asking sqlx for the wrong one is a
+/// PANIC (`ColumnDecode`), not an error — measured 2026-12-02: one INT4 count took the worker thread
+/// down mid-call and the caller saw the connection close with no answer. A helper that reads a count
+/// must not be able to do that.
 pub(crate) fn count(row: &PgRow, col: &str) -> i64 {
-    row.get::<Option<i64>, _>(col).unwrap_or(0)
+    if let Ok(v) = row.try_get::<Option<i64>, _>(col) {
+        return v.unwrap_or(0);
+    }
+    if let Ok(v) = row.try_get::<Option<i32>, _>(col) {
+        return v.map(i64::from).unwrap_or(0);
+    }
+    0
 }
 
 pub(crate) fn page(items: Vec<Value>) -> Value {
