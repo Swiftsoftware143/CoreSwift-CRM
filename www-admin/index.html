@@ -4125,7 +4125,9 @@ async function loadBookingsTab() {
       return card('📅 ' + escapeHtml(c.name) + ' — <code>' + escapeHtml(c.slug) + '</code>',
         '<p style="color:var(--text-secondary);margin:0">' + escapeHtml(c.calendar_type || 'generic') +
         (c.is_active === false ? ' · inactive' : '') +
-        ' · public link <code>/book/' + escapeHtml(c.slug) + '</code></p>' +
+        ' · public link <code>' + escapeHtml(bkPublicUrl(c.slug)) + '</code> ' +
+        '<a class="btn btn-ghost btn-xs" href="' + escapeHtmlAttr(bkPublicUrl(c.slug)) + '" target="_blank" rel="noopener" data-ops="booking-open-link">Open</a> ' +
+        '<button class="btn btn-ghost btn-xs" data-ops="booking-copy-link" onclick="bkCopyLink(this,\'' + escapeHtmlAttr(c.slug) + '\')">Copy link</button></p>' +
         dataTable(['Slot type', 'Total', 'Filled', 'Duration', ''], rows,
           'No slot types on this calendar yet — add one to start taking bookings.'), '');
     }).join('<br>');
@@ -8297,6 +8299,25 @@ function tlCopyUrl(text, btn) {
   } else if (fallback()) { done(); }
   else { toast('Could not copy - the URL is: ' + s, 'error'); }
 }
+
+// A booking link a customer can actually use. The console host serves the public booking shell at
+// `/book/<slug>` (measured 2026-12-02: app.coreswiftcrm.com/book/demo and the booking door both answer
+// the page), so the absolute URL is this page's own origin plus that path — no host to hard-code, and
+// it stays right when the console moves. The console used to print the bare path, which an owner could
+// neither click nor paste into a message without composing the domain himself.
+function bkPublicUrl(slug) {
+  // The CONSOLE is served from admin.<domain>, which does not host the public booking shell
+  // (measured 2026-12-02: admin.coreswiftcrm.com/book/demo answers the branded 404 while the booking
+  // door and app.<domain> both serve it). The fleet's layout gives every product a booking door at
+  // booking.<domain>, so map the console host to it; anything else uses its own origin.
+  const loc = window.location || {};
+  const host = String(loc.hostname || '');
+  const origin = host.indexOf('admin.') === 0
+    ? (loc.protocol || 'https:') + '//booking.' + host.slice(6) + (loc.port ? ':' + loc.port : '')
+    : (loc.origin || '');
+  return origin + '/book/' + encodeURIComponent(slug);
+}
+function bkCopyLink(btn, slug) { tlCopyUrl(bkPublicUrl(slug), btn); }
 
 // Create success state: the URL stays on screen until the admin dismisses it (the old flow toasted it
 // for 5 s and then closed the modal, so a dismissed-by-accident URL could never be retrieved again).
