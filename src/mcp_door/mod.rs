@@ -363,7 +363,7 @@ fn register_api_tool(reg: Registry, state: &AppState, allow_delete: bool) -> Reg
                       \"booking/orders/<id>/confirm\", \"booking/orders/<id>/cancel\", \
                       \"booking/calendars/<id>/form-fields\", \"booking/calendars/<id>/confirmation-email\", \
                       and booking/calendars/<id>/capture sets what a booking writes to the CRM: tags (templates using {product}, {city}, {calendar}), tag categories, and lists. A tag category with is_exclusive true keeps ONE tag per contact: applying a second removes the first after it is in place. \
-                      \"booking/calendars/<id>/clone\", and \"booking/calendars/<id>/external-calendar\" (GET: is the connected Google Calendar mirroring this calendar, its last push/pull, the busy windows it owns, and bookings by source; POST: sync now). A booking can also be pushed into a calendar from an outside system: \"POST /api/external/bookings\" with an issued key, idempotent on external_ref (see the coreswift_booking_create_external tool); INBOX \"private-email/messages\" (add ?folder=inbox), \
+                      \"booking/calendars/<id>/clone\"; INBOX \"private-email/messages\" (add ?folder=inbox), \
                       \"private-email/messages/counts\", \"private-email/messages/<id>\", \
                       \"private-email/messages/<id>/reply\" (body: {from_address: one of your own \
                       mailboxes from \"private-email/addresses\", body, mode: reply|reply_all|forward}), \
