@@ -1353,3 +1353,80 @@ pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl Into
         "payment_instructions": payment_instructions,
     })))
 }
+
+// ── WHAT DOES THIS PLAN INCLUDE? (measured 2026-12-03) ────────────────────────────────────────────
+//
+// `GET /api/billing/features` is the legacy readout: five booleans off `plans.features`, and it
+// answers 404 `No active subscription — assign a plan first` for a workspace that holds no active
+// `tenant_plans` row — i.e. every brand-new Free signup (the row only appears when something calls
+// `GET /billing/subscription`). The gate that actually REFUSES a request does not read those
+// booleans at all: it resolves through the module registry (`module_registry::resolve`). So a
+// customer could only discover what their plan excludes by clicking a screen and reading a 402, one
+// panel at a time, and the console had no truthful source for a plan badge.
+//
+// This is that source: the CALLER'S OWN workspace, resolved through the same `resolve_all` the
+// admin readout uses, so the screen and the gate can never disagree. It never answers 404 — a
+// workspace with no plan row resolves through the registry's `no_plan` arm, which is reported
+// explicitly rather than guessed at.
+pub async fn get_entitlements(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    // The plan the workspace is on. No row is NOT an error here: the registry's `no_plan` arm
+    // decides what that means, and the console shows it.
+    let plan: Option<(String, String)> = sqlx::query_as(
+        "SELECT p.slug, p.name
+           FROM tenant_plans tp
+           JOIN plans p ON p.id = tp.plan_id
+          WHERE tp.tenant_id = $1 AND tp.status IN ('active', 'trialing')
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+
+    // Human names for the module keys, read once. A key that has no row keeps its key.
+    let names: Vec<(String, String)> =
+        sqlx::query_as("SELECT key, name FROM modules WHERE is_active ORDER BY key")
+            .fetch_all(&s.db)
+            .await?;
+    let name_of = |key: &str| -> String {
+        names
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| key.to_string())
+    };
+
+    let resolved = crate::module_registry::resolve_all(&s.db, tenant_id).await?;
+    let no_plan = resolved.iter().any(|e| e.source == "no_plan");
+    // `resolve_all` reports a key more than once when both the module and one of its features is
+    // registered (the admin readout dedupes for the same reason); first occurrence wins.
+    let mut seen = std::collections::HashSet::new();
+    let mut modules: Vec<Value> = Vec::new();
+    for e in resolved.iter() {
+        if !seen.insert(e.key.as_str()) {
+            continue;
+        }
+        modules.push(json!({
+            "key": e.key,
+            "name": name_of(&e.key),
+            "enabled": e.enabled,
+            "source": e.source,
+        }));
+    }
+    let denied: Vec<Value> = modules
+        .iter()
+        .filter(|m| m.get("enabled").and_then(|v| v.as_bool()) == Some(false))
+        .map(|m| json!({ "key": m.get("key"), "name": m.get("name") }))
+        .collect();
+
+    Ok(Json(json!({
+        "plan": plan.map(|(slug, name)| json!({ "slug": slug, "name": name })),
+        "no_plan": no_plan,
+        "denied": denied,
+        "modules": modules,
+    })))
+}

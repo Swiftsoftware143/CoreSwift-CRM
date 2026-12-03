@@ -50,6 +50,13 @@ pub fn router(state: AppState) -> Router<AppState> {
             axum::routing::post(handlers::cancel_subscription),
         )
         .route("/features", axum::routing::get(handlers::get_features))
+        // THE CUSTOMER'S OWN ANSWER to "what does my plan include" (2026-12-03): resolved
+        // through the module registry the gate itself uses, and never a 404 for a workspace
+        // that holds no subscription row. Scoped on the session's workspace, no parameter.
+        .route(
+            "/entitlements",
+            axum::routing::get(handlers::get_entitlements),
+        )
         // WHAT DOES THIS WORKSPACE PAY? (kanban t_5d1d6d31). One read for the billing screen:
         // the single amount due, the fact that there is exactly one open line, and the plan line
         // that ended when the workspace last moved. Inbox is a standalone $1 door — upgrading

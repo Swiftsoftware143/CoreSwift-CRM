@@ -16,6 +16,9 @@ const STATE = {
   ticketQuery: '',      // the search box: a number, an email, a name or words from the subject
   sidebarCollapsed: false,
   planName: '',    // set by checkPlan() from the tenant's OWN plan row; '' = not known, never a guess
+  // Tab id -> the module name this plan does NOT include (set by checkPlan from
+  // GET /billing/entitlements). '' when the plan was never read, so nothing is claimed.
+  planLocked: {},
   planId: null,    // that plan's id — the upgrade modal's Current badge keys off this, not off a name
   providers: {},
   integrations: {},
@@ -796,9 +799,13 @@ function renderSidebar() {
       it.children.forEach(c => item(c, true));
       h += '</div>';
     } else {
+      // A PLAN THE WORKSPACE DOES NOT OWN IS NAMED, NOT DISCOVERED BY A 402 (2026-12-03): the
+      // badge comes from GET /billing/entitlements, which resolves the same module registry the
+      // gate itself uses; when no read happened the map is empty and no badge is painted.
+      const lockedName = (STATE.planLocked && STATE.planLocked[it.id]) || '';
       h += `<button type="button" class="nav-item${STATE.activeTab===it.id?' active':''}" onclick="switchTab('${it.id}')" data-tab="${it.id}" aria-label="${it.label}">
         <span class="nav-icon">${it.icon}</span>
-        <span class="nav-text">${it.label}</span>
+        <span class="nav-text">${it.label}</span>${lockedName ? `<span class="nav-plan" style="margin-left:auto;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:9px;color:#c2a14a;background:rgba(194,161,74,.14);border:1px solid rgba(194,161,74,.35);flex:none" title="${lockedName} is not included in your ${STATE.planName || 'current'} plan">Upgrade</span>` : ''}
       </button>`;
     }
   }
@@ -999,6 +1006,38 @@ async function checkPlan() {
     }
   } catch(e) {
     // No source, no claim: with no plan read we name none, badge none and upsell none.
+  }
+  // ── WHICH PANELS THIS PLAN DOES NOT INCLUDE (measured 2026-12-03) ─────────────────────────────
+  // The gate that refuses a pane resolves through the module registry, so this read is the one
+  // source that cannot disagree with the 402 the pane itself answers. Keys -> the tab ids they own;
+  // a denied key with no screen (affiliates) simply paints nothing. Fail-silent: without a read the
+  // sidebar shows no badge, never a guess.
+  const PLAN_LOCK_TABS = {
+    account_match: ['duplicates'],
+    ai_enabled: ['lead-scoring', 'ai-assistant'],
+    automation: ['rules'],
+    client_portal: ['client-portal'],
+    helpdesk: ['knowledge'],
+    notifications: ['notifications'],
+    round_robin: ['round-robin'],
+    tickets: ['tickets'],
+    webhooks: ['webhooks']
+  };
+  try {
+    const ent = await API.get('/billing/entitlements');
+    const locked = {};
+    if (ent && Array.isArray(ent.denied)) {
+      ent.denied.forEach(function (d) {
+        const key = d && d.key;
+        (PLAN_LOCK_TABS[key] || []).forEach(function (tab) {
+          locked[tab] = (d && d.name) || key;
+        });
+      });
+    }
+    STATE.planLocked = locked;
+    if (typeof renderSidebar === 'function') renderSidebar();
+  } catch (e2) {
+    // No read, no badge. The pane's own 402 sentence still explains the gate to whoever lands on it.
   }
 }
 
