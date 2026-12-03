@@ -405,7 +405,8 @@ async function loadBookingsTab() {
     }).join('<br>');
   } else if (cals.length === 0) {
     calEl.innerHTML = card('📅 Booking calendars',
-      '<p style="color:var(--text-secondary);margin:0">No booking calendars yet — create one on the Calendar tab.</p>', '');
+      '<p style="color:var(--text-secondary);margin:0">No booking calendars yet — a calendar holds the opening times a customer books against, and every booking is taken on it.</p>' +
+      '<button type="button" class="btn btn-primary btn-sm" style="margin-top:10px" onclick="switchTab(\'booking\')">Create a booking calendar</button>', '');
   }
 
   let bookings = [];
@@ -2261,7 +2262,7 @@ async function bkLoadMirror(id) {
   const conn = m.connected
     ? '<span class="badge badge-success">connected</span>'
     : '<span class="badge badge-muted">not connected</span>' +
-      '<div class="muted" style="font-size:12px;margin-top:4px">Connect Google Calendar on the Calendar tab — until then bookings are still taken here, they are just not mirrored.</div>';
+      '<div class="muted" style="font-size:12px;margin-top:4px">Connect Google Calendar on the Booking tab — until then bookings are still taken here, they are just not mirrored.</div>';
   const errs = [];
   if (sync.last_push_error) errs.push('Last push: ' + sync.last_push_error);
   if (sync.last_pull_error) errs.push('Last pull: ' + sync.last_pull_error);
