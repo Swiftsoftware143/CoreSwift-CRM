@@ -114,7 +114,7 @@
         <p class="tier-price" data-price></p>
         
         <p class="descr">For testing and small-scale lead management — CRM Swift Trial</p>
-        <ul><li>1 seat</li><li>100 contacts</li><li>1 pipeline</li><li>0.1 GB storage</li><li>100 API calls a day</li></ul>
+        <ul><li data-limit="max_users">1 seat</li><li data-limit="max_contacts">100 contacts</li><li data-limit="pipelines">1 pipeline</li><li data-limit="storage_gb">0.1 GB storage</li><li data-limit="api_calls_per_day">100 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/">Get started</a>
         <span class="tier-note">No credit card required</span>
       </article>
@@ -122,7 +122,7 @@
         <h2>Starter</h2>
         <p class="tier-price" data-price></p>
         <p class="descr">For small agencies getting started with lead management</p>
-        <ul><li>3 seats</li><li>500 contacts</li><li>2 pipelines</li><li>Connect 1 integration</li><li>1 GB storage</li><li>1,000 API calls a day</li></ul>
+        <ul><li data-limit="max_users">3 seats</li><li data-limit="max_contacts">500 contacts</li><li data-limit="pipelines">2 pipelines</li><li data-limit="integrations">Connect 1 integration</li><li data-limit="storage_gb">1 GB storage</li><li data-limit="api_calls_per_day">1,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=starter">Get started</a>
         
       </article>
@@ -130,7 +130,7 @@
         <h2>Professional</h2>
         <p class="tier-price" data-price></p>
         <p class="descr">For growing agencies that need automation and AI</p>
-        <ul><li>15 seats</li><li>5,000 contacts</li><li>5 pipelines</li><li>Connect 5 integrations</li><li>AI assistance</li><li>Automation and follow-up sequences</li><li>10 GB storage</li><li>10,000 API calls a day</li></ul>
+        <ul><li data-limit="max_users">15 seats</li><li data-limit="max_contacts">5,000 contacts</li><li data-limit="pipelines">5 pipelines</li><li data-limit="integrations">Connect 5 integrations</li><li data-limit="ai_enabled">AI assistance</li><li>Automation and follow-up sequences</li><li data-limit="storage_gb">10 GB storage</li><li data-limit="api_calls_per_day">10,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=professional">Get started</a>
         
       </article>
@@ -138,7 +138,7 @@
         <h2>Enterprise</h2>
         <p class="tier-price" data-price></p>
         <p class="descr">Full CRM suite — 7 support widgets</p>
-        <ul><li>20 seats</li><li>10,000 contacts</li><li>20 pipelines</li><li>Connect 10 integrations</li><li>7 support widgets</li><li>AI assistance</li><li>Email campaigns</li><li>Branded email templates</li><li>Support ticket inbox</li><li>Automation and follow-up sequences</li><li>10 GB storage</li><li>10,000 API calls a day</li></ul>
+        <ul><li data-limit="max_users">20 seats</li><li data-limit="max_contacts">10,000 contacts</li><li data-limit="pipelines">20 pipelines</li><li data-limit="integrations">Connect 10 integrations</li><li>7 support widgets</li><li data-limit="ai_enabled">AI assistance</li><li>Email campaigns</li><li>Branded email templates</li><li>Support ticket inbox</li><li>Automation and follow-up sequences</li><li data-limit="storage_gb">10 GB storage</li><li data-limit="api_calls_per_day">10,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=enterprise">Get started</a>
         
       </article>
@@ -146,7 +146,7 @@
         <h2>Agency</h2>
         <p class="tier-price" data-price></p>
         <p class="descr">Multi-workspace agency — unlimited widgets</p>
-        <ul><li>100 seats</li><li>50,000 contacts</li><li>100 pipelines</li><li>Connect 50 integrations</li><li>Unlimited support widgets</li><li>AI assistance</li><li>Email campaigns</li><li>Branded email templates</li><li>Support ticket inbox</li><li>Automation and follow-up sequences</li><li>50 GB storage</li><li>100,000 API calls a day</li></ul>
+        <ul><li data-limit="max_users">100 seats</li><li data-limit="max_contacts">50,000 contacts</li><li data-limit="pipelines">100 pipelines</li><li data-limit="integrations">Connect 50 integrations</li><li>Unlimited support widgets</li><li data-limit="ai_enabled">AI assistance</li><li>Email campaigns</li><li>Branded email templates</li><li>Support ticket inbox</li><li>Automation and follow-up sequences</li><li data-limit="storage_gb">50 GB storage</li><li data-limit="api_calls_per_day">100,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=agency">Get started</a>
         
       </article>
@@ -250,6 +250,37 @@
       }
       var byslug = {};
       ((d && d.plans) || []).forEach(function (p) { if (p && p.slug) byslug[p.slug] = p; });
+      /* LIMITS (2026-12-03): a tier's seat/contact/pipeline/integration/storage/API ceiling and its
+         AI flag are read from the SAME plan record the app enforces, so this page can never advertise
+         a number the software does not grant. The static bullet text stays as the no-JS fallback; a
+         bound bullet whose live value is null/0 is hidden rather than printed as "0". */
+      function count(v) {
+        var n = Number(v);
+        if (!isFinite(n)) return null;
+        return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      }
+      function bulletText(kind, lim) {
+        var n = count(lim);
+        switch (kind) {
+          case 'max_users': return n === null || Number(lim) <= 0 ? null : n + (Number(lim) === 1 ? ' seat' : ' seats');
+          case 'max_contacts': return n === null ? null : n + ' contacts';
+          case 'pipelines': return n === null ? null : n + (Number(lim) === 1 ? ' pipeline' : ' pipelines');
+          case 'integrations': return n === null || Number(lim) <= 0 ? null : 'Connect ' + n + (Number(lim) === 1 ? ' integration' : ' integrations');
+          case 'storage_gb': { var g = Number(lim); if (!isFinite(g) || g <= 0) return null; return String(g) + ' GB storage'; }
+          case 'api_calls_per_day': return n === null ? null : n + ' API calls a day';
+          case 'ai_enabled': return lim === true ? 'AI assistance' : null;
+        }
+        return null;
+      }
+      Array.prototype.forEach.call(document.querySelectorAll('.tier[data-plan]'), function (card) {
+        var plan = byslug[card.getAttribute('data-plan')];
+        if (!plan || !plan.limits) return;
+        Array.prototype.forEach.call(card.querySelectorAll('[data-limit]'), function (el) {
+          var text = bulletText(el.getAttribute('data-limit'), plan.limits[el.getAttribute('data-limit')]);
+          if (text === null) { el.hidden = true; }
+          else { el.textContent = text; }
+        });
+      });
       Array.prototype.forEach.call(document.querySelectorAll('.tier[data-plan]'), function (card) {
         var plan = byslug[card.getAttribute('data-plan')];
         var el = card.querySelector('[data-price]');
