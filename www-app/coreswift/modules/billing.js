@@ -730,6 +730,54 @@ TAB_RENDERERS['features-plans'] = () => {
     return html;
   };
 
+// One press on a tier in the plan list files the SAME ask the comparison modal files
+// (`POST /api/v1/plan-requests`, scoped to the caller's workspace by the server). The sentence under
+// the card branches on what the server actually did: the row is always in the queue, but the operator
+// alert is withheld for a test identity, for the operator's own workspace, and while sending is
+// paused — so the copy never promises an email that did not go out (same rule as the modal).
+async function billingRequestPlan(btn) {
+  if (!btn || btn.disabled) return;
+  const slug = btn.getAttribute('data-billing-request-plan') || '';
+  const name = btn.getAttribute('data-plan-name') || slug || 'this plan';
+  const user = STATE.user || {};
+  if (!user.account_id) { toast('Please sign in again to send a plan request', 'error'); return; }
+  const noteEl = () => (btn.parentNode && btn.parentNode.querySelector('[data-billing-plan-note]')) || null;
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    const onInbox = String(STATE.planName || '').toLowerCase() === 'inbox';
+    const d = await API.call('POST', '/v1/plan-requests', {
+      plan_slug: slug,
+      note: 'Asked from the Plans & Billing plan list while on ' + (STATE.planName || 'no plan') + ' today.'
+        + (onInbox
+          ? ' IMPORTANT: this upgrade must cancel the $1 Inbox subscription in the same step — the '
+            + 'workspace must never be billed $1 on top of the new plan.'
+          : '')
+        + ' Workspace: ' + (user.company || user.account_name || '(unnamed)') + '.'
+    });
+    btn.textContent = '✓ Request sent';
+    const already_filed = String((d && d.status) || '') === 'existing';
+    const notified = d && d.notified === true;
+    const el = noteEl();
+    if (el) {
+      el.style.display = 'block';
+      el.textContent = already_filed
+        ? 'Already with our team — this account’s request for the ' + name
+          + ' plan was filed earlier and is in CoreSwift’s queue. Nothing was charged.'
+        : notified
+        ? 'Request sent — CoreSwift has been notified and will review this account for the ' + name
+          + ' plan and email you. Nothing was charged.'
+        : 'Request sent — it is in CoreSwift’s queue for the ' + name
+          + ' plan, and the team reads it there. No notification email went out for this request. '
+          + 'Nothing was charged.';
+    }
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Request this plan';
+    toast('The request could not be sent: ' + e.message, 'error');
+  }
+}
+
 /* tab registry entry moved out of the base literal */
 TAB_LOADERS['billing'] = async () => {
     const plansContentEl = document.getElementById('plansContent');
@@ -745,18 +793,49 @@ TAB_LOADERS['billing'] = async () => {
       // `features` is a JSONB OBJECT, so (p.features || []).slice(0, 6) threw "slice is not a
       // function" and not one card could paint. Both are fixed here, in the console's Billing tab shape.
       const plans = famList(await API.get('/billing/plans'), 'plans');
+      // THE PLAN LIST IS A BUY SCREEN, NOT A REFERENCE CHART (2026-12-03). It printed five tier cards
+      // with their feature bullets and NO action at all: the only door was the "Upgrade Now" banner,
+      // while the guide told every customer that "each tier that is not yours carries Request this
+      // plan" and that a tier with an annual price shows it under the monthly one. Measured live as a
+      // Free workspace: the whole Billing screen exposed three buttons (Upgrade Now, Dismiss, Cancel),
+      // no tier carried an ask, and no card showed the yearly price the catalogue sells. Each card now
+      // says which tier is CURRENT, shows its annual price, and a non-current tier files the same
+      // `POST /api/v1/plan-requests` the comparison modal files — one press, no modal.
+      let currentId = STATE.planId ? String(STATE.planId) : '';
+      if (!currentId) {
+        try { const sub = await API.get('/billing/subscription'); if (sub && sub.plan_id) currentId = String(sub.plan_id); } catch (e) { /* the grid still renders */ }
+      }
+      // Tiers this workspace has ALREADY asked for, so a repeat press says "already with our team"
+      // instead of filing a second identical ask. Same read the modal's "Your plan requests" box uses.
+      const asked = {};
+      try {
+        const rq = await API.get('/v1/plan-requests');
+        ((rq && rq.items) || []).forEach(it => {
+          if (it && it.plan_slug && String(it.state || '') !== 'closed') asked[String(it.plan_slug)] = String(it.state || 'open');
+        });
+      } catch (e) { /* the grid still renders */ }
       let html = '';
       if (plans.length > 0) {
         html = '<div class="plans-grid">';
         plans.forEach(p => {
           const price = p.price_monthly || p.price || 0;
+          const yearly = Math.round(Number(p.price_yearly) || 0);
           const features = planFeatureList(p.features);
-          html += `<div class="plan-card">
+          const slug = String(p.slug || '');
+          const isCurrent = !!(currentId && String(p.id) === currentId);
+          const already = asked[slug];
+          html += `<div class="plan-card${isCurrent ? ' current' : ''}" data-billing-plan="${escapeHtml(slug)}">
+            ${isCurrent ? '<span class="badge badge-primary plan-badge">Current</span>' : ''}
             <div class="plan-name">${escapeHtml(p.name)}</div>
-            <div class="plan-price">$${price}<span>/mo</span></div>
+            <div class="plan-price">$${price}<span>/mo</span>${yearly > 0 ? `<div style="font-size:12px;opacity:.75;margin-top:2px">or $${yearly}/yr — two months free</div>` : ''}</div>
             <ul class="plan-features">
               ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
             </ul>
+            ${isCurrent ? ''
+              : (already
+                ? `<div class="form-hint" data-plan-asked="1" style="margin-top:10px">Asked — ${already === 'contacted' ? 'our team has been in touch' : 'it is with our team'}.</div>`
+                : `<button class="btn btn-primary btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" style="margin-top:10px">Request this plan</button>`)}
+            <div data-billing-plan-note="1" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
           </div>`;
         });
         html += '</div>';
@@ -764,6 +843,11 @@ TAB_LOADERS['billing'] = async () => {
         html = '<div class="card"><div class="card-body"><div class="empty-state"><div class="empty-icon">💳</div><h3>No plans defined</h3><p>Create subscription plans for your platform.</p></div></div></div>';
       }
       plansContentEl.innerHTML = html;
+      // Wired after the markup exists: the pane is rebuilt on every visit, so a listener bound at
+      // first paint would go stale (the same rule the comparison modal follows).
+      plansContentEl.querySelectorAll('[data-billing-request-plan]').forEach(b => {
+        b.addEventListener('click', () => billingRequestPlan(b));
+      });
     } catch(e) {
       plansContentEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('the plans'))}</p></div></div>`;
     }
