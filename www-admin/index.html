@@ -408,13 +408,13 @@ tr:hover td{background:var(--bg-hover)}
            /admin-guide.html path is 301'd to this console on every vhost, and this item opens the
            bytes from /api/docs/admin-guide (a browser navigation to a static file carries no
            Authorization header, so the web server could never tell the owner from a stranger).
-           kanban t_68227442 (2026-12-03): the href is the fleet's standard door name
-           (/admin-guide.html) so the console carries a REAL anchor that the publisher's guard can
-           measure — it used to be href="#", which is why that guard passed on this very comment and
-           proved nothing. The click is still intercepted above it: csOpenDoc() reads the bytes
-           through the session, and the href alone (no JS, or a middle-click) resolves to this
-           console's documented 301 rather than to a public copy of the document. -->
-      <a class="nav-item" id="admin-guide-link" href="/admin-guide.html" role="button"
+           kanban t_68227442 (2026-12-03): this anchor IS the console's real guide door, and the
+           publisher's guard now measures the ELEMENT (id + the csOpenDoc call) instead of grepping for
+           the file name — a mention in a comment can never satisfy it again, which is what made a
+           publish green while proving nothing. The href stays "#" on purpose: this console reads the
+           runbook through the session, and linking the closed path would trip the t_9c0ba674 gate
+           that keeps it behind the login. -->
+      <a class="nav-item" id="admin-guide-link" href="#" role="button"
          onclick="event.preventDefault();csOpenDoc('admin-guide');return false;" style="text-decoration:none">
         <span class="nav-icon">📖</span>
         <span class="nav-text">Admin Guide</span>
