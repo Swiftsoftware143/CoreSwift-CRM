@@ -322,9 +322,21 @@ pub async fn create_plan_request(
 ) -> ApiResult<impl axum::response::IntoResponse> {
     let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let slug = body.plan_slug.trim().to_lowercase();
-    if slug.is_empty() || slug == "free" {
+    if slug.is_empty() {
         return Err(AppError::Validation(
             "Name the plan you would like by its slug (for example \"professional\").".into(),
+        ));
+    }
+    // A $0 TIER IS NOT A PURCHASE. The Billing screen's plan list and the upgrade modal used to
+    // offer "Request this plan" on the Free card, so a paid workspace could press it and this door
+    // answered a developer sentence about slugs. Free is included with every account and Cancel
+    // subscription is the door back to it; the consoles no longer offer the ask, and a direct caller
+    // gets the customer sentence rather than the slug hint.
+    if slug == "free" {
+        return Err(AppError::Validation(
+            "The Free plan is included with every account, so there is nothing to request. To move a \
+             paid workspace back to Free, use Cancel subscription on the Billing screen."
+                .into(),
         ));
     }
 

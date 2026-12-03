@@ -824,6 +824,12 @@ TAB_LOADERS['billing'] = async () => {
           const slug = String(p.slug || '');
           const isCurrent = !!(currentId && String(p.id) === currentId);
           const already = asked[slug];
+          // A $0 TIER IS NOT A PURCHASE (2026-12-03). Every non-current card carried "Request this
+          // plan", so a paid workspace's Free card offered an action the server refuses — a buy
+          // screen with a button that cannot work, answering the customer with a developer sentence.
+          // Free is included with every account (Cancel subscription returns a paid workspace to it),
+          // so a $0 card says that instead of asking.
+          const priced = price > 0 || yearly > 0;
           html += `<div class="plan-card${isCurrent ? ' current' : ''}" data-billing-plan="${escapeHtml(slug)}">
             ${isCurrent ? '<span class="badge badge-primary plan-badge">Current</span>' : ''}
             <div class="plan-name">${escapeHtml(p.name)}</div>
@@ -834,7 +840,9 @@ TAB_LOADERS['billing'] = async () => {
             ${isCurrent ? ''
               : (already
                 ? `<div class="form-hint" data-plan-asked="1" style="margin-top:10px">Asked — ${already === 'contacted' ? 'our team has been in touch' : 'it is with our team'}.</div>`
-                : `<button class="btn btn-primary btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" style="margin-top:10px">Request this plan</button>`)}
+                : (!priced
+                  ? `<div class="form-hint" data-plan-free="1" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid workspace here.</div>`
+                  : `<button class="btn btn-primary btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" style="margin-top:10px">Request this plan</button>`))}
             <div data-billing-plan-note="1" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
           </div>`;
         });

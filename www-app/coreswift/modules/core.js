@@ -1177,6 +1177,11 @@ async function openUpgradeModal() {
       // this modal printed the annual figure only for the standalone Inbox door and always asked the
       // server for `month`. A customer could therefore never buy the yearly plan the catalogue prices.
       const yearly = Math.round(Number(p.price_yearly) || 0);
+      // A $0 TIER IS NOT A PURCHASE (2026-12-03). Every non-current card carried "Request this
+      // plan", so a paid workspace's Free card offered an action the server refuses — a buy screen
+      // with a button that cannot work. Free is included with every account (Cancel subscription is
+      // the door back to it), so a $0 card says that instead of asking.
+      const priced = (Number(p.price_monthly) || 0) > 0 || yearly > 0;
       const priceLine = isInbox
         ? `${price}<span>/mo</span><div style="font-size:12px;opacity:.75;margin-top:2px">$${p.price_yearly || 10}/yr — two months free</div>`
         : `${price}<span>/mo</span>` + (yearly > 0
@@ -1189,7 +1194,9 @@ async function openUpgradeModal() {
         <ul class="plan-features">
           ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
         </ul>
-        ${isCurrent ? '' : `<button class="btn btn-primary btn-sm" data-request-plan="${i}" style="margin-top:10px">Request this plan</button>`}
+        ${isCurrent ? '' : (!priced
+          ? `<div class="form-hint" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid workspace here.</div>`
+          : `<button class="btn btn-primary btn-sm" data-request-plan="${i}" style="margin-top:10px">Request this plan</button>`)}
         ${(!isCurrent && p.is_active !== false && cardCheckout
             && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0))
           ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" style="margin-top:8px;display:inline-block">Pay by card</button>`
