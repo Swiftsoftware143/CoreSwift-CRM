@@ -1293,15 +1293,17 @@ pub async fn get_credit_usage(
 /// and the customer console's plan ladder reads the same payload.
 ///
 /// Deliberately NARROW, and narrower than the authenticated `GET /api/billing/plans`: `slug`,
-/// `name`, the two amounts, the two allowances a buyer is sold, and the operator's words. No plan
-/// `id`, no `payment_processor`, no raw feature JSON, no timestamps — a visitor
+/// `name`, the two amounts, the plan's REAL allowance ceilings (read from its own `features`: seats,
+/// contacts, pipelines, integrations, storage, AI, daily API calls — the numbers the software
+/// enforces, not the 0/1 legacy columns), and the operator's words. No plan
+/// `id`, no `payment_processor`, no raw `features` blob, no timestamps — a visitor
 /// needs a price list and a way to pay, and the ids and payment links are the console's business.
 /// `is_active = false` rows never reach a member of the public. Pricing/order mirrors the operator
 /// ladder ("cheapest first"): `sort_order` pin → price → name → id.
 pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl IntoResponse> {
     let rows = sqlx::query(
         "SELECT slug, name, price_monthly::text AS price_monthly, price_yearly::text AS price_yearly, \
-         monthly_credits, max_industries \
+         monthly_credits, max_industries, features \
          FROM plans WHERE is_active = true \
          ORDER BY sort_order ASC NULLS LAST, price_monthly ASC NULLS LAST, name ASC, id ASC",
     )
@@ -1311,6 +1313,15 @@ pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl Into
     let plans: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
+            // The plan's OWN ceilings, read from the `features` object the software ENFORCES
+            // (`module_registry` / the billing gate read this same blob). The two legacy columns
+            // below (`monthly_credits`/`max_industries`) are 0/1 on every tier, so a buyer reading
+            // only those saw every plan as identical; these are the numbers that actually differ.
+            let feats = r.try_get::<Option<serde_json::Value>, _>("features")
+                .ok().flatten()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let num = |k: &str| feats.get(k).and_then(|v| v.as_i64());
             json!({
                 "slug": r.try_get::<Option<String>, _>("slug").ok().flatten(),
                 "name": r.try_get::<Option<String>, _>("name").ok().flatten(),
@@ -1319,6 +1330,13 @@ pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl Into
                 "limits": {
                     "monthly_credits": r.try_get::<Option<i32>, _>("monthly_credits").ok().flatten(),
                     "max_industries": r.try_get::<Option<i32>, _>("max_industries").ok().flatten(),
+                    "max_users": num("max_users"),
+                    "max_contacts": num("max_contacts"),
+                    "pipelines": num("pipelines"),
+                    "integrations": num("integrations"),
+                    "storage_gb": feats.get("storage_gb").and_then(|v| v.as_f64()),
+                    "ai_enabled": feats.get("ai_enabled").and_then(|v| v.as_bool()),
+                    "api_calls_per_day": num("api_calls_per_day"),
                 },
             })
         })
