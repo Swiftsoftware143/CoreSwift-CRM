@@ -1065,7 +1065,14 @@ async function requestPlanChange(idx, btn) {
   if (!p || !btn || btn.disabled) return;
   const user = STATE.user || {};
   if (!user.account_id) { toast('Please sign in again to send a plan request', 'error'); return; }
-  const name = p.name || p.slug || 'this';
+  // MONTHLY OR YEARLY (2026-12-03). Every paid card advertises its annual price ("or $290/yr —
+  // two months free"), and while card payment is off the ONLY door is this request, which recorded
+  // no interval at all: a customer asking at the annual price was indistinguishable from one asking
+  // monthly, and the operator seeded (and would bill) the monthly tier. The pressed button names
+  // the price that was meant, and the note carries it onto the queue row in the operator's own words.
+  const wantYearly = !!(btn && btn.getAttribute('data-pay-interval') === 'year');
+  const yearlyPrice = Math.round(Number(p.price_yearly) || 0);
+  const name = (p.name || p.slug || 'this') + (wantYearly && yearlyPrice ? ' (yearly, $' + yearlyPrice + '/yr)' : '');
   const price = p.price_monthly || p.price || 0;
   btn.disabled = true;
   btn.textContent = 'Sending…';
@@ -1081,6 +1088,10 @@ async function requestPlanChange(idx, btn) {
     const d = await API.call('POST', '/v1/plan-requests', {
       plan_slug: p.slug || '',
       note: 'Asked from Plans & Billing while on ' + (STATE.planName || 'no plan') + ' today.'
+        + (wantYearly
+          ? ' REQUESTED AT THE YEARLY PRICE: $' + yearlyPrice + ' a year, one charge for twelve months'
+            + (price ? ' (not $' + price + ' a month)' : '') + '.'
+          : '')
         + (onInbox
           ? ' IMPORTANT: this upgrade must cancel the $1 Inbox subscription in the same step — the '
             + 'workspace must never be billed $1 on top of the new plan.'
@@ -1196,7 +1207,10 @@ async function openUpgradeModal() {
         </ul>
         ${isCurrent ? '' : (!priced
           ? `<div class="form-hint" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid workspace here.</div>`
-          : `<button class="btn btn-primary btn-sm" data-request-plan="${i}" style="margin-top:10px">Request this plan</button>`)}
+          : `<button class="btn btn-primary btn-sm" data-request-plan="${i}" style="margin-top:10px">Request this plan</button>`
+            + (yearly > 0
+              ? `<button class="btn btn-secondary btn-sm" data-request-plan="${i}" data-pay-interval="year" style="margin-top:8px;display:inline-block">Request yearly — $${yearly}/yr</button>`
+              : ''))}
         ${(!isCurrent && p.is_active !== false && cardCheckout
             && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0))
           ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" style="margin-top:8px;display:inline-block">Pay by card</button>`
@@ -1245,7 +1259,7 @@ async function openUpgradeModal() {
     plansHtml += '<p style="color:var(--text-secondary);font-size:13px;margin-top:14px;text-align:center">'
       + (cardDoor
         ? '<strong>Pay by card</strong> takes you to our secure card checkout for the plan you picked, and your account is switched onto that plan once the payment lands. Prefer to pay another way, or want our team to do it? Press <strong>Request this plan</strong>.'
-        : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> and it reaches our team.')
+        : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> \u2014 or <strong>Request yearly</strong> where the annual price is shown \u2014 and it reaches our team with the price you picked.')
       + '</p>';
     plansHtml += '<p id="planRequestNote" data-plan-request-note style="display:none;color:var(--success);font-size:13px;margin-top:8px;text-align:center"></p>';
     document.querySelector('#modalContainer .modal-body').innerHTML = plansHtml;
