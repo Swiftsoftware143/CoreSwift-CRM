@@ -263,12 +263,30 @@ pub async fn tenant_entitlements(
     // Read the state off the RESOLUTION, not off `plan.is_none()`: a row in another status
     // (`canceled`, `past_due`) also leaves `plan` null, and that account is NOT on the no_plan arm.
     let no_plan = resolved.iter().any(|e| e.source == "no_plan");
-    // First occurrence wins, so the summary keeps the array's own `ORDER BY key` ordering.
+    // Human names for the module AND feature keys (both registries), read once. This endpoint is
+    // READ BY A PERSON: the operator's Features & plans card prints this list as a sentence
+    // (`denied: ...`), so a machine key like `notifications_whatsapp` is not an answer. A key with
+    // no row in either registry keeps its key rather than vanishing.
+    let names: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, name FROM modules WHERE is_active \
+         UNION ALL SELECT key, name FROM module_features WHERE is_active",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let name_of = |key: &str| -> String {
+        names
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| key.to_string())
+    };
+    // First occurrence wins, so the summary keeps the array's own `ORDER BY key` ordering; the
+    // name is resolved from the key AFTER de-duplication so a key in both registries is listed once.
     let mut seen = std::collections::HashSet::new();
-    let mut denied: Vec<&str> = Vec::new();
+    let mut denied: Vec<String> = Vec::new();
     for e in resolved.iter().filter(|e| !e.enabled) {
         if seen.insert(e.key.as_str()) {
-            denied.push(e.key.as_str());
+            denied.push(name_of(&e.key));
         }
     }
 
