@@ -717,6 +717,14 @@ const BOTTOM_MENU = [
 
 const SETTINGS_MENU = [
   { id:'profile', icon:'👤', label:'Profile' },
+  // Billing & Plans for the CUSTOMER (2026-12-03). The screen was built for tenants —
+  // GET /billing/plans, /billing/summary, /billing/credits/* and /v1/plan-requests are all
+  // scoped to the session's own workspace — yet the only nav entry lived in ADMIN_MENU, so
+  // an ordinary customer had NO way to open their bill, credits, plan list or request
+  // history: only the dismissible upgrade banner and a gate's "View Plans" reached the
+  // modal, and once the banner was dismissed the plan list was unreachable. It belongs in
+  // the tenant's own Settings.
+  { id:'billing', icon:'💳', label:'Billing & Plans' },
   { id:'integrations', icon:'🔌', label:'Integration Center' },
   // The visual field mapper (spec: docs/coreswift-data-mapping-spec-2026-11-13.md).
   // It sits with the Integration Center because it consumes the same per-app connections.
@@ -763,9 +771,6 @@ const ADMIN_MENU = [
   // two knobs that decide whether an agreed tag mints a free account — and which plan it lands on —
   // were reachable only by curl. Two apps hand tags into this one, so the switch belongs on a screen.
   { id:'provisioning', icon:'🔗', label:'Tag Provisioning' },
-  { type:'group', icon:'💰', label:'Revenue', children:[
-    { id:'billing', icon:'💳', label:'Billing & Plans' },
-  ]},
   { type:'group', icon:'🔧', label:'Platform', children:[
     { id:'widgets', icon:'🧩', label:'Widgets' },
     { id:'native-apps', icon:'📱', label:'Native Apps' },
