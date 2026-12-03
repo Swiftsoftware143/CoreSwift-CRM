@@ -10,6 +10,53 @@ use uuid::Uuid;
 
 use crate::sql_json::{row_json, row_json_dml};
 
+/// Why a webhook action failed, and what the CALLER may do about it.
+///
+/// One `String` used to answer every failure with HTTP 400 (`webhook::handlers`), so an
+/// automation caller could not tell `native.connect` refusing an operator-only app (a
+/// PERMANENT decision) from a payload it had malformed (its own bug, fixable) — n8n retried
+/// the permission refusal for ever and a monitor could not tell a designed refusal from a
+/// dead action. The two classes are now distinct: a refusal is 403, a bad request is 400.
+/// Anything the caller cannot repair by changing the request keeps its old status, so no
+/// existing caller's behaviour changes except for the permission refusals.
+#[derive(Debug)]
+pub enum ActionError {
+    /// The request is wrong: unknown action, missing field, failed connection test.
+    BadRequest(String),
+    /// The caller may not perform this action at all — access level, ownership, plan gate.
+    /// Retrying the identical request can never succeed; the caller must change WHAT it asks.
+    Forbidden(String),
+}
+
+impl ActionError {
+    pub fn status(&self) -> u16 {
+        match self {
+            ActionError::BadRequest(_) => 400,
+            ActionError::Forbidden(_) => 403,
+        }
+    }
+    /// False for both: neither a malformed request nor a refusal is fixed by repeating it.
+    pub fn retryable(&self) -> bool {
+        false
+    }
+    pub fn message(&self) -> &str {
+        match self {
+            ActionError::BadRequest(m) | ActionError::Forbidden(m) => m,
+        }
+    }
+}
+
+impl From<String> for ActionError {
+    fn from(m: String) -> Self {
+        ActionError::BadRequest(m)
+    }
+}
+impl From<&str> for ActionError {
+    fn from(m: &str) -> Self {
+        ActionError::BadRequest(m.to_string())
+    }
+}
+
 /// Route a webhook action to the correct handler.
 /// Returns (status_code, response_body_json).
 pub async fn route_action(
@@ -18,7 +65,7 @@ pub async fn route_action(
     action: &str,
     params: Option<&serde_json::Value>,
     data: Option<&serde_json::Value>,
-) -> Result<(i32, serde_json::Value), String> {
+) -> Result<(i32, serde_json::Value), ActionError> {
     let start = std::time::Instant::now();
 
     let result = match action {
@@ -449,7 +496,7 @@ pub async fn route_action(
             .await
             {
                 Ok(v) => Ok((200, v)),
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(ActionError::BadRequest(e.to_string())),
             }
         }
         // Segmentation / campaign recommendation — the app's own `POST /api/ai/recommend`
@@ -496,7 +543,7 @@ pub async fn route_action(
                 .find(|a| a.slug == app_slug)
                 .ok_or_else(|| format!("App '{}' not found", app_slug))?;
             if let Some(reason) = crate::native_apps::connectors::connect_refusal(app, false) {
-                return Err(reason);
+                return Err(ActionError::Forbidden(reason));
             }
             let plaintext = body.get("credentials").ok_or("credentials required")?;
             // Test with the caller's own plaintext, BEFORE anything is stored, and refuse
@@ -504,7 +551,7 @@ pub async fn route_action(
             let (test_ok, test_msg, _latency) =
                 crate::native_apps::connectors::test_connection(app_slug, plaintext).await;
             if !test_ok {
-                return Err(format!("Connection test failed: {}", test_msg));
+                return Err(format!("Connection test failed: {}", test_msg).into());
             }
             // SEAL before storing: this is the SECOND writer of `app_connections.credentials`
             // (the other is `native_apps::handlers::connect_app`), and a credential at rest is
@@ -850,13 +897,14 @@ pub async fn route_action(
                 return Err(
                     "stripe_customer_id is not a field of a business profile: this action stores \
                      business_name, current_state and subscription_active only"
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 );
             }
 
             // Nothing to do — the same refusal the old builder answered with an empty SET list.
             if name.is_none() && state.is_none() && sub.is_none() {
-                return Err("no fields to update".to_string());
+                return Err("no fields to update".to_string().into());
             }
 
             const UPDATE_LISTING: &str = "UPDATE business_profiles SET \
@@ -1229,7 +1277,7 @@ pub async fn route_action(
                 .execute(db).await
                 .map_err(|e| format!("DB error: {}", e))?;
             } else {
-                return Err("webhook_id or token required".to_string());
+                return Err("webhook_id or token required".to_string().into());
             }
             Ok((200, json!({"revoked": true})))
         }
@@ -1528,7 +1576,7 @@ pub async fn route_action(
             Ok((200, json!({"results": results, "query": q})))
         }
 
-        _ => Err(format!("Unknown action: {}", action)),
+        _ => Err(format!("Unknown action: {}", action).into()),
     };
 
     let elapsed = start.elapsed().as_millis() as i64;

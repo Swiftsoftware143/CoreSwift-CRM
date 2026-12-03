@@ -121,7 +121,11 @@ pub async fn handle_webhook(
                 .into_response()
         }
         Err(e) => {
-            // Log failure
+            // Log failure. The status is the ERROR's own class (403 for a permission refusal,
+            // 400 for a bad request) instead of a blanket 400, so the log row and the caller
+            // agree with each other and with what actually happened.
+            let status = e.status();
+            let message = e.message().to_string();
             let _ = sqlx::query(
                 "INSERT INTO automation_webhook_logs (id, webhook_id, action, request_body, response_status, response_body, created_at) VALUES ($1, $2, $3, $4, $5, $6, NOW())"
             )
@@ -129,16 +133,17 @@ pub async fn handle_webhook(
             .bind(webhook.id)
             .bind(&action)
             .bind(json!({"params": params, "data": data}))
-            .bind(400)
-            .bind(&e)
+            .bind(status as i32)
+            .bind(&message)
             .execute(&s.db).await;
 
             (
-                StatusCode::BAD_REQUEST,
+                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
                 Json(json!({
                     "success": false,
                     "action": action,
-                    "error": e,
+                    "error": message,
+                    "retryable": e.retryable(),
                     "elapsed_ms": start.elapsed().as_millis() as i64,
                 })),
             )
