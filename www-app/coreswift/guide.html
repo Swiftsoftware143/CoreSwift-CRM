@@ -1666,7 +1666,7 @@ DELETE /api/comms/templates/:id</pre>
 
   <div class="card">
     <h3>Admin: Users &amp; Accounts</h3>
-    <p>People live on the <strong>Users</strong> screen &#8212; every account's users in one list with name, email, role and joined date. Workspaces live on their own <strong>Workspaces</strong> screen &#8212; one row per customer workspace with its owner, status, plan and created date, plus the bulk-retire controls; probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>, and your own portfolio companies are listed on <strong>Portfolio Companies</strong> instead.</p>
+    <p>People live on the <strong>Users</strong> screen &#8212; every account's users in one list with name, email, role, the plan their workspace is on, their workspace and joined date. Type in the <strong>search box</strong> to filter by name, email or workspace; the line above the list says exactly which people you are looking at (<em>Showing 1&#8211;50 of 137</em>), and <strong>Show more people</strong> appends the next page until you reach the end. Portfolio companies are left out unless you tick <strong>Include portfolio companies</strong>, and test identities are left out unless you tick <strong>Include test identities</strong> &#8212; a test row is labelled <strong>test</strong> so it can never pass as a customer. Workspaces live on their own <strong>Workspaces</strong> screen &#8212; one row per customer workspace with its owner, status, plan and created date, plus the bulk-retire controls; probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>, and your own portfolio companies are listed on <strong>Portfolio Companies</strong> instead.</p>
     <pre>GET /api/admin/users
 GET /api/admin/tenants</pre>
   </div>

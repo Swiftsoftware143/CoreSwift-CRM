@@ -6,30 +6,19 @@
 
 
 // ========== ASYNC TAB LOADERS (fetch real data) ==========
-// Harness identities (fleet walkers + the tenancy canary) live on RESERVED addresses — RFC 2606 /
-// 6761 domains that can never receive mail — and the send path already suppresses them at source.
-// They are machinery, not customers, so the operator's People list hides them by default with an
-// always-available Show control (the same contract the sibling apps' account lists ship).
+// Harness identities live in DELIBERATE TEST workspaces (`tenants.probe_harness IS NOT NULL`), and
+// only the SERVER knows that truth. Until 2026-12-02 this screen hid them by GUESSING from the address
+// shape, which both badged real people whose address looks probe-ish and could miss a probe with a
+// plain address; worse, the server's own `?include_probe=1` door (added 2026-11-30) had no screen at
+// all, so an operator could not reach the harness rows to audit them. The list now asks the server,
+// and this switch is the control that sends it.
 let CS_SHOW_TEST_USERS = false;
-function csIsTestIdentity(email) {
-  const e = String(email || '').trim().toLowerCase();
-  if (!e || e.indexOf('@') < 1) return false;
-  const at = e.lastIndexOf('@');
-  const local = e.slice(0, at);
-  const domain = e.slice(at + 1);
-  // OUR OWN DOMAIN IS NOT A CUSTOMER DOMAIN (measured live 2026-11-30): the fleet's harnesses mint
-  // fixtures on `swiftsoftware.dev` and this screen listed `verify-fixture-…@swiftsoftware.dev`
-  // ("Console Boot Verify") among the people as if it had signed up, while the note below claimed
-  // only probe* rows were hidden. The local-part prefixes here are the same set the fleet's own
-  // probe predicate uses (probe/canary/verify/bounce+/smoke/synthetic/fixture/test), so a fixture
-  // cannot reappear as a customer under a name another harness invents tomorrow.
-  if (domain === 'swiftsoftware.dev' || domain.endsWith('.swiftsoftware.dev')) {
-    return /^(probe|canary|verify|bounce\+|smoke|synthetic|fixture|test)[-._+]?/.test(local)
-      || local.indexOf('fixture') !== -1;
-  }
-  if (domain === 'example.com' || domain === 'example.net' || domain === 'example.org') return true;
-  return /\.(invalid|test|example|localhost)$/.test(domain);
-}
+// PAGING (2026-12-02). The API has honoured page/per_page since 2026-11-25 and the console pinned one
+// fixed page of 50 with no way past it, so on a workspace with more than 50 people the rest were
+// unreachable and the caption ("137 people") sat above 50 rows. These three hold the rendered state.
+let USERS_PAGE = 1;
+let USERS_ACCUM = [];      // the rows rendered so far (pages 1..n)
+let USERS_TOTAL = 0;       // the server's filtered total for the current query
   // Delete a person across tenants (platform admin only). One request, one answer: the API decides
   // whether the row goes or the action is refused, and the sentence the operator reads is the API's.
   window.csDeleteUser = async function (id, email) {
@@ -1239,7 +1228,11 @@ TAB_RENDERERS['users'] = () => {
         ' oninput="csUsersSearch(this.value)"' +
         ' style="padding:8px 10px;border:1px solid var(--border,#333);border-radius:6px;background:var(--bg-secondary,#111);color:inherit;font-size:.85rem;min-width:260px">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:.85rem">' +
-        '<input type="checkbox" id="usersIncludePortfolio" onchange="TAB_LOADERS[\'users\']()"> Include portfolio companies</label></div>') +
+        '<input type="checkbox" id="usersIncludePortfolio" onchange="csUsersFilterChange()"> Include portfolio companies</label>' +
+        // Harness workspaces are hidden by the SERVER unless asked for. This control asks, so the
+        // operator can audit them without them posing as customers.
+        '<label style="display:inline-flex;align-items:center;gap:6px;font-size:.85rem">' +
+        '<input type="checkbox" id="usersIncludeProbe" onchange="csUsersFilterChange()"> Include test identities</label></div>') +
     '<div id="usersCount" style="font-size:.82rem;color:var(--text-secondary);margin:2px 2px 8px"></div>' +
     '<div id="usersTable"><div class="loading-wrap"><div class="spinner"></div> Loading users...</div></div>';
   };
@@ -1316,35 +1309,52 @@ let USERS_Q = '';
 async function csUsersSearch(v) {
   USERS_Q = (v || '').trim();
   clearTimeout(window.__csUsersSearchT);
-  window.__csUsersSearchT = setTimeout(function () { csLoadUsersTable(); }, 300);
+  window.__csUsersSearchT = setTimeout(function () { csLoadUsersTable(1, false); }, 300);
 }
 
-async function csLoadUsersTable() {
+// A filter change starts a new query: page 1, replace (never append onto the other filter's rows).
+function csUsersFilterChange() {
+  csLoadUsersTable(1, false);
+}
+
+// The next page of the SAME query. Appends, so the rows already on screen (and the operator's place
+// in them) are untouched.
+function csUsersMore() {
+  if (USERS_ACCUM.length >= USERS_TOTAL) return;
+  const next = Math.floor(USERS_ACCUM.length / 50) + 1;
+  csLoadUsersTable(next, true);
+}
+
+async function csLoadUsersTable(page, append) {
     // GET /api/users was never registered (404). People across all tenants live next to the
     // tenant list, under the platform-admin gate: GET /api/admin/users.
-    // HARNESS TRAFFIC IS NOT A CUSTOMER (measured live 2026-11-09 on this install): the fleet's
-    // walkers and the tenancy canary mint REAL rows on reserved addresses, and this screen listed
-    // "Tenancy Canary A/B" (probe-canary-*@swiftsoftware.dev) among the people as if they had
-    // signed up. Every sibling app hides harness rows from the operator's list (FunnelSwift
-    // `?include_probe`, ADASwift, MissedCall, WorkflowSwift, IncentiveSwift), so the count the
-    // owner reads here disagreed with the one he reads everywhere else. The filter lives in the
-    // console because this app's People list is the only reader; a Show/Hide control keeps the
-    // hidden rows auditable for support instead of losing them.
+    //
+    // HARNESS AND PORTFOLIO ROWS ARE THE SERVER'S DECISION (2026-12-02). The endpoint hides both
+    // populations by default and offers `?include_probe=1` / `?include_portfolio=true`; the two
+    // checkboxes in the page header are those two doors. This screen used to hide test identities by
+    // matching the ADDRESS SHAPE, which missed a probe with a plain address and could hide a real
+    // person whose address merely looked like one — and the server's own include_probe door had no
+    // screen at all, so the harness rows could not be audited from here.
+    //
+    // PAGING (2026-12-02). `page`/`per_page` have been server features since 2026-11-25 but this list
+    // asked for one fixed page of 50 and stopped: on a platform with more people than that, the rest
+    // were unreachable and the caption ("137 people") sat above 50 rows. Each page appends, and the
+    // caption states exactly which rows of how many are on screen.
+    page = (page && page > 0) ? page : 1;
     const el = document.getElementById('usersTable');
     if (!el) return;
     try {
-      // Portfolio companies are excluded by the SERVER unless asked for (David, 2026-11-21): the
-      // page is about customers, and the owner's own companies have their own screen with an Open
-      // button. The toggle asks for them back, and then every row says which it is.
       const wantPortfolio = !!(document.getElementById('usersIncludePortfolio') || {}).checked;
-      const d = await API.get('/admin/users?per_page=50' + (wantPortfolio ? '&include_portfolio=true' : '')
+      const wantProbe = !!(document.getElementById('usersIncludeProbe') || {}).checked;
+      CS_SHOW_TEST_USERS = wantProbe;
+      const d = await API.get('/admin/users?per_page=50&page=' + page
+        + (wantPortfolio ? '&include_portfolio=true' : '')
+        + (wantProbe ? '&include_probe=1' : '')
         + (USERS_Q ? '&q=' + encodeURIComponent(USERS_Q) : ''));
-      const allUsers = (d && d.users) || [];
-      const testUsers = allUsers.filter(u => csIsTestIdentity(u.email));
-      const users = CS_SHOW_TEST_USERS ? allUsers : allUsers.filter(u => !csIsTestIdentity(u.email));
+      const users = (d && d.users) || [];
       const meId = (STATE && STATE.user && STATE.user.id) || null;
       const meEmail = ((STATE && STATE.user && STATE.user.email) || '').toLowerCase();
-      const rows = users.slice(0, 50).map(u => [
+      const rows = users.map(u => [
         escapeHtml(u.name || '—'),
         escapeHtml(u.email || '—'),
         `<span class="badge ${u.is_platform_admin?'badge-primary':'badge-muted'}">${escapeHtml(roleLabel(u.role))}${u.is_platform_admin?' · platform':''}</span>`,
@@ -1355,7 +1365,8 @@ async function csLoadUsersTable() {
         (u.plan_name
           ? `<span class="badge badge-primary" title="${escapeHtmlAttr(u.plan_slug || '')}">${escapeHtml(u.plan_name)}</span>`
           : '<span class="badge badge-muted" title="this workspace has no plan row">no plan</span>'),
-        escapeHtml(u.tenant_name || '—') + (u.is_portfolio ? ' <span class="badge badge-muted">portfolio</span>' : ''),
+        escapeHtml(u.tenant_name || '—') + (u.is_portfolio ? ' <span class="badge badge-muted">portfolio</span>' : '')
+          + (u.is_probe ? ' <span class="badge badge-muted">test</span>' : ''),
         escapeHtml(u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'),
         // DELETE A PERSON (kanban t_d7474aee). The control says "permanently" because the API removes
         // the row; the confirm says what survives, so nobody presses it expecting a flag flip. The
@@ -1367,25 +1378,30 @@ async function csLoadUsersTable() {
             + ' onclick="csDeleteUser(this.dataset.delUserId, this.dataset.delEmail)">Delete</button>'
           : '<span class="badge badge-muted" title="you are signed in as this account">you</span>'
       ]);
-      const note = testUsers.length
-        ? '<p style="font-size:12px;color:var(--text-secondary);margin:6px 2px">' + testUsers.length
-          + ' test identit' + (testUsers.length === 1 ? 'y is' : 'ies are') + ' hidden — these are harness rows on reserved addresses, not customers. '
-          + '<button class="btn btn-ghost btn-xs" onclick="CS_SHOW_TEST_USERS=!CS_SHOW_TEST_USERS;TAB_LOADERS[\'users\']();">'
-          + (CS_SHOW_TEST_USERS ? 'Hide test identities' : 'Show ' + testUsers.length + ' test identities') + '</button></p>'
+      USERS_ACCUM = append ? USERS_ACCUM.concat(rows) : rows;
+      USERS_PAGE = page;
+      USERS_TOTAL = (d && typeof d.count === 'number') ? d.count : USERS_ACCUM.length;
+      const more = (USERS_ACCUM.length < USERS_TOTAL && rows.length > 0)
+        ? '<div style="text-align:center;margin:12px 0"><button class="btn btn-secondary btn-sm" id="usersMoreBtn" onclick="csUsersMore()">Show more people</button></div>'
         : '';
       el.innerHTML = dataTable(
-        ['Name','Email','Role','Plan','Account','Created',''], rows,
-        'No users yet.'
-      ) + note;
+        ['Name','Email','Role','Plan','Account','Created',''], USERS_ACCUM,
+        (USERS_Q ? 'Nobody matches your search' : 'No users yet.')
+      ) + more;
       const cnt = document.getElementById('usersCount');
       if (cnt) {
-        const total = (d && typeof d.count === 'number') ? d.count : users.length;
-        cnt.textContent = USERS_Q
-          ? total + (total === 1 ? ' person matches “' : ' people match “') + USERS_Q + '”'
-          : total + (total === 1 ? ' person' : ' people');
+        const shown = USERS_ACCUM.length;
+        const range = shown ? ('1–' + shown) : '0';
+        cnt.textContent = (USERS_TOTAL === 0)
+          ? (USERS_Q ? 'No people match “' + USERS_Q + '”' : 'No people yet')
+          : ('Showing ' + range + ' of ' + USERS_TOTAL + (USERS_TOTAL === 1 ? ' person' : ' people')
+             + (USERS_Q ? ' matching “' + USERS_Q + '”' : '')
+             + ((wantProbe || wantPortfolio) ? ' (filtered)' : ''));
       }
     } catch(e) {
-      el.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Users: ${escapeHtml(e.message)}</p></div></div>`;
+      const info = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Users: ${escapeHtml(e.message)}</p></div></div>`;
+      if (append) { try { toast('Could not load more people: ' + e.message, 'error'); } catch (_) {} }
+      else { el.innerHTML = info; }
     }
   }
-TAB_LOADERS['users'] = async () => { await csLoadUsersTable(); };
+TAB_LOADERS['users'] = async () => { await csLoadUsersTable(1, false); };
