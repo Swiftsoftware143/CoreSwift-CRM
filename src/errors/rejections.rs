@@ -30,39 +30,77 @@ use serde_json::json;
 /// the cap only exists so a streaming or huge response can never be buffered here.
 const MAX_REJECTION_BODY: usize = 8 * 1024;
 
+/// The field name axum named in its own refusal, when it named one.
+///
+/// axum's own text is `Failed to deserialize query string: missing field \`from\``, or
+/// `Failed to deserialize the JSON body into the target type: missing field \`email\` at line 1 …`.
+/// The name is a schema identifier the route already publishes (it is exactly the field a caller
+/// must send), so naming it back is help, never a leak. Only the FIRST marker is read: that is the
+/// detail the caller has to supply to get past the door.
+fn missing_field(raw: &str) -> Option<&str> {
+    const MARK: &str = "missing field `";
+    let at = raw.find(MARK)? + MARK.len();
+    let rest = &raw[at..];
+    let end = rest.find('`')?;
+    let name = &rest[..end];
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(name)
+}
+
 /// The caller-facing sentence for one of axum's refusal families, with the status it keeps.
 ///
 /// `None` = not a family this layer knows, so the response is left exactly as it was.
-fn sentence_for(status: StatusCode, raw: &str) -> Option<&'static str> {
+fn sentence_for(status: StatusCode, raw: &str) -> Option<String> {
     // 413 — the body was larger than the door allows. The upload screens say their own limit, so this
     // sentence only has to say that the file was the problem, not the form.
     if status == StatusCode::PAYLOAD_TOO_LARGE {
-        return Some("That file is too large to upload here. Try a smaller one.");
+        return Some("That file is too large to upload here. Try a smaller one.".to_string());
     }
     // 415 / 422 — the body arrived in a shape this route cannot read.
     if status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
         return Some(
-            "We could not read that request. Please try again from the screen you were using.",
+            "We could not read that request. Please try again from the screen you were using."
+                .to_string(),
         );
     }
     if raw.starts_with("Failed to deserialize the JSON body")
         || raw.contains("Failed to parse the request body as JSON")
     {
-        return Some(
-            "We could not read that request. Please check what you filled in and try again.",
-        );
+        // A missing FIELD is the one JSON refusal the caller can act on by name; every other JSON
+        // refusal stays the general sentence (naming a type mismatch would describe our structs).
+        return Some(match missing_field(raw) {
+            Some(field) => format!("This request is missing a required field: {field}."),
+            None => {
+                "We could not read that request. Please check what you filled in and try again."
+                    .to_string()
+            }
+        });
     }
     if raw.starts_with("Failed to deserialize query string") {
-        return Some("That request was missing a detail it needs. Please go back and try again.");
+        // The public booking read is the caller most likely to see this one (it needs `from` and
+        // `to`), and until 2026-12-03 it could only say "a detail it needs". axum names the field,
+        // so the answer does too.
+        return Some(match missing_field(raw) {
+            Some(field) => format!("That request is missing a required detail: {field}."),
+            None => "That request was missing a detail it needs. Please go back and try again."
+                .to_string(),
+        });
     }
     if raw.starts_with("Failed to deserialize path")
         || raw.starts_with("Invalid URL")
         || raw.contains("UUID parsing failed")
     {
-        return Some("That link is not valid. Open the item again from your list.");
+        return Some("That link is not valid. Open the item again from your list.".to_string());
     }
     if raw.contains("Request body did not contain valid UTF-8") {
-        return Some("We could not read that request. Please try again.");
+        return Some("We could not read that request. Please try again.".to_string());
     }
     None
 }
@@ -111,4 +149,70 @@ pub async fn plain_english_rejections(req: Request, next: Next) -> Response {
 
     let body = json!({ "error": true, "message": message, "code": status.as_u16() });
     (status, axum::Json(body)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_field_reads_axum_own_words() {
+        assert_eq!(
+            missing_field("Failed to deserialize query string: missing field `from`"),
+            Some("from")
+        );
+        assert_eq!(
+            missing_field(
+                "Failed to deserialize the JSON body into the target type: missing field `email` \
+                 at line 1 column 40"
+            ),
+            Some("email")
+        );
+        // Nothing named, or something that is not a field identifier: no guess.
+        assert_eq!(missing_field("Failed to deserialize query string"), None);
+        assert_eq!(missing_field("missing field ``"), None);
+        assert_eq!(missing_field("missing field `a b`"), None);
+    }
+
+    #[test]
+    fn query_refusal_names_the_detail_and_keeps_the_generic_fallback() {
+        let named = sentence_for(
+            StatusCode::BAD_REQUEST,
+            "Failed to deserialize query string: missing field `to`",
+        );
+        assert_eq!(
+            named.as_deref(),
+            Some("That request is missing a required detail: to.")
+        );
+        let generic = sentence_for(
+            StatusCode::BAD_REQUEST,
+            "Failed to deserialize query string: invalid digit found in string",
+        );
+        assert_eq!(
+            generic.as_deref(),
+            Some("That request was missing a detail it needs. Please go back and try again.")
+        );
+    }
+
+    #[test]
+    fn json_refusal_names_a_missing_field_and_does_not_name_a_type_mismatch() {
+        let named = sentence_for(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Failed to deserialize the JSON body into the target type: missing field `name` at \
+             line 1 column 2",
+        );
+        assert_eq!(
+            named.as_deref(),
+            Some("This request is missing a required field: name.")
+        );
+        let type_mismatch = sentence_for(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Failed to deserialize the JSON body into the target type: invalid type: integer \
+             `7`, expected a string at line 1 column 12",
+        );
+        assert_eq!(
+            type_mismatch.as_deref(),
+            Some("We could not read that request. Please check what you filled in and try again.")
+        );
+    }
 }
