@@ -648,6 +648,18 @@ function bkListPanel() {
     return '<tr onclick="bkOpen(\'' + c.id + '\')" style="cursor:pointer">' +
       '<td><strong>' + escapeHtml(c.name) + '</strong><div class="muted" style="font-size:12px">/' + escapeHtml(c.slug) + '</div></td>' +
       '<td><span class="badge">' + bkTypeWords(c.kind) + '</span></td>' +
+      // CAN A CUSTOMER BOOK IT, on the list (2026-12-02): the detail screen answered this and the list
+      // did not, so a calendar offering nothing read exactly like a working one. The server resolves it
+      // with the same predicate the detail screen uses, so the two cannot disagree.
+      (function () {
+        if (c.bookable_now) {
+          return '<td><span class="badge" style="background:#059669;color:#fff">Bookable now</span></td>';
+        }
+        var needs = (c.readiness_needs && c.readiness_needs.length) ? c.readiness_needs.join(' and ') : '';
+        return '<td><span class="badge" style="background:#b45309;color:#fff">Not bookable</span>' +
+          (needs ? '<div class="muted" style="font-size:12px;margin-top:2px">needs ' + escapeHtml(needs) + '</div>' : '') +
+          '</td>';
+      })() +
       // WHICH WORKSPACE (2026-11-23): calendars belong to one, and an account with a calendar per
       // newsletter is unreadable without it.
       '<td class="muted">' + escapeHtml(c.workspace_name || 'Default workspace') + '</td>' +
@@ -658,7 +670,7 @@ function bkListPanel() {
         '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkOpen(\'' + c.id + '\')">Open</button></td></tr>';
   }).join('');
   return bkHostPanel() +
-    '<div class="card"><table class="table"><thead><tr><th>Calendar</th><th>Type</th><th>Workspace</th><th>Currency</th><th>Time zone</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    '<div class="card"><table class="table"><thead><tr><th>Calendar</th><th>Type</th><th>Can customers book?</th><th>Workspace</th><th>Currency</th><th>Time zone</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
 
 /* COPY A CALENDAR — ASK THE TWO THINGS THAT MAKE THE COPY USEFUL (David, 2026-11-23).

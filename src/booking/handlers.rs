@@ -58,6 +58,10 @@ pub async fn list_calendars(
         .into_iter()
         .map(|(id, wid, name)| (id, (wid, name)))
         .collect();
+    // CAN A CUSTOMER BOOK IT, next to its name (2026-12-02): the detail screen has answered this since
+    // 2026-11-20, but the LIST did not — so a calendar offering nothing looked exactly like a working one
+    // until the owner opened it. Same predicate as the detail screen and the summary report.
+    let counts = bookable_counts_by_calendar(&pool, t.0).await?;
     let mut out: Vec<Value> = Vec::with_capacity(calendars.len());
     for cal in calendars {
         // A calendar that cannot be serialised is not a request to fail: it is appended as null and
@@ -67,6 +71,11 @@ pub async fn list_calendars(
             let (wid, name) = map.get(&cal.id).cloned().unwrap_or((None, None));
             obj.insert("workspace_id".into(), json!(wid));
             obj.insert("workspace_name".into(), json!(name));
+            let c = counts.get(&cal.id).copied().unwrap_or_default();
+            let (bookable_now, needs) =
+                bookable_verdict(cal.kind.as_str(), c.resources, c.hour_rules, c.open_slots);
+            obj.insert("bookable_now".into(), json!(bookable_now));
+            obj.insert("readiness_needs".into(), json!(needs));
         }
         out.push(v);
     }
@@ -115,15 +124,16 @@ pub async fn calendars_summary(
     State(pool): State<PgPool>,
     Extension(t): Extension<TenantId>,
 ) -> Result<Json<Value>> {
-    let calendars: Vec<(Uuid, String, String, Option<Uuid>, Option<String>)> = sqlx::query_as(
-        "SELECT c.id, c.name, c.slug, c.workspace_id, w.name \
+    let calendars: Vec<(Uuid, String, String, Option<Uuid>, Option<String>, String)> =
+        sqlx::query_as(
+            "SELECT c.id, c.name, c.slug, c.workspace_id, w.name, c.kind \
            FROM booking_calendars c LEFT JOIN workspaces w ON w.id = c.workspace_id \
           WHERE c.tenant_id = $1 AND c.is_active \
           ORDER BY w.name NULLS LAST, c.name",
-    )
-    .bind(t.0)
-    .fetch_all(&pool)
-    .await?;
+        )
+        .bind(t.0)
+        .fetch_all(&pool)
+        .await?;
 
     let hosts: Vec<(Uuid, String, Option<String>, String)> = sqlx::query_as(
         "SELECT workspace_id, subdomain, custom_domain, custom_domain_status \
@@ -139,10 +149,13 @@ pub async fn calendars_summary(
             .await?;
     let system = std::env::var("APP_DOMAIN").unwrap_or_else(|_| "coreswiftcrm.com".to_string());
 
+    // The same verdict the list and the detail screen show, computed from the same counts query.
+    let bookable = bookable_counts_by_calendar(&pool, t.0).await?;
+
     let mut out: Vec<Value> = Vec::with_capacity(calendars.len());
     let mut problems: Vec<String> = Vec::new();
 
-    for (cal_id, name, slug, workspace_id, workspace_name) in calendars {
+    for (cal_id, name, slug, workspace_id, workspace_name, kind) in calendars {
         // Positions, with what is actually on sale: open dated slots and how many are taken.
         let positions: Vec<(Uuid, String, i64, Option<i64>, i32, i32, bool)> = sqlx::query_as(
             "SELECT r.id, r.name, r.price_cents, r.compare_at_price_cents, r.capacity, r.duration_min,
@@ -312,10 +325,16 @@ pub async fn calendars_summary(
             ));
         }
 
+        let bc = bookable.get(&cal_id).copied().unwrap_or_default();
+        let (bookable_now, needs) =
+            bookable_verdict(&kind, bc.resources, bc.hour_rules, bc.open_slots);
+
         out.push(json!({
             "id": cal_id,
             "name": name,
             "slug": slug,
+            "bookable_now": bookable_now,
+            "readiness_needs": needs,
             "workspace": workspace_name,
             "workspace_id": workspace_id,
             "public_url": subdomain.as_ref().map(|s| format!("https://{s}.{system}/b/{slug}")),
@@ -342,6 +361,22 @@ pub async fn calendars_summary(
             list,
             c["public_url"].as_str().unwrap_or("(no address)")
         ));
+        let needs: Vec<String> = c["readiness_needs"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let verdict = if c["bookable_now"].as_bool().unwrap_or(false) {
+            "bookable now".to_string()
+        } else {
+            format!("NOT bookable yet — needs {}", needs.join(" and "))
+        };
+        let last = lines.len() - 1;
+        lines[last].push_str(" | ");
+        lines[last].push_str(&verdict);
     }
 
     Ok(Json(json!({
@@ -1560,6 +1595,77 @@ pub struct AdminBookingBody {
 
 fn default_true() -> bool {
     true
+}
+
+/// ONE predicate for "can a customer book this right now" (2026-12-02): the per-calendar readiness
+/// screen, the calendar list and the summary report all read this, so the three cannot disagree.
+/// `resources` counts active positions; for an appointment calendar `hour_rules` is weekly windows,
+/// and for every other kind `open_slots` is dated positions on sale ahead.
+fn bookable_verdict(
+    kind: &str,
+    resources: i64,
+    hour_rules: i64,
+    open_slots: i64,
+) -> (bool, Vec<&'static str>) {
+    let mut needs: Vec<&'static str> = Vec::new();
+    if resources <= 0 {
+        needs.push("a bookable position");
+    }
+    let availability_ok = if kind == "appointment" {
+        hour_rules > 0
+    } else {
+        open_slots > 0
+    };
+    if !availability_ok {
+        needs.push(if kind == "appointment" {
+            "opening hours"
+        } else {
+            "open dates"
+        });
+    }
+    (needs.is_empty(), needs)
+}
+
+/// The three counts `bookable_verdict` needs, for every calendar on one account, in ONE query.
+#[derive(Default, Clone, Copy)]
+struct BookableCounts {
+    resources: i64,
+    hour_rules: i64,
+    open_slots: i64,
+}
+
+async fn bookable_counts_by_calendar(
+    pool: &PgPool,
+    tenant: Uuid,
+) -> Result<std::collections::HashMap<Uuid, BookableCounts>> {
+    let rows: Vec<(Uuid, i64, i64, i64)> = sqlx::query_as(
+        "SELECT c.id, \
+                count(DISTINCT r.id)::bigint, \
+                count(DISTINCT rr.id)::bigint, \
+                count(DISTINCT s.id)::bigint \
+           FROM booking_calendars c \
+           LEFT JOIN booking_resources r ON r.calendar_id = c.id AND r.active \
+           LEFT JOIN booking_availability_rules rr ON rr.resource_id = r.id \
+           LEFT JOIN booking_slots s ON s.resource_id = r.id AND s.status = 'open' AND s.starts_at > now() \
+          WHERE c.tenant_id = $1 \
+          GROUP BY c.id",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, resources, hour_rules, open_slots)| {
+            (
+                id,
+                BookableCounts {
+                    resources,
+                    hour_rules,
+                    open_slots,
+                },
+            )
+        })
+        .collect())
 }
 
 /// CAN A CUSTOMER BOOK THIS CALENDAR RIGHT NOW, AND IF NOT WHY (David, 2026-11-20).
