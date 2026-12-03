@@ -26,8 +26,19 @@
 //!   3. default `https://coreswiftcrm.com`
 //!
 //! ## Endpoints (mounted at /api/external)
-//!     GET  /api/external/lists     → { "lists": [ {id, name, description, list_type, member_count, is_active} ] }
+//!     GET  /api/external/lists     → { items, total, has_more, returned, lists }  (paginated)
+//!     GET  /api/external/contacts  → { items, total, has_more, returned, contacts } (paginated, tags inline)
 //!     POST /api/external/contacts  → 201 { id, source_app, list_assigned, tags_applied, auto_created_fields }
+//!
+//! ## Paging contract (kanban t_56f9f06e, measured by giraudy-ceo 2026-12-03)
+//!   Every collection on this surface takes `limit` (1..=500, default 100) and `offset`
+//!   (`skip` accepted as an alias). The envelope always carries `items` (the page), `total`
+//!   (the workspace's whole count, key-scoped), `has_more` (is there a page after this one)
+//!   and `returned` (the page size), plus the collection's legacy key (`contacts` / `lists`)
+//!   so a client written against the old shape keeps reading. ONE code path pages every
+//!   collection: `offset += returned` until `has_more` is false.
+//!   Contact records carry `tags` (tag NAMES) and `list_ids` inline, so a key can verify what
+//!   it pushed — the console's /api/tags/entity/... read-back stays closed to keys.
 //!
 //! ## DEAL WRITER (David, 2026-11-20 — kanban t_2df68850)
 //!     GET   /api/external/deals                            → { deals, returned, total } (key-scoped)
@@ -602,6 +613,24 @@ pub(crate) async fn set_field_value(
 
 // ---------------- Handlers ----------------
 
+/// The paging window for every collection on the key surface: `limit` (1..=500, default 100)
+/// and `offset` (`skip` accepted as an alias, floored at 0). One helper so contacts and lists
+/// page the same way through one client code path.
+fn page_window(q: &std::collections::HashMap<String, String>) -> (i64, i64) {
+    let limit: i64 = q
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(100)
+        .clamp(1, 500);
+    let offset: i64 = q
+        .get("offset")
+        .or_else(|| q.get("skip"))
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0)
+        .max(0);
+    (limit, offset)
+}
+
 /// GET /api/external/lists — list the tenant's lists.
 /// GET /api/external/contacts — the READ arm for contacts on the issued-key surface.
 ///
@@ -609,46 +638,123 @@ pub(crate) async fn set_field_value(
 /// answered 405 - contacts were WRITABLE by a key and not READABLE by one, so the Giraudy CEO could not
 /// verify a contact count in an account he controls, whatever key he held. `/lists` could be read and
 /// `/contacts` could not, which is the shape of an oversight, not a policy.
+///
+/// Pagination completed 2026-12-03 (kanban t_56f9f06e, measured by giraudy-ceo): `limit` worked but
+/// `offset`/`skip` were ignored, so every page repeated the first one, there was no `has_more`, and the
+/// envelope did not match `/api/external/lists`. Reading a page past the first was impossible and the
+/// spec's one-code-path envelope was not there. Now: `limit` + `offset` (alias `skip`), ordered
+/// `created_at DESC, id DESC` so a page boundary is stable, and the envelope `{ items, total,
+/// has_more, returned }` with the legacy `contacts` key kept for existing readers.
+///
+/// Tags are inline on each contact (tag NAMES) and so are `list_ids`: a key can now prove that the
+/// `tags` it sent on create were applied, without widening the console's closed
+/// `/api/tags/entity/...` read-back (open item C2).
 pub async fn external_list_contacts(
     State(s): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _) = resolve_key(&s, &headers).await?;
-    let limit: i64 = q
-        .get("limit")
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(100)
-        .clamp(1, 500);
+    let (limit, offset) = page_window(&q);
 
     let rows = sqlx::query(
-        "SELECT id, email, first_name, last_name, phone, company, city, state, source,
-                score, score_category, is_active, created_at
-           FROM contacts WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2",
+        "SELECT id, email, first_name, last_name, phone, company, job_title, city, state,
+                country, source, score, score_category, is_active, last_contacted_at,
+                notes, created_at, updated_at
+           FROM contacts WHERE tenant_id = $1
+          ORDER BY created_at DESC, id DESC
+          LIMIT $2 OFFSET $3",
     )
     .bind(tenant_id)
     .bind(limit)
+    .bind(offset)
     .fetch_all(&s.db)
     .await
     .map_err(AppError::Database)?;
 
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.get::<Uuid, _>("id")).collect();
+
+    // Tag names and list ids for the page, one grouped read each rather than N+1 per contact.
+    let mut tags_by: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut lists_by: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    if !ids.is_empty() {
+        let tag_rows = sqlx::query(
+            "SELECT ta.entity_id, t.name
+               FROM tag_assignments ta
+               JOIN tags t ON t.id = ta.tag_id
+              WHERE ta.tenant_id = $1 AND ta.entity_type = 'contact'
+                AND ta.entity_id = ANY($2)
+              ORDER BY t.name",
+        )
+        .bind(tenant_id)
+        .bind(&ids)
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::Database)?;
+        for r in &tag_rows {
+            tags_by
+                .entry(r.get::<Uuid, _>("entity_id"))
+                .or_default()
+                .push(r.get::<String, _>("name"));
+        }
+
+        // contact_id already pins the workspace (ids come from this tenant's page), so this read
+        // does not need a tenant predicate of its own — and deliberately has none, so a membership
+        // row with a NULL tenant_id (older rows) still reports its list.
+        let list_rows =
+            sqlx::query("SELECT contact_id, list_id FROM list_members WHERE contact_id = ANY($1)")
+                .bind(&ids)
+                .fetch_all(&s.db)
+                .await
+                .map_err(AppError::Database)?;
+        for r in &list_rows {
+            lists_by
+                .entry(r.get::<Uuid, _>("contact_id"))
+                .or_default()
+                .push(r.get::<Uuid, _>("list_id").to_string());
+        }
+    }
+
     let contacts: Vec<Value> = rows
         .iter()
         .map(|r| {
+            let id = r.get::<Uuid, _>("id");
+            let first = r.get::<Option<String>, _>("first_name").unwrap_or_default();
+            let last = r.get::<Option<String>, _>("last_name").unwrap_or_default();
+            let name = format!("{} {}", first, last).trim().to_string();
+            let mut tags = tags_by.get(&id).cloned().unwrap_or_default();
+            tags.sort();
+            let mut list_ids = lists_by.get(&id).cloned().unwrap_or_default();
+            list_ids.sort();
             json!({
-                "id": r.get::<Uuid,_>("id").to_string(),
+                "id": id.to_string(),
+                "name": name,
                 "email": r.get::<Option<String>,_>("email"),
                 "first_name": r.get::<Option<String>,_>("first_name"),
                 "last_name": r.get::<Option<String>,_>("last_name"),
                 "phone": r.get::<Option<String>,_>("phone"),
                 "company": r.get::<Option<String>,_>("company"),
+                "job_title": r.get::<Option<String>,_>("job_title"),
                 "city": r.get::<Option<String>,_>("city"),
                 "state": r.get::<Option<String>,_>("state"),
+                "country": r.get::<Option<String>,_>("country"),
                 "source": r.get::<Option<String>,_>("source"),
                 "score": r.get::<Option<i32>,_>("score"),
                 "score_category": r.get::<Option<String>,_>("score_category"),
                 "is_active": r.get::<bool,_>("is_active"),
+                "last_contacted_at": r
+                    .get::<Option<chrono::DateTime<chrono::Utc>>,_>("last_contacted_at")
+                    .map(|d| d.to_rfc3339()),
+                "notes_excerpt": r
+                    .get::<Option<String>,_>("notes")
+                    .map(|n| n.chars().take(300).collect::<String>())
+                    .unwrap_or_default(),
+                "list_ids": list_ids,
+                "tags": tags,
                 "created_at": r.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
+                "updated_at": r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339(),
             })
         })
         .collect();
@@ -659,9 +765,17 @@ pub async fn external_list_contacts(
         .await
         .map_err(AppError::Database)?;
 
-    Ok(Json(
-        json!({ "contacts": contacts, "returned": contacts.len(), "total": total }),
-    ))
+    let returned = contacts.len();
+    let has_more = (offset + returned as i64) < total;
+    Ok(Json(json!({
+        "items": contacts,
+        "contacts": contacts.clone(),
+        "returned": returned,
+        "total": total,
+        "has_more": has_more,
+        "limit": limit,
+        "offset": offset,
+    })))
 }
 
 /// GET /api/external/deals — the READ arm for deals on the issued-key surface.
@@ -747,14 +861,18 @@ pub async fn external_list_deals(
 pub async fn external_list_lists(
     State(s): State<AppState>,
     headers: HeaderMap,
+    Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<impl IntoResponse> {
     let (tenant_id, _) = resolve_key(&s, &headers).await?;
+    let (limit, offset) = page_window(&q);
 
     let rows = sqlx::query(
         "SELECT id, name, description, list_type, member_count, is_active
-         FROM lists WHERE tenant_id = $1 ORDER BY name",
+         FROM lists WHERE tenant_id = $1 ORDER BY name, id LIMIT $2 OFFSET $3",
     )
     .bind(tenant_id)
+    .bind(limit)
+    .bind(offset)
     .fetch_all(&s.db)
     .await
     .map_err(AppError::Database)?;
@@ -773,7 +891,23 @@ pub async fn external_list_lists(
         })
         .collect();
 
-    Ok(Json(json!({ "lists": lists })))
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM lists WHERE tenant_id = $1")
+        .bind(tenant_id)
+        .fetch_one(&s.db)
+        .await
+        .map_err(AppError::Database)?;
+
+    let returned = lists.len();
+    let has_more = (offset + returned as i64) < total;
+    Ok(Json(json!({
+        "items": lists,
+        "lists": lists.clone(),
+        "returned": returned,
+        "total": total,
+        "has_more": has_more,
+        "limit": limit,
+        "offset": offset,
+    })))
 }
 
 /// POST /api/external/contacts — upsert contact + list + tags + field mapping.
