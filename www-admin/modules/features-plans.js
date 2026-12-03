@@ -193,9 +193,20 @@ function renderModuleMatrix() {
   }
   let h = '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;min-width:900px">' +
     '<thead><tr><th style="text-align:left;padding:8px;border-bottom:2px solid var(--border,#333)">Module / feature</th>';
+  // A COLUMN MUST SAY WHETHER A BUYER CAN PICK IT (measured 2026-12-03): seven identical columns
+  // named Inbox and Pro read as seven sellable levels, while `inbox` is a waiting-list plan and `pro`
+  // is retired. `is_active` now rides in the catalogue (module_registry::catalogue), so the header
+  // states it instead of leaving the operator to guess. The ticks stay editable — a waiting-list
+  // plan still needs its modules chosen before it goes on sale — they just cannot be mistaken for a
+  // sale.
+  const notOnSale = [];
   plans.forEach(p => {
-    h += '<th style="text-align:center;padding:8px;border-bottom:2px solid var(--border,#333)">' +
-      escapeHtml(p.name || p.slug) + '</th>';
+    const off = p.is_active === false;
+    if (off) notOnSale.push(p.name || p.slug);
+    h += '<th style="text-align:center;padding:8px;border-bottom:2px solid var(--border,#333)' + (off ? ';opacity:.72' : '') + '">' +
+      escapeHtml(p.name || p.slug) +
+      (off ? '<div style="font-size:10px;font-weight:600;letter-spacing:.04em;color:var(--warning,#d19a2a)">NOT ON SALE</div>' : '') +
+      '</th>';
   });
   h += '</tr></thead><tbody>';
   mods.forEach(m => {
@@ -252,7 +263,10 @@ function renderModuleMatrix() {
   h += '</tbody></table></div>' +
     '<p style="color:var(--text-secondary);margin-top:12px;max-width:900px">Tick a <strong>module</strong> to grant the whole tool to a plan, ' +
     'then fine-tune its individual <strong>features</strong> underneath. A feature of kind <em>limit</em> takes a number (leave it empty to switch the limit off). ' +
-    'Changes save immediately and are enforced on the next request; a key no plan has been assigned denies by default.</p>' +
+    'Changes save immediately and are enforced on the next request; a key no plan has been assigned denies by default.' +
+    (notOnSale.length ? ' <strong>A column marked NOT ON SALE</strong> (' + escapeHtml(notOnSale.join(', ')) +
+      ') is not a level a buyer can pick right now; its ticks are kept so the plan is ready the day it goes on sale, and they sell nothing until then.' : '') +
+    '</p>' +
     tenantOverrideCard();
   wrap.innerHTML = h;
   markPartialModules();
