@@ -1327,6 +1327,13 @@ TAB_LOADERS['users'] = async () => {
         escapeHtml(u.name || '—'),
         escapeHtml(u.email || '—'),
         `<span class="badge ${u.is_platform_admin?'badge-primary':'badge-muted'}">${escapeHtml(roleLabel(u.role))}${u.is_platform_admin?' · platform':''}</span>`,
+        // THE PLAN THE WORKSPACE IS ON (2026-12-02). The API resolves it from the workspace's own
+        // active `tenant_plans` row, so this column and Billing & Plans can never disagree. A
+        // workspace with no plan row says so plainly — "no plan" grants every key, and printing a
+        // guessed "Free" would state a level the customer is not on.
+        (u.plan_name
+          ? `<span class="badge badge-primary" title="${escapeHtmlAttr(u.plan_slug || '')}">${escapeHtml(u.plan_name)}</span>`
+          : '<span class="badge badge-muted" title="this workspace has no plan row">no plan</span>'),
         escapeHtml(u.tenant_name || '—') + (u.is_portfolio ? ' <span class="badge badge-muted">portfolio</span>' : ''),
         escapeHtml(u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'),
         // DELETE A PERSON (kanban t_d7474aee). The control says "permanently" because the API removes
@@ -1346,7 +1353,7 @@ TAB_LOADERS['users'] = async () => {
           + (CS_SHOW_TEST_USERS ? 'Hide test identities' : 'Show ' + testUsers.length + ' test identities') + '</button></p>'
         : '';
       el.innerHTML = dataTable(
-        ['Name','Email','Role','Account','Created',''], rows,
+        ['Name','Email','Role','Plan','Account','Created',''], rows,
         'No users yet.'
       ) + note;
     } catch(e) {
