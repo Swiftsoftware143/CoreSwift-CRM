@@ -198,6 +198,7 @@ pub async fn usage_ceiling(
 /// query error simply yields the old sentence.
 pub async fn limit_reached_error(
     db: &PgPool,
+    tenant_id: Uuid,
     key: &str,
     label: &str,
     plural: &str,
@@ -208,9 +209,21 @@ pub async fn limit_reached_error(
         "{} limit reached ({}/{}). Upgrade your plan for more {}.",
         label, usage, limit, plural
     );
+    // The workspace's OWN plan may already sell a bigger allowance (an operator override lowered
+    // this one). Naming a "next plan" there would be false — they already hold it — so say what
+    // actually happened and point at the operator.
+    if let Some(own) = own_plan_ceiling(db, tenant_id, key).await {
+        if own > limit {
+            msg.push_str(&format!(
+                " Your plan already includes {own} {plural} — this workspace's allowance was \
+                 lowered, so ask your operator to raise it."
+            ));
+            return AppError::UpgradeRequired(msg);
+        }
+    }
     if limit <= 0 {
-        // The module/ceiling is switched off on this plan: name the cheapest plan that includes it.
-        if let Some((name, price)) = next_plan_with(db, key).await {
+        // The ceiling is switched off on this plan: name the cheapest OTHER plan that has it.
+        if let Some((name, price)) = next_plan_with(db, tenant_id, key).await {
             msg.push_str(&price_sentence(&name, price));
         }
         return AppError::UpgradeRequired(msg);
@@ -224,33 +237,94 @@ pub async fn limit_reached_error(
           JOIN module_features f ON f.id = pf.module_feature_id
          WHERE f.key = $1 AND pf.enabled AND p.is_active
            AND pf.limit_value IS NOT NULL AND pf.limit_value > $2
+           AND p.id NOT IN (SELECT plan_id FROM tenant_plans
+                             WHERE tenant_id = $3 AND status = 'active')
          ORDER BY p.price_monthly ASC NULLS LAST
          LIMIT 1
         "#,
     )
     .bind(key)
     .bind(limit as f64)
+    .bind(tenant_id)
     .fetch_optional(db)
     .await
     .ok()
     .flatten();
-    match next {
-        Some((name, price, raises)) => msg.push_str(&format!(
-            " {name} raises that to {} for ${price:.0}/month.",
-            raises as i64
-        )),
-        None => {}
+    if let Some((name, price, raises)) = next {
+        msg.push_str(&raises_sentence(&name, price, raises as i64));
     }
     AppError::UpgradeRequired(msg)
 }
 
-/// `" <Plan> includes it for $N/month."` — shared with the module gate above.
+/// `" <Plan> includes it for $N/month."` — shared with the module gate below.
 fn price_sentence(name: &str, price: f64) -> String {
     if price > 0.0 {
         format!(" {name} includes it for ${price:.0}/month.")
     } else {
         format!(" {name} includes it at no cost.")
     }
+}
+
+/// `" <Plan> raises that to N for $X/month."` — the numeric-ceiling sibling of `price_sentence`.
+fn raises_sentence(name: &str, price: f64, raises: i64) -> String {
+    if price > 0.0 {
+        format!(" {name} raises that to {raises} for ${price:.0}/month.")
+    } else {
+        format!(" {name} raises that to {raises} at no cost.")
+    }
+}
+
+/// The ceiling the workspace's OWN active plan sells for `key`, ignoring overrides.
+///
+/// Used to tell "the plan does not have it" apart from "an operator lowered this workspace's
+/// allowance": only the first is an upsell, and naming the customer's own plan as the upgrade
+/// (measured 2026-12-03 on a Free probe with an override of 1: "Free raises that to 100 for
+/// $0/month") is nonsense a customer would rightly complain about.
+async fn own_plan_ceiling(db: &PgPool, tenant_id: Uuid, key: &str) -> Option<i64> {
+    let row: Option<(f64,)> = sqlx::query_as(
+        r#"
+        SELECT pf.limit_value::float8
+          FROM tenant_plans tp
+          JOIN plan_module_features pf ON pf.plan_id = tp.plan_id
+          JOIN module_features f ON f.id = pf.module_feature_id
+         WHERE tp.tenant_id = $1 AND tp.status = 'active'
+           AND f.key = $2 AND pf.enabled AND pf.limit_value IS NOT NULL
+         ORDER BY pf.limit_value DESC
+         LIMIT 1
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(key)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    row.map(|(v,)| v as i64)
+}
+
+/// Whether the workspace's OWN active plan GRANTS `key` (module arm or feature arm), ignoring
+/// overrides. `false` on any query error, so a failure can only ever under-claim.
+async fn own_plan_grants(db: &PgPool, tenant_id: Uuid, key: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS (
+            SELECT 1 FROM tenant_plans tp
+             WHERE tp.tenant_id = $1 AND tp.status = 'active'
+               AND (
+                 EXISTS (SELECT 1 FROM plan_modules pm
+                           JOIN modules m ON m.id = pm.module_id
+                          WHERE pm.plan_id = tp.plan_id AND m.key = $2 AND pm.enabled)
+                 OR EXISTS (SELECT 1 FROM plan_module_features pf
+                           JOIN module_features f ON f.id = pf.module_feature_id
+                          WHERE pf.plan_id = tp.plan_id AND f.key = $2 AND pf.enabled)
+               ))
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(key)
+    .fetch_one(db)
+    .await
+    .unwrap_or(false)
 }
 
 /// Deny with **402** when `usage` has reached the tenant's ceiling for `key`.
@@ -269,7 +343,7 @@ pub async fn enforce_usage_limit(
         return Ok(None);
     };
     if usage >= limit {
-        return Err(limit_reached_error(db, key, label, plural, usage, limit).await);
+        return Err(limit_reached_error(db, tenant_id, key, label, plural, usage, limit).await);
     }
     Ok(Some(limit))
 }
@@ -342,9 +416,16 @@ pub async fn meter_api_call(db: &PgPool, tenant_id: Uuid, label: &str) -> Result
 
     // A disabled limit row is ceiling 0 — "not available on your plan" — and must not be counted.
     if limit <= 0 {
-        return Err(
-            limit_reached_error(db, API_CALLS_PER_DAY_KEY, label, "API calls", 0, limit).await,
-        );
+        return Err(limit_reached_error(
+            db,
+            tenant_id,
+            API_CALLS_PER_DAY_KEY,
+            label,
+            "API calls",
+            0,
+            limit,
+        )
+        .await);
     }
 
     let counted: Option<i64> = sqlx::query_scalar(
@@ -363,6 +444,7 @@ pub async fn meter_api_call(db: &PgPool, tenant_id: Uuid, label: &str) -> Result
         let used = count_api_calls_today(db, tenant_id).await.unwrap_or(limit);
         return Err(limit_reached_error(
             db,
+            tenant_id,
             API_CALLS_PER_DAY_KEY,
             label,
             "API calls",
@@ -397,7 +479,7 @@ pub async fn meter_api_call(db: &PgPool, tenant_id: Uuid, label: &str) -> Result
 /// at a plan nobody sells is a dead end (the rule `auth::team::next_seat_plan` and
 /// `private_email::feature_gate::next_mailbox_plan` already follow). Any query error yields `None`,
 /// so the refusal still answers: naming the plan is an improvement, never a new failure mode.
-async fn next_plan_with(db: &PgPool, key: &str) -> Option<(String, f64)> {
+async fn next_plan_with(db: &PgPool, tenant_id: Uuid, key: &str) -> Option<(String, f64)> {
     let by_module: Option<(String, f64)> = sqlx::query_as(
         r#"
         SELECT p.name, p.price_monthly::float8
@@ -405,11 +487,14 @@ async fn next_plan_with(db: &PgPool, key: &str) -> Option<(String, f64)> {
           JOIN plan_modules pm ON pm.plan_id = p.id
           JOIN modules m ON m.id = pm.module_id
          WHERE m.key = $1 AND pm.enabled AND p.is_active
+           AND p.id NOT IN (SELECT plan_id FROM tenant_plans
+                             WHERE tenant_id = $2 AND status = 'active')
          ORDER BY p.price_monthly ASC NULLS LAST
          LIMIT 1
         "#,
     )
     .bind(key)
+    .bind(tenant_id)
     .fetch_optional(db)
     .await
     .ok()
@@ -424,11 +509,14 @@ async fn next_plan_with(db: &PgPool, key: &str) -> Option<(String, f64)> {
           JOIN plan_module_features pf ON pf.plan_id = p.id
           JOIN module_features f ON f.id = pf.module_feature_id
          WHERE f.key = $1 AND pf.enabled AND p.is_active
+           AND p.id NOT IN (SELECT plan_id FROM tenant_plans
+                             WHERE tenant_id = $2 AND status = 'active')
          ORDER BY p.price_monthly ASC NULLS LAST
          LIMIT 1
         "#,
     )
     .bind(key)
+    .bind(tenant_id)
     .fetch_optional(db)
     .await
     .ok()
@@ -449,9 +537,15 @@ pub async fn enforce_feature_flag(
     // sent a Free customer to a screen with four plans and no idea which one they needed (measured
     // 2026-12-03: every readout on a Free workspace named the module but never the level). The first
     // sentence is kept byte-identical because the console and the admin guide match that shape.
-    let unlock = match next_plan_with(db, feature_key).await {
-        Some((name, price)) => price_sentence(&name, price),
-        None => String::new(),
+    let unlock = if own_plan_grants(db, tenant_id, feature_key).await {
+        " It is included in your plan — this workspace's access was switched off, so ask your \
+         operator to restore it."
+            .to_string()
+    } else {
+        match next_plan_with(db, tenant_id, feature_key).await {
+            Some((name, price)) => price_sentence(&name, price),
+            None => String::new(),
+        }
     };
     Err(AppError::UpgradeRequired(format!(
         "{} is not available on your current plan. Upgrade to access it.{unlock}",
