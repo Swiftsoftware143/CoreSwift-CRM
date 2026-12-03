@@ -1279,8 +1279,9 @@ pub async fn delete_user(
 ///     into `tenant_id`, which put the company in its own portfolio page and then reported the
 ///     operator's OWN tenant as the company's account id;
 ///   * the workspace is flagged `is_portfolio`, so the panel's bulk retire and `tenant_purge` refuse
-///     it (a portfolio account is never deleted), and `plan_slug` lets the operator seat a chosen
-///     tier at mint instead of always getting the platform default (`free`).
+///     it (a portfolio account is never deleted). A named `plan_slug` seats that tier at mint; with
+///     no tier named the mint seats the TOP active plan, because a portfolio row is an owner
+///     workspace and an owner row carries the top plan in every app (David's rule).
 ///
 /// Idempotency WITHOUT an id: the console's button posts no sync id, and a fresh uuid per press is
 /// what let two presses mint two accounts. The company's own slug (or its exact name) is the key —
@@ -1321,9 +1322,21 @@ pub async fn cross_app_sync(
         Some(slug) => Some(crate::billing::lines::plan_for_write(&s.db, Some(slug), None).await?),
         None => None,
     };
+    // An owner/portfolio row carries the TOP plan in every app (David's standing rule). This door
+    // always writes `is_portfolio = true`, so naming no tier seats the highest-priced ACTIVE plan —
+    // not the self-serve default. The old default is how BV Premiere Products and Xride Drivers
+    // ended up with NO plan row in production, which `module_registry` resolves as "every module
+    // granted, no ceiling". A tier the caller names is honoured exactly as before; a platform with
+    // no active plan still falls back to the default seat rather than failing the mint.
+    let top_plan = if chosen_plan.is_none() {
+        crate::billing::top_active_plan(&s.db).await?
+    } else {
+        None
+    };
     let seated_plan_slug = chosen_plan
         .as_ref()
         .map(|p| p.slug.clone())
+        .or_else(|| top_plan.as_ref().map(|(_, slug)| slug.clone()))
         .unwrap_or_else(|| crate::billing::DEFAULT_PLAN_SLUG.to_string());
 
     // The operator's own tenant — where the portfolio LISTING lives (see the doc above).
@@ -1511,7 +1524,12 @@ pub async fn cross_app_sync(
     // seated through the same one writer.
     match chosen_plan.as_ref() {
         Some(plan) => crate::billing::seat_plan(&mut tx, tenant_id, plan.id).await?,
-        None => crate::billing::seat_default_plan(&mut tx, tenant_id).await?,
+        // No tier named: an owner/portfolio row gets the top plan (seat_top arm); a platform with
+        // no active plan degrades to the self-serve default instead of failing the mint.
+        None => match top_plan.as_ref() {
+            Some((plan_id, _)) => crate::billing::seat_plan(&mut tx, tenant_id, *plan_id).await?,
+            None => crate::billing::seat_default_plan(&mut tx, tenant_id).await?,
+        },
     }
 
     // `role='owner'`: the role `auth::signup` writes for the first user of a workspace, and the one

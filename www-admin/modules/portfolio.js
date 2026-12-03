@@ -104,7 +104,7 @@ function showPortfolioSyncModal() {
     'Running it again on a company that already has an account only refreshes its details — no second login is created and no email is sent.</p>' +
     '<div class="form-group"><label for="psName">Company name *</label><input type="text" id="psName" data-ops="ps-name"></div>' +
     '<div class="form-group"><label for="psEmail">Owner email *</label><input type="email" id="psEmail" data-ops="ps-email"><div class="form-hint">The login and its password are emailed here. An address that already signs in to an account cannot be used a second time.</div></div>' +
-    '<div class="form-group"><label for="psPlan">Plan</label><select id="psPlan" data-ops="ps-plan"><option value="">Loading plans…</option></select><div class="form-hint">The entry plan is the free plan every self-serve signup gets. Pick a tier to seat the account on it from the start.</div></div>' +
+    '<div class="form-group"><label for="psPlan">Plan</label><select id="psPlan" data-ops="ps-plan"><option value="">Loading plans…</option></select><div class="form-hint">A portfolio company is an owner workspace, so it starts on the top plan. Pick a tier to seat it lower from the start.</div></div>' +
     '<div class="form-group"><label for="psDesc">Description</label><textarea id="psDesc" rows="3"></textarea></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" data-ops="portfolio-sync" onclick="runPortfolioSync()">Run Sync</button>');
@@ -123,8 +123,13 @@ async function loadPortfolioSyncPlans() {
   try {
     const plans = famList(await API.get('/billing/plans'), 'plans');
     plans.forEach(p => { PS_PLAN_INFO[String(p.slug)] = p; });
-    const free = plans.find(p => Number(p.price_monthly || 0) === 0);
-    sel.innerHTML = '<option value="">' + escapeHtml((free ? free.name : 'Entry plan') + ' — free') + '</option>' +
+    // The empty value means "the top plan": a portfolio company is an OWNER workspace, and an owner
+    // row carries the top tier in every app. The server seats exactly this plan (the highest-priced
+    // active one) when no tier is named, so the label names it rather than the old "entry plan (free)"
+    // that let two live owner workspaces land with no plan at all.
+    const byPrice = plans.slice().sort((a, b) => Number(b.price_monthly || 0) - Number(a.price_monthly || 0));
+    const top = byPrice[0];
+    sel.innerHTML = '<option value="">' + escapeHtml((top ? top.name : 'Top plan') + ' — top plan, the default for a portfolio company') + '</option>' +
       plans.map(p => {
         const price = Number(p.price_monthly || 0);
         const label = p.name + (price > 0 ? ' — $' + price.toFixed(0) + '/mo' : ' — free');
