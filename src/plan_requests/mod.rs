@@ -96,6 +96,16 @@ pub struct PlanRequestRow {
     /// whose plan_slug names no plan (an older row), because such a row is not blocked by a
     /// catalogue flag.
     pub plan_on_sale: bool,
+    /// What the requested plan costs a month, straight from its own `plans` row (USD). The operator
+    /// decides a sale on this row, so the amount being asked for belongs beside the plan's name
+    /// instead of one screen away. NULL when the catalogue row is gone.
+    pub plan_price_monthly: Option<f64>,
+    /// The plan the workspace is on RIGHT NOW — its active `tenant_plans` row, the same row the
+    /// resolver and Billing & Plans read. It makes an upgrade and a stale (or already-higher)
+    /// request two different answers on sight, before the operator presses anything. NULL for a
+    /// row with no workspace (a public ask) or a workspace with no plan row.
+    pub current_plan_slug: Option<String>,
+    pub current_plan_name: Option<String>,
     pub note: String,
     /// The stored ticket status, verbatim — never rewritten.
     pub status: String,
@@ -117,6 +127,9 @@ const LIST_SQL: &str = r#"
            t.plan_slug,
            p.name AS plan_name,
            COALESCE(p.is_active, true) AS plan_on_sale,
+           p.price_monthly::float8 AS plan_price_monthly,
+           cur.slug AS current_plan_slug,
+           cur.name AS current_plan_name,
            t.description AS note,
            t.status,
            t.created_at,
@@ -124,6 +137,15 @@ const LIST_SQL: &str = r#"
       FROM tickets t
       LEFT JOIN tenants tn ON tn.id = t.tenant_id
       LEFT JOIN plans p ON p.slug = t.plan_slug
+      LEFT JOIN LATERAL (
+            SELECT p2.slug, p2.name
+              FROM tenant_plans tp
+              JOIN plans p2 ON p2.id = tp.plan_id
+             WHERE tp.tenant_id = t.tenant_id
+               AND tp.status = 'active'
+             ORDER BY tp.updated_at DESC NULLS LAST, tp.created_at DESC
+             LIMIT 1
+      ) cur ON true
      WHERE t.source = 'plan_request'
      ORDER BY t.created_at DESC
      LIMIT 500
@@ -139,6 +161,9 @@ const ONE_SQL: &str = r#"
            t.plan_slug,
            p.name AS plan_name,
            COALESCE(p.is_active, true) AS plan_on_sale,
+           p.price_monthly::float8 AS plan_price_monthly,
+           cur.slug AS current_plan_slug,
+           cur.name AS current_plan_name,
            t.description AS note,
            t.status,
            t.created_at,
@@ -146,6 +171,15 @@ const ONE_SQL: &str = r#"
       FROM tickets t
       LEFT JOIN tenants tn ON tn.id = t.tenant_id
       LEFT JOIN plans p ON p.slug = t.plan_slug
+      LEFT JOIN LATERAL (
+            SELECT p2.slug, p2.name
+              FROM tenant_plans tp
+              JOIN plans p2 ON p2.id = tp.plan_id
+             WHERE tp.tenant_id = t.tenant_id
+               AND tp.status = 'active'
+             ORDER BY tp.updated_at DESC NULLS LAST, tp.created_at DESC
+             LIMIT 1
+      ) cur ON true
      WHERE t.source = 'plan_request' AND t.id = $1
 "#;
 

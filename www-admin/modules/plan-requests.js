@@ -88,6 +88,12 @@ async function loadPlanRequestsTab() {
         escapeHtml(r.requested_by || '\u2014'),
         '<strong>' + escapeHtml(r.plan_name || r.plan_slug || '\u2014') + '</strong>' +
           (r.plan_slug ? '<div style="font-size:11px;color:var(--text-muted)">' + escapeHtml(r.plan_slug) + '</div>' : '') +
+          // WHAT THE ASK IS WORTH (2026-12-03). The operator decides the sale on this row; the
+          // amount the plan's own record carries belongs beside its name, not one screen away in
+          // Billing & Plans. Absent for a plan row the catalogue no longer holds.
+          (typeof r.plan_price_monthly === 'number' && r.plan_price_monthly > 0
+            ? '<div style="font-size:11px;color:var(--text-secondary)">$' + r.plan_price_monthly.toFixed(2) + '/mo</div>'
+            : '') +
           // A request for a plan NOT on sale yet cannot be seated and cannot be charged; say so on
           // the row instead of letting the operator discover it at the seat step.
           (r.plan_on_sale === false
@@ -99,13 +105,22 @@ async function loadPlanRequestsTab() {
               '<div style="font-size:11px;color:var(--text-secondary);max-width:380px;white-space:pre-wrap;margin-top:4px">' +
               escapeHtml(String(r.note)) + '</div></details>'
             : ''),
+        // THE PLAN THEY ARE ON ALREADY (2026-12-03). Read from the workspace's own active
+        // `tenant_plans` row — the row the resolver and Billing & Plans read — so an upgrade and a
+        // request for a tier the account has already reached are two different answers on sight,
+        // before the operator presses Seat. A request with no workspace has nothing to show.
+        (r.tenant_id
+          ? (r.current_plan_name
+              ? '<span class="badge badge-muted" title="' + escapeHtmlAttr(r.current_plan_slug || '') + '">' + escapeHtml(r.current_plan_name) + '</span>'
+              : '<span class="badge badge-muted" title="this workspace has no plan row">no plan</span>')
+          : '<span style="color:var(--text-muted)">\u2014</span>'),
         '<span class="badge ' + planRequestBadgeClass(state) + '">' + escapeHtml(planRequestStateLabel(state)) + '</span>',
         escapeHtml(r.created_at ? new Date(r.created_at).toLocaleString() : '\u2014'),
         actions
       ];
     });
     wrap.innerHTML = summary + dataTable(
-      ['Workspace', 'Requested by', 'Plan', 'State', 'Filed', 'Set state'], body,
+      ['Workspace', 'Requested by', 'Plan', 'They\u2019re on', 'State', 'Filed', 'Set state'], body,
       'No plan requests yet.');
   } catch (e) {
     wrap.innerHTML = card('Requests',
