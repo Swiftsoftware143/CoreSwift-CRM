@@ -294,16 +294,18 @@ pub async fn register(
     // slug died at the door: the buyer got a Free workspace and no operator ever learned they had
     // chosen Professional. Filed in the SAME request that mints the account — never a second call the
     // page has to make with the token — so an ad blocker, a dropped mobile connection or a closed tab
-    // cannot lose the pick. The row is the SAME public plan request the console's own Upgrade card
-    // files (one `tickets` row with no workspace, which is the arm the operator's queue carries),
-    // idempotent on (address, tier, still open).
+    // cannot lose the pick. The row carries the workspace this request just minted and the same
+    // `source = 'plan_request'` + `plan_slug` pair the signed-in door writes, so it lands in ONE
+    // operator queue, shows on the customer's own Billing screen, and its "Seat this plan" press
+    // works without minting a second workspace (2026-12-03). Idempotent on (workspace, tier, still
+    // open).
     //
     // Best effort by design: the account, its credentials mail and its API key are already real, so a
     // failure here is logged and the signup still answers 201 with `plan_request: null` — the page
     // then says nothing about the plan rather than promising a request nobody filed.
     let plan_request = match req.plan_slug.as_deref() {
         Some(slug) => crate::tickets::handlers::file_signup_plan_request(
-            &state.db, &req.email, &req.name, slug,
+            &state.db, tenant_id, &req.email, &req.name, slug,
         )
         .await
         .unwrap_or_else(|e| {

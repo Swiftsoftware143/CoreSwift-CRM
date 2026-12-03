@@ -61,12 +61,19 @@ pub async fn count_integrations(db: &PgPool, tenant_id: Uuid) -> i64 {
 /// form, the customer portal, the embed widget and email-to-ticket. This is the number the help-desk
 /// readout names, and it is the same `COUNT(*)` the queue lists, so a "N requests you cannot open"
 /// notice cannot overstate what is actually stored (kanban t_969f576a).
+///
+/// A PLAN REQUEST IS EXCLUDED (2026-12-03): a signup or Upgrade ask lives in `tickets` with
+/// `source = 'plan_request'` so the plan-request queue can read it, but it is demand for a plan, not
+/// a support conversation — counting it here would consume the workspace's ticket ceiling and put
+/// an unanswered plan ask on the help-desk readout.
 pub async fn count_tickets(db: &PgPool, tenant_id: Uuid) -> i64 {
-    sqlx::query_scalar("SELECT COUNT(*) FROM tickets WHERE tenant_id = $1")
-        .bind(tenant_id)
-        .fetch_one(db)
-        .await
-        .unwrap_or(0)
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM tickets WHERE tenant_id = $1 AND source <> 'plan_request'",
+    )
+    .bind(tenant_id)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0)
 }
 
 /// Active users of the workspace — `users.is_active`, the same expression the plan's

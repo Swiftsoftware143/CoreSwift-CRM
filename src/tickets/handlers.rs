@@ -55,6 +55,11 @@ pub async fn list_tickets(
                   END AS contact_name
            FROM tickets
            WHERE (tenant_id = $1 OR ($7 AND tenant_id IS NULL))
+             -- A PLAN REQUEST IS NOT A SUPPORT CONVERSATION (2026-12-03): these rows live in the
+             -- plan-request queue (`/api/v1/admin/plan-requests`, own view `/api/v1/plan-requests`),
+             -- and since a signup's ask now carries its workspace id they would otherwise appear
+             -- here as a ticket nobody opened.
+             AND source <> 'plan_request'
              AND ($2::text IS NULL OR status = $2)
              AND ($3::text IS NULL OR priority = $3)
              AND ($4::uuid IS NULL OR contact_id = $4)
@@ -603,7 +608,7 @@ pub async fn ticket_stats(
 
     let rows = sqlx::query_as::<_, StatRow>(
         r#"SELECT status, COUNT(*) as count
-           FROM tickets WHERE tenant_id = $1 GROUP BY status"#,
+           FROM tickets WHERE tenant_id = $1 AND source <> 'plan_request' GROUP BY status"#,
     )
     .bind(tid)
     .fetch_all(&s.db)
@@ -849,14 +854,21 @@ pub async fn public_support_request(
 /// File the tier a visitor picked on the price list, at the moment their account is minted
 /// (kanban t_71a3a39f).
 ///
-/// WHY IT IS THE PUBLIC INTAKE AND NOT A WORKSPACE TICKET: the console's own "Request this plan" card
-/// files through `POST /api/public/support-request`, i.e. one `tickets` row with NO workspace
-/// (`tenant_id IS NULL`) — the arm the operator's own queue carries (`list_tickets`: a platform admin
-/// sees `tenant_id = own OR tenant_id IS NULL`, so a ticket owned by the CUSTOMER's workspace is
-/// visible only to that customer). A brand-new Free workspace is refused 402 by `POST /api/tickets`
-/// anyway, and it has no ticket permission to file with. So this is not a shortcut: it is the SAME
-/// request the Upgrade card files, filed one step earlier — the operator reads it in the same queue,
-/// labelled "Website visitor", with the signup address as the reply-to.
+/// WHY IT IS NOW WORKSPACE-SCOPED (2026-12-03, measured on a fresh signup): this row used to be
+/// written with `tenant_id = NULL` because the operator's generic ticket list reads
+/// `tenant_id = own OR tenant_id IS NULL`. That choice cost the two things the row exists for.
+/// A visitor who picked Professional on the price list and created the account got a Free
+/// workspace, and (a) their own Billing screen reads `GET /api/v1/plan-requests`, which is scoped
+/// on `tenant_id`, so it answered `count: 0` — the ask the signup had just filed was invisible to
+/// the person who made it, and (b) the operator's queue saw a row with no workspace, so its only
+/// action was "mint a workspace" — which would mint a SECOND workspace for a customer who had just
+/// made one. The row therefore carries the workspace the signup minted, and is filed by the same
+/// expression the signed-in door uses (one row, one queue, one meaning).
+///
+/// A PLAN REQUEST IS NOT A SUPPORT CONVERSATION: with the workspace set, the row would otherwise
+/// appear in `list_tickets`, in the help-desk stats and in the ticket ceiling, so those reads
+/// exclude `source = 'plan_request'`. The plan-request queue (`plan_requests::LIST_SQL`/`OWN_SQL`)
+/// is the only reader of these rows, and it always has been.
 ///
 /// Nothing is charged and no plan changes here. An unknown slug, `free` or a zero-price row files
 /// NOTHING and says so in the log: the account is already real, so a bad slug must never turn a
@@ -874,6 +886,7 @@ pub async fn public_support_request(
 /// operator reads a request for a plan that has no payment page yet and nothing can be charged.
 pub async fn file_signup_plan_request(
     db: &sqlx::PgPool,
+    tenant_id: Uuid,
     email: &str,
     name: &str,
     raw_slug: &str,
@@ -922,11 +935,11 @@ pub async fn file_signup_plan_request(
         r#"INSERT INTO tickets
                (tenant_id, subject, description, status, priority, source, plan_slug,
                 contact_email, contact_name)
-           SELECT NULL, $1, $2, 'open', 'medium', 'plan_request', $5, $3, $4
+           SELECT $6, $1, $2, 'open', 'medium', 'plan_request', $5, $3, $4
             WHERE NOT EXISTS (
                 SELECT 1 FROM tickets
-                 WHERE tenant_id IS NULL AND lower(contact_email) = lower($3)
-                   AND lower(subject) = lower($1) AND status IN ('open','pending'))
+                 WHERE tenant_id = $6 AND source = 'plan_request' AND plan_slug = $5
+                   AND status IN ('open','pending'))
            RETURNING id"#,
     )
     .bind(&subject)
@@ -938,6 +951,7 @@ pub async fn file_signup_plan_request(
         Some(name.trim())
     })
     .bind(&plan_slug)
+    .bind(tenant_id)
     .fetch_optional(db)
     .await?;
 
