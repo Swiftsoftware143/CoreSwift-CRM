@@ -178,6 +178,11 @@ async function proveConsole(browser, key, email, pass) {
   check(`${key.toUpperCase()}4 ${cfg.tabs.length} tabs render through the minified renderers`,
     tabsBroken.length === 0, `broken=${tabsBroken.join(',') || 'none'} ${rendered.join(' ')}`);
 
+  if (process.env.SHOT_DIR) {
+    fs.mkdirSync(process.env.SHOT_DIR, { recursive: true });
+    await page.screenshot({ path: `${process.env.SHOT_DIR}/minify-${key}.png`, fullPage: false });
+  }
+
   check(`${key.toUpperCase()}5 no uncaught page error`, pageErrors.length === 0, pageErrors.slice(0, 2).join(' | '));
   check(`${key.toUpperCase()}6 no JavaScript console error (network-status failures listed, none on /modules/)`,
     consoleErrors.length === 0,
