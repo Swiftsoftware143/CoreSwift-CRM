@@ -51,11 +51,25 @@ const IC_BASE_DEFAULT = {
   'incentiveswift': 'https://app.incentiveswift.com'
 };
 
-const IC_FIELD_LABEL = { api_key: 'API Key', base_url: 'API Base URL', webhook_secret: 'Webhook Secret' };
+const IC_FIELD_LABEL = {
+  api_key: 'API Key',
+  base_url: 'API Base URL',
+  webhook_secret: 'Webhook Secret',
+  publishable_key: 'Publishable Key',
+  tokenization_key: 'Tokenization Key',
+  webhook_signing_secret: 'Webhook Signing Secret',
+  username: 'Username',
+  terminal_id: 'Terminal ID'
+};
 
 const IC_FIELD_HINT = {
   base_url: 'The address this app answers on, e.g. https://app.funnelswift.net — the connection test calls it directly.',
-  webhook_secret: 'The signing secret this app sends with its webhook payloads.'
+  webhook_secret: 'The signing secret this app sends with its webhook payloads.',
+  webhook_signing_secret: 'The signing secret from the payment processor\u2019s own webhook page. Without it a payment arrives but the plan can never be switched on, because the app refuses to act on a delivery it cannot verify.',
+  publishable_key: 'The public key from the processor\u2019s own dashboard. It is stored sealed with the rest of the credentials.',
+  tokenization_key: 'NMI\u2019s tokenization key, from your NMI account.',
+  username: 'The NMI account username that owns the security key.',
+  terminal_id: 'Your Merchant360 / EPI terminal identifier.'
 };
 
 const IC_PROVIDER_ICON = { brain:'🤖', mail:'✉️', newspaper:'📰', database:'🗄️', key:'🔑', phone:'📱', message:'💬', chart:'📈', search:'🔎', globe:'🌐' };
@@ -407,6 +421,26 @@ function icOpenProvider(pkey) {
       '<input type="text" id="icPk_base_url" value="' + escapeHtmlAttr((existing && existing.base_url) || '') + '" autocomplete="off">' +
       '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT.base_url) + '</span></div>';
   }
+  // Non-secret companion fields the catalogue requires beside the key (`requires_metadata`):
+  // NMI asks for a username, EPI for a terminal id.
+  (p.requires_metadata || []).forEach(f => {
+    const cur = (existing && existing.metadata && existing.metadata[f]) || '';
+    body += '<div class="form-group"><label>' + escapeHtml(IC_FIELD_LABEL[f] || f.replace(/_/g, ' ')) + '</label>' +
+      '<input type="text" id="icPkMeta_' + escapeHtmlAttr(f) + '" value="' + escapeHtmlAttr(cur) + '" autocomplete="off">' +
+      '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT[f] || ('Required by ' + p.name + ' alongside the key.')) + '</span></div>';
+  });
+  // The companions that are CREDENTIALS (`requires_secrets`): a password input each, sealed
+  // server-side and read back only as a mask. Before this the admin console collected just the
+  // primary key, so a Stripe operator could never store the webhook signing secret — the receiver
+  // then refused every real payment with "no workspace has a stripe webhook signing secret", which
+  // meant money could be taken and the plan never switched. Leaving a field blank keeps what is stored.
+  (p.requires_secrets || []).forEach(f => {
+    const masked = (existing && existing.secrets_masked && existing.secrets_masked[f]) || '';
+    body += '<div class="form-group"><label>' + escapeHtml(IC_FIELD_LABEL[f] || f.replace(/_/g, ' ')) + '</label>' +
+      '<input type="password" id="icPkSecret_' + escapeHtmlAttr(f) + '" autocomplete="off" placeholder="' +
+        escapeHtmlAttr(masked ? ('saved: ' + masked + ' — leave blank to keep') : ('paste ' + f.replace(/_/g, ' '))) + '">' +
+      '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT[f] || ('Stored sealed with your other ' + p.name + ' credentials; never shown back in full.')) + '</span></div>';
+  });
   body += '<p class="form-hint">Stored on this account only. ' +
     (existing ? 'Saving replaces the current key immediately. ' : '') +
     'The full key is never shown again after saving.</p>';
@@ -428,10 +462,28 @@ async function icSaveProvider(pkey) {
   if (btn) btn.disabled = true;
   const payload = { provider: pkey, api_key: apiKey, is_active: true };
   if (baseEl && baseEl.value.trim()) payload.base_url = baseEl.value.trim();
+  const prov = IC.providers.find(x => x.key === pkey) || {};
+  const requiredMeta = (prov.requires_metadata || []);
+  const meta = {};
+  requiredMeta.forEach(f => {
+    const el = document.getElementById('icPkMeta_' + f);
+    if (el && el.value.trim()) meta[f] = el.value.trim();
+  });
+  if (Object.keys(meta).length) payload.metadata = meta;
+  const secretFields = (prov.requires_secrets || []);
+  const secrets = {};
+  secretFields.forEach(f => {
+    const el = document.getElementById('icPkSecret_' + f);
+    if (el && el.value.trim()) secrets[f] = el.value.trim();
+  });
+  if (Object.keys(secrets).length) payload.secrets = secrets;
+  const missingMeta = requiredMeta.filter(f => !meta[f]);
   try {
     await API.post('/provider-keys', payload);
     closeModal();
-    toast('Key saved for this account', 'success');
+    toast(missingMeta.length
+      ? 'Key saved, but ' + missingMeta.join(', ') + ' is still empty — the provider will refuse until it is filled'
+      : 'Key saved for this account', missingMeta.length ? 'info' : 'success');
     await icLoadProviders();
   } catch (e) {
     toast('Save failed: ' + e.message, 'error');
