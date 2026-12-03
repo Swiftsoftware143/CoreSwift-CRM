@@ -260,9 +260,17 @@ async function uploadBrandingLogo() {
   const file = document.getElementById('brandLogoFile');
   const f = file && file.files && file.files[0];
   if (!f) return;
-  if (f.size > 2 * 1024 * 1024) { toast('That image is larger than 2 MB', 'error'); return; }
+  // Shrink a big logo instead of refusing it (2026-12-03), the same helper the tenant console uses.
+  let toSend = f;
+  if (f.size > 2 * 1024 * 1024 - 131072) {
+    try { toSend = await csShrinkImage(f, 2 * 1024 * 1024 - 131072, 1600); } catch (_) { toSend = null; }
+    if (!toSend || toSend.size > 2 * 1024 * 1024 - 131072) { toast('That image could not be shrunk to fit — please choose a smaller one.', 'error'); return; }
+  }
   const fd = new FormData();
-  fd.append('logo', f, f.name);
+  const logoName = (toSend !== f)
+    ? (String(f.name || 'logo').replace(/\.[^.]+$/, '') + '.jpg')
+    : (f.name || 'logo');
+  fd.append('logo', toSend, logoName);
   try {
     const headers = STATE.token ? { 'Authorization': 'Bearer ' + STATE.token } : {};
     const res = await fetch('/api/account/branding/logo', { method: 'POST', headers, body: fd });

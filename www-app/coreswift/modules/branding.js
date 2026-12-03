@@ -176,7 +176,7 @@ TAB_RENDERERS['branding'] = () => {
   card('Logo', '' +
     '<div class="form-group"><label for="brandLogoFile">Logo image</label>' +
       '<input type="file" id="brandLogoFile" accept="image/png,image/jpeg,image/gif,image/webp">' +
-      '<span class="form-hint">PNG, JPEG, GIF or WebP, up to 2 MB. Resized for you, so it stays sharp on a phone and on a desktop. SVG is refused — it can run code.</span></div>' +
+      '<span class="form-hint">PNG, JPEG, GIF or WebP. A bigger image is shrunk for you, and it stays sharp on a phone and on a desktop. SVG is refused — it can run code.</span></div>' +
     '<div id="brandLogoPreviewWrap" style="margin-top:12px"></div>' +
     '<p class="form-hint" style="margin-top:10px">No logo? Everything falls back to your name in plain text — never a broken image.</p>',
     '<button class="btn btn-secondary" data-ops="branding-upload" onclick="uploadBrandingLogo()">Upload logo</button> ' +
@@ -470,13 +470,23 @@ async function uploadBrandingLogo() {
   const input = document.getElementById('brandLogoFile');
   if (!input || !input.files || !input.files[0]) { if (status) status.textContent = 'Choose an image first.'; return; }
   const file = input.files[0];
-  // The picker checks the SAME ceiling the server does, so the two refuse the same set of files.
-  if (file.size > BRANDING_MAX_BYTES) {
-    if (status) status.textContent = 'That image is ' + file.size + ' bytes; the limit is ' + BRANDING_MAX_BYTES + '.';
-    return;
+  // Shrink anything over the server's ceiling instead of refusing it (2026-12-03): a logo picked
+  // from a phone is often bigger than 2 MB, and "that image is 4123456 bytes" is not something a
+  // customer can act on. csShrinkImage scales it on a canvas first.
+  let toSend = file;
+  if (file.size > BRANDING_MAX_BYTES - 65536) {
+    if (status) status.textContent = 'Shrinking that image so it fits…';
+    try { toSend = await csShrinkImage(file, BRANDING_MAX_BYTES - 65536, 1600); } catch (_) { toSend = null; }
+    if (!toSend || toSend.size > BRANDING_MAX_BYTES - 65536) {
+      if (status) status.textContent = 'That image could not be shrunk to fit — please choose a smaller one.';
+      return;
+    }
   }
   const fd = new FormData();
-  fd.append('file', file, file.name);
+  const logoName = (toSend !== file)
+    ? (String(file.name || 'logo').replace(/\.[^.]+$/, '') + '.jpg')
+    : (file.name || 'logo');
+  fd.append('file', toSend, logoName);
   try {
     const res = await fetch('/api/account/branding/logo', {
       method: 'POST', headers: { 'Authorization': 'Bearer ' + STATE.token }, body: fd,

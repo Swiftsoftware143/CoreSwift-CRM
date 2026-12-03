@@ -65,7 +65,7 @@ async function loadProfileTab() {
         // had no way to ask. Painted only while a picture exists; paintAvatar() keeps it in step
         // after an upload and after a removal.
         '<button type="button" class="btn btn-secondary" id="avatarRemove" data-ops="profile-avatar-remove" onclick="removeAvatar()" style="margin-left:8px;' + (p.avatar_url ? '' : 'display:none;') + '">Remove picture</button>' +
-        '<p class="form-hint" style="margin-top:6px">PNG, JPEG, GIF or WebP, up to 2 MB. Shown in the header and on this page.</p></div>' +
+        '<p class="form-hint" style="margin-top:6px">PNG, JPEG, GIF or WebP. A bigger picture is shrunk for you. Shown in the header and on this page.</p></div>' +
       '</div>', '') +
     '<br>' +
     card('Profile Information',
@@ -317,25 +317,34 @@ async function requestEmailChange() {
 async function uploadAvatar(input) {
   const f = input && input.files && input.files[0];
   if (!f) return;
-  // The panel says "PNG, JPEG, GIF or WebP, up to 2 MB", and until now nothing enforced it: a
-  // 3 MB photo was POSTed anyway and the customer was shown the raw sentence
-  // "Upload failed: HTTP 413" (measured live 2026-10-25). Refuse it HERE, in the customer's own
-  // words, before a byte leaves the page — the same guard the other five apps carry.
+  // The panel used to say "up to 2 MB" and refuse anything larger in the customer's own words
+  // (measured live 2026-10-25: a 3 MB photo answered the raw "Upload failed: HTTP 413"). That
+  // still left a phone photo unusable, so the check below SHRINKS instead of refusing.
   const MAX_PICTURE = 2 * 1024 * 1024;
   const PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
-  if (f.size > MAX_PICTURE) {
-    const mb = (f.size / 1048576).toFixed(1);
-    toast('That picture is ' + mb + ' MB — the limit is 2 MB. Please choose a smaller one.', 'error');
-    try { input.value = ''; } catch (_) { }
-    return;
-  }
   if (f.type && PICTURE_TYPES.indexOf(String(f.type).toLowerCase()) < 0) {
     toast('That file is ' + String(f.type) + ' — please choose a PNG, JPEG, GIF or WebP picture.', 'error');
     try { input.value = ''; } catch (_) { }
     return;
   }
+  // A phone photo is 3-8 MB, so "choose a smaller one" left the customer stuck with no way to
+  // comply (measured live 2026-10-25: a 3 MB photo answered "Upload failed: HTTP 413"; the client
+  // guard that followed then refused the same file outright). Shrink it HERE instead, and the
+  // customer's own photo just works (kanban 2026-12-03).
+  let toSend = f;
+  if (f.size > MAX_PICTURE - 131072) {
+    try { toSend = await csShrinkImage(f, MAX_PICTURE - 131072, 1600); } catch (_) { toSend = null; }
+    if (!toSend || toSend.size > MAX_PICTURE - 131072) {
+      toast('That picture could not be shrunk to fit — please choose a smaller one.', 'error');
+      try { input.value = ''; } catch (_) { }
+      return;
+    }
+  }
   const fd = new FormData();
-  fd.append('file', f, f.name);
+  const sendName = (toSend !== f)
+    ? (String(f.name || 'picture').replace(/\.[^.]+$/, '') + '.jpg')
+    : (f.name || 'picture');
+  fd.append('file', toSend, sendName);
   try {
     const res = await fetch('/api/profile/avatar', {
       method: 'POST',

@@ -799,3 +799,43 @@ function famList(res, key) {
 }
 
 function fh(v) { return escapeHtml(String(v === null || v === undefined || v === '' ? '—' : v)); }
+/* ---- Big pictures are shrunk in the browser before upload (2026-12-03) ------------------------
+   The picture doors accept about 2 MB. A phone photo is 3-8 MB, so a customer who picked their own
+   photo was told to "choose a smaller one" with no way to comply. Shrink instead: longest side
+   1600 px, JPEG q0.85, quality stepped down until the blob fits. A file already small enough passes
+   through untouched, so PNG transparency and GIF animation survive. */
+function csShrinkImage(file, maxBytes, maxSide) {
+  var LIMIT = maxBytes || 1800000;
+  var SIDE = maxSide || 1600;
+  if (!file || file.size <= LIMIT) return Promise.resolve(file);
+  return new Promise(function (resolve) {
+    var url = null, img = new Image();
+    function done(blob) { try { if (url) URL.revokeObjectURL(url); } catch (_) {} resolve(blob || null); }
+    img.onload = function () {
+      try {
+        var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if (!w || !h) return done(null);
+        var scale = Math.min(1, SIDE / Math.max(w, h));
+        var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = cw; canvas.height = ch;
+        var ctx = canvas.getContext('2d');
+        if (!ctx) return done(null);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(img, 0, 0, cw, ch);
+        if (!canvas.toBlob) return done(null);
+        var q = 0.85;
+        (function attempt() {
+          canvas.toBlob(function (blob) {
+            if (!blob) return done(null);
+            if (blob.size <= LIMIT || q <= 0.4) return done(blob);
+            q -= 0.15; attempt();
+          }, 'image/jpeg', q);
+        })();
+      } catch (_) { done(null); }
+    };
+    img.onerror = function () { done(null); };
+    try { url = URL.createObjectURL(file); img.src = url; } catch (_) { done(null); }
+  });
+}
+window.csShrinkImage = csShrinkImage;

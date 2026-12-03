@@ -149,8 +149,22 @@ async function requestEmailChange() {
 async function uploadAvatar(input) {
   const f = input && input.files && input.files[0];
   if (!f) return;
+  // Same browser-side shrink as the tenant profile (2026-12-03): a photo over the server's ~2 MB
+  // ceiling is scaled to fit instead of being refused with a status line.
+  const MAX_PICTURE = 2 * 1024 * 1024;
+  let toSend = f;
+  if (f.size > MAX_PICTURE - 131072) {
+    try { toSend = await csShrinkImage(f, MAX_PICTURE - 131072, 1600); } catch (_) { toSend = null; }
+    if (!toSend || toSend.size > MAX_PICTURE - 131072) {
+      toast('That picture could not be shrunk to fit — please choose a smaller one.', 'error');
+      return;
+    }
+  }
   const fd = new FormData();
-  fd.append('file', f, f.name);
+  const sendName = (toSend !== f)
+    ? (String(f.name || 'picture').replace(/\.[^.]+$/, '') + '.jpg')
+    : (f.name || 'picture');
+  fd.append('file', toSend, sendName);
   try {
     const res = await fetch('/api/profile/avatar', {
       method: 'POST',

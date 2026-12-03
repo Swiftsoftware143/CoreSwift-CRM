@@ -265,8 +265,10 @@ logo that is still stored. An explicit <code>""</code> clears it.</li>
 <li><strong>Upload cap:</strong> <code>image_store::MAX_IMAGE_BYTES</code> = <strong>2,031,616</strong>
 bytes (2 MB minus the multipart envelope). The per-route <code>DefaultBodyLimit</code> is inert here —
 <code>body_deadline::body_read_deadline_middleware</code> reads the body OUTSIDE every route layer, with
-axum's own 2 MB default — so the envelope (image + framing) is what has to fit. The picker checks the
-same number the server does.</li>
+axum's own 2 MB default — so the envelope (image + framing) is what has to fit. The picker now
+SHRINKS a larger picture in the browser (<code>csShrinkImage</code>, longest side 1600 px, JPEG) until it
+fits this ceiling, so a phone photo is accepted instead of refused; only a file that cannot be shrunk is
+refused. The tenant Profile, Branding and admin picture/logo doors all use the same helper.</li>
 <li><strong>Magic bytes, never the label.</strong> The stored bytes are sniffed (PNG/JPEG/GIF/WebP;
 SVG is refused), and served back with that type pinned and <code>nosniff</code>.</li>
 <li><strong>Outbound mail (migration 117):</strong> <code>outbound_messages.is_html</code> is set by the
