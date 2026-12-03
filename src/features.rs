@@ -322,6 +322,52 @@ pub async fn meter_api_call(db: &PgPool, tenant_id: Uuid, label: &str) -> Result
 // (migration 072) is what kept that switch behaviour-preserving.
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// The cheapest ACTIVE plan that GRANTS `key`, with its monthly price — the plan a customer can move
+/// to in order to unlock a module the gate just refused.
+///
+/// The same resolution order `module_registry::resolve` uses: the module arm (`plan_modules`) first,
+/// then the feature arm (`plan_module_features`). Only an ACTIVE plan is named — pointing a customer
+/// at a plan nobody sells is a dead end (the rule `auth::team::next_seat_plan` and
+/// `private_email::feature_gate::next_mailbox_plan` already follow). Any query error yields `None`,
+/// so the refusal still answers: naming the plan is an improvement, never a new failure mode.
+async fn next_plan_with(db: &PgPool, key: &str) -> Option<(String, f64)> {
+    let by_module: Option<(String, f64)> = sqlx::query_as(
+        r#"
+        SELECT p.name, p.price_monthly::float8
+          FROM plans p
+          JOIN plan_modules pm ON pm.plan_id = p.id
+          JOIN modules m ON m.id = pm.module_id
+         WHERE m.key = $1 AND pm.enabled AND p.is_active
+         ORDER BY p.price_monthly ASC NULLS LAST
+         LIMIT 1
+        "#,
+    )
+    .bind(key)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    if by_module.is_some() {
+        return by_module;
+    }
+    sqlx::query_as(
+        r#"
+        SELECT p.name, p.price_monthly::float8
+          FROM plans p
+          JOIN plan_module_features pf ON pf.plan_id = p.id
+          JOIN module_features f ON f.id = pf.module_feature_id
+         WHERE f.key = $1 AND pf.enabled AND p.is_active
+         ORDER BY p.price_monthly ASC NULLS LAST
+         LIMIT 1
+        "#,
+    )
+    .bind(key)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
 pub async fn enforce_feature_flag(
     db: &PgPool,
     tenant_id: Uuid,
@@ -331,8 +377,20 @@ pub async fn enforce_feature_flag(
     if feature_gate_open(db, tenant_id, feature_key).await? {
         return Ok(());
     }
+    // Name the plan that unlocks the module, with its price — the same house wording the seat
+    // ceiling uses ("Professional includes 15 people for $79/month"). A bare "Upgrade to access it."
+    // sent a Free customer to a screen with four plans and no idea which one they needed (measured
+    // 2026-12-03: every readout on a Free workspace named the module but never the level). The first
+    // sentence is kept byte-identical because the console and the admin guide match that shape.
+    let unlock = match next_plan_with(db, feature_key).await {
+        Some((name, price)) if price > 0.0 => {
+            format!(" {name} includes it for ${price:.0}/month.")
+        }
+        Some((name, _)) => format!(" {name} includes it at no cost."),
+        None => String::new(),
+    };
     Err(AppError::UpgradeRequired(format!(
-        "{} is not available on your current plan. Upgrade to access it.",
+        "{} is not available on your current plan. Upgrade to access it.{unlock}",
         label
     )))
 }
