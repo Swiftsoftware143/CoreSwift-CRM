@@ -1229,8 +1229,18 @@ TAB_RENDERERS['users'] = () => {
     // population with their own screen, and mixing them in meant scrolling past every customer to
     // find one. The toggle brings them back for anyone who wants the whole platform in one table.
     return pageHeader('Users', 'The people on the platform, with the account they belong to',
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px">' +
+        // SEARCH (2026-12-02). GET /api/admin/users grew `q` on 2026-11-25 because scrolling
+        // through a fixed page of 50 to find one person was the owner's complaint — and no screen
+        // ever sent it. The server matches name, email and workspace name, and answers the
+        // FILTERED total beside the rows.
+        '<input type="text" id="usersSearch" value="' + escapeHtmlAttr(USERS_Q) + '"' +
+        ' placeholder="Search name, email or account"' +
+        ' oninput="csUsersSearch(this.value)"' +
+        ' style="padding:8px 10px;border:1px solid var(--border,#333);border-radius:6px;background:var(--bg-secondary,#111);color:inherit;font-size:.85rem;min-width:260px">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:.85rem">' +
-        '<input type="checkbox" id="usersIncludePortfolio" onchange="TAB_LOADERS[\'users\']()"> Include portfolio companies</label>') +
+        '<input type="checkbox" id="usersIncludePortfolio" onchange="TAB_LOADERS[\'users\']()"> Include portfolio companies</label></div>') +
+    '<div id="usersCount" style="font-size:.82rem;color:var(--text-secondary);margin:2px 2px 8px"></div>' +
     '<div id="usersTable"><div class="loading-wrap"><div class="spinner"></div> Loading users...</div></div>';
   };
 
@@ -1299,7 +1309,17 @@ TAB_LOADERS['team'] = async () => { await loadTeamMembers(); await loadInvites()
 TAB_LOADERS['profile'] = async () => { await loadProfileTab(); };
 
 /* tab registry entry moved out of the base literal */
-TAB_LOADERS['users'] = async () => {
+// The owner's search term, kept across re-renders so the box never empties itself under the typist.
+let USERS_Q = '';
+
+// Typing re-fetches only the TABLE (not the page), so focus never leaves the box.
+async function csUsersSearch(v) {
+  USERS_Q = (v || '').trim();
+  clearTimeout(window.__csUsersSearchT);
+  window.__csUsersSearchT = setTimeout(function () { csLoadUsersTable(); }, 300);
+}
+
+async function csLoadUsersTable() {
     // GET /api/users was never registered (404). People across all tenants live next to the
     // tenant list, under the platform-admin gate: GET /api/admin/users.
     // HARNESS TRAFFIC IS NOT A CUSTOMER (measured live 2026-11-09 on this install): the fleet's
@@ -1317,7 +1337,8 @@ TAB_LOADERS['users'] = async () => {
       // page is about customers, and the owner's own companies have their own screen with an Open
       // button. The toggle asks for them back, and then every row says which it is.
       const wantPortfolio = !!(document.getElementById('usersIncludePortfolio') || {}).checked;
-      const d = await API.get('/admin/users?per_page=50' + (wantPortfolio ? '&include_portfolio=true' : ''));
+      const d = await API.get('/admin/users?per_page=50' + (wantPortfolio ? '&include_portfolio=true' : '')
+        + (USERS_Q ? '&q=' + encodeURIComponent(USERS_Q) : ''));
       const allUsers = (d && d.users) || [];
       const testUsers = allUsers.filter(u => csIsTestIdentity(u.email));
       const users = CS_SHOW_TEST_USERS ? allUsers : allUsers.filter(u => !csIsTestIdentity(u.email));
@@ -1356,7 +1377,15 @@ TAB_LOADERS['users'] = async () => {
         ['Name','Email','Role','Plan','Account','Created',''], rows,
         'No users yet.'
       ) + note;
+      const cnt = document.getElementById('usersCount');
+      if (cnt) {
+        const total = (d && typeof d.count === 'number') ? d.count : users.length;
+        cnt.textContent = USERS_Q
+          ? total + (total === 1 ? ' person matches “' : ' people match “') + USERS_Q + '”'
+          : total + (total === 1 ? ' person' : ' people');
+      }
     } catch(e) {
       el.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Users: ${escapeHtml(e.message)}</p></div></div>`;
     }
-  };
+  }
+TAB_LOADERS['users'] = async () => { await csLoadUsersTable(); };
