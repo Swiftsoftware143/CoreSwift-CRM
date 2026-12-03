@@ -189,11 +189,68 @@ pub async fn usage_ceiling(
 
 /// The 402 body for a reached ceiling — one wording for every limit so the panel guide and the
 /// API agree, and an upsell (402), not a malformed-request (400).
-pub fn limit_reached_error(label: &str, plural: &str, usage: i64, limit: i64) -> AppError {
-    AppError::UpgradeRequired(format!(
+///
+/// Appends the plan that lifts the ceiling, with the number it sells and its price — the wording the
+/// seat ceiling already uses (`auth::team::seat_refusal`). A customer at 100/100 contacts was told
+/// "Upgrade your plan for more contacts." and then shown four plans that do not print their contact
+/// allowances side by side (measured 2026-12-03). The first sentence stays byte-identical so the
+/// console's 402 handling and the admin guide keep matching it; the named plan is an ADDITION, and a
+/// query error simply yields the old sentence.
+pub async fn limit_reached_error(
+    db: &PgPool,
+    key: &str,
+    label: &str,
+    plural: &str,
+    usage: i64,
+    limit: i64,
+) -> AppError {
+    let mut msg = format!(
         "{} limit reached ({}/{}). Upgrade your plan for more {}.",
         label, usage, limit, plural
-    ))
+    );
+    if limit <= 0 {
+        // The module/ceiling is switched off on this plan: name the cheapest plan that includes it.
+        if let Some((name, price)) = next_plan_with(db, key).await {
+            msg.push_str(&price_sentence(&name, price));
+        }
+        return AppError::UpgradeRequired(msg);
+    }
+    // A numeric ceiling: name the cheapest ACTIVE plan that sells a STRICTLY HIGHER one.
+    let next: Option<(String, f64, f64)> = sqlx::query_as(
+        r#"
+        SELECT p.name, p.price_monthly::float8, pf.limit_value::float8
+          FROM plans p
+          JOIN plan_module_features pf ON pf.plan_id = p.id
+          JOIN module_features f ON f.id = pf.module_feature_id
+         WHERE f.key = $1 AND pf.enabled AND p.is_active
+           AND pf.limit_value IS NOT NULL AND pf.limit_value > $2
+         ORDER BY p.price_monthly ASC NULLS LAST
+         LIMIT 1
+        "#,
+    )
+    .bind(key)
+    .bind(limit as f64)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    match next {
+        Some((name, price, raises)) => msg.push_str(&format!(
+            " {name} raises that to {} for ${price:.0}/month.",
+            raises as i64
+        )),
+        None => {}
+    }
+    AppError::UpgradeRequired(msg)
+}
+
+/// `" <Plan> includes it for $N/month."` — shared with the module gate above.
+fn price_sentence(name: &str, price: f64) -> String {
+    if price > 0.0 {
+        format!(" {name} includes it for ${price:.0}/month.")
+    } else {
+        format!(" {name} includes it at no cost.")
+    }
 }
 
 /// Deny with **402** when `usage` has reached the tenant's ceiling for `key`.
@@ -212,7 +269,7 @@ pub async fn enforce_usage_limit(
         return Ok(None);
     };
     if usage >= limit {
-        return Err(limit_reached_error(label, plural, usage, limit));
+        return Err(limit_reached_error(db, key, label, plural, usage, limit).await);
     }
     Ok(Some(limit))
 }
@@ -285,7 +342,9 @@ pub async fn meter_api_call(db: &PgPool, tenant_id: Uuid, label: &str) -> Result
 
     // A disabled limit row is ceiling 0 — "not available on your plan" — and must not be counted.
     if limit <= 0 {
-        return Err(limit_reached_error(label, "API calls", 0, limit));
+        return Err(
+            limit_reached_error(db, API_CALLS_PER_DAY_KEY, label, "API calls", 0, limit).await,
+        );
     }
 
     let counted: Option<i64> = sqlx::query_scalar(
@@ -302,7 +361,15 @@ pub async fn meter_api_call(db: &PgPool, tenant_id: Uuid, label: &str) -> Result
 
     if counted.is_none() {
         let used = count_api_calls_today(db, tenant_id).await.unwrap_or(limit);
-        return Err(limit_reached_error(label, "API calls", used, limit));
+        return Err(limit_reached_error(
+            db,
+            API_CALLS_PER_DAY_KEY,
+            label,
+            "API calls",
+            used,
+            limit,
+        )
+        .await);
     }
     Ok(())
 }
@@ -383,10 +450,7 @@ pub async fn enforce_feature_flag(
     // 2026-12-03: every readout on a Free workspace named the module but never the level). The first
     // sentence is kept byte-identical because the console and the admin guide match that shape.
     let unlock = match next_plan_with(db, feature_key).await {
-        Some((name, price)) if price > 0.0 => {
-            format!(" {name} includes it for ${price:.0}/month.")
-        }
-        Some((name, _)) => format!(" {name} includes it at no cost."),
+        Some((name, price)) => price_sentence(&name, price),
         None => String::new(),
     };
     Err(AppError::UpgradeRequired(format!(
