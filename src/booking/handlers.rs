@@ -936,7 +936,7 @@ pub async fn delete_test_order(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
     let mut tx = pool.begin().await?;
-    let row: Option<(Option<Uuid>, Option<String>, String, String, i32, String)> = sqlx::query_as(
+    let row: Option<(Option<Uuid>, Option<String>, String, String, i64, String)> = sqlx::query_as(
         "SELECT contact_id, customer_email, COALESCE(customer_name, ''), status, total_cents, \
                 created_at::text \
            FROM booking_orders WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
