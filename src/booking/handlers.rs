@@ -156,10 +156,17 @@ pub async fn calendars_summary(
     let mut problems: Vec<String> = Vec::new();
 
     for (cal_id, name, slug, workspace_id, workspace_name, kind) in calendars {
-        // Positions, with what is actually on sale: open dated slots and how many are taken.
-        let positions: Vec<(Uuid, String, i64, Option<i64>, i32, i32, bool)> = sqlx::query_as(
+        // Positions, with what is actually on sale. For an APPOINTMENT calendar the times are
+        // generated from the weekly windows on demand, so `booking_slots` can legitimately hold
+        // zero open rows while the public page offers dozens; both counts travel together so the
+        // report below judges the calendar the way the public page does (measured 2026-12-03: the
+        // demo calendar served a full day of times while this report said "nothing to book yet").
+        let positions: Vec<(Uuid, String, i64, Option<i64>, i32, i32, bool, i64, i64)> = sqlx::query_as(
             "SELECT r.id, r.name, r.price_cents, r.compare_at_price_cents, r.capacity, r.duration_min,
-                    r.exclusive
+                    r.exclusive,
+                    (SELECT count(*)::bigint FROM booking_slots s
+                      WHERE s.resource_id = r.id AND s.status = 'open' AND s.starts_at > now()),
+                    (SELECT count(*)::bigint FROM booking_availability_rules rr WHERE rr.resource_id = r.id)
                FROM booking_resources r
               WHERE r.calendar_id = $1 AND r.active ORDER BY r.sort_order, r.name",
         )
@@ -168,14 +175,9 @@ pub async fn calendars_summary(
         .await?;
 
         let mut pos_json: Vec<Value> = Vec::with_capacity(positions.len());
-        for (rid, rname, price, compare, capacity, duration, exclusive_flag) in positions {
-            let open: i64 = sqlx::query_scalar(
-                "SELECT count(*)::bigint FROM booking_slots \
-                  WHERE resource_id = $1 AND status = 'open' AND starts_at > now()",
-            )
-            .bind(rid)
-            .fetch_one(&pool)
-            .await?;
+        for (rid, rname, price, compare, capacity, duration, exclusive_flag, open, windows) in
+            positions
+        {
             // Dates this position has closed BY the exclusivity rule — the visible half of the block.
             let blocked_slots: i64 = sqlx::query_scalar(
                 "SELECT count(*)::bigint FROM booking_slots \
@@ -191,7 +193,10 @@ pub async fn calendars_summary(
             .bind(rid)
             .fetch_one(&pool)
             .await?;
-            if price <= 0 {
+            // A free APPOINTMENT is a normal configuration (a demo or consultation), and calling it
+            // "no price" told the operator their working calendar was broken. A position that SELLS
+            // dates still needs a price, so that check stays for the inventory kind.
+            if price <= 0 && kind != "appointment" {
                 problems.push(format!("{name}: position \"{rname}\" has no price."));
             }
             if let Some(c) = compare {
@@ -201,7 +206,14 @@ pub async fn calendars_summary(
                     ));
                 }
             }
-            if open == 0 {
+            // Is there anything a customer could actually pick? An appointment calendar sells times
+            // generated from its weekly windows; a dated one sells the slot rows on sale.
+            let on_sale = if kind == "appointment" {
+                windows > 0 || open > 0
+            } else {
+                open > 0
+            };
+            if !on_sale {
                 problems.push(format!(
                     "{name}: position \"{rname}\" has no open future dates — nothing to book yet."
                 ));
@@ -290,6 +302,15 @@ pub async fn calendars_summary(
                         .trim()
                         .to_lowercase()
                 };
+                // This comparison only makes sense for the city-newsletter calendars it was written
+                // for. On any other calendar it matches the business name's first word against a
+                // list name and fires on a perfectly correct rule (measured 2026-12-03: the
+                // "Demo Bookings" list on the "SwiftSoftware Demo & Onboarding" calendar).
+                let city_scoped = name.contains("Local Newsletter")
+                    || workspace_name
+                        .as_deref()
+                        .map(|w| w.contains("Local Newsletter"))
+                        .unwrap_or(false);
                 let cal_city = city_of(&name);
                 let ws_city = workspace_name.as_deref().map(city_of).unwrap_or_default();
                 let list_l = list_name.to_lowercase();
@@ -301,7 +322,7 @@ pub async fn calendars_summary(
                     }
                 }
                 let matches = tokens.iter().any(|t| list_l.contains(t.as_str()));
-                if !tokens.is_empty() && !matches {
+                if city_scoped && !tokens.is_empty() && !matches {
                     problems.push(format!(
                         "{name}: list rule points at \"{list_name}\", which does not look like this city — check it is the right list."
                     ));
