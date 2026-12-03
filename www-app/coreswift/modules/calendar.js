@@ -2351,6 +2351,12 @@ async function bkLoadOrders() {
           '<td class="muted">' + escapeHtml((o.created_at || '').slice(0, 16).replace('T', ' ')) + '</td>' +
           '<td style="text-align:right">' +
             '<button class="btn btn-ghost btn-sm" data-bkord-open="' + escapeHtmlAttr(String(o.id)) + '">Open</button> ' +
+            // A TEST ORDER CAN BE TAKEN OUT OF THE LIST (Giraudy CEO audit, 2026-11-26, ask 2). The API
+            // answers whether THIS row proves it is a test row; the control appears only where it says
+            // so, and the server refuses a real customer's order whatever the screen sends.
+            ((o.test_row && o.test_row.deletable)
+              ? '<button class="btn btn-secondary btn-sm" style="color:#b91c1c" title="' + escapeHtml(o.test_row.why || '') + '" onclick="bkRemoveTestOrder(\'' + o.id + '\',\'' + escapeHtmlAttr(o.customer_email || '') + '\')">Remove test order</button> '
+              : '') +
             (live
             ? ((o.total_cents > 0 && o.payment_status !== 'paid')
                 // MONEY ALREADY RECEIVED OUTSIDE THE APP (David, 2026-12-01): cash, a transfer, a cheque.
@@ -2417,6 +2423,21 @@ async function bkConfirmOrder(id) {
 async function bkCancelOrder(id) {
   try { await bkCall('POST', '/orders/' + id + '/cancel', {}); bkLoadOrders(); bkFlash('Order cancelled — the slots are free again.'); }
   catch (e) { bkFlash(e.message, false); }
+}
+
+// Remove a TEST order from the list. Only offered where the API says the row proves it is a test row
+// (a reserved address, no CRM contact); the server re-derives that from the row and answers 409 for a
+// real customer, so this confirmation is the operator's, not the guard.
+async function bkRemoveTestOrder(id, email) {
+  const ok = window.confirm('Remove the test order from ' + (email || 'this reserved address') + '?\n\n' +
+    'This deletes the order and its positions. It is only offered for a booking whose buyer address is a ' +
+    'reserved test identity that never became a customer, and the removal is recorded in the audit log.');
+  if (!ok) return;
+  try {
+    const r = await bkCall('DELETE', '/orders/' + id);
+    await bkLoadOrders();
+    bkFlash('Test order removed (' + ((r && r.bookings_removed) || 0) + ' position(s)) — recorded in the audit log.');
+  } catch (e) { bkFlash(e.message, false); }
 }
 
 TAB_RENDERERS['booking'] = () => pageHeader(

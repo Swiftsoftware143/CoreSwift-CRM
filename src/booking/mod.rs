@@ -116,7 +116,10 @@ pub fn admin_router(pool: PgPool) -> Router {
             post(h::generate_slots_for_calendar),
         )
         .route("/slots/:id", patch(h::update_slot))
-        .route("/orders/:id", get(h::admin_get_order))
+        .route(
+            "/orders/:id",
+            get(h::admin_get_order).delete(h::delete_test_order),
+        )
         .route("/orders/:id/confirm", post(h::confirm_order))
         // Money that arrived outside the app (cash, transfer, cheque): record it AND confirm, in one
         // action, so a workspace never has a paid booking stuck in `held` (David, 2026-12-01).

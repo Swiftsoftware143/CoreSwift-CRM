@@ -832,6 +832,30 @@ pub async fn list_orders(
             };
             if let Some(obj) = v.as_object_mut() {
                 obj.insert("capture".to_string(), capture);
+                // CAN THIS ROW BE REMOVED? (Giraudy CEO audit, 2026-11-26, ask 2.) A test booking may be
+                // taken out of the list; a real customer's order may not. The screen shows the control
+                // only where this says so, and `DELETE /orders/:id` re-derives it from the row itself.
+                let test_row = match test_order_verdict(
+                    &o.customer_email,
+                    &o.customer_name,
+                    o.contact_id.is_some(),
+                ) {
+                    Ok((tier, why)) => json!({
+                        "tier": tier.as_str(),
+                        "deletable": true,
+                        "why": why,
+                    }),
+                    Err(refusal) => {
+                        let (tier, _) =
+                            crate::test_rows::classify(Some(&o.customer_email), &o.customer_name, None);
+                        json!({
+                            "tier": tier.as_str(),
+                            "deletable": false,
+                            "why": refusal,
+                        })
+                    }
+                };
+                obj.insert("test_row".to_string(), test_row);
                 let list = by_order.remove(&o.id).unwrap_or_default();
                 obj.insert(
                     "sources".to_string(),
@@ -858,6 +882,134 @@ pub async fn admin_get_order(
 ) -> Result<Json<OrderWithBookings>> {
     let mut c = pool.acquire().await?;
     Ok(Json(service::get_order(&mut c, id, Some(t.0)).await?))
+}
+
+/// The verdict for one booking order: `Ok((tier, why))` when the row PROVES it is a test row and may be
+/// removed, `Err(sentence)` when it must stay.
+///
+/// Pure on purpose, so both arms are pinned by a unit test: a door that blocks everything looks exactly
+/// like one that refuses selectively, and only the both-ways test can tell them apart.
+pub fn test_order_verdict(
+    email: &str,
+    name: &str,
+    has_contact: bool,
+) -> std::result::Result<(crate::test_rows::Tier, String), String> {
+    if has_contact {
+        return Err("this order created a CRM contact, so it belongs to the customer it captured - cancel it instead".to_string());
+    }
+    if let Some(what) = crate::test_rows::protected_identity(email) {
+        return Err(format!(
+            "this buyer address is machinery ({what}), not test data, so it is never removed"
+        ));
+    }
+    let (tier, why) = crate::test_rows::classify(Some(email), name, None);
+    if tier.deletable() {
+        Ok((tier, why))
+    } else {
+        Err(format!(
+            "this buyer address does not prove it is a test identity ({why}); an order is a record, so cancel it instead"
+        ))
+    }
+}
+
+/// `DELETE /api/booking/orders/:id` — remove a TEST booking, and only a test booking.
+///
+/// THE GAP THIS CLOSES (Giraudy CEO audit, 2026-11-26, ask 2): the console can confirm, mark paid and
+/// cancel an order, but could not REMOVE one, so a probe booking left in the list stays for good and the
+/// operator can no longer tell their own customers from the machinery. Measured on the Xride tenant: one
+/// `zzprobe.capture@example.invalid` order from 2026-11-28, no contact, still listed.
+///
+/// WHAT MAY BE REMOVED IS DECIDED BY THE ROW, NEVER BY THE CALLER. The buyer identity goes through the
+/// SAME predicate the standing test-row control uses (`crate::test_rows::classify` +
+/// `protected_identity`), so this is not a second guard list that can drift: a reserved identity
+/// (RFC 2606/6761 domain, a machine-minted local part) is removable, while a real customer's order —
+/// or one that captured a contact — is refused with a 409 that says to cancel it. Machinery (a delivery
+/// sink, a standing fixture) is refused by name.
+///
+/// The removal is ATTRIBUTED: `audit_logs` gets `booking.order.test_purge` inside the delete transaction,
+/// through `log_event_tx`, so a row cannot vanish without a record of who removed it — if the trail cannot
+/// be written the whole removal rolls back.
+pub async fn delete_test_order(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Option<Uuid>, Option<String>, String, String, i32, String)> = sqlx::query_as(
+        "SELECT contact_id, customer_email, COALESCE(customer_name, ''), status, total_cents, \
+                created_at::text \
+           FROM booking_orders WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(id)
+    .bind(t.0)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (contact_id, email, name, status, total_cents, created_at) =
+        row.ok_or(BookingError::NotFound("order"))?;
+
+    let email_txt = email.clone().unwrap_or_default();
+    let (tier, why) = match test_order_verdict(&email_txt, &name, contact_id.is_some()) {
+        Ok(v) => v,
+        Err(refusal) => return Err(BookingError::Conflict(refusal)),
+    };
+
+    // Count the positions this order holds BEFORE the delete, so the receipt says what went with it.
+    let bookings: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM booking_bookings WHERE order_id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t.0)
+    .fetch_one(&mut *tx)
+    .await?;
+    // The FK is ON DELETE CASCADE, so the positions go with the order; clearing them explicitly keeps the
+    // count honest on a schema where that rule ever changes.
+    sqlx::query("DELETE FROM booking_bookings WHERE order_id = $1 AND tenant_id = $2")
+        .bind(id)
+        .bind(t.0)
+        .execute(&mut *tx)
+        .await?;
+    let gone = sqlx::query("DELETE FROM booking_orders WHERE id = $1 AND tenant_id = $2")
+        .bind(id)
+        .bind(t.0)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if gone == 0 {
+        return Err(BookingError::NotFound("order"));
+    }
+
+    let user_id = Uuid::parse_str(&c.sub).ok();
+    crate::audit::logger::log_event_tx(
+        &mut tx,
+        t.0,
+        user_id,
+        "booking.order.test_purge",
+        "booking_order",
+        Some(id),
+        Some(json!({
+            "customer_email": email_txt,
+            "customer_name": name,
+            "status": status,
+            "total_cents": total_cents,
+            "created_at": created_at,
+            "tier": tier.as_str(),
+            "why": why,
+            "bookings_removed": bookings,
+        })),
+        None,
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(json!({
+        "removed": true,
+        "id": id,
+        "tier": tier.as_str(),
+        "reason": why,
+        "bookings_removed": bookings,
+        "audit": "booking.order.test_purge",
+    })))
 }
 
 /// `POST /api/booking/orders/:id/mark-paid` — record money that arrived OUTSIDE the app.
@@ -2425,4 +2577,63 @@ pub async fn put_capture(
 
     tx.commit().await?;
     Ok(Json(json!({"saved": true, "calendar_id": cal.id})))
+}
+
+// ── The test-order door, proved BOTH ways ────────────────────────────────────
+//
+// A guard that refuses everything and a guard that refuses nothing are both indistinguishable from a
+// working one by a single green probe. These pin the four arms the audit cares about: a reserved
+// identity may go, a real customer may not, a row that captured a contact may not, and machinery is
+// refused by name.
+#[cfg(test)]
+mod test_order_verdict_tests {
+    use super::test_order_verdict;
+
+    #[test]
+    fn reserved_identities_are_removable() {
+        // RFC 2606 / 6761 domain: no mailbox can exist, so the row proves it is a test row.
+        assert!(test_order_verdict("zzprobe.capture@example.invalid", "zzprobe", false).is_ok());
+        assert!(test_order_verdict("probe-1@example.com", "Probe", false).is_ok());
+        // A machine-minted local part at a token boundary.
+        assert!(test_order_verdict("zz-book-1@probe.local", "zz", false).is_ok());
+    }
+
+    #[test]
+    fn a_real_customer_order_is_refused() {
+        let refusal = test_order_verdict("maria.lopez@gmail.com", "Maria Lopez", false)
+            .err()
+            .expect("a real buyer's order must never be removable by this door");
+        assert!(refusal.contains("cancel it instead"), "{refusal}");
+    }
+
+    #[test]
+    fn an_order_that_captured_a_contact_is_refused() {
+        // Even on a reserved address: if the row minted a CRM contact it is bound to a customer record.
+        let refusal = test_order_verdict("zzprobe@example.invalid", "zz", true)
+            .err()
+            .unwrap();
+        assert!(refusal.contains("created a CRM contact"), "{refusal}");
+    }
+
+    #[test]
+    fn machinery_is_refused_by_name() {
+        for addr in [
+            "nobody-sink@xridedrivers.com",
+            "dispatch@xridedrivers.com",
+            "verify-fixture-abc123@swiftsoftware.net",
+            // A real address the fleet keeps BY NAME (the standing keep-list), so it is refused even
+            // though nothing on it looks like machinery.
+            "dana.whitfield@gmail.com",
+        ] {
+            let refusal = test_order_verdict(addr, "Fixture", false)
+                .err()
+                .unwrap_or_else(|| panic!("{addr} is machinery and must be refused"));
+            assert!(refusal.contains("machinery"), "{addr}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn an_empty_address_never_passes() {
+        assert!(test_order_verdict("", "Someone", false).is_err());
+    }
 }

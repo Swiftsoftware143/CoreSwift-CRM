@@ -581,6 +581,12 @@ live in the main console. Signing in there as an operator shows them in the admi
 <ul>
 <li><strong>Bookings taken</strong> (Settings) lists every booking a customer made, with Cancel. A booking is
 confirmed at the moment it is made, so there is no acceptance step.</li>
+<li><strong>Test bookings</strong> &mdash; to try a booking page yourself, book from a reserved test address
+(<em>example.com</em>, <em>.invalid</em>, <em>.test</em>, <em>.local</em>). It books normally, deliberately creates no
+CRM contact, and its Orders row says why; that row also carries <strong>Remove test order</strong>, which deletes the
+order and its positions and writes an audit row naming who removed it. An order whose buyer is a real address
+&mdash; or that did become a contact &mdash; is refused by the server whatever the screen sends: cancel those,
+because an order is a record of a promise.</li>
 <li><strong>Deal fields</strong> (Deals) is where an account records its own details on a deal. The key beside
 each field is what an AI agent addresses it by.</li>
 <li><strong>Alert rules</strong> (Notifications) decide what the feed, email, SMS and WhatsApp receive; the
