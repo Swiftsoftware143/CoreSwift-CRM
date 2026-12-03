@@ -230,10 +230,17 @@ pub async fn catalogue(db: &PgPool) -> Result<Json, AppError> {
     .fetch_all(db)
     .await?;
 
-    let plans: Vec<(String, String, i32)> = sqlx::query_as(
+    let plans: Vec<(String, String, i32, bool)> = sqlx::query_as(
         // plans.sort_order is NULLABLE with DEFAULT 0: COALESCE names that default so the module
         // catalogue cannot 500 on the first row inserted without an explicit sort order (t_d6eeea96)
-        "SELECT slug, name, COALESCE(sort_order, 0) FROM plans ORDER BY sort_order NULLS LAST, slug",
+        //
+        // `is_active` rides along so the operator's matrix can SAY whether a column is a level a
+        // buyer can actually pick. Measured 2026-12-03: the matrix rendered seven identical columns
+        // while only five plans are on sale (`inbox` is waiting-list, `pro` is retired), so ticking
+        // modules for a plan with no door looked exactly like selling it. The console cannot read
+        // that fact from any other field — this catalogue is its only source.
+        "SELECT slug, name, COALESCE(sort_order, 0), COALESCE(is_active, true) \
+           FROM plans ORDER BY sort_order NULLS LAST, slug",
     )
     .fetch_all(db)
     .await?;
@@ -290,8 +297,8 @@ pub async fn catalogue(db: &PgPool) -> Result<Json, AppError> {
     Ok(serde_json::json!({
         "plans": plans
             .into_iter()
-            .map(|(slug, name, sort_order)| serde_json::json!({
-                "slug": slug, "name": name, "sort_order": sort_order
+            .map(|(slug, name, sort_order, is_active)| serde_json::json!({
+                "slug": slug, "name": name, "sort_order": sort_order, "is_active": is_active
             }))
             .collect::<Vec<_>>(),
         "modules": mods,
