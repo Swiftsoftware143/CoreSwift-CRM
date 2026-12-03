@@ -177,6 +177,27 @@ pub async fn seat_default_plan(
     seat_plan(conn, tenant_id, plan_id).await
 }
 
+/// The TOP tier on sale: the highest-priced ACTIVE plan, tie-broken by the operator's own
+/// `sort_order`. Read-only, so a caller can know the tier (and record its slug) BEFORE it seats it.
+///
+/// Owner/portfolio workspaces carry the top plan in every fleet app (David's standing rule): those
+/// rows are the operator's own ventures and internal accounts, never a customer whose tier is a
+/// pricing decision. `cross_app_sync` (the console's "Sync New Company") uses this to seat a company
+/// that names no tier, so an owner workspace starts on the top tier instead of the self-serve
+/// `free` default (measured 2026-12-03: every existing portfolio row already held an active
+/// `tenant_plans` row — BV Premiere Products and Xride Drivers are on Agency — while the console's
+/// unnamed default still seated `free`; this closes that gap for future mints).
+pub async fn top_active_plan(
+    db: &sqlx::PgPool,
+) -> Result<Option<(uuid::Uuid, String)>, crate::errors::AppError> {
+    let row: Option<(uuid::Uuid, String)> = sqlx::query_as(
+        "SELECT id, slug FROM plans \n          WHERE is_active = true \n          ORDER BY price_monthly DESC NULLS LAST, sort_order ASC, slug ASC \n          LIMIT 1",
+    )
+    .fetch_optional(db)
+    .await?;
+    Ok(row)
+}
+
 /// Seat ONE plan on a tenant that was JUST created, on the caller's connection — pass `&mut *tx`
 /// from inside the transaction that inserts the tenant, so a workspace can never commit without its
 /// plan row.
