@@ -196,13 +196,13 @@ pub async fn handle_tag_provision(
     // 4. Create a new tenant for this provisioned contact
     let tenant_id = Uuid::new_v4();
     let tenant_name = if !company_name.is_empty() {
-        format!("FS-{}", &company_name[..company_name.len().min(60)])
+        format!("FS-{}", crate::text_util::clip(&company_name, 60))
     } else if !first_name.is_empty() {
-        format!("FS-{}", &first_name[..first_name.len().min(60)])
+        format!("FS-{}", crate::text_util::clip(&first_name, 60))
     } else {
         format!(
             "FS-Provisioned-{}",
-            &lookup_email[..lookup_email.len().min(40)]
+            crate::text_util::clip(&lookup_email, 40)
         )
     };
 

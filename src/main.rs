@@ -98,6 +98,7 @@ pub mod telnyx;
 pub mod tenant_purge;
 pub mod tenants_internal;
 pub mod test_rows;
+mod text_util;
 pub mod tickets;
 pub mod tracked_links;
 pub mod training;

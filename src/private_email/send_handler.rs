@@ -278,7 +278,7 @@ pub async fn send_email(
             "subject": req.subject,
             "provider": provider,
             "provider_message_id": provider_message_id,
-            "body_preview": &req.body[..req.body.len().min(500)]
+            "body_preview": crate::text_util::clip(&req.body, 500)
         });
         let _ = sqlx::query(
             r#"

@@ -99,12 +99,9 @@ pub async fn handle_tag_sync(
         // Auto-create tenant from FunnelSwift sync
         let tenant_source_name = req.lead.company.as_deref().unwrap_or(&req.lead.name);
         let tenant_name = if tenant_source_name.is_empty() {
-            format!("FS-{}", &req.lead.name[..req.lead.name.len().min(30)])
+            format!("FS-{}", crate::text_util::clip(&req.lead.name, 30))
         } else {
-            format!(
-                "FS-{}",
-                &tenant_source_name[..tenant_source_name.len().min(30)]
-            )
+            format!("FS-{}", crate::text_util::clip(tenant_source_name, 30))
         };
 
         // Harness provenance (kanban t_3492e3d9): this auto-create mints a tenant out of the
