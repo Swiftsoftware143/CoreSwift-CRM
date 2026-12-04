@@ -878,3 +878,47 @@ TAB_LOADERS['billing'] = async () => {
       plansContentEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('the plans'))}</p></div></div>`;
     }
   };
+
+/* HOW TO PAY ON THE BILLING SCREEN (2026-12-04).
+   The operator's own words ("How customers pay") reach a buyer in the UPGRADE modal, which is
+   where a plan is picked. The console's confirmation sentence and the admin guide both say the
+   same words appear on the customer's plan ladder, and the Billing screen itself said nothing:
+   a customer sitting on their bill had to open the upgrade modal to learn where the money goes.
+   This wrapper renders the same payload (GET /api/v1/public/plans -> payment_instructions) as a
+   card above the plan list after the tab's own loader has run. Empty or absent leaves the screen
+   exactly as it was, and the card is inserted once per render (guarded inside the tab pane only,
+   so the modal's own copy of the block cannot suppress it). */
+(function () {
+  'use strict';
+  if (typeof TAB_LOADERS === 'undefined' || !TAB_LOADERS || typeof TAB_LOADERS.billing !== 'function') return;
+  if (TAB_LOADERS.billing.__howToPayWrapped) return;
+  var original = TAB_LOADERS.billing;
+  var wrapped = async function () {
+    await original.apply(this, arguments);
+    try {
+      var pane = document.getElementById('tabPanels') || document;
+      if (pane.querySelector('[data-how-to-pay]')) return;
+      var target = document.getElementById('plansContent');
+      if (!target || !target.parentNode) return;
+      var res = await fetch('/api/v1/public/plans', { headers: { 'Accept': 'application/json' } });
+      if (!res.ok) return;
+      var d = await res.json();
+      var words = d && typeof d.payment_instructions === 'string' ? d.payment_instructions.trim() : '';
+      if (!words) return;
+      var box = document.createElement('div');
+      box.setAttribute('data-how-to-pay', '1');
+      box.style.cssText = 'margin:0 0 20px;padding:14px 16px;border:1px solid rgba(128,128,128,.35);border-left:4px solid #2563eb;border-radius:8px';
+      var title = document.createElement('div');
+      title.style.cssText = 'font-weight:700;margin-bottom:6px';
+      title.textContent = 'How to pay for a paid plan';
+      var para = document.createElement('p');
+      para.style.cssText = 'margin:0;font-size:13px;white-space:pre-wrap;color:var(--text-secondary)';
+      para.textContent = words;
+      box.appendChild(title);
+      box.appendChild(para);
+      target.parentNode.insertBefore(box, target);
+    } catch (e) { /* the price list is a courtesy here; never break the billing screen for it */ }
+  };
+  wrapped.__howToPayWrapped = true;
+  TAB_LOADERS.billing = wrapped;
+})();
