@@ -665,6 +665,7 @@ const PLAN_FEATURE_COPY = {
   integrations: (n) => (n === 1 ? '1 integration' : 'Up to ' + PLAN_NUM(n) + ' integrations'),
   email_domains: (n) => (n === 1 ? '1 email domain' : 'Up to ' + PLAN_NUM(n) + ' email domains'),
   email_mailboxes: (n) => (n === 1 ? '1 mailbox' : 'Up to ' + PLAN_NUM(n) + ' mailboxes'),
+  email_storage_mb: (n) => (n >= 1024 ? PLAN_NUM(n / 1024) + ' GB' : PLAN_NUM(n) + ' MB') + ' of mail storage',
   max_widgets: (n) => (n === 1 ? '1 website widget' : 'Up to ' + PLAN_NUM(n) + ' website widgets'),
   storage_gb: (n) => (n < 1 ? Math.round(n * 1000) + ' MB' : PLAN_NUM(n) + ' GB') + ' of file storage',
   api_calls_per_day: (n) => PLAN_NUM(n) + ' API calls a day',
@@ -676,7 +677,7 @@ const PLAN_FEATURE_COPY = {
 // six lines have to carry the whole comparison, so the top of the card is the part a buyer decides on.
 const PLAN_FEATURE_ORDER = ['max_contacts', 'max_users', 'pipelines', 'ai_enabled', 'automation_enabled',
   'campaigns', 'catch_all', 'email_templates', 'support_tickets', 'private_email', 'agency_workspace',
-  'integrations', 'email_domains', 'email_mailboxes', 'max_widgets', 'storage_gb',
+  'integrations', 'email_domains', 'email_mailboxes', 'email_storage_mb', 'max_widgets', 'storage_gb',
   'api_calls_per_day', 'email_history_days', 'onboarding_checklists', 'account_health_monitoring'];
 
 function planFeatureKeyLabel(k) {
