@@ -6,3 +6,5 @@ Disallow: /dashboard
 Disallow: /admin
 Disallow: /reset-password
 Disallow: /forgot-password
+
+Sitemap: https://app.coreswiftcrm.com/sitemap.xml
