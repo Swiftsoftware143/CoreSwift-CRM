@@ -426,6 +426,37 @@ fn workspace_probe_reason(name: &str, slug: &str, harness: Option<&str>) -> Opti
         .map(|shape| format!("workspace name/slug carries '{shape}'"))
 }
 
+/// The standing CONSOLE-BOOT fixture is infrastructure, not sweepable test data.
+///
+/// `scripts/restore-console-boot-fixture.py` mints it through the app's own register door with
+/// `X-Swift-Harness: bootverify-<nonce>`, and the gate (`harness/console-boot-session.json`) SIGNS
+/// IN as that account to prove a signed-in console paints. A sweep deleted it once and both
+/// CoreSwift session legs read 401 on every nginx reload for thirteen hours; the fleet sweep now
+/// keeps it by name (`RESERVED_FIXTURE_KEEP` = `verify.fixture|bootverify`). This control is the
+/// OTHER door that can delete a probe workspace, so it must agree: report the row so an operator
+/// can see it exists, and refuse the delete with the reason, because removing it breaks the gate
+/// rather than cleaning anything up.
+fn standing_console_fixture(name: &str, slug: &str, harness: Option<&str>) -> Option<String> {
+    let hay = format!(
+        " {} {} {} ",
+        name.to_ascii_lowercase(),
+        slug.to_ascii_lowercase(),
+        harness.unwrap_or("").to_ascii_lowercase()
+    );
+    if hay.contains("bootverify")
+        || hay.contains("verify-fixture")
+        || hay.contains("verify.fixture")
+    {
+        return Some(
+            "standing console-boot fixture — the console gate signs in as this account and \
+             restore-console-boot-fixture.py recreates it, so it is kept; retire that harness \
+             before this row can be removed"
+                .to_string(),
+        );
+    }
+    None
+}
+
 /// The WORKSPACE census: probe workspaces that mint a tenant and a user but no contacts.
 ///
 /// Read-only, and it never widens what the DELETE call may touch: those ids are workspace ids, and
@@ -455,7 +486,16 @@ async fn probe_workspace_census(state: &AppState, caller_tenant: Uuid) -> ApiRes
         if members <= 0 && harness.is_none() {
             continue;
         }
-        let refusal = workspace_refusal(&state.db, id).await?;
+        // A standing console fixture is reported but never offered for deletion: the gate signs in
+        // with it, so deleting it breaks the session leg rather than sweeping a probe.
+        let refusal = match (
+            workspace_refusal(&state.db, id).await?,
+            standing_console_fixture(&name, &slug, harness.as_deref()),
+        ) {
+            (Some(r), _) => Some(r),
+            (None, Some(fixture)) => Some(fixture),
+            (None, None) => None,
+        };
         let why = if members > 0 {
             format!("{reason}; its {members} active member(s) all sign in with machine addresses")
         } else {
@@ -1129,5 +1169,24 @@ mod tests {
         // A stamp with only whitespace proves nothing; the shape arm still applies.
         assert!(workspace_probe_reason("Acme Roofing", "acme-roofing", Some("  ")).is_none());
         assert!(workspace_probe_reason("Tenancy Canary A", "probe-canary-a", None).is_some());
+    }
+
+    #[test]
+    fn a_standing_console_fixture_is_reported_but_never_offered_for_deletion() {
+        // The gate signs in as this account; a sweep that deleted it cost thirteen hours of 401s.
+        let fixture = standing_console_fixture(
+            "bootverify-fixture 3ebf3c71",
+            "verify-fixture-3ebf3c71",
+            Some("bootverify-3ebf3c71"),
+        )
+        .expect("the console fixture is standing infrastructure");
+        assert!(fixture.contains("console-boot fixture"), "{fixture}");
+
+        // ...and an ordinary probe workspace stays sweepable.
+        assert!(
+            standing_console_fixture("Probe Workspace", "probe-abc123", Some("probe-abc123"))
+                .is_none()
+        );
+        assert!(standing_console_fixture("Acme Roofing", "acme-roofing", None).is_none());
     }
 }
