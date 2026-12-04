@@ -48,8 +48,11 @@ pub async fn run_scan_triggers(db: &PgPool) {
     };
 
     for rule in rules {
-        // Same entitlement gate every other trigger path asks. A plan without automations runs none.
-        if !automations_enabled(db, rule.tenant_id).await {
+        // Same entitlement question every other trigger path asks, answered PER RULE since
+        // 2026-12-04: the default cadence (the 30-day win-back) runs on every plan; a rule the
+        // customer wrote still needs the automation module.
+        let automations = automations_enabled(db, rule.tenant_id).await;
+        if !super::engine::rule_allowed(automations, &rule) {
             continue;
         }
         match evaluate_rule(db, &rule).await {

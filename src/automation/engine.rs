@@ -237,6 +237,20 @@ pub(crate) async fn automations_enabled(db: &PgPool, tenant_id: Uuid) -> bool {
     }
 }
 
+/// May THIS rule run, given whether the account's plan sells the automation builder?
+///
+/// The default behavioural cadence is ON for every workspace (David, 2026-12-04): a new account
+/// must arrive with follow-up already running, and the `free` plan's `modules` row does not sell
+/// the builder — measured on live 2026-12-04, `plan_modules.enabled` is false for `automation` on
+/// `free`. Without this arm the seeded cadence would be decorative on exactly the accounts that
+/// need it most, which is the "label with no emitter" defect one layer up.
+///
+/// Everything a CUSTOMER authored stays gated: the exemption reads the marker on the RULE, never
+/// the tenant, so buying the builder is still what lets you write your own rules.
+pub(crate) fn rule_allowed(automations: bool, rule: &AutomationRule) -> bool {
+    automations || super::defaults::is_default_cadence(rule)
+}
+
 pub async fn evaluate_tag_triggers(
     db: &PgPool,
     tenant_id: Uuid,
@@ -252,9 +266,10 @@ pub async fn evaluate_tag_triggers(
     // not include automations would keep firing every rule it had. Refusing here is a NO-FIRE, not an
     // error: the callers are fire-and-forget (`fire_tag_trigger`), and a plan without automations
     // simply runs none. The `no_plan` arm still grants (module_registry, ARM (a)).
-    if !automations_enabled(db, tenant_id).await {
-        return Ok(());
-    }
+    //
+    // ASKED PER RULE, NOT PER TENANT (2026-12-04): the answer decides between "the plan denies
+    // customer-authored automation" and "the default cadence runs anyway" — see `rule_allowed`.
+    let automations = automations_enabled(db, tenant_id).await;
 
     // Try matching the legacy trigger_type first, then the new style
     let trigger_types = match trigger_type {
@@ -270,6 +285,9 @@ pub async fn evaluate_tag_triggers(
         .bind(tenant_id).bind(tt).fetch_all(db).await?;
 
         for rule in rules {
+            if !rule_allowed(automations, &rule) {
+                continue;
+            }
             // Check trigger_config for tag_id match
             // Supports both: {"tag_id": "<uuid>"} and {"tag_ids": ["<uuid>", ...]}
             let matches =
@@ -324,12 +342,15 @@ pub async fn fire_score_trigger(
     total_score: i32,
     category: &str,
 ) {
-    if !automations_enabled(db, tenant_id).await {
-        return;
-    }
+    let automations = automations_enabled(db, tenant_id).await;
     let Ok(rules) = sqlx::query_as::<_, AutomationRule>(concat!("SELECT ", rule_columns!(), " FROM automation_rules WHERE tenant_id=$1 AND trigger_type='ScoreChanged' AND is_active IS NOT FALSE"))
         .bind(tenant_id).fetch_all(db).await else { return };
     for rule in rules {
+        // Per-rule (2026-12-04): the default cadence is on for every plan; a customer's own
+        // ScoreChanged rule still needs the automation module.
+        if !rule_allowed(automations, &rule) {
+            continue;
+        }
         let should = match rule.trigger_config.get("category").and_then(|v| v.as_str()) {
             Some(cat) => cat == category,
             None => {
@@ -364,10 +385,9 @@ pub async fn fire_list_trigger(
     trigger_type: &str,
 ) {
     // The entitlement question, asked here too (see `automations_enabled`): without it this path was
-    // the way around the gate the tag path honours.
-    if !automations_enabled(db, tenant_id).await {
-        return;
-    }
+    // the way around the gate the tag path honours. Per-rule since 2026-12-04 (the default cadence
+    // runs on every plan).
+    let automations = automations_enabled(db, tenant_id).await;
     // `trigger_type` is a plain varchar(50) column — the dropped `::trigger_type` cast named an
     // enum type that does not exist in this database (42704), which silently turned every
     // list-triggered rule into a no-op (the `let Ok(...) else { return }` below swallowed it).
@@ -384,6 +404,9 @@ pub async fn fire_list_trigger(
         return;
     };
     for rule in rules {
+        if !rule_allowed(automations, &rule) {
+            continue;
+        }
         if let Some(lid_str) = rule.trigger_config.get("list_id").and_then(|v| v.as_str()) {
             if let Ok(conf_lid) = Uuid::parse_str(lid_str) {
                 if conf_lid == list_id {

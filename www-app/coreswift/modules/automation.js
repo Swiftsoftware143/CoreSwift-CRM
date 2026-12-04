@@ -21,6 +21,9 @@ const RULE_TRIGGERS = [
   ['StageChanged', 'Deal stage changed'],
   ['ScoreChanged', 'Lead score changed'],
   ['contact.created', 'Contact created (new lead)'],
+  // The open the mail provider reports (src/mail_compliance::record_event fans it out to the
+  // contact). Accepted by src/automation/handlers.rs::create_rule since 2026-12-04.
+  ['email.opened', 'Email opened'],
   ['date.renewal', 'A date is coming up (renewal)'],
   ['contact.inactive', 'No activity for N days']
 ];
@@ -338,13 +341,146 @@ async function ruleLoadScheduled() {
     dataTable(['Condition', 'Action', 'Runs at', 'State', ''], rows, 'Nothing scheduled.'), '');
 }
 /* tab registry entry moved out of the base literal */
+// ── Your follow-up cadence: ON by default, rules not AI (David, 2026-12-04) ─────────────────────
+// The product point, in his words: "a CRM should not make a customer BUILD a workflow to get
+// ordinary sales behaviour." Every workspace arrives with these steps already running; the screen
+// exists so the customer can SEE that, retime it, pause it — and see which steps cost AI credits
+// (none of the defaults do) and why.
+//
+// Wired to the real backend: GET /api/cadence, PATCH /api/cadence/steps/:id,
+// POST /api/cadence/steps/restore (src/cadence/handlers.rs). That router is deliberately NOT behind
+// the automation plan gate, so a free workspace can read and edit its cadence even though building
+// its own rules is a paid capability.
+let CADENCE_CACHE = null;
+
+function cadenceStepRow(st) {
+  const active = st.is_active !== false;
+  const badge = '<span style="font-size:11px;padding:1px 8px;border-radius:10px;background:var(--bg-secondary);color:' +
+    (active ? 'var(--text-primary)' : 'var(--text-secondary)') + ';border:1px solid var(--border)">' +
+    (active ? 'Running' : 'Paused') + '</span>';
+  const cost = '<span style="font-size:11px;padding:1px 8px;border-radius:10px;background:var(--bg-secondary);color:var(--text-secondary);border:1px solid var(--border)" title="A rule decides by comparing facts, so it spends no AI credits.">Rule &middot; no AI credits</span>';
+  const ran = st.runs
+    ? ('Ran ' + st.runs + ' time' + (st.runs === 1 ? '' : 's') + (st.last_run_at ? ' - last ' + new Date(st.last_run_at).toLocaleString() : ''))
+    : 'Not triggered yet';
+  const canRetime = st.step === 'no_reply_3d' || st.step === 'quiet_30d';
+  return '<div class="config-item"><div class="config-info">' +
+    '<div class="config-label">' + escapeHtml(st.name || st.step || '—') + ' ' + badge + ' ' + cost + '</div>' +
+    '<div class="config-desc">When: ' + escapeHtml(st.when || '') + ' &rarr; ' + escapeHtml(st.then || '') +
+      ' &middot; ' + escapeHtml(ran) + '</div></div>' +
+    '<div class="config-actions">' +
+      (canRetime ? '<button class="btn btn-ghost btn-sm" onclick="cadenceRetime(\'' + escapeHtmlAttr(String(st.id)) + '\',\'' + escapeHtmlAttr(st.step) + '\')">Change wait</button> ' : '') +
+      '<button class="btn btn-ghost btn-sm" onclick="cadenceToggle(\'' + escapeHtmlAttr(String(st.id)) + '\',' + (active ? 'true' : 'false') + ')">' + (active ? 'Pause' : 'Resume') + '</button>' +
+    '</div></div>';
+}
+
+function cadencePanelHtml(c) {
+  const steps = (c && c.steps) || [];
+  const body = steps.length
+    ? '<div class="config-list">' + steps.map(cadenceStepRow).join('') + '</div>'
+    : '<p style="color:var(--text-secondary)">No cadence steps on this workspace yet.</p>';
+  const missing = (c && c.missing_steps) || [];
+  const restore = missing.length
+    ? '<p style="margin-top:10px;color:var(--text-secondary)">' + missing.length + ' default step' + (missing.length === 1 ? ' is' : 's are') +
+      ' missing from this workspace. <button class="btn btn-secondary btn-sm" onclick="cadenceRestore()">Put the default steps back</button></p>'
+    : '';
+  return card('Your follow-up cadence — already running',
+    '<p style="color:var(--text-secondary);margin:0 0 12px">CoreSwift starts every workspace with these steps switched on. Each one is a <strong>rule</strong>: it checks something that already happened (a new contact, ' +
+    'three days passing, a reply that did not arrive, an email opened) and, when the answer is yes, puts a task in front of a person. Nothing here uses AI credits, and you never have to build anything — change a wait or pause a step if you want to.</p>' +
+    body + restore, '');
+}
+
+function cadenceCostHtml(c) {
+  const ai = (c && c.ai) || {};
+  const aiRows = (ai.steps || []).map(s => '<li><strong>' + escapeHtml(s.name) + '</strong> — ' + escapeHtml(s.where) +
+    '<br><span style="color:var(--text-secondary);font-size:12px">' + escapeHtml(s.why) + '</span></li>').join('');
+  const sent = (c && c.sentiment) || {};
+  return card('What uses AI credits and what does not',
+    '<div class="grid-2">' +
+      '<div style="background:var(--bg-secondary);padding:14px;border-radius:var(--radius);border:1px solid var(--border)">' +
+        '<strong>&#10003; No AI credits — decisions a rule can make</strong>' +
+        '<ul style="margin:8px 0 0;padding-left:18px;color:var(--text-secondary);font-size:13px">' +
+          '<li>The four cadence steps above</li>' +
+          '<li>Lead score points and thresholds (add the points, compare the total)</li>' +
+          '<li>' + escapeHtml(sent.name || 'Ticket sentiment') + ' — ' + escapeHtml(sent.how || 'word matches on the message') + '</li>' +
+        '</ul></div>' +
+      '<div style="background:var(--bg-secondary);padding:14px;border-radius:var(--radius);border:1px solid var(--border)">' +
+        '<strong>&#9670; Uses AI — where something has to be understood</strong>' +
+        '<ul style="margin:8px 0 0;padding-left:18px;color:var(--text-secondary);font-size:13px">' + aiRows + '</ul></div>' +
+    '</div>' +
+    '<p style="margin:12px 0 0;color:var(--text-secondary)">The divide is the point. &ldquo;Has this customer got the tag?&rdquo; is a yes/no check, so a rule answers it and no credit is spent. ' +
+    '&ldquo;Is this customer unhappy with us?&rdquo; needs something to understand what they meant — that is where AI earns its keep. AI sits on top of the rules, never instead of them.</p>', '');
+}
+
+function cadenceByokHtml(c) {
+  const ai = (c && c.ai) || {};
+  const state = ai.own_key
+    ? 'This workspace already has its own AI key: AI steps run on your key and your provider bills you directly.'
+    : 'This workspace has no AI key of its own yet, so ' + escapeHtml(ai.no_key_sentence || 'AI features need an AI provider key on this account.');
+  return card('Bring your own AI key — we do not mark up or resell credits',
+    '<p style="color:var(--text-secondary);margin:0 0 10px">Add your own AI key under <strong>Integration Center &rarr; Provider keys</strong>. We do not resell AI credits and we add no markup: ' +
+    'when a step uses AI it runs on <strong>your</strong> key, at your provider&rsquo;s price, and you can see every call — its tokens and which key paid — on the <strong>AI usage</strong> panel of the AI Assistant screen. ' +
+    'That is why the cheap path stays cheap: the rules cost nothing, and the few steps that do need AI cost you what they cost.</p>' +
+    '<p style="margin:0 0 12px">' + state + '</p>' +
+    '<button class="btn btn-secondary btn-sm" onclick="switchTab(\'integrations\')">Open provider keys</button> ' +
+    '<button class="btn btn-ghost btn-sm" onclick="switchTab(\'ai-assistant\')">See AI usage</button>', '');
+}
+
+async function loadCadencePanel() {
+  const el = document.getElementById('cadencePanel');
+  if (!el) return;
+  let c = null;
+  try {
+    const d = await API.get('/cadence');
+    c = (d && d.cadence) || null;
+    CADENCE_CACHE = c;
+  } catch (e) {
+    el.innerHTML = card('Your follow-up cadence', '<p style="color:var(--text-secondary)">Could not read the cadence: ' + escapeHtml(e && e.message || String(e)) + '</p>', '');
+    return;
+  }
+  el.innerHTML = cadencePanelHtml(c) + '<br>' + cadenceCostHtml(c) + '<br>' + cadenceByokHtml(c);
+}
+
+async function cadenceToggle(id, currentlyActive) {
+  try {
+    const res = await API.patch('/cadence/steps/' + encodeURIComponent(id), { is_active: !currentlyActive });
+    const cancelled = res && typeof res.cancelled_pending === 'number' ? res.cancelled_pending : 0;
+    toast(currentlyActive
+      ? ('Step paused — it will not fire again' + (cancelled ? ', and ' + cancelled + ' waiting task' + (cancelled === 1 ? ' was' : 's were') + ' cancelled' : '') + '.')
+      : 'Step resumed — it fires on new events only.', 'success');
+    loadCadencePanel();
+  } catch (e) { toast('Could not change the step: ' + ((e && e.message) || e), 'error'); }
+}
+
+async function cadenceRetime(id, step) {
+  const label = step === 'quiet_30d' ? 'Days of silence before the win-back' : 'Days to wait before the nudge';
+  const raw = prompt(label, step === 'quiet_30d' ? '30' : '3');
+  if (raw === null) return;
+  const days = parseInt(raw, 10);
+  if (!days || days < 1 || days > 90) { toast('Choose a number of days between 1 and 90', 'error'); return; }
+  try {
+    await API.patch('/cadence/steps/' + encodeURIComponent(id), { days: days });
+    toast('Wait changed to ' + days + ' day' + (days === 1 ? '' : 's'), 'success');
+    loadCadencePanel();
+  } catch (e) { toast('Could not change the wait: ' + ((e && e.message) || e), 'error'); }
+}
+
+async function cadenceRestore() {
+  try {
+    const res = await API.post('/cadence/steps/restore', {});
+    toast('Default steps restored' + (res && res.added ? ' (' + res.added + ' added)' : ''), 'success');
+    loadCadencePanel();
+  } catch (e) { toast('Could not restore the steps: ' + ((e && e.message) || e), 'error'); }
+}
+
 TAB_RENDERERS['rules'] = () => {
     return pageHeader('Automation Rules', 'IF-THIS-THEN-THAT automation engine',
       '<button class="btn btn-primary btn-sm" onclick="showAddRuleModal()">+ New Rule</button>') +
     '<div id="rulesContent">' +
+      '<div id="cadencePanel"><div class="loading-wrap"><div class="spinner"></div> Loading your cadence...</div></div>' +
+      '<br>' +
       card('How It Works', '<p style="color:var(--text-secondary);margin-bottom:12px">Create powerful automations with a simple trigger → action model.</p>' +
         '<div class="grid-2" style="margin-top:12px">' +
-          '<div style="background:var(--bg-secondary);padding:14px;border-radius:var(--radius);border:1px solid var(--border)"><strong>📥 Triggers</strong><br><small style="color:var(--text-secondary)">Tag added or removed, added to or removed from a list, deal stage changed, lead score changed, contact created, a date coming up (renewal), no activity for N days</small></div>' +
+          '<div style="background:var(--bg-secondary);padding:14px;border-radius:var(--radius);border:1px solid var(--border)"><strong>📥 Triggers</strong><br><small style="color:var(--text-secondary)">Tag added or removed, added to or removed from a list, deal stage changed, lead score changed, contact created, email opened, a date coming up (renewal), no activity for N days</small></div>' +
           '<div style="background:var(--bg-secondary);padding:14px;border-radius:var(--radius);border:1px solid var(--border)"><strong>📤 Actions</strong><br><small style="color:var(--text-secondary)">Send an email or SMS template, add or remove a tag, add to or remove from a list, notify a user, call a webhook — optionally after a wait, and only if the contact has not replied</small></div>' +
         '</div>', '') +
       '<br>' +
@@ -353,4 +489,4 @@ TAB_RENDERERS['rules'] = () => {
   };
 
 /* tab registry entry moved out of the base literal */
-TAB_LOADERS['rules'] = async () => { await loadRulesTab(); };
+TAB_LOADERS['rules'] = async () => { await loadCadencePanel(); await loadRulesTab(); };

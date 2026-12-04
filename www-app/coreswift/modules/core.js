@@ -1024,7 +1024,11 @@ async function checkPlan() {
   const PLAN_LOCK_TABS = {
     account_match: ['duplicates'],
     ai_enabled: ['lead-scoring', 'ai-assistant'],
-    automation: ['rules'],
+    // NOT 'rules' any more (David, 2026-12-04): the Rules screen is reachable on EVERY plan because
+    // the default follow-up cadence lives on it and runs from day one. A "Upgrade" badge on a screen
+    // whose first card says "already running" teaches the customer the cadence is locked too. The
+    // rule BUILDER inside the screen keeps its own gate and states it in place.
+    automation: [],
     client_portal: ['client-portal'],
     helpdesk: ['knowledge'],
     notifications: ['notifications'],

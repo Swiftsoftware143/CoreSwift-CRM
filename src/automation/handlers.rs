@@ -19,7 +19,7 @@ use uuid::Uuid;
 /// instead of silence. Called for a rule that is now (or was created) inactive, and before a rule
 /// is deleted — a deleted rule's rows would otherwise have `source_rule_id` set to NULL by the FK
 /// and be picked up by the legacy executor, i.e. fire with nobody able to see why.
-async fn cancel_pending_for_rule<'e, E>(
+pub(crate) async fn cancel_pending_for_rule<'e, E>(
     executor: E,
     tenant_id: Uuid,
     rule_id: Uuid,
@@ -97,6 +97,10 @@ pub async fn create_rule(
         "ContactCreated",
         "date.renewal",
         "contact.inactive",
+        // The open the mail provider reports (2026-12-04). `mail_compliance::record_event` fans a
+        // stored "opened" event out to the contact it belongs to, so this label has a real emitter —
+        // it is what the default cadence's "Email opened — follow up" step runs on.
+        "email.opened",
     ];
     if !valid_t.contains(&r.trigger_type.as_str()) {
         return Err(AppError::Validation("Invalid trigger_type".into()));

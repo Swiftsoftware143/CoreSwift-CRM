@@ -25,6 +25,7 @@ pub mod booking;
 pub mod bookings;
 pub mod branding;
 mod broadcasts;
+pub mod cadence;
 pub mod calendar_host;
 pub mod calendar_sync;
 pub mod campaigns;
@@ -949,6 +950,10 @@ async fn main() -> anyhow::Result<()> {
         )
         // Automation rules (tag triggers, webhooks, etc)
         .nest("/api/automation", automation::router(state.clone()))
+        // The default behavioural cadence (David, 2026-12-04). Deliberately NOT behind the
+        // `automation` plan gate: ordinary follow-up is on for every workspace, including plans
+        // that do not sell the rule builder.
+        .nest("/api/cadence", cadence::router(state.clone()))
         // Tracked links
         .nest("/api/tracked-links", tracked_links::router(state.clone()))
         // Industry dashboards — the workspace's industry tabs. The module was declared (`pub mod

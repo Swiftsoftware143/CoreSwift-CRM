@@ -297,6 +297,46 @@ pub async fn record_event(
     .bind(raw)
     .execute(db)
     .await;
+
+    // AN OPEN IS A BEHAVIOURAL EVENT, NOT A DELIVERABILITY STATISTIC (David, 2026-12-04).
+    //
+    // The provider's "opened" already lands here, and until now it only ever fed the compliance
+    // rates — so "a customer opened your email" was known to the database and reached no one. The
+    // default cadence's follow-up step is a rule on this label; the contact is found by ADDRESS,
+    // scoped to the tenant that received the webhook, and the dispatch is fire-and-forget so a
+    // provider callback never waits on the rules engine.
+    //
+    // "clicked" is deliberately NOT fanned out here: a click is a stronger signal, but the card is
+    // about opens, and a second label with no default step is a promise without a consumer. Add it
+    // with its step, not before.
+    if event == "opened" {
+        if let Some(addr) = address.map(normalise) {
+            let db: sqlx::PgPool = (*db).clone();
+            tokio::spawn(async move {
+                let contact: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM contacts
+                      WHERE tenant_id = $1 AND lower(email) = lower($2) AND is_active
+                      ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(tenant_id)
+                .bind(&addr)
+                .fetch_optional(&db)
+                .await
+                .ok()
+                .flatten();
+                if let Some(contact_id) = contact {
+                    crate::events::dispatcher::dispatch_rule_event(
+                        &db,
+                        tenant_id,
+                        "email.opened",
+                        Some("contact"),
+                        Some(contact_id),
+                    )
+                    .await;
+                }
+            });
+        }
+    }
 }
 
 /// True when an address can only belong to the fleet's own machinery, so a message to it can never

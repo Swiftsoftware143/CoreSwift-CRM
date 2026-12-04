@@ -27,9 +27,10 @@ pub async fn dispatch_rule_event(
     entity_type: Option<&str>,
     entity_id: Option<Uuid>,
 ) {
-    if !crate::automation::engine::automations_enabled(db, tenant_id).await {
-        return;
-    }
+    // The entitlement answer, asked ONCE and applied PER RULE (2026-12-04): a plan without the
+    // automation builder still receives the default behavioural cadence, because that is what "on
+    // by default" means. The exemption rides on the rule's own marker — `rule_allowed`.
+    let automations = crate::automation::engine::automations_enabled(db, tenant_id).await;
     let rules = match sqlx::query_as::<_, AutomationRule>(concat!(
         "SELECT ",
         rule_columns!(),
@@ -49,6 +50,9 @@ pub async fn dispatch_rule_event(
     };
 
     for rule in rules {
+        if !crate::automation::engine::rule_allowed(automations, &rule) {
+            continue;
+        }
         // Optional entity-type filter, unchanged from the original loop.
         if let Some(conditions) = rule.trigger_config.as_object() {
             if let Some(entity_match) = conditions.get("entity_type") {

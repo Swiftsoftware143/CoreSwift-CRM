@@ -1549,6 +1549,55 @@ POST /api/public/contact</pre>
   <h2 class="sec-title"><span class="sec-num">10</span> Automation Features</h2>
 
   <div class="card">
+    <h3>Your follow-up cadence &mdash; already running, before you set anything up</h3>
+    <p>A new workspace does not arrive empty. Four follow-up steps are switched on from the first day, and they
+      appear at the top of the <strong>Rules</strong> screen under <em>Your follow-up cadence &mdash; already running</em>:</p>
+    <ul>
+      <li><strong>New lead &mdash; call them today.</strong> The moment a contact is created, a task appears for a person to
+        call them the same day.</li>
+      <li><strong>No reply in 3 days &mdash; nudge.</strong> Three days after a contact arrives, if they have not replied,
+        a task appears to send a nudge.</li>
+      <li><strong>Email opened &mdash; follow up while it is fresh.</strong> When your email tool reports that a contact
+        opened your email, a task appears to follow up.</li>
+      <li><strong>Quiet for 30 days &mdash; win-back.</strong> When a contact has had no activity for a month, a task appears
+        to try a win-back.</li>
+    </ul>
+    <p>Nothing about this needs authoring. Press <strong>Change wait</strong> to retime the nudge or the win-back, or
+      <strong>Pause</strong> to stop a step; a paused step's waiting task is cancelled at the same moment, so the screen and the
+      queue always agree. Every step puts work in front of a <em>person</em> &mdash; none of them writes to a customer on its own.</p>
+  </div>
+
+  <div class="card">
+    <h3>Why a rule is used instead of AI wherever a rule can do the job</h3>
+    <p>Most of what a CRM does is a comparison, not a judgement. &ldquo;Has this customer got the tag?&rdquo; is a yes/no
+      check. &ldquo;Have three days passed?&rdquo; is a date comparison. &ldquo;Did they reply?&rdquo; and &ldquo;was the email
+      opened?&rdquo; are facts the app already recorded. A rule answers every one of those instantly and for nothing, so the
+      four steps above, lead-score points and thresholds, and the tone tag on a support ticket (angry, frustrated or calm &mdash;
+      matched from the words in the message) all run without touching a model.</p>
+    <p>AI is kept for the questions that genuinely need something to understand what a customer <em>meant</em>: drafting a reply,
+      summarising a thread, reading the intent in a message, turning resolved tickets into a knowledge article. Those are the
+      only steps that spend AI credits, and each one says so on the screen where you use it. The rules are the foundation; AI is a
+      layer on top of them, never a replacement for a decision a rule can make.</p>
+  </div>
+
+  <div class="card">
+    <h3>What uses AI credits &mdash; and what does not</h3>
+    <p>The cadence screen states the divide in two columns. On the <strong>no AI credits</strong> side: the four cadence steps,
+      lead-score points and thresholds, and the support-ticket tone tag. On the <strong>uses AI</strong> side: <em>Ask about your
+      mail / draft a reply</em> (AI Assistant), <em>Summarise an email thread</em> (Shared Inbox), <em>Draft a support reply</em>
+      and <em>Learn from resolved tickets</em> (Support Tickets). If a step is not on the AI side, it cannot spend a credit.</p>
+  </div>
+
+  <div class="card">
+    <h3>Bring your own AI key &mdash; no markup, no resale, and you can see it</h3>
+    <p>AI steps run on <strong>your own</strong> AI key, added under <strong>Integration Center &rarr; Provider keys</strong>.
+      We do not resell AI credits and we add no markup: your provider bills you directly at their price, so the few steps that
+      need AI cost you what they cost. Every call is listed &mdash; with its tokens and whether your key or ours paid &mdash; on
+      the <strong>AI usage</strong> panel of the AI Assistant screen, so the bill can always be checked against what actually ran.
+      Without a key of your own, the AI steps tell you a key is needed rather than quietly charging you for one.</p>
+  </div>
+
+  <div class="card">
     <h3>Automation Group Overview</h3>
     <p>The <strong>Automation</strong> group (sidebar icon ⚡) contains <strong>Rules</strong>, <strong>Tags</strong> and <strong>Lead Scoring</strong>. The strategy-engine screens this section used to name are not in the console; each card below says what is API-only instead.</p>
   </div>

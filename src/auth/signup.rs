@@ -231,6 +231,41 @@ pub async fn create_account(
     // tenant that already has workspaces (and an adoption of one that does) adds nothing.
     ensure_first_workspace(&mut *conn, tenant_id, &tenant_name).await?;
 
+    // ── 1c. the default behavioural cadence (David, 2026-12-04) ────────────────────────────────
+    // A brand-new workspace must ARRIVE with follow-up already running: a new lead, a nudge when
+    // there is no reply in three days, a follow-up when an email is opened, and a 30-day win-back.
+    // All four are rules on events CoreSwift already emits — no model call, no credit spent and
+    // nothing for the customer to author. Written in the SAME transaction as the mint, so an
+    // account can never land cadence-less, and `WHERE NOT EXISTS` per step means the invite and
+    // adoption arms (which re-enter this function) add nothing twice.
+    //
+    // SAVEPOINT, because a failed INSERT aborts the whole transaction: the cadence is a product
+    // default, never a condition of having an account, so the failure is contained, logged, and
+    // the account still exists — the console's cadence screen seeds the steps again on demand.
+    if sqlx::query("SAVEPOINT default_cadence")
+        .execute(&mut *conn)
+        .await
+        .is_ok()
+    {
+        match crate::automation::defaults::seed_default_cadence(&mut *conn, tenant_id).await {
+            Ok(_) => {
+                let _ = sqlx::query("RELEASE SAVEPOINT default_cadence")
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(tenant = %tenant_id, error = %e,
+                    "the default follow-up cadence could not be seeded for a new workspace");
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT default_cadence")
+                    .execute(&mut *conn)
+                    .await;
+                let _ = sqlx::query("RELEASE SAVEPOINT default_cadence")
+                    .execute(&mut *conn)
+                    .await;
+            }
+        }
+    }
+
     // ── 2. the other unique index on `users`: (tenant_id, email) ───────────────────────────────
     // This is the message that tells a team member they already belong to THIS workspace.
     let existing = sqlx::query_scalar::<_, i64>(
