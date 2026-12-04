@@ -910,6 +910,12 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/notifications", notifications::router(state.clone()))
         // The TRAINING LIBRARY (kanban t_e0d1f5d5): this product's private-bucket videos.
         .nest("/api/training", training::router(state.clone()))
+        // The operator's half (kanban t_98a8cc86): list the bucket and turn an object into a
+        // catalogue row, so no object_key is ever hand-written. Platform-admin only.
+        .nest(
+            "/api/v1/admin/training",
+            training::admin::router(state.clone()),
+        )
         // Telnyx SMS/Voice integration
         .nest("/api/telnyx", telnyx::router(state.clone()))
         // Cross-app webhooks — receive tag sync events from satellite apps

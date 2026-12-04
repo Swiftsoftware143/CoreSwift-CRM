@@ -458,6 +458,9 @@ const ADMIN_MENU = [
   { type:'group', icon:'🔑', label:'Provisioning', children:[
     { id:'provisioning', icon:'🔑', label:'Tag Provisioning' }
   ]},
+  // The CoreSwift course (kanban t_98a8cc86): the LESSONS come from a private bucket and only an
+  // operator may add one, so the screen lives behind the platform menu.
+  { id:'training-admin', icon:'🎓', label:'Training library' },
   { id:'features-plans', icon:'🧩', label:'Modules & Plans' },
   { type:'group', icon:'⚙️', label:'Admin Settings', children:[
     // HOW A CUSTOMER PAYS (kanban t_3f4c16a7). This install has no card till at all — a paid plan

@@ -47,6 +47,8 @@
 //! Sold content NEVER goes in `sws-engine-media`: that bucket is public through
 //! `media.mcontrol.fyi`, and this module has no way to make it private.
 
+pub mod admin;
+
 use axum::{
     extract::{Path, State},
     http::HeaderMap,

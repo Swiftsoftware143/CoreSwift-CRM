@@ -679,6 +679,10 @@ const MENU = [
   // customer's record — deserves to be visible, with its limits and its waiting list in one place.
   { id:'agent', icon:'🤖', label:'Agent' },
   { id:'knowledge', icon:'📚', label:'Knowledge Base' },
+  // The CoreSwift course (kanban t_98a8cc86): the customer half of the private-bucket training
+  // library. Every paid plan includes it; a Free workspace sees the entry with an Upgrade badge and
+  // the screen's own sentence when opened.
+  { id:'training', icon:'🎓', label:'Training' },
   { type:'group', icon:'📬', label:'Inbox', children:[
     { id:'inbox', icon:'📬', label:'Shared Inbox' },
     // The settings half of private email: the domains you send from (with their catch-all switch,
@@ -1025,6 +1029,7 @@ async function checkPlan() {
     helpdesk: ['knowledge'],
     notifications: ['notifications'],
     round_robin: ['round-robin'],
+    training: ['training'],
     tickets: ['tickets'],
     webhooks: ['webhooks']
   };
