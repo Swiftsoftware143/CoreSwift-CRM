@@ -987,7 +987,19 @@ pub async fn create_prequal(
     .bind(req.pipeline_id)
     .bind(req.stage_id)
     .fetch_one(&state.db)
-    .await?;
+    .await
+    .map_err(|e| match e {
+        // `prequal_forms_slug_public` is UNIQUE on `lower(slug)` across the WHOLE platform (a public
+        // form is looked up by slug alone), so two workspaces cannot share one address. Losing that
+        // race — or colliding with a form whose workspace was deleted before kanban t_777c69e9 made
+        // the form cascade with it — is the caller's to fix with a different address, not a 500.
+        sqlx::Error::Database(db) if db.constraint() == Some("prequal_forms_slug_public") => {
+            AppError::Duplicate(format!(
+                "\"{slug}\" is already the public address of another workspace's form. Choose a different one."
+            ))
+        }
+        other => AppError::from(other),
+    })?;
     Ok((
         StatusCode::CREATED,
         Json(json!({"id": id, "slug": slug,
