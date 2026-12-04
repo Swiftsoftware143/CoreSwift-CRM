@@ -15,6 +15,13 @@
 //!   t_bda9b277); the names are unchanged, so a client that called them before the cleanup calls the
 //!   same names today. Each translates its flat arguments into the console call it always meant and
 //!   hands it to `api_proxy`, so the handler keeps its own tenancy, validation and audit.
+//! * **training** ([`crate::training::mcp::TRAINING_TOOL_NAMES`]) and **cadence**
+//!   ([`crate::cadence::mcp::CADENCE_TOOL_NAMES`]) as named tools (kanban t_27a5f29a): the catalogue,
+//!   a pre-signed lesson link, a watch-position save, and the default follow-up cadence's read and
+//!   retime/pause. They existed only behind the generic `coreswift_api` before, which made an agent
+//!   read the source to find the route — a fallback, not parity. Both forward to the console's own
+//!   handlers, and the two writers need a write-capable key while the three reads admit a read-only
+//!   one.
 //!
 //! Why the crate: the transport (dual-era protocol, 401 semantics, role gate, startup-validated
 //! registry, redacted 0600 audit line) must not differ between products. The app supplies only what
@@ -133,9 +140,18 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     let registry = register_calendar_mirror_tools(
         register_booking_tools(
             register_api_tool(
-                crate::growth::mcp::register(
-                    crm::register(
-                        reads::register(custom_object_registry(state, allow_delete)?, state),
+                crate::cadence::mcp::register(
+                    crate::training::mcp::register(
+                        crate::growth::mcp::register(
+                            crm::register(
+                                reads::register(
+                                    custom_object_registry(state, allow_delete)?,
+                                    state,
+                                ),
+                                state,
+                            ),
+                            state,
+                        ),
                         state,
                     ),
                     state,

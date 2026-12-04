@@ -48,6 +48,7 @@
 //! `media.mcontrol.fyi`, and this module has no way to make it private.
 
 pub mod admin;
+pub mod mcp;
 
 use axum::{
     extract::{Path, State},

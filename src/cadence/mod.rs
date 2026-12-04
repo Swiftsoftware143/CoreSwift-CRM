@@ -16,6 +16,7 @@
 //! scoped to `trigger_config->>'default_cadence' = 'true'`, which only the seed writes.
 
 pub mod handlers;
+pub mod mcp;
 
 use crate::AppState;
 use axum::{middleware, Router};

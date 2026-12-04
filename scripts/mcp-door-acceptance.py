@@ -7,10 +7,10 @@ Checks (each printed PASS/FAIL with the number that decided it):
   2  A's contact id asked for with B's key  -> not_found (never forbidden)
   3  the same id with A's key               -> the row, with A's data
   4  a read-only key reads (contacts) and is REFUSED on a Custom Objects write (create_object)
-  4b the crate's ROLE FILTER: a read-only key's `tools/list` is exactly the 21 read-only tools and
-     its raw bytes carry NO write tool name (mcp-door 0.1.2), while a workspace key still sees 43
-     (11 Custom Objects + 12 domain reads + 6 object reads + the generic API tool + the four named
-     booking writers + 9 object writers, kanban t_4c2c59c7)
+  4b the crate's ROLE FILTER: a read-only key's `tools/list` is exactly the 24 read-only tools and
+     its raw bytes carry NO write tool name (mcp-door 0.1.2), while a workspace key sees the same
+     floor PLUS every write tool and the generic API tool. No frozen total: `tools/list` is PAGED, so
+     the check follows `nextCursor` and asserts the set, not a page length
   5  a revoked key                          -> 401
   6  a platform admin's key                 -> authenticated, protocol-era discovery answers
   7  the shared protocol probe               -> 14/14 (python3 <crate>/scripts/door-contract.py)
@@ -135,6 +135,33 @@ def tool_names(raw: str) -> list[str]:
     except ValueError:
         return []
     return [t.get("name", "") for t in (((body.get("result") or {}).get("tools")) or [])]
+
+
+def all_tool_names(base: str, token: str) -> tuple[int, list[str], str]:
+    """The WHOLE catalogue, following `nextCursor`.
+
+    The door answers `tools/list` in pages (50 per page), so one response is a page, not the
+    catalogue. Asserting a total against a single page is how a door that grew 22 tools still
+    "passed" a frozen 43: the number was measuring the transport, not the registry.
+    """
+    names: list[str] = []
+    raw_all = ""
+    cursor = None
+    while True:
+        params = {"cursor": cursor} if cursor else None
+        st, raw = rpc_raw(base, token, "tools/list", params)
+        if st != 200:
+            return st, names, raw_all + raw
+        raw_all += raw
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            return st, names, raw_all
+        result = body.get("result") or {}
+        names += [t.get("name", "") for t in (result.get("tools") or [])]
+        cursor = result.get("nextCursor")
+        if not cursor:
+            return st, names, raw_all
 
 
 
@@ -350,6 +377,9 @@ def main() -> int:
             # the client portal's own client list.
             "coreswift_list_lists", "coreswift_list_list_members", "coreswift_list_tags",
             "coreswift_list_campaigns", "coreswift_list_files", "coreswift_list_portal_clients",
+            # the three training/cadence reads (kanban t_27a5f29a): the catalogue, a lesson link and
+            # the default follow-up cadence — the training screen's and cadence card's own reads.
+            "coreswift_list_training_videos", "coreswift_training_link", "coreswift_list_cadence",
         })
         write_tools = ["create_object", "archive_object", "add_field", "archive_field",
                        "insert_record", "set_unique_together", "update_record", "delete_record",
@@ -363,10 +393,13 @@ def main() -> int:
                        "coreswift_create_deal", "coreswift_update_deal",
                        "coreswift_create_list", "coreswift_add_list_members",
                        "coreswift_create_tag", "coreswift_assign_tag",
-                       "coreswift_create_campaign"]
-        st_ro, raw_ro = rpc_raw(base, kro, "tools/list")
-        ro_names = sorted(tool_names(raw_ro))
-        check("a read-only key's tools/list is exactly the read-only floor (21)",
+                       "coreswift_create_campaign",
+                       # the two training/cadence writers (kanban t_27a5f29a): the watch-position
+                       # save and the cadence step's pause/retime.
+                       "coreswift_record_watch_progress", "coreswift_set_cadence_step"]
+        st_ro, ro_names_all, raw_ro = all_tool_names(base, kro)
+        ro_names = sorted(ro_names_all)
+        check("a read-only key's tools/list is exactly the read-only floor (24)",
               st_ro == 200 and ro_names == ro_floor,
               f"status={st_ro} n={len(ro_names)} "
               f"extra={sorted(set(ro_names) - set(ro_floor))} "
@@ -374,12 +407,17 @@ def main() -> int:
         leaked = [n for n in write_tools if n in raw_ro]
         check("a read-only key's tools/list BYTES carry no write tool name", not leaked,
               "leaked=" + ",".join(leaked))
-        st_ws, raw_ws = rpc_raw(base, ka, "tools/list")
-        ws_names = set(tool_names(raw_ws))
-        check("a workspace key still sees all 43 tools", st_ws == 200 and len(ws_names) == 43,
-              f"status={st_ws} n={len(ws_names)}")
-        check("a workspace key still sees every write tool", set(write_tools) <= ws_names,
-              "missing=" + ",".join(sorted(set(write_tools) - ws_names)))
+        st_ws, ws_names_all, _ = all_tool_names(base, ka)
+        ws_names = set(ws_names_all)
+        # No frozen total: the registry grows and a hard-coded 43 measured the transport, not the
+        # door. The floor plus every write tool plus the generic passthrough IS the contract.
+        check("a workspace key sees every read-only tool, every writer and the API tool",
+              st_ws == 200 and set(ro_floor) <= ws_names
+              and set(write_tools) <= ws_names and "coreswift_api" in ws_names,
+              f"status={st_ws} n={len(ws_names)} "
+              f"missing={sorted((set(ro_floor) | set(write_tools) | {'coreswift_api'}) - ws_names)}")
+        check("a workspace key sees MORE than the read-only floor (writes are listed for it)",
+              len(ws_names) > len(ro_floor), f"{len(ws_names)} vs {len(ro_floor)}")
         err_lo, lo = tool(base, ka, "list_objects", {})
         check("a workspace key's list_objects still answers", not err_lo, str(lo)[:80])
 
@@ -392,10 +430,11 @@ def main() -> int:
         versions = ((disc.get("result") or {}).get("protocolVersions") or [])
         check("a platform admin key authenticates and discovers the protocol", st_admin == 200 and versions,
               f"status={st_admin} versions={versions[:1]}")
-        _, tools_list = rpc(base, ka, "tools/list")
-        names = [t.get("name") for t in ((tools_list.get("result") or {}).get("tools") or [])]
-        check("the door offers 43 tools (11 custom objects + 18 reads + the API tool + 13 writers)",
-              len(names) == 43, f"n={len(names)}")
+        _, ws_all, _ = all_tool_names(base, ka)
+        check("the door offers the read floor and every writer to a workspace key",
+              set(["coreswift_list_contacts", "coreswift_list_cadence",
+                   "coreswift_record_watch_progress"]) <= set(ws_all),
+              f"n={len(ws_all)}")
 
         # 7 ── the shared protocol probe. The crate grows checks (14 -> 16 when tools/list became
         # role-filtered), so assert "none failed and most of them ran" instead of a frozen count.
