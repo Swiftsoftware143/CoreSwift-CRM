@@ -35,4 +35,19 @@
     <lastmod>2026-11-06</lastmod>
     <priority>0.7</priority>
   </url>
+  <url>
+    <loc>https://app.coreswiftcrm.com/contact.html</loc>
+    <lastmod>2026-12-03</lastmod>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://app.coreswiftcrm.com/roadmap</loc>
+    <lastmod>2026-12-03</lastmod>
+    <priority>0.6</priority>
+  </url>
+  <url>
+    <loc>https://coreswiftcrm.com/support-portal</loc>
+    <lastmod>2026-12-03</lastmod>
+    <priority>0.5</priority>
+  </url>
 </urlset>
