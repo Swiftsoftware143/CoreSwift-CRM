@@ -286,14 +286,34 @@ pub async fn create_ticket(
     let priority = body.priority.unwrap_or_else(|| "medium".to_string());
     let description = body.description.unwrap_or_default();
 
+    // The table's CHECK allows exactly these; validating here turns a constraint 500 into a 400.
+    const TICKET_STATUSES: [&str; 6] = ["new", "open", "pending", "on_hold", "solved", "closed"];
+    let requested_status = body
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref wanted) = requested_status {
+        if !TICKET_STATUSES.contains(&wanted.as_str()) {
+            return Err(AppError::BadRequest(format!(
+                "unknown ticket status '{wanted}' - use one of: {}",
+                TICKET_STATUSES.join(", ")
+            )));
+        }
+    }
+
     let ticket = sqlx::query_as::<_, Ticket>(
         r#"INSERT INTO tickets (tenant_id, subject, description, status, priority, assigned_to, contact_id, source, contact_email, contact_name)
-           VALUES ($1, $2, $3, 'open', $4, $5, $6, COALESCE($7, 'manual'), $8, $9)
+           VALUES ($1, $2, $3, COALESCE($10, 'open'), $4, $5, $6, COALESCE($7, 'manual'), $8, $9)
            RETURNING *"#
     )
     .bind(tid)
     .bind(&body.subject)
     .bind(&description)
+    // B225: the status the caller asked for, or 'open' when they did not ask. An unknown status is a 400,
+    // never a 500 from the table's CHECK constraint - a refusal the caller can act on.
+    .bind(requested_status.as_deref())
     .bind(&priority)
     .bind(&body.assigned_to)
     .bind(&body.contact_id)

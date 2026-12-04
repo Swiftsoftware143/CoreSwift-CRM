@@ -48,6 +48,10 @@ pub struct CreateTicketRequest {
     pub source: Option<String>,
     pub contact_email: Option<String>,
     pub contact_name: Option<String>,
+    /// The status the caller wants the ticket to START in (B225). The field did not exist, so a body
+    /// carrying "status": "new" was silently dropped by serde and every ticket began life as "open".
+    #[serde(default)]
+    pub status: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
