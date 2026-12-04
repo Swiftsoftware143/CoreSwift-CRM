@@ -175,22 +175,31 @@ async function cmDetails(id) {
     const d = await API.get('/campaigns/' + id);
     const camp = d.campaign || d;
     const steps = famList(d, 'steps');
+    // The step editor reads the WHOLE row from here (subject, body, purpose, delay). Passing the body
+    // through an inline onclick attribute would break on the first apostrophe in somebody's copy.
+    CM_STEPS = {};
+    steps.forEach(function (s) { CM_STEPS[s.id] = s; });
     const triggers = famList(await API.get('/campaigns/' + id + '/triggers'), 'triggers');
     const enrolls = famList(await API.get('/campaigns/' + id + '/enrollments'), 'enrollments');
     let h = card('📢 ' + fh(camp.name) + ' — steps',
       '<div style="margin-bottom:10px"><button class="btn btn-primary btn-sm" onclick="cmNewStep(\'' + id + '\')">Add step</button></div>' +
-      dataTable(['#', 'Template', 'Purpose', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
+      dataTable(['#', 'Template', 'Purpose', 'Copy', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
         steps.map(function (s) {
+          const written = (s.body || '').trim().length > 0;
           return [
             s.step_order,
-            fh(s.template_name),
+            fh(s.template_name) +
+              '<div style="margin-top:2px;font-size:11px;opacity:.65">' + fh(cmArmLabel(s.phase)) + '</div>',
             fh(s.purpose),
+            written
+              ? '<span class="badge badge-success">written</span>'
+              : '<span class="badge badge-muted">EMPTY — awaiting copy</span>',
             fh(s.subject),
             s.delay_days,
             (s.branch_wait_hours ? '⏱ wait ' + s.branch_wait_hours + 'h, then branch' : 'fixed delay') +
               '<div style="margin-top:4px"><button class="btn btn-ghost btn-xs" data-cm-branch="' + s.step_order + '" onclick="cmBranchFromButton(this)">Flawless Follow-Up</button></div>',
-            '<button class="btn btn-ghost btn-xs" onclick="cmEditStep(\'' + s.id + '\',\'' + escapeHtml(s.subject || '') + '\',' +
-              (s.delay_days || 0) + ',\'' + escapeHtml(s.purpose || '') + '\')">Edit</button>' +
+            '<button class="btn btn-ghost btn-xs" onclick="cmEditStep(\'' + s.id + '\')">Edit</button>' +
+            '<button class="btn btn-ghost btn-xs" onclick="cmPreview(\'' + id + '\',' + s.step_order + ')">Preview</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="cmDeleteStep(\'' + id + '\',\'' + s.id + '\')">Delete</button>'
           ];
         }), 'This campaign has no steps yet.'));
@@ -336,11 +345,19 @@ async function cmPreview(cid, step) {
     box.innerHTML = '<p class="config-desc">Could not render the message: ' + fh(e.message) + '</p>';
   }
 }
-async function cmEditStep(stepId, subject, delay, purpose) {
-  showModal('Edit Step',
-    '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input type="text" id="csPurpose" value="' + escapeHtml(purpose || '') + '"></div>' +
-    '<div class="form-group"><label>Subject</label><input type="text" id="csSubject" value="' + escapeHtml(subject) + '"></div>' +
-    '<div class="form-group"><label>Delay (days)</label><input type="number" id="csDelay" value="' + delay + '"></div>',
+/// What arm of the journey a step belongs to, in the words an operator uses.
+function cmArmLabel(phase) {
+  return ({ post_booking: 'on booking', post_noshow: 'after a no-show' })[phase] || 'reminder ladder';
+}
+async function cmEditStep(stepId) {
+  const s = CM_STEPS[stepId] || {};
+  showModal('Edit step — ' + fh(s.template_name || ''),
+    '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input type="text" id="csPurpose" value="' + escapeHtml(s.purpose || '') + '"></div>' +
+    '<div class="form-group"><label>Subject</label><input type="text" id="csSubject" value="' + escapeHtml(s.subject || '') + '"></div>' +
+    '<div class="form-group"><label>Body — the email itself</label>' +
+      '<textarea id="csBody" rows="14" style="width:100%;font-family:inherit;resize:vertical">' + escapeHtml(s.body || '') + '</textarea>' +
+      '<div class="form-hint">Paste the copy here. {{first_name}} becomes the person\'s first name and {{demo_link}} becomes your booking link — both are filled in when the mail goes out. An empty body sends nothing: the sequence stops at that step instead of mailing a blank.</div></div>' +
+    '<div class="form-group"><label>Delay (days)</label><input type="number" id="csDelay" value="' + (s.delay_days || 0) + '"></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="cmSaveStep(\'' + stepId + '\')">Save</button>');
 }
@@ -349,6 +366,7 @@ async function cmSaveStep(stepId) {
     await API.patch('/campaigns/steps/' + stepId, {
       purpose: (document.getElementById('csPurpose').value || '').trim() || null,
       subject: (document.getElementById('csSubject').value || '').trim() || null,
+      body: document.getElementById('csBody').value || '',
       delay_days: parseInt(document.getElementById('csDelay').value, 10)
     });
     closeModal(); toast('Step updated', 'success');
@@ -390,6 +408,9 @@ function cmSetEnrollment(cid, enrollmentId, status) {
 // (GET /api/campaigns/{id}/followup) for the rules, the counts and the per-contact timeline, and
 // writes the rule as a whole (PUT .../followup/branches), so a half-saved rule cannot exist.
 let CM_CURRENT = null;
+/// The step rows of the campaign open in the detail panel, keyed by id, so the editor can prefill the
+/// body without pushing copy through an attribute.
+let CM_STEPS = {};
 
 function cmBranchLabel(c) {
   return ({ clicked: 'Clicked a link', opened: 'Opened but did not click',

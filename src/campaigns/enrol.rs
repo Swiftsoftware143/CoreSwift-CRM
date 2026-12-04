@@ -32,11 +32,18 @@
 //!     that is already there (active, completed or unsubscribed) is the answer, and the unique index in
 //!     `migrations/230_…` makes that true under two simultaneous assignments as well.
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::mail_compliance;
+
+/// The three arms a journey can hold (migration 260). A campaign's steps are numbered across all of
+/// them, but an enrolment walks ONE arm: the ladder counts its own steps, the booking arm starts on a
+/// confirmed booking and the no-show arm only when an operator records that the demo was missed.
+const PHASE_LADDER: &str = "ladder";
+const PHASE_POST_BOOKING: &str = "post_booking";
+const PHASE_POST_NOSHOW: &str = "post_noshow";
 
 /// Enrol `entity_id` into every active campaign whose tag trigger names `tag_id`.
 ///
@@ -98,6 +105,24 @@ pub async fn enrol_into_campaign(
     entity_id: Uuid,
     campaign_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
+    enrol_into_phase(db, tenant_id, entity_id, campaign_id, PHASE_LADDER, None).await
+}
+
+/// Enrol ONE contact into ONE ARM of ONE campaign — the single write every door goes through.
+///
+/// `phase` names the arm (the day-delay ladder, the confirmation arm, the re-book arm) and `anchor_at`
+/// carries the booked slot when a step of that arm counts its delay from it. The rules are the same
+/// five as [`enrol_for_tag`], with the one-enrolment rule scoped to the ARM: a contact who finished
+/// the ladder and booked must be able to enter the confirmation arm of the SAME campaign, and a later
+/// no-show must be able to enter its own.
+pub async fn enrol_into_phase(
+    db: &PgPool,
+    tenant_id: Uuid,
+    entity_id: Uuid,
+    campaign_id: Uuid,
+    phase: &str,
+    anchor_at: Option<DateTime<Utc>>,
+) -> Result<bool, sqlx::Error> {
     // RULE 2: the person, this account's row, with an address mail could actually reach.
     let address = sqlx::query_scalar::<_, Option<String>>(
         "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
@@ -144,22 +169,25 @@ pub async fn enrol_into_campaign(
     let already: bool = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (
              SELECT 1 FROM email_campaign_enrollments
-              WHERE campaign_id = $1 AND entity_type = 'contact' AND entity_id = $2
+              WHERE campaign_id = $1 AND entity_type = 'contact' AND entity_id = $2 AND phase = $3
          )",
     )
     .bind(campaign_id)
     .bind(entity_id)
+    .bind(phase)
     .fetch_one(db)
     .await?;
     if already {
         return Ok(false);
     }
 
-    // A campaign with no steps has nothing to send; the manual door refuses this too.
+    // An arm with no steps has nothing to send; the manual door refuses this too. Counted per PHASE
+    // so the booking arm's two slots never inflate the ladder's length.
     let total_steps: i64 = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM email_campaign_steps WHERE campaign_id = $1",
+        "SELECT count(*) FROM email_campaign_steps WHERE campaign_id = $1 AND phase = $2",
     )
     .bind(campaign_id)
+    .bind(phase)
     .fetch_one(db)
     .await?;
     if total_steps == 0 {
@@ -170,9 +198,10 @@ pub async fn enrol_into_campaign(
     // enrolment starts at 0 and the FIRST step's delay schedules the first send.
     let first_delay: Option<i32> = sqlx::query_scalar::<_, i32>(
         "SELECT delay_days FROM email_campaign_steps
-          WHERE campaign_id = $1 ORDER BY step_order LIMIT 1",
+          WHERE campaign_id = $1 AND phase = $2 ORDER BY step_order LIMIT 1",
     )
     .bind(campaign_id)
+    .bind(phase)
     .fetch_optional(db)
     .await?;
     let next_send = Utc::now() + Duration::days(first_delay.unwrap_or(0).max(0) as i64);
@@ -180,8 +209,9 @@ pub async fn enrol_into_campaign(
     // RULE 5, second half: the database refuses a second row even if two triggers race.
     let inserted = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO email_campaign_enrollments
-             (id, campaign_id, entity_type, entity_id, current_step, total_steps, status, next_send_at)
-           VALUES ($1, $2, 'contact', $3, 0, $4, 'active', $5)
+             (id, campaign_id, entity_type, entity_id, current_step, total_steps, status, next_send_at,
+              phase, anchor_at)
+           VALUES ($1, $2, 'contact', $3, 0, $4, 'active', $5, $6, $7)
            ON CONFLICT DO NOTHING
            RETURNING id"#,
     )
@@ -190,6 +220,8 @@ pub async fn enrol_into_campaign(
     .bind(entity_id)
     .bind(total_steps as i32)
     .bind(next_send)
+    .bind(phase)
+    .bind(anchor_at)
     .fetch_optional(db)
     .await?;
 
@@ -311,17 +343,69 @@ async fn order_contact(
     .await
 }
 
-/// Read the order's tenant, buyer address and contact without trusting a caller.
+/// Read the order's tenant, buyer address, contact and booked slot without trusting a caller.
+///
+/// The slot is what a `booking_start`-anchored step counts its delay from ("the day before your
+/// call"), so it is read here, from the booking's own row, and never from the request.
 async fn load_order(
     db: &PgPool,
     order_id: Uuid,
-) -> Result<Option<(Uuid, Option<Uuid>, String)>, sqlx::Error> {
-    Ok(sqlx::query_as::<_, (Uuid, Option<Uuid>, String)>(
+) -> Result<Option<(Uuid, Option<Uuid>, String, Option<DateTime<Utc>>)>, sqlx::Error> {
+    let head: Option<(Uuid, Option<Uuid>, String)> = sqlx::query_as(
         "SELECT tenant_id, contact_id, customer_email FROM booking_orders WHERE id = $1",
     )
     .bind(order_id)
     .fetch_optional(db)
-    .await?)
+    .await?;
+    let Some((tenant_id, contact_id, email)) = head else {
+        return Ok(None);
+    };
+    let slot: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT starts_at FROM booking_bookings
+          WHERE order_id = $1
+          ORDER BY created_at DESC
+          LIMIT 1",
+    )
+    .bind(order_id)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    Ok(Some((tenant_id, contact_id, email, slot)))
+}
+
+/// The JOURNEY this contact was being chased in, restricted to campaigns that actually carry the arm
+/// we are about to enter.
+///
+/// The most recently started enrolment wins, so the confirmation follows the chase that just produced
+/// the booking — one confirmation, never one per product the person was ever tagged for. `None` means
+/// the person booked cold (no chase) or this account still keeps its booking arms in a separate
+/// campaign (a campaign with no `post_booking` steps of its own).
+async fn journey_with_arm(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    phase: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT e.campaign_id
+           FROM email_campaign_enrollments e
+           JOIN email_campaigns c ON c.id = e.campaign_id
+          WHERE c.tenant_id = $1
+            AND c.status = 'active'
+            AND e.entity_type = 'contact'
+            AND e.entity_id = $2
+            AND EXISTS (
+                SELECT 1 FROM email_campaign_steps s
+                 WHERE s.campaign_id = c.id AND s.phase = $3
+            )
+          ORDER BY e.started_at DESC
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .bind(phase)
+    .fetch_optional(db)
+    .await
 }
 
 /// A booking was CONFIRMED: stop the reminder ladders, then enter the confirmed sequence.
@@ -333,7 +417,7 @@ pub async fn on_booking_confirmed(
     db: &PgPool,
     order_id: Uuid,
 ) -> Result<(u64, usize), sqlx::Error> {
-    let Some((tenant_id, contact_id, email)) = load_order(db, order_id).await? else {
+    let Some((tenant_id, contact_id, email, slot)) = load_order(db, order_id).await? else {
         return Ok((0, 0));
     };
     let Some(contact_id) = order_contact(db, tenant_id, contact_id, &email).await? else {
@@ -341,7 +425,8 @@ pub async fn on_booking_confirmed(
     };
 
     // 1. The chase that produced this booking is over. `stopped` is its own status: the sequence did
-    //    not complete and it was not unsubscribed — the event it was chasing happened.
+    //    not complete and it was not unsubscribed — the event it was chasing happened. Only the LADDER
+    //    is stopped: a booking arm that is already in flight is the confirmation itself.
     let stopped = sqlx::query(
         "UPDATE email_campaign_enrollments e
             SET status = 'stopped', stop_reason = 'booking_confirmed',
@@ -352,7 +437,8 @@ pub async fn on_booking_confirmed(
             AND c.stop_on_booking
             AND e.entity_type = 'contact'
             AND e.entity_id = $2
-            AND e.status = 'active'",
+            AND e.status = 'active'
+            AND e.phase = 'ladder'",
     )
     .bind(tenant_id)
     .bind(contact_id)
@@ -360,20 +446,40 @@ pub async fn on_booking_confirmed(
     .await?
     .rows_affected();
 
-    // 2. The confirmed sequence, through the one writer every other door uses.
-    let campaigns = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM email_campaigns
-          WHERE tenant_id = $1 AND status = 'active' AND enrol_on_booking
-          ORDER BY created_at",
-    )
-    .bind(tenant_id)
-    .fetch_all(db)
-    .await?;
-
+    // 2. The confirmation. A journey that carries its own booking arm gets it — entered on the slot
+    //    so "the day before" is the day before the CALL. An account still keeping its confirmation in
+    //    a separate campaign keeps working: that campaign has no booking arm, so the fallback below
+    //    enrols it exactly as before.
     let mut enrolled = 0usize;
-    for campaign_id in campaigns {
-        if enrol_into_campaign(db, tenant_id, contact_id, campaign_id).await? {
-            enrolled += 1;
+    match journey_with_arm(db, tenant_id, contact_id, PHASE_POST_BOOKING).await? {
+        Some(campaign_id) => {
+            if enrol_into_phase(
+                db,
+                tenant_id,
+                contact_id,
+                campaign_id,
+                PHASE_POST_BOOKING,
+                slot,
+            )
+            .await?
+            {
+                enrolled += 1;
+            }
+        }
+        None => {
+            let campaigns = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM email_campaigns
+                  WHERE tenant_id = $1 AND status = 'active' AND enrol_on_booking
+                  ORDER BY created_at",
+            )
+            .bind(tenant_id)
+            .fetch_all(db)
+            .await?;
+            for campaign_id in campaigns {
+                if enrol_into_campaign(db, tenant_id, contact_id, campaign_id).await? {
+                    enrolled += 1;
+                }
+            }
         }
     }
 
@@ -392,26 +498,45 @@ pub async fn on_booking_confirmed(
 
 /// An operator recorded a NO-SHOW: one re-book follow-up, never the whole ladder again.
 pub async fn on_booking_no_show(db: &PgPool, order_id: Uuid) -> Result<usize, sqlx::Error> {
-    let Some((tenant_id, contact_id, email)) = load_order(db, order_id).await? else {
+    let Some((tenant_id, contact_id, email, _slot)) = load_order(db, order_id).await? else {
         return Ok(0);
     };
     let Some(contact_id) = order_contact(db, tenant_id, contact_id, &email).await? else {
         return Ok(0);
     };
 
-    let campaigns = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM email_campaigns
-          WHERE tenant_id = $1 AND status = 'active' AND enrol_on_no_show
-          ORDER BY created_at",
-    )
-    .bind(tenant_id)
-    .fetch_all(db)
-    .await?;
-
+    // The journey's OWN re-book slot when it has one (the eight-slot shape), otherwise the separate
+    // campaign this account has always used. One re-book email either way — never the ladder again.
     let mut enrolled = 0usize;
-    for campaign_id in campaigns {
-        if enrol_into_campaign(db, tenant_id, contact_id, campaign_id).await? {
-            enrolled += 1;
+    match journey_with_arm(db, tenant_id, contact_id, PHASE_POST_NOSHOW).await? {
+        Some(campaign_id) => {
+            if enrol_into_phase(
+                db,
+                tenant_id,
+                contact_id,
+                campaign_id,
+                PHASE_POST_NOSHOW,
+                None,
+            )
+            .await?
+            {
+                enrolled += 1;
+            }
+        }
+        None => {
+            let campaigns = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM email_campaigns
+                  WHERE tenant_id = $1 AND status = 'active' AND enrol_on_no_show
+                  ORDER BY created_at",
+            )
+            .bind(tenant_id)
+            .fetch_all(db)
+            .await?;
+            for campaign_id in campaigns {
+                if enrol_into_campaign(db, tenant_id, contact_id, campaign_id).await? {
+                    enrolled += 1;
+                }
+            }
         }
     }
     if enrolled > 0 {

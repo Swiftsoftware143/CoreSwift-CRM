@@ -30,7 +30,7 @@
 //! remaining steps. Only a transient failure advances, which is why a campaign that could not send
 //! can never report itself as `completed` with nothing delivered.
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -53,6 +53,12 @@ struct DueEnrolment {
     branch_from_step: Option<i32>,
     /// The campaign's review address, bound as `{{review_link}}` (kanban t_a43781bc).
     review_url: Option<String>,
+    /// Which ARM of the journey this enrolment is working through (`ladder`, `post_booking`,
+    /// `post_noshow`). The runner only ever walks steps of this phase, so the day-delay chase can
+    /// finish without falling into the confirmation arm and a booking arm can start on its own.
+    phase: String,
+    /// The booked slot, when a step's delay is counted from it (`delay_anchor = 'booking_start'`).
+    anchor_at: Option<DateTime<Utc>>,
 }
 
 /// What one tick did — returned so the caller can log a real number rather than a guess.
@@ -94,9 +100,11 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         i32,
         Option<i32>,
         Option<String>,
+        String,
+        Option<DateTime<Utc>>,
     )>(
         "SELECT e.id, e.campaign_id, c.tenant_id, c.name, e.entity_type, e.entity_id, e.current_step,
-                e.branch_from_step, c.review_url
+                e.branch_from_step, c.review_url, e.phase, e.anchor_at
            FROM email_campaign_enrollments e
            JOIN email_campaigns c ON c.id = e.campaign_id
           WHERE e.status = 'active'
@@ -121,6 +129,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             current_step,
             branch_from_step,
             review_url,
+            phase,
+            anchor_at,
         )| DueEnrolment {
             enrolment_id,
             campaign_id,
@@ -131,6 +141,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             current_step,
             branch_from_step,
             review_url,
+            phase,
+            anchor_at,
         },
     )
     .collect::<Vec<_>>();
@@ -241,7 +253,9 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             }
         }
 
-        // ── which step is due?
+        // ── which step is due? The NEXT one in THIS ARM, never "whatever has number current+1":
+        // a journey's steps are numbered across all three arms, so the ladder ends at its last step
+        // instead of walking into the confirmation arm's slot 6.
         let step = sqlx::query_as::<
             _,
             (
@@ -254,10 +268,13 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         >(
             "SELECT step_order, subject, body, delay_days, branch_wait_hours
                FROM email_campaign_steps
-              WHERE campaign_id = $1 AND step_order = $2",
+              WHERE campaign_id = $1 AND phase = $2 AND step_order > $3
+              ORDER BY step_order
+              LIMIT 1",
         )
         .bind(d.campaign_id)
-        .bind(current_step + 1)
+        .bind(&d.phase)
+        .bind(current_step)
         .fetch_optional(db)
         .await
         .ok()
@@ -276,6 +293,35 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             continue;
         };
 
+        // ── A STEP WITH NO COPY SENDS NOTHING. A campaign is built as a skeleton so a writer can fill
+        // it slot by slot; while a slot is blank the sequence STOPS here with the reason on the row
+        // rather than mailing an empty message. This is the belt behind the campaign's own pause: the
+        // brief is explicit that an empty body is worse than a campaign that never started.
+        if body.as_deref().unwrap_or("").trim().is_empty() {
+            let reason = format!(
+                "step {} has no copy yet — the campaign sends nothing until the writer fills it",
+                step_order
+            );
+            let _ = sqlx::query(
+                "UPDATE email_campaign_enrollments
+                    SET status = 'stopped', stop_reason = $2, completed_at = now(),
+                        branch_from_step = NULL
+                  WHERE id = $1",
+            )
+            .bind(d.enrolment_id)
+            .bind(&reason)
+            .execute(db)
+            .await;
+            report.stopped += 1;
+            tracing::warn!(
+                campaign = %d.campaign_name,
+                enrolment = %d.enrolment_id,
+                step = step_order,
+                "campaign step has no copy — the enrolment is stopped instead of sending an empty mail"
+            );
+            continue;
+        }
+
         let first = first.unwrap_or_default();
         let last = last.unwrap_or_default();
         // ── ONE RENDERER (kanban t_a43781bc) ────────────────────────────────────────────────────
@@ -283,6 +329,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         // `campaigns::render::compose`, the same function the campaign screen's preview calls, so
         // what an operator previews is what the person receives.
         let brand = super::render::branding_for(db, d.tenant_id).await;
+        let demo = super::render::demo_link(db, d.tenant_id).await;
         let (subject_text, body_text, body_html) = super::render::compose(
             subject.as_deref().unwrap_or(&d.campaign_name),
             body.as_deref().unwrap_or(""),
@@ -291,6 +338,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             &last,
             &email,
             d.review_url.as_deref(),
+            demo.as_deref(),
             &brand,
         );
 
@@ -434,20 +482,40 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             continue;
         }
 
-        let next_delay = sqlx::query_scalar::<_, Option<i32>>(
-            "SELECT delay_days FROM email_campaign_steps
-              WHERE campaign_id = $1 AND step_order = $2",
+        // The NEXT step of this arm: its delay, and what that delay is counted from. A step anchored
+        // to `booking_start` ("the day before your call") is scheduled against the booked slot, not
+        // against the send that preceded it — and a moment already in the past is pulled to now, so a
+        // demo booked for tomorrow still gets its note instead of nothing.
+        let next_step = sqlx::query_as::<_, (i32, String)>(
+            "SELECT delay_days, delay_anchor FROM email_campaign_steps
+              WHERE campaign_id = $1 AND phase = $2 AND step_order > $3
+              ORDER BY step_order
+              LIMIT 1",
         )
         .bind(d.campaign_id)
-        .bind(step_order + 1)
+        .bind(&d.phase)
+        .bind(step_order)
         .fetch_optional(db)
         .await
         .ok()
-        .flatten()
         .flatten();
 
-        match next_delay {
-            Some(days) => {
+        match next_step {
+            Some((days, anchor)) => {
+                let base = if anchor == "booking_start" {
+                    d.anchor_at.unwrap_or_else(Utc::now)
+                } else {
+                    Utc::now()
+                };
+                let gap = if anchor == "booking_start" {
+                    days
+                } else {
+                    days.max(0)
+                };
+                let mut when = base + Duration::days(gap as i64);
+                if when < Utc::now() + Duration::minutes(1) {
+                    when = Utc::now() + Duration::minutes(1);
+                }
                 let _ = sqlx::query(
                     "UPDATE email_campaign_enrollments
                         SET current_step = $2, next_send_at = $3
@@ -455,7 +523,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                 )
                 .bind(d.enrolment_id)
                 .bind(step_order)
-                .bind(Utc::now() + Duration::days(days.max(0) as i64))
+                .bind(when)
                 .execute(db)
                 .await;
             }

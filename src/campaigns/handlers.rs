@@ -715,8 +715,10 @@ pub async fn enroll_contact(
     // COUNT(*) is bigint, not int4: decoding it into i32 fails at runtime and the
     // old `.unwrap_or(0)` turned that DB error into "Campaign has no steps" for
     // every enroll call.
+    // Only the LADDER is enrolled by hand: a journey's booking and no-show arms are entered by their
+    // own events, and counting them here would promise a sequence the manual door cannot run.
     let total_steps: i64 = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM email_campaign_steps WHERE campaign_id = $1",
+        "SELECT COUNT(*) FROM email_campaign_steps WHERE campaign_id = $1 AND phase = 'ladder'",
     )
     .bind(id)
     .fetch_one(&s.db)
@@ -727,7 +729,9 @@ pub async fn enroll_contact(
     }
 
     let first_step = sqlx::query_as::<_, CampaignStep>(
-        "SELECT * FROM email_campaign_steps WHERE campaign_id = $1 ORDER BY step_order LIMIT 1",
+        "SELECT * FROM email_campaign_steps
+          WHERE campaign_id = $1 AND phase = 'ladder'
+          ORDER BY step_order LIMIT 1",
     )
     .bind(id)
     .fetch_optional(&s.db)

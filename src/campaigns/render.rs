@@ -27,6 +27,10 @@ use uuid::Uuid;
 
 use crate::branding::Branding;
 
+/// Where a workspace's public booking pages live. The same address the booking confirmation and the
+/// manage-link mail already use, so `{{demo_link}}` points at the surface that is actually wired.
+pub const BOOKING_PUBLIC_BASE: &str = "https://booking.coreswiftcrm.com";
+
 /// One rendered campaign step, ready for the transport.
 pub struct RenderedStep {
     pub step_order: i32,
@@ -77,8 +81,35 @@ fn to_html(body: &str) -> String {
     out
 }
 
-/// The pure render: merge fields, then the workspace header. Kept a plain function so the rules are
-/// testable without a database.
+/// The public address of the workspace's demo calendar — what `{{demo_link}}` binds to.
+///
+/// WHY A TOKEN AND NOT A PASTED URL (kanban t_188484de). Every reminder in a prospect journey has to
+/// carry the booking link, and a body that hard-codes the address goes stale the moment the calendar
+/// changes its slug or a second workspace runs the same copy. The step body says `{{demo_link}}` and
+/// this resolver reads the workspace's own `demo` calendar ("SwiftSoftware Demo & Onboarding"), so one
+/// template serves every workspace and the link is always the account's real booking page.
+///
+/// The `demo` calendar wins; a workspace that renamed its calendar still gets its FIRST active one, so
+/// a reminder never renders an empty link. `None` means the workspace has no calendar at all.
+pub async fn demo_link(db: &PgPool, tenant_id: Uuid) -> Option<String> {
+    let slug: Option<String> = sqlx::query_scalar(
+        "SELECT slug FROM booking_calendars
+          WHERE tenant_id = $1 AND is_active
+          ORDER BY (slug = 'demo') DESC, created_at ASC
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+
+    slug.map(|s| format!("{BOOKING_PUBLIC_BASE}/book/{s}"))
+}
+
+/// The branded header and the merge fields for one campaign message. `demo_link` is the workspace's
+/// booking address as resolved by [`demo_link`]; the runner and the preview both pass the same value,
+/// so a previewed reminder and a sent one cannot disagree about where the button goes.
 pub fn compose(
     subject_template: &str,
     body_template: &str,
@@ -87,6 +118,7 @@ pub fn compose(
     last: &str,
     email: &str,
     review_url: Option<&str>,
+    demo_url: Option<&str>,
     brand: &Branding,
 ) -> (String, String, String) {
     let logo_url = brand.resolve_logo_url(crate::email::APP_URL);
@@ -98,6 +130,7 @@ pub fn compose(
         "brand_name": brand.brand_name,
         "logo_url": logo_url.clone().unwrap_or_default(),
         "review_link": review_url.unwrap_or(""),
+        "demo_link": demo_url.unwrap_or(""),
     });
     let subject = crate::email::render_template(
         if subject_template.trim().is_empty() {
@@ -159,6 +192,7 @@ pub async fn render_step(
     };
 
     let brand = branding_for(db, tenant_id).await;
+    let demo = demo_link(db, tenant_id).await;
     let (subject, text, html) = compose(
         subject.as_deref().unwrap_or(&campaign_name),
         body.as_deref().unwrap_or(""),
@@ -167,6 +201,7 @@ pub async fn render_step(
         last.as_deref().unwrap_or(""),
         email.as_deref().unwrap_or(""),
         review_url.as_deref(),
+        demo.as_deref(),
         &brand,
     );
 
@@ -206,6 +241,7 @@ mod tests {
             "Lovelace",
             "ada@example.invalid",
             Some("https://g.page/northwind/review"),
+            None,
             &brand(),
         );
         assert_eq!(subject, "Ada, how did we do?");
@@ -245,9 +281,43 @@ mod tests {
             "B",
             "a@b.c",
             None,
+            None,
             &brand(),
         );
         assert!(!text.contains("{{review_link}}"));
         assert!(text.contains("Leave a review:"));
+    }
+
+    /// `{{demo_link}}` is the workspace's booking address, and an unbound one must not ship a brace.
+    #[test]
+    fn the_demo_link_token_binds_to_the_calendar_address() {
+        let (_s, text, html) = compose(
+            "A quick look?",
+            "Hi {{first_name}},\n\nPick a time here:\n{{demo_link}}",
+            "CoreSwift — Prospect Onboarding",
+            "Ada",
+            "Lovelace",
+            "ada@example.invalid",
+            None,
+            Some("https://booking.coreswiftcrm.com/book/demo"),
+            &brand(),
+        );
+        assert!(text.contains("https://booking.coreswiftcrm.com/book/demo"));
+        assert!(html.contains("https://booking.coreswiftcrm.com/book/demo"));
+        assert!(!text.contains("{{demo_link}}"));
+
+        // No calendar on the account: the token is bound to nothing rather than mailed as braces.
+        let (_s2, text2, _h2) = compose(
+            "Hi",
+            "Book: {{demo_link}}",
+            "c",
+            "A",
+            "B",
+            "a@b.c",
+            None,
+            None,
+            &brand(),
+        );
+        assert!(!text2.contains("{{demo_link}}"));
     }
 }

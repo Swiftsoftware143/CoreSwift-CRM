@@ -2135,20 +2135,26 @@ mod tests {
     /// total is two. The session routes are session-only (an issued key reaches the same handlers
     /// through `/api/agent/growth/…`); the two public paths are the only anonymous entries, both
     /// named in `PUBLIC_ROUTES`.
+    /// 700 mounted / 678 on `/api**` / 22 root-level (2026-12-04, RE-MEASURED while the eight-slot
+    /// campaign journey was built, kanban t_188484de): +1 on `/api**` — the booking attendance mark
+    /// `POST /api/booking/orders/:id/attendance` (an operator records whether the demo was attended,
+    /// which is what enters the journey's no-show arm). It shipped on the booking router without
+    /// moving this pin, because the deploy gate does not run `cargo test`. The number pinned below is
+    /// the one this walker reports (`left`), never `scripts/route-census.py`'s.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            699,
+            700,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 677,
+            api, 678,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

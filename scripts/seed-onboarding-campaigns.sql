@@ -50,6 +50,11 @@ BEGIN
              'a new time for the demo you could not make')
         ) AS t(name, product, tag_name, stop_on_booking, enrol_on_booking, enrol_on_no_show, blurb)
     LOOP
+        -- CoreSwift now lives in its OWN eight-slot journey (scripts/seed-coreswift-prospect-journey.sql,
+        -- kanban t_188484de) and is paused until its copy is written. This script must not re-activate
+        -- it or replace its slots: a re-run here would mail a skeleton.
+        CONTINUE WHEN spec.name = 'CoreSwift — Prospect Onboarding';
+
         -- 1. The campaign row. Never a second campaign with the same name in this workspace.
         INSERT INTO email_campaigns
             (id, tenant_id, name, description, status,

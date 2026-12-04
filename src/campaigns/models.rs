@@ -40,6 +40,13 @@ pub struct CampaignStep {
     /// How long a decision point waits after this step is sent before reading what the person did.
     /// NULL = the step is not a decision point and the sequence continues in order.
     pub branch_wait_hours: Option<i32>,
+    /// Which ARM of the journey this step belongs to (migration 260): `ladder` is the day-delay chase,
+    /// `post_booking` the confirmation arm entered on a confirmed booking, `post_noshow` the re-book
+    /// arm entered only when a booked demo was not attended. One campaign holds all three.
+    pub phase: String,
+    /// What `delay_days` is counted from: `previous` (the historical gap after the last send) or
+    /// `booking_start` (the booked slot, so "the day before" means what it says).
+    pub delay_anchor: String,
     pub created_at: DateTime<Utc>,
 }
 
