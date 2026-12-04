@@ -1337,6 +1337,17 @@ pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl Into
                     "storage_gb": feats.get("storage_gb").and_then(|v| v.as_f64()),
                     "ai_enabled": feats.get("ai_enabled").and_then(|v| v.as_bool()),
                     "api_calls_per_day": num("api_calls_per_day"),
+                    // THE INBOX TIER'S OWN CEILINGS (2026-12-04). The $1 plan sells a private
+                    // mailbox, not seats or pipelines, so its numbers live under the
+                    // `email_*`/`private_email` keys the private-email gate reads. Without them
+                    // here the price list had nothing to print for that tier and the only way to
+                    // describe it was hand-written prose that could drift from the gate. Additive:
+                    // a plan that carries none of these keys simply omits them (null).
+                    "email_mailboxes": num("email_mailboxes"),
+                    "email_domains": num("email_domains"),
+                    "email_history_days": num("email_history_days"),
+                    "email_storage_mb": num("email_storage_mb"),
+                    "private_email": feats.get("private_email").and_then(|v| v.as_bool()),
                 },
             })
         })

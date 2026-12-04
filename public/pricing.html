@@ -113,6 +113,14 @@
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/">Get started</a>
         <span class="tier-note">No credit card required</span>
       </article>
+      <article class="tier" data-plan="inbox">
+        <h2>Inbox</h2>
+        <p class="tier-price" data-price></p>
+        <p class="descr">Private inbox only — one mailbox on a domain you own, no CRM bundle</p>
+        <ul><li data-limit="email_mailboxes">1 mailbox</li><li data-limit="email_domains">1 email domain</li><li data-limit="private_email">Send and receive from your own address</li><li data-limit="email_storage_mb">5 GB of mail storage</li><li>No seats, no pipelines, nothing else to pay for</li></ul>
+        <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=inbox">Start free for 30 days</a>
+        <span class="tier-note">30-day trial from your first verified mailbox — no card</span>
+      </article>
       <article class="tier" data-plan="starter">
         <h2>Starter</h2>
         <p class="tier-price" data-price></p>
@@ -264,6 +272,14 @@
           case 'storage_gb': { var g = Number(lim); if (!isFinite(g) || g <= 0) return null; return String(g) + ' GB storage'; }
           case 'api_calls_per_day': return n === null ? null : n + ' API calls a day';
           case 'ai_enabled': return lim === true ? 'AI assistance' : null;
+          case 'email_mailboxes': return n === null || Number(lim) <= 0 ? null : n + (Number(lim) === 1 ? ' mailbox' : ' mailboxes');
+          case 'email_domains': return n === null || Number(lim) <= 0 ? null : n + (Number(lim) === 1 ? ' email domain' : ' email domains');
+          case 'email_storage_mb': {
+            var mb = Number(lim);
+            if (!isFinite(mb) || mb <= 0) return null;
+            return (mb >= 1024 ? (mb / 1024) + ' GB' : mb + ' MB') + ' of mail storage';
+          }
+          case 'private_email': return lim === true ? 'Send and receive from your own address' : null;
         }
         return null;
       }
