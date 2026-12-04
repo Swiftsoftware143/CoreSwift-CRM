@@ -922,10 +922,10 @@ Content-Type: application/json
   <div class="card">
     <h3>Understanding Pipelines</h3>
     <p>A Pipeline is a sales process composed of sequential Stages. Opportunities move through these stages toward close.</p>
-    <div class="callout info"><strong>Default Pipelines:</strong> Every new tenant gets <strong>Sales Pipeline</strong> (7 stages) and <strong>Client Onboarding</strong> (5 stages).</div>
+    <div class="callout info"><strong>Default Pipelines:</strong> A new workspace opens with one <strong>Sales Pipeline</strong> already on the board &mdash; <strong>Lead</strong>, <strong>Qualified</strong>, <strong>Proposal</strong>, <strong>Negotiation</strong>, <strong>Won</strong> and <strong>Lost</strong> &mdash; so your first deal has somewhere to land. Rename those stages to match how you actually sell, or add your own. A pipeline you create yourself arrives with the same starter stages. The two sets below are samples you can build on, not a fixed shape.</div>
   </div>
   <div class="card">
-    <h3>Sales Pipeline Stages</h3>
+    <h3>A sample sales pipeline</h3>
     <div class="twrap">
       <table>
         <thead><tr><th>Stage</th><th>Color</th><th>Order</th><th>Probability</th></tr></thead>
@@ -942,7 +942,7 @@ Content-Type: application/json
     </div>
   </div>
   <div class="card">
-    <h3>Client Onboarding Stages</h3>
+    <h3>Client Onboarding &mdash; a sample second pipeline</h3>
     <div class="twrap">
       <table>
         <thead><tr><th>Stage</th><th>Color</th><th>Order</th><th>Probability</th></tr></thead>
@@ -961,7 +961,7 @@ Content-Type: application/json
     <div class="steps">
       <div class="step"><strong>Go to Pipelines</strong><p>Click <strong>Pipelines &amp; Deals</strong> under <strong>Sales</strong> in the sidebar.</p></div>
       <div class="step"><strong>Click "New Pipeline"</strong><p>Enter a name and optional description.</p></div>
-      <div class="step"><strong>Add Stages</strong><p>Each stage needs name, color, sort order and probability.</p></div>
+      <div class="step"><strong>Stages are already there</strong><p>A new pipeline arrives with Lead, Qualified, Proposal, Negotiation, Won and Lost. Rename them, recolour them, or add stages of your own &mdash; each stage carries a name, colour, sort order and probability.</p></div>
       <div class="step"><strong>Save</strong><p>The pipeline appears on the <strong>Pipelines &amp; Deals</strong> screen and counts towards the dashboard <strong>Pipelines</strong> tile.</p></div>
     </div>
     <pre>POST /api/pipelines
