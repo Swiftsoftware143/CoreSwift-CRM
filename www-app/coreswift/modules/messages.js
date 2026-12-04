@@ -668,7 +668,9 @@ TAB_RENDERERS['notifications'] = () => {
 /* tab registry entry moved out of the base literal */
 TAB_LOADERS['messages'] = async () => { await loadMessagesTab(); };
 
-/* tab registry entry moved out of the base literal */
-TAB_LOADERS['notifications'] = async () => {
-    await loadNotifications();
-  };
+// NOTE: there is deliberately NO second `TAB_LOADERS['notifications']` assignment below. One existed
+// until 2026-12-03 and it OVERWROTE the loader above with `loadNotifications()` alone, so the alert
+// rules + pending queue (ntLoadRules → `#ntRulesWrap`) never rendered: the Notifications screen showed
+// the feed and an empty strip where "create an alert rule" and the queued alerts belong. Measured live
+// (probe 2026-12-03): #ntRulesWrap innerHTML length 0 after opening the tab. One loader, both panels.
+
