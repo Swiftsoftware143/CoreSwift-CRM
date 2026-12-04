@@ -311,15 +311,16 @@ pub async fn create_ticket(
     .bind(tid)
     .bind(&body.subject)
     .bind(&description)
-    // B225: the status the caller asked for, or 'open' when they did not ask. An unknown status is a 400,
-    // never a 500 from the table's CHECK constraint - a refusal the caller can act on.
-    .bind(requested_status.as_deref())
     .bind(&priority)
     .bind(&body.assigned_to)
     .bind(&body.contact_id)
     .bind(&body.source)
     .bind(&body.contact_email)
     .bind(&body.contact_name)
+    // B225: the status the caller asked for, or 'open' when they did not ask. An unknown status is a 400,
+    // never a 500 from the table's CHECK constraint - a refusal the caller can act on. This MUST stay the
+    // last bind, because the statement references it as $10.
+    .bind(requested_status.as_deref())
     .fetch_one(&s.db)
     .await?;
 
