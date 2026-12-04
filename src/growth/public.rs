@@ -413,6 +413,34 @@ pub async fn prequal_submit(
     // Enrichment and the city tag run AFTER the commit, exactly as they do for a console create.
     capture::after_contact_captured(&state.db, tenant, contact_id).await;
 
+    // A FORM SUBMISSION MOVES THE LEAD'S SCORE (2026-12-04). A workspace can write a "Form submit"
+    // scoring criterion in the Lead Scoring panel (+35 points here), and until now nothing ever fired
+    // that event: `calculate_score` was called from bookings, tracked-link clicks, mail opens and
+    // closed deals, but the ONE public door that means "a person filled a form" — this submission —
+    // never told the engine. So the criterion sat at +35 over a contact whose score stayed 0, and the
+    // operator's next-step rules (thresholds: assign a tag, move a stage) could not run on a form
+    // lead. Fired fire-and-forget on the same pool: the visitor's 201 is already durable and must
+    // never wait on, or fail because of, the scoring engine. Enrichment above has already run, so a
+    // score rule that keys on a city tag sees the tag this submission applied.
+    {
+        let score_db = state.db.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::scoring::engine::calculate_score(
+                &score_db,
+                tenant,
+                contact_id,
+                "form_submit",
+            )
+            .await
+            {
+                tracing::warn!(
+                    error = %e,
+                    "a form submission could not update the contact's score"
+                );
+            }
+        });
+    }
+
     Ok((
         StatusCode::CREATED,
         Json(json!({

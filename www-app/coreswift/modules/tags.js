@@ -67,7 +67,7 @@ async function loadScoringTab() {
         '<div><label for="scEvent" style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Recalculate on event</label>' +
         '<select id="scEvent" style="padding:8px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)">' +
           '<option value="email_opened">Email opened</option><option value="link_clicked">Link clicked</option>' +
-          '<option value="form_submitted">Form submitted</option><option value="deal_closed">Deal closed</option></select></div>' +
+          '<option value="form_submit">Form submitted</option><option value="deal_closed">Deal closed</option></select></div>' +
         '<button class="btn btn-primary btn-sm" onclick="scRecalc()">Recalculate score</button>' +
       '</div>' +
       '<div id="scContactOut" style="margin-top:12px"></div>', '');
