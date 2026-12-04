@@ -285,6 +285,20 @@ pub async fn on_confirmed(pool: &PgPool, order_id: Uuid) {
     }
 
     apply_tags(pool, &ctx, "confirm").await;
+
+    // ── THE BOOKING CHAIN (kanban t_7ddbd0c4) ──────────────────────────────────────────────────
+    // A confirmed booking ends the reminder chase that produced it and starts the confirmed
+    // sequence. This lives here, on the ONE function every confirmation door already calls
+    // (operator confirm, public create, the payment notice), so a new door cannot forget it and
+    // the arm is event-driven rather than a sweep. A failure is logged, never bubbled: the booking
+    // is already committed and the mail is a courtesy.
+    crate::campaigns::enrol::fire_booking_confirmed(pool, order_id).await;
+}
+
+/// An operator recorded a NO-SHOW. One re-book follow-up, event-driven from the record, never a
+/// re-run of the reminder ladder (kanban t_7ddbd0c4).
+pub async fn on_attendance_no_show(pool: &PgPool, order_id: Uuid) {
+    crate::campaigns::enrol::fire_booking_no_show(pool, order_id).await;
 }
 
 /// The calendar's notification list — unless the booking was made by a probe identity.

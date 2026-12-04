@@ -1180,6 +1180,67 @@ pub(crate) fn money_label(cents: i64) -> String {
     format!("${}.{:02}", cents / 100, (cents % 100).abs())
 }
 
+#[derive(serde::Deserialize)]
+pub struct AttendanceBody {
+    /// `attended` or `no_show`. The app cannot know whether somebody turned up; the operator
+    /// records it, and only an explicit `no_show` starts the re-book follow-up.
+    pub attendance: String,
+}
+
+/// POST /api/booking/orders/:id/attendance — the operator records whether the booking happened.
+///
+/// This is the signal the no-show arm needs and the app never had: "confirmed and in the past" is
+/// the app's ATTENDED definition for smart lists, so a clock alone can never mean "they did not
+/// come". Recording `no_show` enrols the contact into the re-book campaign (once), and never
+/// restarts the reminder ladder.
+pub async fn mark_attendance(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AttendanceBody>,
+) -> Result<Json<Value>> {
+    let value = match body.attendance.trim() {
+        "attended" => "attended",
+        "no_show" => "no_show",
+        other => {
+            return Err(BookingError::invalid(format!(
+                "attendance must be 'attended' or 'no_show', not '{other}'"
+            )))
+        }
+    };
+
+    let updated = sqlx::query(
+        "UPDATE booking_bookings b
+            SET attendance = $3
+           FROM booking_orders o
+          WHERE b.order_id = o.id
+            AND o.id = $1
+            AND o.tenant_id = $2
+            AND b.status <> 'cancelled'",
+    )
+    .bind(id)
+    .bind(t.0)
+    .bind(value)
+    .execute(&pool)
+    .await?
+    .rows_affected();
+
+    if updated == 0 {
+        return Err(BookingError::NotFound(
+            "that booking is not on this account",
+        ));
+    }
+
+    if value == "no_show" {
+        let pool2 = pool.clone();
+        tokio::spawn(async move {
+            super::notify::on_attendance_no_show(&pool2, id).await;
+        });
+    }
+
+    Ok(Json(json!({ "attendance": value, "bookings": updated })))
+}
+
 pub async fn confirm_order(
     State(pool): State<PgPool>,
     Extension(t): Extension<TenantId>,

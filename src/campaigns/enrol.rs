@@ -281,3 +281,179 @@ pub async fn fire_deal_won(db: &PgPool, tenant_id: Uuid, opportunity_id: Uuid) {
         ),
     }
 }
+
+/// ── THE BOOKING CHAIN (kanban t_7ddbd0c4) ──────────────────────────────────────────────────────
+///
+/// A prospect is chased until they book. The instant a booking is CONFIRMED the chase must end and
+/// the confirmed sequence must begin — event-driven from the booking's own confirmation, never a
+/// nightly sweep, because a sweep can mail "book a demo" minutes after the person booked.
+///
+/// Both arms resolve the CONTACT the same way: the order's own `contact_id` when the writer filled
+/// it, otherwise the contact this workspace holds for the buyer's address. A synthetic probe
+/// booking deliberately has no contact, and that is `Ok(0)` — not an error.
+async fn order_contact(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Option<Uuid>,
+    email: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    if let Some(id) = contact_id {
+        return Ok(Some(id));
+    }
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM contacts
+          WHERE tenant_id = $1 AND lower(email) = lower($2)
+          ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(email)
+    .fetch_optional(db)
+    .await
+}
+
+/// Read the order's tenant, buyer address and contact without trusting a caller.
+async fn load_order(
+    db: &PgPool,
+    order_id: Uuid,
+) -> Result<Option<(Uuid, Option<Uuid>, String)>, sqlx::Error> {
+    Ok(sqlx::query_as::<_, (Uuid, Option<Uuid>, String)>(
+        "SELECT tenant_id, contact_id, customer_email FROM booking_orders WHERE id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// A booking was CONFIRMED: stop the reminder ladders, then enter the confirmed sequence.
+///
+/// Returns `(stopped, enrolled)` so the caller logs real numbers. The same rules as every other
+/// enrolment door are enforced inside [`enrol_into_campaign`] — an inactive campaign, an opt-out or
+/// an existing enrolment enrols nobody twice.
+pub async fn on_booking_confirmed(
+    db: &PgPool,
+    order_id: Uuid,
+) -> Result<(u64, usize), sqlx::Error> {
+    let Some((tenant_id, contact_id, email)) = load_order(db, order_id).await? else {
+        return Ok((0, 0));
+    };
+    let Some(contact_id) = order_contact(db, tenant_id, contact_id, &email).await? else {
+        return Ok((0, 0));
+    };
+
+    // 1. The chase that produced this booking is over. `stopped` is its own status: the sequence did
+    //    not complete and it was not unsubscribed — the event it was chasing happened.
+    let stopped = sqlx::query(
+        "UPDATE email_campaign_enrollments e
+            SET status = 'stopped', stop_reason = 'booking_confirmed',
+                completed_at = now(), branch_from_step = NULL
+           FROM email_campaigns c
+          WHERE e.campaign_id = c.id
+            AND c.tenant_id = $1
+            AND c.stop_on_booking
+            AND e.entity_type = 'contact'
+            AND e.entity_id = $2
+            AND e.status = 'active'",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+
+    // 2. The confirmed sequence, through the one writer every other door uses.
+    let campaigns = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM email_campaigns
+          WHERE tenant_id = $1 AND status = 'active' AND enrol_on_booking
+          ORDER BY created_at",
+    )
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut enrolled = 0usize;
+    for campaign_id in campaigns {
+        if enrol_into_campaign(db, tenant_id, contact_id, campaign_id).await? {
+            enrolled += 1;
+        }
+    }
+
+    if stopped > 0 || enrolled > 0 {
+        tracing::info!(
+            tenant = %tenant_id,
+            order = %order_id,
+            contact = %contact_id,
+            stopped,
+            enrolled,
+            "a confirmed booking stopped the reminder chase and started the confirmed sequence"
+        );
+    }
+    Ok((stopped, enrolled))
+}
+
+/// An operator recorded a NO-SHOW: one re-book follow-up, never the whole ladder again.
+pub async fn on_booking_no_show(db: &PgPool, order_id: Uuid) -> Result<usize, sqlx::Error> {
+    let Some((tenant_id, contact_id, email)) = load_order(db, order_id).await? else {
+        return Ok(0);
+    };
+    let Some(contact_id) = order_contact(db, tenant_id, contact_id, &email).await? else {
+        return Ok(0);
+    };
+
+    let campaigns = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM email_campaigns
+          WHERE tenant_id = $1 AND status = 'active' AND enrol_on_no_show
+          ORDER BY created_at",
+    )
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut enrolled = 0usize;
+    for campaign_id in campaigns {
+        if enrol_into_campaign(db, tenant_id, contact_id, campaign_id).await? {
+            enrolled += 1;
+        }
+    }
+    if enrolled > 0 {
+        tracing::info!(
+            tenant = %tenant_id,
+            order = %order_id,
+            contact = %contact_id,
+            enrolled,
+            "a no-show started the re-book follow-up"
+        );
+    }
+    Ok(enrolled)
+}
+
+/// Call-site shape for the confirmation hook: a booking must never be refused because a sequence
+/// could not be started, but a failure is logged instead of looking like "nobody was due a chase".
+pub async fn fire_booking_confirmed(db: &PgPool, order_id: Uuid) {
+    match on_booking_confirmed(db, order_id).await {
+        Ok((0, 0)) => {}
+        Ok((stopped, enrolled)) => tracing::info!(
+            order = %order_id,
+            stopped,
+            enrolled,
+            "booking campaigns updated on confirmation"
+        ),
+        Err(e) => tracing::warn!(
+            order = %order_id,
+            error = %e,
+            "a confirmed booking could not update its campaign enrolments"
+        ),
+    }
+}
+
+/// Call-site shape for the no-show hook.
+pub async fn fire_booking_no_show(db: &PgPool, order_id: Uuid) {
+    match on_booking_no_show(db, order_id).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(order = %order_id, enrolments = n, "booking no-show enrolment"),
+        Err(e) => tracing::warn!(
+            order = %order_id,
+            error = %e,
+            "a no-show could not enrol its contact into the re-book follow-up"
+        ),
+    }
+}

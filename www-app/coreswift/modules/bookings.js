@@ -229,7 +229,20 @@ async function bkOpenOrder(id) {
     line('Placed', o.created_at ? new Date(o.created_at).toLocaleString() : '') +
     line('Reference', o.reference || o.payment_reference) +
     (rows.length ? dataTable(['Position', 'From', 'To', 'State'], rows, '') : ''),
-    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
+    '<button class="btn btn-secondary" onclick="bkAttendance(\'' + escapeHtml(String(o.id || '')) + '\',\'attended\')">Mark attended</button>' +
+    '<button class="btn btn-ghost" onclick="bkAttendance(\'' + escapeHtml(String(o.id || '')) + '\',\'no_show\')">Mark no-show</button>');
+}
+
+// Did the booking happen? The app cannot know from a clock, so the operator records it. A no-show
+// starts the one re-book follow-up (never the whole reminder ladder again).
+async function bkAttendance(orderId, value) {
+  if (!orderId) return;
+  try {
+    await bkCall('POST', '/orders/' + encodeURIComponent(orderId) + '/attendance', { attendance: value });
+    toast(value === 'attended' ? 'Marked as attended' : 'Marked as a no-show — the re-book email is queued', 'success');
+    closeModal();
+  } catch (e) { toast('Could not record attendance: ' + ((e && e.message) || e), 'error'); }
 }
 
 document.addEventListener('click', function (ev) {

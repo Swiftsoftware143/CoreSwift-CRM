@@ -121,6 +121,8 @@ pub fn admin_router(pool: PgPool) -> Router {
             get(h::admin_get_order).delete(h::delete_test_order),
         )
         .route("/orders/:id/confirm", post(h::confirm_order))
+        // The operator records whether the booking happened; a no-show starts the re-book arm.
+        .route("/orders/:id/attendance", post(h::mark_attendance))
         // Money that arrived outside the app (cash, transfer, cheque): record it AND confirm, in one
         // action, so a workspace never has a paid booking stuck in `held` (David, 2026-12-01).
         .route("/orders/:id/mark-paid", post(h::mark_order_paid))

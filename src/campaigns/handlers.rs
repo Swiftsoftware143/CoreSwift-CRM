@@ -127,11 +127,12 @@ pub async fn create(
     if let Some(steps) = &r.steps {
         for (i, step) in steps.iter().enumerate() {
             let s = sqlx::query_as::<_, CampaignStep>(
-                r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#
+                r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#
             )
             .bind(Uuid::new_v4()).bind(campaign.id).bind(i as i32 + 1)
             .bind(&step.template_name).bind(&step.subject).bind(&step.body).bind(step.delay_days)
+            .bind(&step.purpose)
             .fetch_one(&s.db).await?;
             created_steps.push(s);
         }
@@ -267,6 +268,9 @@ pub async fn update(
             status = COALESCE($3, status),
             enrol_on_deal_won = COALESCE($4, enrol_on_deal_won),
             review_url = CASE WHEN $5 THEN $6 ELSE review_url END,
+            stop_on_booking = COALESCE($9, stop_on_booking),
+            enrol_on_booking = COALESCE($10, enrol_on_booking),
+            enrol_on_no_show = COALESCE($11, enrol_on_no_show),
             updated_at = NOW()
            WHERE id = $7 AND tenant_id = $8 RETURNING *"#,
     )
@@ -278,6 +282,9 @@ pub async fn update(
     .bind(&review_url_value)
     .bind(id)
     .bind(tid)
+    .bind(r.stop_on_booking)
+    .bind(r.enrol_on_booking)
+    .bind(r.enrol_on_no_show)
     .fetch_optional(&s.db)
     .await?
     .ok_or(AppError::NotFound("Campaign not found".into()))?;
@@ -447,8 +454,8 @@ pub async fn add_step(
 
     let step = sqlx::query_as::<_, CampaignStep>(
         r#"INSERT INTO email_campaign_steps
-             (id, campaign_id, step_order, template_name, subject, body, delay_days, branch_wait_hours)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#,
+             (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose, branch_wait_hours)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#,
     )
     .bind(Uuid::new_v4())
     .bind(r.campaign_id)
@@ -457,6 +464,7 @@ pub async fn add_step(
     .bind(&r.subject)
     .bind(&r.body)
     .bind(r.delay_days.unwrap_or(0))
+    .bind(crate::security::free_text::nul_free(r.purpose.clone()))
     .bind(r.branch_wait_hours.filter(|h| *h > 0))
     .fetch_one(&s.db)
     .await?;
@@ -484,9 +492,10 @@ pub async fn update_step(
             delay_days = COALESCE($4, delay_days),
             step_order = COALESCE($5, step_order),
             branch_wait_hours = CASE
-                WHEN $8::int IS NULL THEN branch_wait_hours
-                WHEN $8::int <= 0 THEN NULL
-                ELSE $8::int END
+                WHEN $9::int IS NULL THEN branch_wait_hours
+                WHEN $9::int <= 0 THEN NULL
+                ELSE $9::int END,
+            purpose = COALESCE($8, purpose)
            FROM email_campaigns
            WHERE email_campaign_steps.id = $6
              AND email_campaigns.id = email_campaign_steps.campaign_id
@@ -500,6 +509,7 @@ pub async fn update_step(
     .bind(r.step_order)
     .bind(step_id)
     .bind(tid)
+    .bind(crate::security::free_text::nul_free(r.purpose.clone()))
     .bind(r.branch_wait_hours)
     .fetch_optional(&s.db)
     .await?
@@ -875,11 +885,12 @@ pub async fn build_campaign(
     let mut created_steps = Vec::new();
     for (i, step) in r.steps.iter().enumerate() {
         let s = sqlx::query_as::<_, CampaignStep>(
-            r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days)
-               VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#
+            r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#
         )
         .bind(Uuid::new_v4()).bind(campaign.id).bind(i as i32 + 1)
         .bind(&step.template_name).bind(&step.subject).bind(&step.body).bind(step.delay_days)
+        .bind(&step.purpose)
         .fetch_one(&s.db).await?;
         created_steps.push(s);
     }
@@ -1576,6 +1587,7 @@ pub async fn review_request(
             ask_subject.as_str(),
             ask_body.as_str(),
             0i32,
+            "Ask for the review — one warm sentence and the review link.",
         ),
         (
             2i32,
@@ -1583,14 +1595,15 @@ pub async fn review_request(
             reminder_subject.as_str(),
             reminder_body.as_str(),
             wait_days,
+            "One reminder for a customer who has not reviewed yet.",
         ),
     ];
     let mut created_steps = Vec::new();
-    for (order, template_name, subject, body, delay) in steps {
+    for (order, template_name, subject, body, delay, purpose) in steps {
         let step = sqlx::query_as::<_, CampaignStep>(
             r#"INSERT INTO email_campaign_steps
-                 (id, campaign_id, step_order, template_name, subject, body, delay_days)
-               VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *"#,
+                 (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#,
         )
         .bind(Uuid::new_v4())
         .bind(campaign_id)
@@ -1599,6 +1612,7 @@ pub async fn review_request(
         .bind(subject)
         .bind(body)
         .bind(delay)
+        .bind(purpose)
         .fetch_one(&mut *tx)
         .await?;
         created_steps.push(step);

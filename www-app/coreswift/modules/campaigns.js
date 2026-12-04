@@ -179,17 +179,18 @@ async function cmDetails(id) {
     const enrolls = famList(await API.get('/campaigns/' + id + '/enrollments'), 'enrollments');
     let h = card('📢 ' + fh(camp.name) + ' — steps',
       '<div style="margin-bottom:10px"><button class="btn btn-primary btn-sm" onclick="cmNewStep(\'' + id + '\')">Add step</button></div>' +
-      dataTable(['#', 'Template', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
+      dataTable(['#', 'Template', 'Purpose', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
         steps.map(function (s) {
           return [
             s.step_order,
             fh(s.template_name),
+            fh(s.purpose),
             fh(s.subject),
             s.delay_days,
             (s.branch_wait_hours ? '⏱ wait ' + s.branch_wait_hours + 'h, then branch' : 'fixed delay') +
               '<div style="margin-top:4px"><button class="btn btn-ghost btn-xs" data-cm-branch="' + s.step_order + '" onclick="cmBranchFromButton(this)">Flawless Follow-Up</button></div>',
             '<button class="btn btn-ghost btn-xs" onclick="cmEditStep(\'' + s.id + '\',\'' + escapeHtml(s.subject || '') + '\',' +
-              (s.delay_days || 0) + ')">Edit</button>' +
+              (s.delay_days || 0) + ',\'' + escapeHtml(s.purpose || '') + '\')">Edit</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="cmDeleteStep(\'' + id + '\',\'' + s.id + '\')">Delete</button>'
           ];
         }), 'This campaign has no steps yet.'));
@@ -207,6 +208,27 @@ async function cmDetails(id) {
       '<div class="badge ' + (camp.enrol_on_deal_won ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
         (camp.enrol_on_deal_won ? 'On — a won deal starts this sequence' : 'Off — deals close without asking') + '</div>' +
       '<div id="cmPreviewBox" style="margin-top:12px"></div>', '');
+    // ── THE BOOKING CHAIN (kanban t_7ddbd0c4) ───────────────────────────────────────────────────
+    // Three separate questions, so three separate switches: does a booking END this sequence, does
+    // a booking START one, and does a recorded no-show offer a re-book. Each is a plain checkbox
+    // in effect — the operator says yes or no and the server's event hooks honour it. Without these
+    // controls the flags could only be set by SQL, which is not a product an operator can use.
+    function cmFlagRow(field, label, hint, on) {
+      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--border)">' +
+        '<div><div style="font-weight:600">' + fh(label) + '</div>' +
+        '<div style="font-size:.8rem;color:var(--text-secondary)">' + fh(hint) + '</div></div>' +
+        '<button class="btn ' + (on ? 'btn-ghost' : 'btn-secondary') + ' btn-sm" onclick="cmToggleBookingFlag(\'' + id + '\',\'' + field + '\',' + (on ? 'false' : 'true') + ')">' +
+        (on ? 'On — turn off' : 'Off — turn on') + '</button></div>';
+    }
+    h += '<br>' + card('📅 Booking chain',
+      '<p class="config-desc" style="margin:0 0 6px">How this sequence meets the booking calendar. A booking is the event every reminder is chasing, so it ends the chase and can start its own follow-up.</p>' +
+      cmFlagRow('stop_on_booking', 'A confirmed booking ends this sequence',
+        'Nobody keeps getting “book a demo” after they book.', !!camp.stop_on_booking) +
+      cmFlagRow('enrol_on_booking', 'A confirmed booking starts this sequence',
+        'Use on a confirmation campaign: the email they get the moment it is booked.', !!camp.enrol_on_booking) +
+      cmFlagRow('enrol_on_no_show', 'A recorded no-show starts this sequence',
+        'Use on a re-book campaign: one follow-up after an operator marks them a no-show.', !!camp.enrol_on_no_show),
+      '');
     h += '<br>' + card('Triggers',
       dataTable(['Tag', 'Trigger type', 'Created', 'Actions'],
         triggers.map(function (t) {
@@ -274,6 +296,17 @@ async function cmSaveReviewUrl(cid) {
     cmDetails(cid);
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }
+// Toggling one booking-chain flag. One field per call, so the answer the operator gave is the only
+// thing that changes (kanban t_7ddbd0c4).
+async function cmToggleBookingFlag(cid, field, next) {
+  const body = {};
+  body[field] = next === true || next === 'true';
+  try {
+    await API.patch('/campaigns/' + cid, body);
+    toast(body[field] ? 'Booking chain: on' : 'Booking chain: off', 'success');
+    cmDetails(cid);
+  } catch (e) { toast('Could not save: ' + e.message, 'error'); }
+}
 async function cmToggleReview(cid, next) {
   const url = (document.getElementById('cmReviewUrl').value || '').trim();
   const body = { enrol_on_deal_won: next };
@@ -303,8 +336,9 @@ async function cmPreview(cid, step) {
     box.innerHTML = '<p class="config-desc">Could not render the message: ' + fh(e.message) + '</p>';
   }
 }
-async function cmEditStep(stepId, subject, delay) {
+async function cmEditStep(stepId, subject, delay, purpose) {
   showModal('Edit Step',
+    '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input type="text" id="csPurpose" value="' + escapeHtml(purpose || '') + '"></div>' +
     '<div class="form-group"><label>Subject</label><input type="text" id="csSubject" value="' + escapeHtml(subject) + '"></div>' +
     '<div class="form-group"><label>Delay (days)</label><input type="number" id="csDelay" value="' + delay + '"></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
@@ -313,6 +347,7 @@ async function cmEditStep(stepId, subject, delay) {
 async function cmSaveStep(stepId) {
   try {
     await API.patch('/campaigns/steps/' + stepId, {
+      purpose: (document.getElementById('csPurpose').value || '').trim() || null,
       subject: (document.getElementById('csSubject').value || '').trim() || null,
       delay_days: parseInt(document.getElementById('csDelay').value, 10)
     });
@@ -571,7 +606,8 @@ async function cmSyncTagSubmit() {
 // Add a step to a campaign: POST /api/campaigns/steps carries campaign_id in the body.
 function cmNewStep(cid) {
   showModal('Add Email Step',
-    '<div class="form-group"><label>Template name</label><input id="cnsTemplate" value="step-' + Date.now() + '"></div>' +
+    '<div class="form-group"><label>Template name (internal title)</label><input id="cnsTemplate" value="step-' + Date.now() + '"></div>' +
+    '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input id="cnsPurpose" placeholder="e.g. Welcome + demo link"></div>' +
     '<div class="form-group"><label>Subject</label><input id="cnsSubject" placeholder="Welcome"></div>' +
     '<div class="form-group"><label>Body</label><textarea id="cnsBody" rows="4"></textarea></div>' +
     '<div class="form-group"><label>Delay (days)</label><input type="number" id="cnsDelay" value="0" min="0"></div>' +
@@ -587,6 +623,7 @@ async function cmAddStep(cid) {
     await API.post('/campaigns/steps', {
       campaign_id: cid,
       template_name: template_name,
+      purpose: (document.getElementById('cnsPurpose').value || '').trim() || null,
       subject: (document.getElementById('cnsSubject').value || '').trim() || null,
       body: body,
       delay_days: parseInt(document.getElementById('cnsDelay').value, 10) || 0

@@ -17,6 +17,12 @@ pub struct EmailCampaign {
     pub enrol_on_deal_won: bool,
     /// Where the review is left, bound as `{{review_link}}` by `campaigns::render`.
     pub review_url: Option<String>,
+    /// A confirmed booking STOPS this contact's active enrolment here (the reminder ladder).
+    pub stop_on_booking: bool,
+    /// A confirmed booking ENROLS the contact here (the confirmed sequence).
+    pub enrol_on_booking: bool,
+    /// An operator-recorded no-show enrols the contact here (the re-book arm).
+    pub enrol_on_no_show: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -28,6 +34,9 @@ pub struct CampaignStep {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: i32,
+    /// One-line purpose of this email, shown beside the internal title so the operator can see
+    /// which email to write. NULL on steps created before the onboarding chain.
+    pub purpose: Option<String>,
     /// How long a decision point waits after this step is sent before reading what the person did.
     /// NULL = the step is not a decision point and the sequence continues in order.
     pub branch_wait_hours: Option<i32>,
@@ -81,6 +90,9 @@ pub struct StepDefinition {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: i32,
+    /// One-line purpose; optional so every existing caller keeps working.
+    #[serde(default)]
+    pub purpose: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,6 +106,12 @@ pub struct UpdateCampaignRequest {
     /// The review address bound as `{{review_link}}`. An empty string CLEARS it (and is refused
     /// while the deal-won trigger is on, because the ask would then point nowhere).
     pub review_url: Option<String>,
+    /// Stop this contact's reminder enrolment the moment a booking is confirmed.
+    pub stop_on_booking: Option<bool>,
+    /// Enrol the contact into this campaign when a booking is confirmed.
+    pub enrol_on_booking: Option<bool>,
+    /// Enrol the contact into this campaign when an operator records a no-show.
+    pub enrol_on_no_show: Option<bool>,
 }
 
 /// POST /api/campaigns/review-request — build the review-request sequence in one call.
@@ -125,6 +143,8 @@ pub struct AddStepRequest {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: Option<i32>,
+    /// One-line purpose of this email (shown beside its internal title).
+    pub purpose: Option<String>,
     /// Set this step as a DECISION POINT: after it is sent, wait this long, then read what the person
     /// did (opened / clicked / neither) and follow the branch rules. Omitted = fixed schedule.
     pub branch_wait_hours: Option<i32>,
@@ -137,6 +157,8 @@ pub struct UpdateStepRequest {
     pub body: Option<String>,
     pub delay_days: Option<i32>,
     pub step_order: Option<i32>,
+    /// One-line purpose; absent leaves it as it was.
+    pub purpose: Option<String>,
     pub branch_wait_hours: Option<i32>,
 }
 
