@@ -58,7 +58,12 @@ pub const PROTECTED_MARKERS: &[&str] = &[
     "swiftimpact",
     "zaarhub",
     "giraudy",
-    "probe-canary",
+    // NO "probe-canary" entry. It was here while the six tenancy canaries ran; they were RETIRED
+    // 2026-11-20 and their rows deleted, so the marker stopped protecting a live canary and started
+    // protecting abandoned PROBE workspaces from every delete door. Measured live 2026-12-04: the
+    // Test Rows census found `Tenancy Canary A` (probe-canary-a) and `CNRY0d16e833470f`
+    // (probe-canary-b) — one machine-address member each, zero contacts — and the delete answered
+    // "it is a portfolio account ('probe-canary')", which it never was.
 ];
 
 /// Is this workspace one of the portfolio companies, according to the REGISTRY the hub's own
@@ -457,7 +462,6 @@ mod tests {
             ("ZaarHub", "zaarhub"),
             ("Swift Admin's Workspace", "swiftsoftware143-0505f092"),
             ("David Giraudy's Workspace", "certifiedtb143-6af12981"),
-            ("Tenancy Canary A", "probe-canary-a"),
         ] {
             assert!(
                 protected_marker(name, slug).is_some(),
@@ -472,6 +476,10 @@ mod tests {
             ("Multi-Directory: Miami Dental", "miami-dental"),
             ("Reyan Talukdar's Workspace", "reyan1ngc0814-f0a9ce9d"),
             ("Marcus James Reed's Workspace", "marcusjreed-4e0036c2"),
+            // A RETIRED tenancy canary is a probe workspace, not a portfolio company: it must be
+            // removable by the Test Rows door (kanban 2026-12-04, measured on the two rows the
+            // 2026-12-03 canary run left behind).
+            ("Tenancy Canary A", "probe-canary-a"),
         ] {
             assert!(
                 protected_marker(name, slug).is_none(),
