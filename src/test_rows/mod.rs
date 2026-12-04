@@ -406,6 +406,26 @@ fn machine_workspace_shape(name: &str, slug: &str) -> Option<String> {
     None
 }
 
+/// The reason a workspace is machine-made, combining the two pieces of EVIDENCE the module
+/// already trusts: the harness STAMP first, then the name/slug shape.
+///
+/// Measured live 2026-12-04: `bootverify-fixture 3ebf3c71` (`verify-fixture-3ebf3c71`) carried
+/// `tenants.probe_harness = 'bootverify-3ebf3c71'` — the strongest proof there is, written by the
+/// registering harness and impossible for a customer to carry — yet the workspace census answered
+/// `probe_workspace_count: 0` because it only looked at the name shape, and "fixture" is not one
+/// of the shape tokens. The contact census had always honoured the stamp (`t.probe_harness IS NOT
+/// NULL`), so the two halves of one control disagreed about the same row. The stamp now counts for
+/// workspaces too; the shape arm stays as the fallback for a probe signup that was never stamped.
+fn workspace_probe_reason(name: &str, slug: &str, harness: Option<&str>) -> Option<String> {
+    if let Some(stamp) = harness.map(str::trim).filter(|h| !h.is_empty()) {
+        return Some(format!(
+            "workspace is stamped as a probe harness '{stamp}' (tenants.probe_harness)"
+        ));
+    }
+    machine_workspace_shape(name, slug)
+        .map(|shape| format!("workspace name/slug carries '{shape}'"))
+}
+
 /// The WORKSPACE census: probe workspaces that mint a tenant and a user but no contacts.
 ///
 /// Read-only, and it never widens what the DELETE call may touch: those ids are workspace ids, and
@@ -413,8 +433,8 @@ fn machine_workspace_shape(name: &str, slug: &str) -> Option<String> {
 /// re-applies the portfolio/registry guards. This function only makes them VISIBLE, with the
 /// evidence that decided it.
 async fn probe_workspace_census(state: &AppState, caller_tenant: Uuid) -> ApiResult<Vec<Value>> {
-    let rows: Vec<(Uuid, String, String, i64, i64)> = sqlx::query_as(
-        r#"SELECT t.id, COALESCE(t.name, ''), COALESCE(t.slug, ''),
+    let rows: Vec<(Uuid, String, String, Option<String>, i64, i64)> = sqlx::query_as(
+        r#"SELECT t.id, COALESCE(t.name, ''), COALESCE(t.slug, ''), t.probe_harness,
                   (SELECT count(*) FROM users u WHERE u.tenant_id = t.id AND u.is_active),
                   (SELECT count(*) FROM contacts c WHERE c.tenant_id = t.id)
              FROM tenants t
@@ -426,22 +446,26 @@ async fn probe_workspace_census(state: &AppState, caller_tenant: Uuid) -> ApiRes
     .await?;
 
     let mut out = Vec::new();
-    for (id, name, slug, members, contacts) in rows {
-        let Some(shape) = machine_workspace_shape(&name, &slug) else {
+    for (id, name, slug, harness, members, contacts) in rows {
+        let Some(reason) = workspace_probe_reason(&name, &slug, harness.as_deref()) else {
             continue;
         };
-        // A workspace nobody signs in to is not a probe SIGNUP and carries no proof: leave it.
-        if members <= 0 {
+        // A workspace nobody signs in to is not a probe SIGNUP and carries no proof -- unless the
+        // harness stamp says otherwise, which is a row-level fact rather than an inference.
+        if members <= 0 && harness.is_none() {
             continue;
         }
         let refusal = workspace_refusal(&state.db, id).await?;
+        let why = if members > 0 {
+            format!("{reason}; its {members} active member(s) all sign in with machine addresses")
+        } else {
+            format!("{reason}; no member signs in")
+        };
         out.push(json!({
             "tenant_id": id,
             "workspace": name,
             "slug": slug,
-            "why": format!(
-                "workspace name/slug carries '{shape}', and its {members} active member(s) all sign in with machine addresses"
-            ),
+            "why": why,
             "members": members,
             "contacts": contacts,
             "deletable": refusal.is_none(),
@@ -1086,5 +1110,24 @@ mod tests {
         assert!(
             verify_listing_with_key("coreswift-test-rows-v1:other", &token, &[a, b], now).is_err()
         );
+    }
+
+    #[test]
+    fn a_harness_stamp_proves_a_workspace_without_a_name_shape() {
+        // Measured live 2026-12-04: `bootverify-fixture 3ebf3c71` carried
+        // `tenants.probe_harness = 'bootverify-3ebf3c71'` and the workspace census still answered
+        // "nothing to remove", because "fixture" is not one of the name-shape tokens.
+        let why = workspace_probe_reason(
+            "bootverify-fixture 3ebf3c71",
+            "verify-fixture-3ebf3c71",
+            Some("bootverify-3ebf3c71"),
+        )
+        .expect("a stamped workspace is a probe workspace");
+        assert!(why.contains("probe_harness"), "{why}");
+        assert!(why.contains("bootverify-3ebf3c71"), "{why}");
+
+        // A stamp with only whitespace proves nothing; the shape arm still applies.
+        assert!(workspace_probe_reason("Acme Roofing", "acme-roofing", Some("  ")).is_none());
+        assert!(workspace_probe_reason("Tenancy Canary A", "probe-canary-a", None).is_some());
     }
 }
