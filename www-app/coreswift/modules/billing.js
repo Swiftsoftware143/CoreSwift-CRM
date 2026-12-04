@@ -460,11 +460,28 @@ async function loadBillState() {
         + 'One plan at a time, always.</p>' + prevHtml);
       return;
     }
+    // WHAT THE APP MAY PROMISE ABOUT MONEY (2026-12-03). This card used to end with
+    // "The next charge is on <date>" for every paid workspace - including the ones on this
+    // platform, where NO card rail exists: GET /billing/plans answers card_checkout:false and
+    // GET /billing/readiness can_sell:false with configured_processors:[]. Nothing can be
+    // charged automatically, so that sentence promised a charge that could never happen. Ask the
+    // plan list (the response the plan cards already use) and promise a charge ONLY when the rail
+    // is really on; otherwise the date is a payment our team arranges by hand. When the read
+    // fails the answer is UNKNOWN and the wording stays neutral - never a promise.
+    let cardCheckout = null;
+    try {
+      const meta = await API.get('/billing/plans');
+      cardCheckout = meta && meta.card_checkout === true;
+    } catch (e) { cardCheckout = null; }
     const next = b.current_period_ends_at
       ? (periodEndInPast(b.current_period_ends_at)
           ? ' The period this plan was paid for ended on ' + periodEndDate(b.current_period_ends_at)
             + ', and no renewal has been recorded since \u2014 so nothing has been charged for the time after it.'
-          : ' The next charge is on ' + periodEndDate(b.current_period_ends_at) + '.')
+          : (cardCheckout === true
+              ? ' The next charge is on ' + periodEndDate(b.current_period_ends_at) + '.'
+              : ' Your next payment of ' + money(amount) + ' is due on ' + periodEndDate(b.current_period_ends_at)
+                + '; card billing is not switched on yet, so our team arranges payment with you directly \u2014 '
+                + 'nothing is charged automatically.'))
       : '';
     el.innerHTML = card('Your bill',
       '<div class="stats-grid">'
