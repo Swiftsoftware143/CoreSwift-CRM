@@ -250,6 +250,15 @@ pub async fn register(
     // survives a failure here.
     tx.commit().await.map_err(AppError::Database)?;
 
+    // The workspace opens on a usable Deals board. `deals::writer::ensure_pipeline` is the SAME
+    // funnel the API-push and first-deal paths use: it creates the starter pipeline (and its six
+    // canonical stages) only when the workspace has none, and leaves a shaped one alone. Best
+    // effort by design — the account is already committed above, so a failure here is logged and
+    // the signup still answers (an empty board is a worse first run, never a failed signup).
+    if let Err(e) = crate::deals::writer::ensure_pipeline(&state, tenant_id, None, None).await {
+        tracing::warn!(error = %e, tenant = %tenant_id, "register: could not seed the starter pipeline");
+    }
+
     // Generate tokens
     let (access_token, refresh_token, expires_in) = generate_tokens(&user, &state)?;
 

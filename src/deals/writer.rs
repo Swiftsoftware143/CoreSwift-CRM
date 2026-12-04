@@ -149,10 +149,16 @@ pub async fn touch(
 
 /// Find (or create) the workspace's default pipeline and make sure it has stages.
 ///
+/// `pub(crate)` so the SIGNUP door can call it: a workspace that has just been created should
+/// open on a usable Deals board, not on an empty screen that asks the customer to invent a sales
+/// process before they can record one deal (measured 2026-12-04: a 2026-10-13 signup held zero
+/// pipelines, and the guide's own "every new tenant gets a Sales Pipeline" callout was false for
+/// every workspace created after the 019 seed migration).
+///
 /// A brand-new workspace must be able to accept its first API push without a human pressing
 /// "New Pipeline" first — otherwise the outside system's very first quote fails, which is the
 /// worst possible moment to teach somebody about pipelines.
-async fn ensure_pipeline(
+pub(crate) async fn ensure_pipeline(
     state: &AppState,
     tenant_id: Uuid,
     wanted_id: Option<Uuid>,
