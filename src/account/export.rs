@@ -399,6 +399,36 @@ const COLLECTIONS: &[(&str, &str)] = &[
              SELECT id, role, accepted, accepted_at, expires_at, created_at
                FROM tenant_invites WHERE tenant_id = $1 ORDER BY created_at) x",
     ),
+    // Custom objects (2026-12-04): the customer's own structured data — the object definitions,
+    // their field lists and every record — was missing from this file although it is exactly the
+    // data a workspace builds for itself (measured live: 4 objects / 29 fields / 8 records on one
+    // real workspace). Fields and records hang off `custom_objects`, so they are scoped by joining
+    // that table, not by a `tenant_id` they may not carry.
+    (
+        "custom_objects",
+        "SELECT coalesce(json_agg(x), '[]'::json)::text FROM (
+             SELECT id, slug, name, unique_together, archived_at, created_at, updated_at
+               FROM custom_objects WHERE tenant_id = $1 ORDER BY created_at) x",
+    ),
+    (
+        "custom_object_fields",
+        "SELECT coalesce(json_agg(x), '[]'::json)::text FROM (
+             SELECT f.id, o.slug AS object_slug, f.key, f.label, f.kind, f.required,
+                    f.unique_value, f.options, f.position, f.archived_at, f.created_at,
+                    f.updated_at
+               FROM custom_fields f
+               JOIN custom_objects o ON o.id = f.object_id
+              WHERE o.tenant_id = $1 ORDER BY o.slug, f.position) x",
+    ),
+    (
+        "custom_records",
+        "SELECT coalesce(json_agg(x), '[]'::json)::text FROM (
+             SELECT r.id, o.slug AS object_slug, r.data, r.uniq_key, r.deleted_at,
+                    r.created_at, r.updated_at
+               FROM custom_records r
+               JOIN custom_objects o ON o.id = r.object_id
+              WHERE r.tenant_id = $1 ORDER BY r.created_at) x",
+    ),
 ];
 
 /// What the customer must be told about their own copy: what is NOT in it, and why.
