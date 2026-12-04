@@ -85,6 +85,34 @@ const tenantOwnerCell = (t) => {
   if (!oe) return '<span style="color:var(--text-muted)">no user</span>' + badge;
   return escapeHtml(oe) + badge;
 };
+// The PLAN cell of the workspace list. `GET /api/admin/tenants` resolves each row's tier in ONE read
+// (2026-12-04), so the cell is painted HERE, from the row itself, and cached under the same keys the
+// progressive filler below uses — the table is complete on first paint and the screen makes no
+// per-account requests. A row from an older server (no `plan` / `no_plan` key at all) keeps the old
+// `…` placeholder and the one-read-per-row filler, so the two shapes cannot disagree.
+function tenantPlanCell(t) {
+  const id = String((t && t.id) || '');
+  if (!t || (t.plan === undefined && t.no_plan === undefined)) {
+    return '<span data-plan-for="' + escapeHtmlAttr(id) + '" style="color:var(--text-muted)">…</span>';
+  }
+  let html, label;
+  if (t.plan && (t.plan.name || t.plan.slug)) {
+    const name = String(t.plan.name || t.plan.slug);
+    const status = t.plan.status ? String(t.plan.status) : '';
+    html = escapeHtml(name) + (status && status !== 'active'
+      ? ' <span class="badge badge-muted">' + escapeHtml(status) + '</span>' : '');
+    label = name;
+  } else if (t.no_plan === true) {
+    html = '<span style="color:var(--warning,#fa0)" title="No plan row: every registered module is granted until a plan is assigned">no plan row</span>';
+    label = 'no plan row';
+  } else {
+    html = '<span style="color:var(--text-muted)">none assigned</span>';
+    label = '\u2014';
+  }
+  if (id) { TENANT_PLANS[id] = html; TENANT_PLAN_LABELS[id] = label; }
+  return '<span data-plan-for="' + escapeHtmlAttr(id) + '">' + html + '</span>';
+}
+
 // Per-tenant PLAN label cache for the workspace list (`id -> html`), so switching tabs does not
 // re-read every account. Only `assignPlanToTenant` changes a plan, and it clears the entry it moved.
 let TENANT_PLANS = {};
@@ -277,11 +305,10 @@ async function loadTenantsTab() {
     t.is_active === false ? '<span class="badge badge-muted">inactive</span>'
       : t.is_active === true ? '<span class="badge badge-success">active</span>'
       : '<span class="badge badge-muted">unknown</span>',
-    // PLAN level — filled after the table is drawn, from the SAME read the per-tenant card uses
-    // (GET /admin/tenants/:id/entitlements), so the list and the card can never disagree. Until
-    // 2026-11-19 this list carried no plan at all: the operator could only see an account's tier by
-    // opening its entitlements card one account at a time. Never a guess — a failed read stays '—'.
-    '<span data-plan-for="' + escapeHtmlAttr(t.id || '') + '" style="color:var(--text-muted)">…</span>',
+    // PLAN level — painted from the row when the list read carries it (2026-12-04), so the tier is
+    // visible on first paint; a row from an older server falls back to the filler below, which reads
+    // the SAME per-tenant door the card uses. Never a guess — an unknown stays '—'.
+    tenantPlanCell(t),
     escapeHtml(t.created_at ? new Date(t.created_at).toLocaleDateString() : '—'),
     // Enter the workspace as its own session (15 minutes). Platform operators only — the server
     // refuses anyone else, so offering the button to a tenant would only produce a dead-end error.

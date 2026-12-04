@@ -898,8 +898,17 @@ pub async fn list_all_tenants(
     // `role::text` is cast explicitly: the column is TEXT today (default `'user'::user_role`), and
     // the cast keeps the literal list from ever being resolved against the enum, which would fail
     // the WHOLE read rather than one row.
+    // The PLAN of each workspace travels WITH the row (2026-12-04). Until now the list carried no
+    // tier at all and the console filled its Plan column with one read per row
+    // (`GET /admin/tenants/:id/entitlements`), so an eight-workspace list made nine requests and the
+    // column sat on a `…` placeholder until the last one landed — and a single failed read left an
+    // account's tier unknown on a screen whose whole job is showing it. The tier is now resolved for
+    // every row in ONE read, from the same `tenant_plans`+`plans` pair and the same
+    // `('active','trialing')` filter the entitlements door uses, so the list and the per-tenant card
+    // cannot disagree. `no_plan` is true only when the workspace has no such row at all — the
+    // every-module-granted arm — which is NAMED as such rather than borrowing the free tier's name.
     let rows = sqlx::query(
-        r#"SELECT t.id::text, t.name, t.slug, (SELECT u.email FROM users u WHERE u.tenant_id = t.id ORDER BY CASE WHEN u.role::text IN ('owner', 'account_owner', 'admin', 'agency_admin', 'company_admin', 'client_admin') THEN 0 ELSE 1 END, u.created_at ASC, u.id ASC LIMIT 1) AS owner_email, t.is_active, t.created_at::text as created_at FROM tenants t WHERE ($1::bool OR t.probe_harness IS NULL) ORDER BY t.created_at DESC"#,
+        r#"SELECT t.id::text, t.name, t.slug, (SELECT u.email FROM users u WHERE u.tenant_id = t.id ORDER BY CASE WHEN u.role::text IN ('owner', 'account_owner', 'admin', 'agency_admin', 'company_admin', 'client_admin') THEN 0 ELSE 1 END, u.created_at ASC, u.id ASC LIMIT 1) AS owner_email, t.is_active, t.created_at::text as created_at, pj.plan_name, pj.plan_slug, pj.plan_status, (pj.tp_id IS NULL) AS no_plan FROM tenants t LEFT JOIN LATERAL (SELECT tp.id AS tp_id, p.name AS plan_name, p.slug AS plan_slug, tp.status::text AS plan_status FROM tenant_plans tp JOIN plans p ON p.id = tp.plan_id WHERE tp.tenant_id = t.id AND tp.status IN ('active', 'trialing') ORDER BY tp.created_at DESC NULLS LAST, tp.id DESC LIMIT 1) pj ON TRUE WHERE ($1::bool OR t.probe_harness IS NULL) ORDER BY t.created_at DESC"#,
     )
     .bind(include_probe)
     .fetch_all(&s.db)
@@ -935,6 +944,26 @@ pub async fn list_all_tenants(
                 .map_err(|e| warn_decode("owner_email", &e))
                 .ok()
                 .flatten();
+            // The tier the LATERAL join resolved. A decode failure leaves the plan unreported (null)
+            // rather than inventing one — the console then says "none assigned", never a made-up tier.
+            let plan_name: Option<String> = r
+                .try_get::<Option<String>, _>("plan_name")
+                .map_err(|e| warn_decode("plan_name", &e))
+                .ok()
+                .flatten();
+            let plan_slug: Option<String> = r
+                .try_get::<Option<String>, _>("plan_slug")
+                .map_err(|e| warn_decode("plan_slug", &e))
+                .ok()
+                .flatten();
+            let plan_status: Option<String> = r
+                .try_get::<Option<String>, _>("plan_status")
+                .ok()
+                .flatten();
+            let no_plan: bool = r
+                .try_get::<bool, _>("no_plan")
+                .map_err(|e| warn_decode("no_plan", &e))
+                .unwrap_or(false);
             json!({
                 "id": r.try_get::<&str,_>("id")
                     .map_err(|e| warn_decode("id", &e)).unwrap_or(""),
@@ -947,6 +976,12 @@ pub async fn list_all_tenants(
                 "is_active": is_active,
                 "created_at": r.try_get::<&str,_>("created_at")
                     .map_err(|e| warn_decode("created_at", &e)).unwrap_or(""),
+                "plan": if plan_slug.is_some() || plan_name.is_some() {
+                    json!({ "slug": plan_slug, "name": plan_name, "status": plan_status })
+                } else {
+                    serde_json::Value::Null
+                },
+                "no_plan": no_plan,
             })
         })
         .collect();
