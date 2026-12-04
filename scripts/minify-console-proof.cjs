@@ -8,9 +8,9 @@
  *
  *   T1 the tenant console (app.coreswiftcrm.com) paints after sign-in through its own form
  *   T2 every module it loads is a *.min.js twin; no readable /modules/*.js is fetched
- *   T3 each twin's bytes == the served file's bytes (sha256), and the count matches the tree (40)
+ *   T3 each twin's bytes == the served file's bytes (sha256), and the count matches the tree (42)
  *   T4 tabs render (their renderers were registered by the minified modules)
- *   A1..A4 the same four legs on the admin console (admin.coreswiftcrm.com, 52 modules)
+ *   A1..A4 the same four legs on the admin console (admin.coreswiftcrm.com, 53 modules)
  *   Z  no uncaught page error / console error on either console; probe workspace removed
  *
  * Run: NODE_PATH=/opt/swift/browser-run/node_modules node scripts/minify-console-proof.cjs
@@ -33,8 +33,8 @@ const PROBE_EMAIL = `probe-minify-${STAMP}@local.coreswift`;
 const PROBE_PASS = `ProbeMinify!${STAMP}`;
 
 const TREE = {
-  tenant: { dir: '/opt/swift/nginx/www-app/coreswift/modules', expect: 40, host: HOST_T, tabs: ['dashboard', 'contacts', 'tasks', 'tickets', 'analytics'] },
-  admin: { dir: '/opt/swift/nginx/www-admin/coreswift/modules', expect: 52, host: HOST_A, tabs: ['dashboard', 'tickets', 'features-plans', 'users', 'tenants', 'plan-requests', 'tasks', 'integrations'] },
+  tenant: { dir: '/opt/swift/nginx/www-app/coreswift/modules', expect: 42, host: HOST_T, tabs: ['dashboard', 'contacts', 'tasks', 'tickets', 'analytics', 'feedback'] },
+  admin: { dir: '/opt/swift/nginx/www-admin/coreswift/modules', expect: 53, host: HOST_A, tabs: ['dashboard', 'tickets', 'features-plans', 'users', 'tenants', 'plan-requests', 'tasks', 'integrations', 'feedback'] },
 };
 
 const PASS = [];
