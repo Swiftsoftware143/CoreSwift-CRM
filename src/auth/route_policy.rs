@@ -990,6 +990,14 @@ mod tests {
         // The growth module (kanban t_95b5125d): the session router and its two ANONYMOUS surfaces.
         // Two rows, two prefixes, ONE file — without them the census cannot see either mount and the
         // public allowlist entry reads as a route nothing serves.
+        // The TRAINING LIBRARY (kanban t_e0d1f5d5): every arm is session-only and plan-gated
+        // in-handler, so it is on NO allowlist — an anonymous call is refused at the boundary with
+        // the same 401 as any other private route, which is exactly the card's first proof arm.
+        Nest {
+            prefix: "/api/training",
+            src: include_str!("../training/mod.rs"),
+            func: "router",
+        },
         Nest {
             prefix: "/api/growth",
             src: include_str!("../growth/mod.rs"),
@@ -2133,14 +2141,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            696,
+            699,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 674,
+            api, 677,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

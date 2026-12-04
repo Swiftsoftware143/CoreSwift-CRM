@@ -101,6 +101,38 @@ fn canonical_query(pairs: &[(String, String)]) -> String {
 }
 
 impl R2 {
+    /// Build the same signer for a DIFFERENT bucket from an explicit endpoint + credential pair.
+    ///
+    /// One SigV4 implementation for the whole app: the training library (its own private bucket, its
+    /// own scoped key) uses THIS signer rather than a second copy of the canonical-request code, so
+    /// the two can never drift into signing different bytes. An empty value anywhere returns `None`
+    /// — a half-configured bucket is not silently acceptable.
+    pub fn for_bucket(
+        endpoint: &str,
+        bucket: &str,
+        access_key: &str,
+        secret_key: &str,
+    ) -> Option<Self> {
+        if endpoint.trim().is_empty()
+            || bucket.trim().is_empty()
+            || access_key.trim().is_empty()
+            || secret_key.trim().is_empty()
+        {
+            return None;
+        }
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(120))
+            .build()
+            .ok()?;
+        Some(Self {
+            endpoint: endpoint.trim_end_matches('/').to_string(),
+            bucket: bucket.trim().to_string(),
+            access_key: access_key.trim().to_string(),
+            secret_key: secret_key.trim().to_string(),
+            http,
+        })
+    }
+
     /// Read the configuration from the environment. `None` = this deployment has no bucket wired.
     pub fn from_env() -> Option<Self> {
         let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
@@ -108,17 +140,7 @@ impl R2 {
         let bucket = get("R2_BUCKET")?;
         let access_key = get("R2_ACCESS_KEY_ID")?;
         let secret_key = get("R2_SECRET_ACCESS_KEY")?;
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .ok()?;
-        Some(Self {
-            endpoint: endpoint.trim_end_matches('/').to_string(),
-            bucket,
-            access_key,
-            secret_key,
-            http,
-        })
+        Self::for_bucket(&endpoint, &bucket, &access_key, &secret_key)
     }
 
     pub fn bucket(&self) -> &str {

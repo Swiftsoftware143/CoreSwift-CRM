@@ -99,6 +99,7 @@ pub mod tenants_internal;
 pub mod test_rows;
 pub mod tickets;
 pub mod tracked_links;
+pub mod training;
 pub mod webhook;
 pub mod webhooks;
 pub mod worker;
@@ -907,6 +908,8 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/monitoring", monitoring::router(state.clone()))
         // In-app notifications
         .nest("/api/notifications", notifications::router(state.clone()))
+        // The TRAINING LIBRARY (kanban t_e0d1f5d5): this product's private-bucket videos.
+        .nest("/api/training", training::router(state.clone()))
         // Telnyx SMS/Voice integration
         .nest("/api/telnyx", telnyx::router(state.clone()))
         // Cross-app webhooks — receive tag sync events from satellite apps

@@ -257,17 +257,21 @@ fn is_internal(ip: IpAddr) -> bool {
 /// limiter decorative. The trustworthy entry in an appended chain is the LAST one: that is the address
 /// our own nginx saw connect.
 fn extract_client_ip(req: &Request) -> IpAddr {
-    if let Some(real) = req.headers().get("X-Real-IP").and_then(|v| v.to_str().ok()) {
+    client_ip_from_headers(req.headers())
+}
+
+/// The same trusted-address rule as [`extract_client_ip`], for handlers that hold the request's
+/// headers rather than the whole request (the training library's mint log records the caller's IP).
+/// `X-Real-IP` is what our nginx REPLACES, so it wins; otherwise the LAST `X-Forwarded-For` hop is
+/// the one our proxy appended. No proxy headers at all means an on-box caller.
+pub(crate) fn client_ip_from_headers(headers: &axum::http::HeaderMap) -> IpAddr {
+    if let Some(real) = headers.get("X-Real-IP").and_then(|v| v.to_str().ok()) {
         if let Ok(ip) = real.trim().parse::<IpAddr>() {
             return ip;
         }
     }
 
-    if let Some(forwarded) = req
-        .headers()
-        .get("X-Forwarded-For")
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(forwarded) = headers.get("X-Forwarded-For").and_then(|v| v.to_str().ok()) {
         // rsplit: the LAST hop is the one our proxy appended.
         if let Some(last_ip) = forwarded.rsplit(',').next() {
             if let Ok(ip) = last_ip.trim().parse::<IpAddr>() {
