@@ -133,7 +133,7 @@ function showAddRuleModal(){
       '<small style="color:var(--text-secondary)">0 = act as soon as the rule fires. A wait is queued, never sent early.</small></div>' +
     '<div class="form-group"><label><input type="checkbox" id="ruleNoReply" style="width:auto"> Only if they have NOT replied</label>' +
       '<small style="color:var(--text-secondary)">Checked: when the wait ends, the step is skipped for any contact who has replied or emailed since the trigger.</small></div>' +
-    '<p style="color:var(--text-secondary);font-size:13px;margin:0">Draft rules never run. Sending is paused across this workspace, so a draft cannot email anyone even when activated.</p>',
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0">Draft rules never run. A rule only acts on what happens after you switch it on — nothing is sent for events from before that. An email step sends only when this workspace&#39;s own sending is set up; if it is not, the notice at the top of this page says what to fix.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-ghost" id="newRuleDraft" onclick="createAutomationRule(true)">Save as draft</button>' +
     '<button class="btn btn-primary" id="newRuleActivate" onclick="createAutomationRule(false)">Save &amp; activate</button>');
