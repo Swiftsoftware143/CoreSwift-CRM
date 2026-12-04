@@ -285,8 +285,22 @@ tr:hover td{background:var(--bg-hover)}
   .sidebar .nav-icon{margin-right:0;font-size:1.2rem}
   .sidebar .collapse-btn{display:none}
   .main-wrap,.main-wrap.expanded{margin-left:var(--sidebar-collapsed)!important}
-  .header{padding:0 12px}
-  .header-title{font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* HEADER (measured 2026-12-04 at 390x844 on app.coreswiftcrm.com): one row could not hold the
+     controls. The 60px icon rail leaves 330px, and the theme, bell, workspace and account controls
+     need ~470px, so .header-right ran to x=679 and the ACCOUNT BUTTON began at x=463 — entirely
+     off-screen and clipped (documentElement.scrollWidth 390, so no scrollbar to reach it). A phone
+     user could not open their account menu at all: no Profile, no Plans & Billing, no Sign Out.
+     Two rows fix it: the page title gets its own line and the controls sit under it, right-aligned.
+     The workspace switcher drops to its icon (the dropdown still names every account), the theme
+     toggle moves into the account menu (Day / night there), and the person's name stays visible. */
+  .header{flex-wrap:wrap;height:auto;padding:6px 10px;row-gap:4px}
+  .header-left{flex:1 1 100%;order:1;min-width:0}
+  .header-right{flex:1 1 100%;order:2;justify-content:flex-end;gap:4px;min-width:0}
+  #themeToggle{display:none!important}
+  .header-right .user-btn{padding:5px 7px;gap:4px;min-width:0}
+  .header-right .user-btn #wsCurrentName{display:none!important}
+  .header-right .user-btn #userName{max-width:80px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .header-title{font-size:.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .user-btn #userEmail{display:none}
   .content-inner{padding:16px}
   table{max-width:100%}
@@ -539,6 +553,10 @@ tr:hover td{background:var(--bg-hover)}
           <div class="dropdown-menu" id="userMenu">
             <button class="dropdown-item" onclick="switchTab('profile')">👤 Profile</button>
             <button class="dropdown-item" onclick="switchTab('billing')">💳 Plans &amp; Billing</button>
+            <!-- The header's day/night button is hidden on a phone (it did not fit the 390px row and
+                 the account button was pushed off-screen), so the same toggle lives here — one tap
+                 away on every width, and always reachable when the header is compact. -->
+            <button class="dropdown-item" onclick="themeToggle()">🌙 Day / night</button>
             <div class="dropdown-divider"></div>
             <div class="dropdown-item" id="userUsage" style="cursor:default;font-size:.75rem;color:var(--text-secondary)">Usage: —</div>
             <div class="dropdown-divider"></div>
