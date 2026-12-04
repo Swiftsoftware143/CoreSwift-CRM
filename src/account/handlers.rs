@@ -3,22 +3,40 @@ use crate::auth::models::Claims;
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
 use axum::{
-    extract::{Extension, Json, Path, State},
+    extract::{Extension, Json, Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
 };
 use serde_json::json;
 use uuid::Uuid;
 
+/// The workspaces this caller may switch between.
+///
+/// A TEST workspace is not one of them (2026-12-04). `GET /api/admin/tenants` already leaves
+/// `tenants.probe_harness IS NOT NULL` rows out of the operator's default view, because a fixture
+/// that proves the console paints is the NEWEST tenant row and opened the tenants screen as the
+/// first "customer" (measured 2026-11-30). This door — the account switcher every signed-in console
+/// reads — carried no such filter, so the same fixture (`verify-fixture-<nonce>`) still appeared in
+/// the switcher and in any client built on this list: a workspace nobody can sign in to, offered to
+/// the operator as an account. One policy, both doors: probe rows are reported only when the caller
+/// asks for them (`?include_probe=1`), which keeps the sweep tooling able to see them.
 pub async fn list(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> ApiResult<impl IntoResponse> {
     let aid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let include_probe = matches!(
+        q.get("include_probe").map(String::as_str),
+        Some("1") | Some("true")
+    );
     let accounts = if c.role == "agency_admin" {
-        sqlx::query_as::<_, Account>("SELECT * FROM tenants WHERE is_active=true ORDER BY name")
-            .fetch_all(&s.db)
-            .await?
+        sqlx::query_as::<_, Account>(
+            "SELECT * FROM tenants WHERE is_active=true AND ($1::bool OR probe_harness IS NULL) ORDER BY name",
+        )
+        .bind(include_probe)
+        .fetch_all(&s.db)
+        .await?
     } else {
         sqlx::query_as::<_, Account>("SELECT * FROM tenants WHERE id=$1 AND is_active=true")
             .bind(aid)
