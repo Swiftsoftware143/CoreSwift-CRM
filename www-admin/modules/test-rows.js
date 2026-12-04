@@ -77,6 +77,31 @@ function renderTestRows() {
     h += '</div></div>';
   });
 
+  const pw = b.probe_workspaces || [];
+  if (pw.length) {
+    const deletable = pw.filter(w => w.deletable);
+    h += `<div class="card" style="margin-top:14px;border-left:3px solid #d97706"><div class="card-body">
+      <h3 style="margin:0 0 6px">Probe workspaces (${pw.length})</h3>
+      <p style="margin:0 0 10px;color:var(--text-muted);font-size:.86rem">A probe SIGNUP leaves a workspace and a user and <strong>no contacts</strong>, so the row scan above cannot see it. These workspaces name machinery AND every member signs in with a machine address. A workspace where a person signs in, and every portfolio workspace, are refused with the server's own sentence.</p>
+      <div class="table-wrap" style="margin-top:4px"><table><thead><tr>
+        <th>Workspace</th><th>Members</th><th>Contacts</th><th>Why it counts</th></tr></thead><tbody>`;
+    pw.forEach(w => {
+      h += `<tr>
+        <td><strong>${escapeHtml(w.workspace)}</strong> <span style="color:var(--text-muted);font-size:.8rem">(${escapeHtml(w.slug)})</span></td>
+        <td>${w.members}</td><td>${w.contacts}</td>
+        <td style="font-size:.84rem;color:var(--text-muted)">${escapeHtml(w.why)}${w.refusal ? ' — <strong>refused:</strong> ' + escapeHtml(w.refusal) : ''}</td>
+      </tr>`;
+    });
+    h += `</tbody></table></div>`;
+    h += deletable.length
+      ? `<div style="margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+           <button class="btn btn-primary btn-sm" id="probeWsGo" onclick="deleteProbeWorkspaces()">Delete ${deletable.length === 1 ? 'this probe workspace' : 'these ' + deletable.length + ' probe workspaces'}</button>
+           <span id="probeWsState" style="font-size:.84rem;color:var(--text-muted)">Removes the workspace, its members and every row it owns. This cannot be undone.</span>
+         </div>`
+      : `<p style="margin:12px 0 0;font-size:.84rem;color:var(--text-muted)">No probe workspace here can be removed by this panel — the server's refusal is shown beside each one.</p>`;
+    h += `</div></div>`;
+  }
+
   h += `<div class="card" style="margin-top:14px"><div class="card-body" id="testRowsBar">
     <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
       <button class="btn btn-secondary btn-sm" onclick="testRowsSelectAll()">Select every deletable row</button>
@@ -158,6 +183,29 @@ async function testRowsDelete() {
     }
   }
 }
+// Delete the PROBE WORKSPACES the scan found, through the panel's own tenant door
+// (`POST /api/admin/tenants/bulk-delete`), which re-applies the portfolio/registry guards. The
+// contact scan's ids are deliberately NOT reused: a workspace id in a contact-listing token would
+// delete the wrong kind of row.
+async function deleteProbeWorkspaces() {
+  const ids = ((TEST_ROWS.body && TEST_ROWS.body.probe_workspaces) || []).filter(w => w.deletable).map(w => w.tenant_id);
+  if (!ids.length) return;
+  if (!window.confirm('Delete ' + ids.length + ' probe workspace(s)? This removes the workspace, its members and every row it owns.')) return;
+  const btn = document.getElementById('probeWsGo');
+  const st = document.getElementById('probeWsState');
+  if (btn) { btn.disabled = true; btn.textContent = 'Deleting…'; }
+  try {
+    const res = await API.post('/admin/tenants/bulk-delete', { ids: ids });
+    const failed = (res && res.failed) || [];
+    const deleted = res && typeof res.deleted === 'number' ? res.deleted : 0;
+    toast('Removed ' + deleted + ' probe workspace(s).' + (failed.length ? ' ' + failed.length + ' refused.' : ''), failed.length ? 'error' : 'success');
+    await loadTestRows();
+  } catch (e) {
+    if (st) { st.style.color = '#dc2626'; st.textContent = 'Could not delete: ' + (e && e.message ? e.message : e); }
+    if (btn) { btn.disabled = false; btn.textContent = 'Delete probe workspaces'; }
+  }
+}
+
 TAB_RENDERERS['test-rows'] = () => {
     return pageHeader('Test Rows',
       'Rows that prove from themselves that they are test rows \u2014 a non-routable address, a machine identity, or a workspace stamped as a probe harness. Scan first: nothing is removed until you pick the rows and type the words.',

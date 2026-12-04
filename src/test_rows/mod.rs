@@ -378,6 +378,79 @@ async fn workspace_refusal(db: &PgPool, tenant_id: Uuid) -> Result<Option<String
     Ok(None)
 }
 
+/// Why a WORKSPACE looks machine-made, or `None` for a workspace whose name/slug is a business.
+///
+/// Kanban 2026-12-04: a probe SIGNUP leaves a tenant and a user and NO contacts, so the contact
+/// census can never see it. Measured live: `Tenancy Canary A` (`probe-canary-a`) and
+/// `CNRY0d16e833470f` (`probe-canary-b`), one machine-address member each, zero contacts, sat in
+/// the operator's workspace list while this report answered "nothing to remove". The workspace is
+/// the row that proves itself here, and the proof is BOTH halves: this shape AND every member's
+/// address on the test side of `workspace_refusal` (which refuses a workspace where a person signs
+/// in, and every portfolio/registry workspace).
+fn machine_workspace_shape(name: &str, slug: &str) -> Option<String> {
+    let hay = format!(
+        " {} {} ",
+        name.to_ascii_lowercase(),
+        slug.to_ascii_lowercase()
+    );
+    for frag in crate::security::probe_addr::SYNTHETIC_NAME_FRAGMENTS {
+        if hay.contains(frag) {
+            return Some((*frag).to_string());
+        }
+    }
+    for p in ["probe-", "probe_", "canary-", "cnry", "test-", "test_"] {
+        if hay.contains(p) {
+            return Some(p.trim_end_matches(['-', '_']).to_string());
+        }
+    }
+    None
+}
+
+/// The WORKSPACE census: probe workspaces that mint a tenant and a user but no contacts.
+///
+/// Read-only, and it never widens what the DELETE call may touch: those ids are workspace ids, and
+/// the panel deletes them through its own tenant door (`POST /api/admin/tenants/bulk-delete`), which
+/// re-applies the portfolio/registry guards. This function only makes them VISIBLE, with the
+/// evidence that decided it.
+async fn probe_workspace_census(state: &AppState, caller_tenant: Uuid) -> ApiResult<Vec<Value>> {
+    let rows: Vec<(Uuid, String, String, i64, i64)> = sqlx::query_as(
+        r#"SELECT t.id, COALESCE(t.name, ''), COALESCE(t.slug, ''),
+                  (SELECT count(*) FROM users u WHERE u.tenant_id = t.id AND u.is_active),
+                  (SELECT count(*) FROM contacts c WHERE c.tenant_id = t.id)
+             FROM tenants t
+            WHERE t.id <> $1
+            ORDER BY t.created_at"#,
+    )
+    .bind(caller_tenant)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut out = Vec::new();
+    for (id, name, slug, members, contacts) in rows {
+        let Some(shape) = machine_workspace_shape(&name, &slug) else {
+            continue;
+        };
+        // A workspace nobody signs in to is not a probe SIGNUP and carries no proof: leave it.
+        if members <= 0 {
+            continue;
+        }
+        let refusal = workspace_refusal(&state.db, id).await?;
+        out.push(json!({
+            "tenant_id": id,
+            "workspace": name,
+            "slug": slug,
+            "why": format!(
+                "workspace name/slug carries '{shape}', and its {members} active member(s) all sign in with machine addresses"
+            ),
+            "members": members,
+            "contacts": contacts,
+            "deletable": refusal.is_none(),
+            "refusal": refusal,
+        }));
+    }
+    Ok(out)
+}
+
 // ── The handler ─────────────────────────────────────────────────────────────────────────
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -419,7 +492,7 @@ pub async fn remove_test_rows(
     let dry_run = req.dry_run.unwrap_or(true);
     if dry_run {
         let limit = req.limit.unwrap_or(200).clamp(1, 1000);
-        return Ok(Json(dry_run_report(&state, limit).await?));
+        return Ok(Json(dry_run_report(&state, &claims, limit).await?));
     }
 
     let ids = req.ids.unwrap_or_default();
@@ -454,7 +527,8 @@ pub async fn remove_test_rows(
 }
 
 /// The dry run: classify, count, and hand back the exact ids plus a signed listing. Writes nothing.
-async fn dry_run_report(state: &AppState, limit: i64) -> ApiResult<Value> {
+async fn dry_run_report(state: &AppState, claims: &Claims, limit: i64) -> ApiResult<Value> {
+    let caller_tenant = Uuid::parse_str(&claims.aid).unwrap_or(Uuid::nil());
     let sql = CANDIDATE_SELECT.replace("{filter}", CANDIDATE_FILTER);
     let rows: Vec<CandidateRow> = sqlx::query_as(&sql).fetch_all(&state.db).await?;
 
@@ -564,10 +638,14 @@ async fn dry_run_report(state: &AppState, limit: i64) -> ApiResult<Value> {
         })
         .collect();
 
+    let probe_workspaces = probe_workspace_census(state, caller_tenant).await?;
+
     Ok(json!({
         "dry_run": true,
         "deleted": 0,
         "table": "contacts",
+        "probe_workspaces": probe_workspaces,
+        "probe_workspace_count": probe_workspaces.len(),
         "deletable_tiers": ["A", "B"],
         "report_only_tier": "C",
         "generated_at": chrono::Utc::now().to_rfc3339(),
