@@ -7,7 +7,7 @@ Checks (each printed PASS/FAIL with the number that decided it):
   2  A's contact id asked for with B's key  -> not_found (never forbidden)
   3  the same id with A's key               -> the row, with A's data
   4  a read-only key reads (contacts) and is REFUSED on a Custom Objects write (create_object)
-  4b the crate's ROLE FILTER: a read-only key's `tools/list` is exactly the 24 read-only tools and
+  4b the crate's ROLE FILTER: a read-only key's `tools/list` is exactly the 25 read-only tools and
      its raw bytes carry NO write tool name (mcp-door 0.1.2), while a workspace key sees the same
      floor PLUS every write tool and the generic API tool. No frozen total: `tools/list` is PAGED, so
      the check follows `nextCursor` and asserts the set, not a page length
@@ -380,6 +380,9 @@ def main() -> int:
             # the three training/cadence reads (kanban t_27a5f29a): the catalogue, a lesson link and
             # the default follow-up cadence — the training screen's and cadence card's own reads.
             "coreswift_list_training_videos", "coreswift_training_link", "coreswift_list_cadence",
+            # the connected-calendar mirror read (kanban t_49566d49). It was missing from this floor,
+            # so the floor was measuring the script's memory of the door, not the door.
+            "coreswift_booking_calendar_mirror",
         })
         write_tools = ["create_object", "archive_object", "add_field", "archive_field",
                        "insert_record", "set_unique_together", "update_record", "delete_record",
@@ -399,7 +402,7 @@ def main() -> int:
                        "coreswift_record_watch_progress", "coreswift_set_cadence_step"]
         st_ro, ro_names_all, raw_ro = all_tool_names(base, kro)
         ro_names = sorted(ro_names_all)
-        check("a read-only key's tools/list is exactly the read-only floor (24)",
+        check("a read-only key's tools/list is exactly the read-only floor (25)",
               st_ro == 200 and ro_names == ro_floor,
               f"status={st_ro} n={len(ro_names)} "
               f"extra={sorted(set(ro_names) - set(ro_floor))} "
