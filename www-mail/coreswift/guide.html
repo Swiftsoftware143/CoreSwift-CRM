@@ -1133,6 +1133,7 @@ POST  /api/external/deals/:external_ref/status  { "status": "won" }</pre>
   <div class="card">
     <h3>Campaigns</h3>
     <p>Create and manage marketing campaigns. Each campaign has a type (email, SMS, multi-channel), status (draft/active), and sent count. Activate campaigns from the list view.</p>
+    <p>Open a campaign to see its steps. Every step carries an <strong>internal title</strong> (for example &ldquo;2 &middot; Day 2 &middot; Still interested?&rdquo;) and a one-line <strong>purpose</strong> beside it, so the list reads as the emails you still have to write instead of a set of slugs. A campaign can be started by a tag: tag a lead and it joins every active campaign that names that tag.</p>
     <pre>GET /api/campaigns
 POST /api/campaigns
 PATCH /api/campaigns/:id
@@ -2862,6 +2863,11 @@ holds it, so there is no separate "accept" step and no button for one. The state
 <em>confirmed</em> or <em>cancelled</em>, and a cancelled booking frees its place for the next customer.</p>
 <p>If the list is empty, no one has booked yet: share the calendar link from
 <strong>Settings &rarr; Booking</strong> and the first booking appears here.</p>
+<p><strong>Did they turn up?</strong> Open an order and use <strong>Mark attended</strong> or
+<strong>Mark no-show</strong>. The app cannot know from the clock whether somebody attended, so you record it.
+A no-show does not restart the reminder ladder: it sends one short follow-up offering a new time, and that is
+all. A confirmed booking also tells any reminder campaign that this person has booked, so the &ldquo;book a
+demo&rdquo; emails stop the moment the booking is made.</p>
 <p><strong>A test booking cleans up after itself.</strong> When you try the booking page yourself, use an
 address in a reserved test class &mdash; anything at <em>example.com</em>, <em>.invalid</em>, <em>.test</em> or
 <em>.local</em> (for instance <em>probe&#64;example.invalid</em>). The booking is taken normally, but it is

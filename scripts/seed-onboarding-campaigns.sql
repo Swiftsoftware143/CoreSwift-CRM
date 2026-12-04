@@ -112,7 +112,7 @@ BEGIN
                         (1, 'N1 · No-show - re-book',
                          'Apologise for missing them and offer one new time.',
                          'Sorry we missed you — shall we try another time?',
-                         E'Hi {{first_name}},\n\nWe missed you at your demo, and that is on us for not confirming.\n\nIf you still want to see ' || spec.blurb || E', pick a new time here:\nhttps://booking.coreswiftcrm.com/book/demo\n\nIf the timing is wrong or you have changed your mind, just reply and tell us — we will not keep chasing.\n\n— SwiftSoftware',
+                         E'Hi {{first_name}},\n\nWe missed you at your demo, and that is on us for not confirming.\n\nIf you still want to talk it through, pick a new time here:\nhttps://booking.coreswiftcrm.com/book/demo\n\nIf the timing is wrong or you have changed your mind, just reply and tell us — we will not keep chasing.\n\n— SwiftSoftware',
                          0)
                     ) AS t(step_order, template_name, purpose, subject, body, delay_days)
                 LOOP
