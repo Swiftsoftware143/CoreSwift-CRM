@@ -226,7 +226,12 @@ async fn create_pipeline(state: &AppState, tenant_id: Uuid, name: &str) -> Resul
 /// Every pipeline in every industry needs the same four open stages plus a closed pair; the
 /// workspace renames them afterwards. Inserted only when the pipeline has NONE, so a pipeline a
 /// human already shaped is never touched.
-async fn ensure_default_stages(
+///
+/// `pub(crate)` so the console's own create door (`POST /api/pipelines`) seeds the SAME starter
+/// stages the API-push and first-deal paths already seed — before 2026-12-04 a human-created
+/// pipeline came back with no stages at all, so its board had no columns to drop a deal into
+/// while the very same pipeline seeded them the moment any deal touched it.
+pub(crate) async fn ensure_default_stages(
     state: &AppState,
     tenant_id: Uuid,
     pipeline_id: Uuid,

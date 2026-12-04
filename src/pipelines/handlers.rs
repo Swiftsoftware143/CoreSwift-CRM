@@ -81,6 +81,13 @@ pub async fn create_pipeline(
         }
         other => other.into(),
     })?;
+    // A pipeline created HERE must be usable immediately. The API-push path and the first-deal
+    // path both seed the canonical starter stages (`deals::writer::ensure_default_stages`), so a
+    // pipeline created from the console was the one shape that came back empty: the board painted
+    // no columns and the only way to get one was to invent stages by hand (measured 2026-12-04:
+    // `POST /api/pipelines` -> `GET /api/pipelines/:id/stages` = []). It inserts only when the
+    // pipeline has NONE, so an existing shape is never touched.
+    crate::deals::writer::ensure_default_stages(&state, tenant_id, pipeline.id).await?;
     Ok((StatusCode::CREATED, Json(json!(pipeline))))
 }
 
