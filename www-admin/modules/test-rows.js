@@ -82,7 +82,7 @@ function renderTestRows() {
     const deletable = pw.filter(w => w.deletable);
     h += `<div class="card" style="margin-top:14px;border-left:3px solid #d97706"><div class="card-body">
       <h3 style="margin:0 0 6px">Probe workspaces (${pw.length})</h3>
-      <p style="margin:0 0 10px;color:var(--text-muted);font-size:.86rem">A probe SIGNUP leaves a workspace and a user and <strong>no contacts</strong>, so the row scan above cannot see it. These workspaces name machinery AND every member signs in with a machine address. A workspace where a person signs in, and every portfolio workspace, are refused with the server's own sentence.</p>
+      <p style="margin:0 0 10px;color:var(--text-muted);font-size:.86rem">A probe SIGNUP leaves a workspace and a user and <strong>no contacts</strong>, so the row scan above cannot see it. These workspaces prove themselves machinery: the harness stamp the registering tool wrote (<code>probe_harness</code>) is proof on its own, and a name/slug shape counts only when every member signs in with a machine address. A workspace where a person signs in, every portfolio workspace, and the standing console-boot fixture the gate signs in as are all refused with the server's own sentence.</p>
       <div class="table-wrap" style="margin-top:4px"><table><thead><tr>
         <th>Workspace</th><th>Members</th><th>Contacts</th><th>Why it counts</th></tr></thead><tbody>`;
     pw.forEach(w => {
