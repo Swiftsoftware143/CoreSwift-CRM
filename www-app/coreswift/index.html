@@ -134,6 +134,7 @@ a:hover{color:var(--accent-hover)}
    GET /api/billing/subscription + /billing/plans/:id) and never from a literal — the FunnelSwift
    defect this fleet surface exists to close was a chip that read the word "User". Hidden until a
    plan is really read, so it cannot claim a level the console never loaded. */
+.user-name{font-size:.82rem;font-weight:600;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .plan-chip{font-size:.68rem;font-weight:600;background:var(--accent-subtle);color:var(--accent-hover);border-radius:10px;padding:1px 8px;margin-left:2px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dropdown{position:relative}
 .dropdown-menu{position:absolute;top:100%;right:0;margin-top:8px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);min-width:200px;box-shadow:var(--shadow-lg);z-index:200;display:none;overflow:hidden}
@@ -526,7 +527,12 @@ tr:hover td{background:var(--bg-hover)}
         <div class="dropdown">
           <button class="user-btn" onclick="toggleUserMenu()">
             <div class="avatar" id="userAvatar">S</div>
-            <span id="userEmail">admin</span>
+            <!-- The header used to label the signed-in person with the raw EMAIL address, and hid it
+                 altogether on a phone — so a customer saw an avatar circle, a plan chip and no name.
+                 #userName carries the account's real name (email as the fallback); #userEmail stays in
+                 the DOM for the code that addresses it but is no longer the visible label. -->
+            <span id="userName" class="user-name"></span>
+            <span id="userEmail" style="display:none">admin</span>
             <span class="plan-chip" id="userPlanBadge" style="display:none"></span>
             <span style="font-size:.7rem">▾</span>
           </button>
@@ -563,7 +569,7 @@ tr:hover td{background:var(--bg-hover)}
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
-<script src="/modules/core.min.js?v=3ef371c96d"></script>
+<script src="/modules/core.min.js?v=00d600f3a7"></script>
 <script src="/modules/billing.min.js?v=a1f50ea8d4"></script>
 <script src="/modules/messages.min.js?v=58b35fc47e"></script>
 <script src="/modules/pipelines.min.js?v=db890f89fa"></script>

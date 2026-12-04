@@ -584,6 +584,9 @@ function showApp() {
   appWrap.classList.remove('hidden');
   appWrap.style.display = '';
   document.getElementById('userEmail').textContent = STATE.user.email;
+  // The header's visible label is the person's NAME (the raw address is the fallback).
+  var un = document.getElementById('userName');
+  if (un) un.textContent = STATE.user.name || STATE.user.email || '';
   // ONE answer the tab modules can read: is this person an account administrator? The server
   // enforces it (auth::middleware::require_account_admin_for); this only keeps a control that
   // would always be refused off the screen.
