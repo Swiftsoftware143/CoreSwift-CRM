@@ -417,7 +417,7 @@ async function loadMyPlanRequests() {
   el.innerHTML = card('Your plan requests',
     '<ul style="margin:0;padding-left:18px">' + rows + '</ul>'
     + '<p class="config-desc" style="margin-top:10px">Your plan does not change until our team '
-    + 'switches it, and asking charges nothing. To ask for another plan, press <strong>Upgrade Now</strong>.</p>');
+    + 'switches it, and asking charges nothing. To ask for another plan, press <strong>Request this plan</strong> on its card in the plan list.</p>');
 }
 
 async function loadBillState() {
