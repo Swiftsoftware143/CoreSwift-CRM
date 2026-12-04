@@ -319,26 +319,27 @@ pub async fn handle_tag_provision(
     .execute(&s.db)
     .await;
 
-    // 8. Send welcome email for newly provisioned contacts
-    {
-        let db = s.db.clone();
-        let tid = tenant_id;
-        let email = lookup_email.clone();
-        let full_name = format!("{} {}", first_name, last_name).trim().to_string();
-        tokio::spawn(async move {
-            let vars = serde_json::json!({
-                "name": full_name,
-                "email": email,
-                "app_url": "https://app.coreswiftcrm.com",
-                "account_name": "CoreSwift CRM"
-            });
-            if let Err(e) =
-                crate::email::send_template_email(&db, tid, &email, "welcome", &vars).await
-            {
-                tracing::warn!("Failed to send CoreSwift welcome email to {}: {}", email, e);
-            }
-        });
-    }
+    // 8. NO CREDENTIALS MAIL FROM THIS DOOR (measured live 2026-12-04).
+    //
+    // This route mints a workspace SINK and a contact — it creates NO user and NO password, so a
+    // "welcome" credentials mail sent from here was false twice over: it told a lead their account
+    // was ready and printed a login password that does not exist. When the `welcome` template was
+    // rendered without a `password` var the message went out with the literal text `{{password}}`
+    // (measured in this app's own log 2026-12-04T23:06:48: `UNRESOLVED … placeholders=["password"]`
+    // for `template_type=welcome`, immediately after this handler created its tenant).
+    //
+    // The honest door for "tag a lead → free account → the login mail arrives" is the SIBLING
+    // `/api/v1/internal/provision-free-account` handler, which mints the user through the signup
+    // writer, generates a real password and sends it (and is the one an operator can switch off).
+    // A capture is never refused because a mail could not be sent, and a capture must never be the
+    // reason a customer is told to log in with a password nobody holds.
+    tracing::info!(
+        tenant = %tenant_id,
+        contact = %contact_id,
+        email = %lookup_email,
+        "tag_provision: workspace sink and contact created — no credentials mail from this door \
+         (it mints no login); the free-account provisioning door sends the real password"
+    );
 
     Ok((
         axum::http::StatusCode::CREATED,

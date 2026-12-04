@@ -306,6 +306,7 @@ pub async fn render_email(
         }
     };
 
+    let mut unresolved_credentials: Option<String> = None;
     for (field, text) in [
         ("subject", subject.as_str()),
         ("html_body", html_body.as_str()),
@@ -321,7 +322,29 @@ pub async fn render_email(
                 "email template placeholder is UNRESOLVED and will be sent literally — \
                  templates use {{key}} double braces"
             );
+            if unresolved_credentials.is_none() {
+                if let Some(key) = leftover
+                    .iter()
+                    .find(|k| k.as_str() == "password" || k.as_str() == "token")
+                {
+                    unresolved_credentials = Some(format!("{field}:{{{{{key}}}}}"));
+                }
+            }
         }
+    }
+    // NEVER MAIL A LITERAL CREDENTIAL PLACEHOLDER (measured live 2026-12-04, CoreSwift log 23:06:48).
+    // A caller that renders the `welcome` family without the value it is about (the tag-provision
+    // contact sink passed no `password`) produced a message whose text and HTML both carried
+    // `{{password}}` for the customer to read. The warning above is not enough on its own: the queue
+    // insert still happened. A password or a sign-in token that did not render is a broken message,
+    // not a cosmetic defect — refuse the send so the caller sees an error instead of a customer
+    // seeing braces, and leave whatever honest channel (the provisioning door that mints a real
+    // password) to do the telling.
+    if let Some(what) = unresolved_credentials {
+        return Err(format!(
+            "refusing to queue the '{template_type}' email: the credential placeholder {what} \
+             survived rendering, so the message would reach the recipient as literal text"
+        ));
     }
 
     let (text, html, is_html, branded, own_logo) = compose_body(
