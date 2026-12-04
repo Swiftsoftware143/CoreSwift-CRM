@@ -150,6 +150,19 @@ async fn next_seat_plan(db: &sqlx::PgPool, current: i64) -> Option<(String, f64,
     .map(|(name, price, limit)| (name, price, limit as i64))
 }
 
+/// The upgrade sentence naming the cheapest ACTIVE plan that sells MORE seats than `current`.
+///
+/// Same registry read behind `seat_refusal`, exposed so a screen that is TELLING the customer about
+/// their allowance (the dashboard setup list) names exactly the plan the refusal would name. One
+/// sentence, one source: an inactive plan is never promised a working payment page.
+pub async fn next_seat_sentence(db: &sqlx::PgPool, current: i64) -> Option<String> {
+    next_seat_plan(db, current)
+        .await
+        .map(|(name, price, seats)| {
+            format!("{name} includes {seats} people for ${price:.0}/month.")
+        })
+}
+
 /// The 402 body for a reached seat ceiling — plain English, the numbers on screen, and the plan that
 /// lifts them. No "quota", no "max_users", no error code: this is read by a business owner.
 pub async fn seat_refusal(db: &sqlx::PgPool, used: i64, limit: i64) -> AppError {

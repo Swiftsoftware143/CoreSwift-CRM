@@ -57,6 +57,50 @@ async fn scalar_i64(db: &PgPool, sql: &str, tid: Uuid) -> i64 {
         .unwrap_or(0)
 }
 
+/// The dashboard's "Invite a teammate" line, decided by the PLAN as well as the row count.
+///
+/// A one-seat plan (free = 1 person) makes the step IMPOSSIBLE, and the old copy asked for it anyway:
+/// a customer was told "Just you so far." with an Open button that led to a Team screen whose invite
+/// answers 402. The honest line names the allowance and the plan that lifts it, and the step's door
+/// points at the plan screen instead of a form that cannot succeed (measured on a fresh free
+/// workspace, 2026-12-04).
+///
+/// `people` is the active-people count, `ceiling` the plan's `limit_max_users` (`None` = no ceiling),
+/// `unlock` the sentence naming the cheapest ACTIVE plan with more seats (read from the same registry
+/// rows the refusal reads, so the two can never disagree).
+fn team_step_detail(people: i64, ceiling: Option<i64>, unlock: Option<&str>) -> String {
+    if people > 1 {
+        return format!("{people} active people.");
+    }
+    match ceiling {
+        Some(0) => match unlock {
+            Some(u) => format!("Team seats are not part of your current plan. {u}"),
+            None => "Team seats are not part of your current plan.".to_string(),
+        },
+        Some(l) if l <= 1 => {
+            let noun = if l == 1 { "person" } else { "people" };
+            match unlock {
+                Some(u) => format!(
+                    "Your plan includes {l} {noun}, so there is no second seat to invite. {u}"
+                ),
+                None => {
+                    format!("Your plan includes {l} {noun}, so there is no second seat to invite.")
+                }
+            }
+        }
+        _ => "Just you so far.".to_string(),
+    }
+}
+
+/// Where the teammate step's Open button goes: the Team screen when the plan has room for someone,
+/// the Billing screen when it does not (a door that can succeed).
+fn team_step_tab(people: i64, ceiling: Option<i64>) -> &'static str {
+    match ceiling {
+        Some(l) if people <= 1 && l <= 1 => "billing",
+        _ => "team",
+    }
+}
+
 pub async fn account_setup(
     State(state): State<AppState>,
     axum::Extension(c): axum::Extension<Claims>,
@@ -147,13 +191,22 @@ pub async fn account_setup(
     )
     .await;
 
-    // 9. A teammate, which is what makes assignment mean anything.
+    // 9. A teammate, which is what makes assignment mean anything. Whether that is POSSIBLE is the
+    //    plan's answer, not the row count's: a one-seat plan cannot invite anyone, and the step must
+    //    say so and open a screen that can actually change it.
     let people = scalar_i64(
         db,
         "SELECT count(*) FROM users WHERE tenant_id = $1 AND is_active = true",
         tid,
     )
     .await;
+    let seat_ceiling = crate::features::usage_ceiling(db, tid, crate::auth::team::SEAT_KEY)
+        .await
+        .ok()
+        .flatten();
+    let seat_unlock = crate::auth::team::next_seat_sentence(db, 1).await;
+    let team_detail = team_step_detail(people, seat_ceiling, seat_unlock.as_deref());
+    let team_tab = team_step_tab(people, seat_ceiling);
 
     let steps = vec![
         Step {
@@ -266,13 +319,9 @@ pub async fn account_setup(
             title: "Invite a teammate",
             why: "One person cannot answer every conversation. Assignment only means something once \
                   there is somebody to assign to.",
-            tab: "team",
+            tab: team_tab,
             done: people > 1,
-            detail: if people > 1 {
-                format!("{people} active people.")
-            } else {
-                "Just you so far.".to_string()
-            },
+            detail: team_detail,
         },
     ];
 
@@ -293,4 +342,45 @@ pub async fn account_setup(
         "next": next,
         "steps": steps.iter().map(|s| s.json()).collect::<Vec<_>>(),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{team_step_detail, team_step_tab};
+
+    const UNLOCK: Option<&str> = Some("Starter includes 3 people for $29/month.");
+
+    #[test]
+    fn a_one_seat_plan_does_not_ask_for_an_impossible_invite() {
+        let d = team_step_detail(1, Some(1), UNLOCK);
+        assert!(d.contains("includes 1 person"), "{d}");
+        assert!(d.contains("Starter includes 3 people"), "{d}");
+        assert!(!d.contains("Just you so far"), "{d}");
+        assert_eq!(team_step_tab(1, Some(1)), "billing");
+    }
+
+    #[test]
+    fn a_plan_with_seats_keeps_the_real_invite_door() {
+        assert_eq!(team_step_detail(1, Some(15), UNLOCK), "Just you so far.");
+        assert_eq!(team_step_tab(1, Some(15)), "team");
+        // a tenant with no plan row carries no ceiling (module_registry `no_plan` arm)
+        assert_eq!(team_step_detail(1, None, None), "Just you so far.");
+        assert_eq!(team_step_tab(1, None), "team");
+    }
+
+    #[test]
+    fn a_plan_without_the_seat_feature_says_so() {
+        let d = team_step_detail(1, Some(0), UNLOCK);
+        assert!(
+            d.starts_with("Team seats are not part of your current plan."),
+            "{d}"
+        );
+        assert_eq!(team_step_tab(1, Some(0)), "billing");
+    }
+
+    #[test]
+    fn an_account_that_already_has_a_teammate_is_done_whatever_the_plan() {
+        assert_eq!(team_step_detail(3, Some(1), UNLOCK), "3 active people.");
+        assert_eq!(team_step_tab(3, Some(1)), "team");
+    }
 }
