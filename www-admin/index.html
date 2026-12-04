@@ -266,8 +266,20 @@ tr:hover td{background:var(--bg-hover)}
   .sidebar .nav-icon{margin-right:0;font-size:1.2rem}
   .sidebar .collapse-btn{display:none}
   .main-wrap,.main-wrap.expanded{margin-left:var(--sidebar-collapsed)!important}
-  .header{padding:0 12px}
-  .header-title{font-size:1rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* HEADER (measured 2026-12-04 at 360x844 on admin.coreswiftcrm.com): .header-right ran to x=412
+     in a 360px viewport and the account button ended at x=412 — its right edge clipped, and at
+     390px it still overhung by 22px. The 60px icon rail leaves ~300px of header and the theme +
+     account controls need more than one line has. Two rows: the page title on its own line, the
+     controls beneath it, right-aligned. The workspace/account identity stays visible (name capped
+     with an ellipsis) and the day/night toggle moves into the account menu, so nothing is lost.
+     Desktop is untouched — every rule is inside this max-width:768px block. */
+  .header{flex-wrap:wrap;height:auto;padding:6px 10px;row-gap:4px}
+  .header-left{flex:1 1 100%;order:1;min-width:0}
+  .header-right{flex:1 1 100%;order:2;justify-content:flex-end;gap:4px;min-width:0}
+  #themeToggle{display:none!important}
+  .header-right .user-btn{padding:5px 7px;gap:4px;min-width:0}
+  .header-right .user-btn #userName{max-width:90px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .header-title{font-size:.95rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .user-btn #userEmail{display:none}
   .content-inner{padding:16px}
   .grid-2,.grid-3,.grid-4{grid-template-columns:1fr}
@@ -465,6 +477,9 @@ tr:hover td{background:var(--bg-hover)}
           <div class="dropdown-menu" id="userMenu">
             <button class="dropdown-item" onclick="switchTab('profile')">👤 Profile</button>
             <button class="dropdown-item" onclick="switchTab('billing')">💳 Plans &amp; Billing</button>
+            <!-- The header's day/night button is hidden on a phone (one row could not hold the
+                 controls and the account button was clipped), so the same toggle lives here. -->
+            <button class="dropdown-item" onclick="themeToggle()">🌙 Day / night</button>
             <div class="dropdown-divider"></div>
             <button class="dropdown-item" onclick="logout()" style="color:var(--error)">🚪 Sign Out</button>
           </div>
