@@ -299,28 +299,82 @@ pub async fn record_event(
     .await;
 }
 
+/// True when an address can only belong to the fleet's own machinery, so a message to it can never
+/// be a customer's. This is the SAME predicate the mail layer consults before handing a message to
+/// the provider ([`crate::security::probe_addr::harness_domain`] / `harness_mail_stem`).
+///
+/// Why the report needs it (measured 2026-12-04, operator account): 114 hard bounces to
+/// `probe-…@example.invalid` — all of them pre-suppression harness traffic from 2026-11-22…26 —
+/// sat inside the 30-day window and dragged the Mail compliance pane to “35.7% delivered”, which
+/// reads exactly like a deliverability alarm on a domain whose customer mail was fine. Our own
+/// checks must never be counted against the owner's sending reputation; they are reported
+/// separately as `test_messages_excluded`.
+fn is_test_recipient(addr: &str) -> bool {
+    crate::security::probe_addr::harness_domain(addr).is_some()
+        || crate::security::probe_addr::harness_mail_stem(addr).is_some()
+}
+
 /// Delivery evidence for one account, computed from the event ledger over a window.
+///
+/// Rates describe mail to REAL people. Fleet harness addresses
+/// (`probe-…@example.invalid`, `…@local.coreswift`, `canary-…`) are excluded from every bucket and
+/// from the `sent` denominator, and their message count is published as
+/// `test_messages_excluded` so the exclusion is visible rather than silent. A test address can
+/// only ever bounce, so counting it as a customer failure manufactures an alarm.
 pub async fn rates(db: &PgPool, tenant_id: Uuid, days: i64) -> Value {
-    let row = sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64)>(
-        "SELECT
-            count(*) FILTER (WHERE event = 'delivered'),
-            count(*) FILTER (WHERE event = 'bounced'),
-            count(*) FILTER (WHERE event = 'complained'),
-            count(*) FILTER (WHERE event = 'dropped'),
-            count(*) FILTER (WHERE event = 'failed'),
-            (SELECT count(*) FROM email_message_log
-              WHERE tenant_id = $1 AND status = 'sent'
-                AND created_at > now() - ($2 || ' days')::interval)
+    let events = sqlx::query_as::<_, (Option<String>, String, i64)>(
+        "SELECT address, event, count(*)
            FROM email_events
-          WHERE tenant_id = $1 AND occurred_at > now() - ($2 || ' days')::interval",
+          WHERE tenant_id = $1 AND occurred_at > now() - ($2 || ' days')::interval
+          GROUP BY 1, 2",
     )
     .bind(tenant_id)
     .bind(days.to_string())
-    .fetch_one(db)
+    .fetch_all(db)
     .await
-    .unwrap_or((0, 0, 0, 0, 0, 0));
+    .unwrap_or_default();
 
-    let (delivered, bounced, complained, dropped, failed, sent) = row;
+    let (mut delivered, mut bounced, mut complained, mut dropped, mut failed) =
+        (0i64, 0i64, 0i64, 0i64, 0i64);
+    for (address, event, n) in &events {
+        if address.as_deref().is_some_and(is_test_recipient) {
+            continue;
+        }
+        match event.as_str() {
+            "delivered" => delivered += n,
+            "bounced" => bounced += n,
+            "complained" => complained += n,
+            "dropped" => dropped += n,
+            "failed" => failed += n,
+            _ => {}
+        }
+    }
+
+    // One message row per recipient per attempt: the honest denominator, minus the harness class.
+    let sends = sqlx::query_as::<_, (Option<String>, String, i64)>(
+        "SELECT address, status, count(*)
+           FROM email_message_log
+          WHERE tenant_id = $1 AND created_at > now() - ($2 || ' days')::interval
+          GROUP BY 1, 2",
+    )
+    .bind(tenant_id)
+    .bind(days.to_string())
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut sent = 0i64;
+    let mut test_excluded = 0i64;
+    for (address, status, n) in &sends {
+        if address.as_deref().is_some_and(is_test_recipient) {
+            test_excluded += n;
+            continue;
+        }
+        if status == "sent" {
+            sent += n;
+        }
+    }
+
     let denom = if sent > 0 { sent as f64 } else { 1.0 };
     let pct = |n: i64| ((n as f64 / denom) * 1000.0).round() / 10.0;
 
@@ -337,6 +391,8 @@ pub async fn rates(db: &PgPool, tenant_id: Uuid, days: i64) -> Value {
         // Gmail/Yahoo bulk-sender rules: stay under 0.3% or the mailbox provider starts refusing.
         "complaint_rate": pct(complained),
         "complaint_rate_ceiling": 0.3,
+        // Our own checks, kept out of the numbers above and reported so the exclusion is visible.
+        "test_messages_excluded": test_excluded,
         "no_events_yet": delivered + bounced + complained + dropped + failed == 0,
     })
 }

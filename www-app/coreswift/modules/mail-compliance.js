@@ -114,6 +114,15 @@ function mcRender(ov, list, wrap) {
   }
   tiles += mcTile('On the do-not-mail list', String(ov.suppressed || 0),
     String(ov.suppressed_last_30d || 0) + ' added in the last 30 days');
+  // OUR OWN CHECKS ARE NOT CUSTOMER MAIL (2026-12-04). Harness traffic to reserved test addresses
+  // (probe-…@example.invalid and friends) can only ever bounce, so counting it here once made the
+  // operator's pane read "35.7% delivered" on a domain whose customer mail was fine. The server
+  // now leaves that class out of every bucket; this line says so, because a number that silently
+  // changed is the same trust problem as one that alarmed for no reason.
+  if ((rates.test_messages_excluded || 0) > 0) {
+    tiles += mcTile('Test messages excluded', String(rates.test_messages_excluded),
+      'Sent by our own checks to reserved test addresses. Left out of the rates above — a test address can only bounce.');
+  }
 
   var options = MC_CLASSES.map(function (c) {
     return '<option value="' + mcEsc(c.id) + '">' + mcEsc(c.label) + '</option>';
