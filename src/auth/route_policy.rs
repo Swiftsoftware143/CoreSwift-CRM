@@ -998,6 +998,14 @@ mod tests {
             src: include_str!("../training/mod.rs"),
             func: "router",
         },
+        // The FEEDBACK queue (2026-12-04): two paths (`/` submit+read, `/:id` the operator's state
+        // change), both behind the router's own auth middleware. A mount the table cannot see is a
+        // surface nobody checks, so it is listed even though neither path joins an allowlist.
+        Nest {
+            prefix: "/api/feedback",
+            src: include_str!("../feedback.rs"),
+            func: "router",
+        },
         Nest {
             prefix: "/api/growth",
             src: include_str!("../growth/mod.rs"),
@@ -2141,20 +2149,25 @@ mod tests {
     /// which is what enters the journey's no-show arm). It shipped on the booking router without
     /// moving this pin, because the deploy gate does not run `cargo test`. The number pinned below is
     /// the one this walker reports (`left`), never `scripts/route-census.py`'s.
+    /// 702 mounted / 680 on `/api**` / 22 root-level (2026-12-04, FEEDBACK TRIAGE): +2 on `/api**` —
+    /// the feedback router itself (`/api/feedback` submit+read, `/api/feedback/:id` the operator's
+    /// state change: open / reviewed / resolved) joined `NESTS`, so the census can see it at last.
+    /// Both paths sit behind that router's own auth middleware and join no allowlist; the 22
+    /// root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            700,
+            702,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 678,
+            api, 680,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

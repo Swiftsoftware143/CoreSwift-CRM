@@ -835,17 +835,44 @@ async function loadFeedbackTab() {
     let h = '';
     items.forEach(function (f) {
       const who = [f.name, f.email].filter(Boolean).join(' · ') || 'unknown';
-      h += '<div class="card" style="margin-bottom:12px">'
+      const st = String(f.status || 'open').toLowerCase();
+      const ink = st === 'resolved' ? '#15803d' : st === 'reviewed' ? '#2563eb' : '#b45309';
+      h += '<div class="card" style="margin-bottom:12px" data-fb-id="' + escapeHtml(String(f.id)) + '">'
         + '<div style="display:flex;justify-content:space-between;gap:12px;margin-bottom:6px;flex-wrap:wrap">'
         + '<strong>' + escapeHtml(f.kind) + '</strong>'
         + '<span style="color:var(--text-muted);font-size:.75rem">' + escapeHtml(f.app) + ' · ' + escapeHtml(f.screen) + ' · ' + escapeHtml(f.created_at) + '</span>'
         + '</div>'
         + '<p style="margin:0 0 6px;white-space:pre-wrap">' + escapeHtml(f.message) + '</p>'
+        + '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">'
         + '<div style="color:var(--text-muted);font-size:.78rem">' + escapeHtml(who) + '</div>'
+        + '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+        + '<span style="font-size:.72rem;font-weight:700;color:' + ink + ';border:1px solid ' + ink + ';border-radius:999px;padding:2px 8px">' + escapeHtml(st) + '</span>'
+        + (st === 'reviewed' ? '' : '<button class="btn btn-secondary" style="font-size:.75rem;padding:4px 10px" data-status="reviewed" onclick="setFeedbackStatus(this)">Mark reviewed</button>')
+        + (st === 'resolved' ? '' : '<button class="btn btn-primary" style="font-size:.75rem;padding:4px 10px" data-status="resolved" onclick="setFeedbackStatus(this)">Resolve</button>')
+        + (st === 'open' ? '' : '<button class="btn btn-secondary" style="font-size:.75rem;padding:4px 10px" data-status="open" onclick="setFeedbackStatus(this)">Reopen</button>')
+        + '</div></div>'
         + '</div>';
     });
     wrap.innerHTML = h;
   } catch (e) {
     wrap.innerHTML = '<div class="card" style="text-align:center;padding:40px;color:var(--error)">Failed to load feedback: ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+// Move ONE item along the queue. The row is the record; this only changes its state, so the
+// operator can tell "read it" from "still waiting" without keeping that answer in their head.
+async function setFeedbackStatus(btn) {
+  const holder = btn.closest('[data-fb-id]');
+  const id = holder && holder.getAttribute('data-fb-id');
+  const status = btn.getAttribute('data-status');
+  if (!id || !status) return;
+  btn.disabled = true;
+  try {
+    await API.call('PATCH', '/feedback/' + id, { status: status });
+    toast('Feedback marked ' + status, 'success');
+    await loadFeedbackTab();
+  } catch (e) {
+    btn.disabled = false;
+    toast('Could not update: ' + (e.message || 'please try again'), 'error');
   }
 }

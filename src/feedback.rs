@@ -5,8 +5,15 @@
 //! session's `sub`), the app (a compile-time constant) and the screen the caller named. The read
 //! half is platform-operator only (`require_platform_admin`), so it is a real queue the team reads,
 //! not a write-and-drop.
+//!
+//! 2026-12-04 — the queue became WORKABLE. `PATCH /api/feedback/:id` moves one item between
+//! `open`, `reviewed` and `resolved` (operator only, same guard as the read), because a queue whose
+//! rows can only be looked at is a list nobody can finish.
 
-use axum::{extract::State, routing, Extension, Json, Router};
+use axum::{
+    extract::{Path, State},
+    routing, Extension, Json, Router,
+};
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
@@ -20,11 +27,22 @@ use crate::AppState;
 /// team reads it in any one console.
 const APP_NAME: &str = "CoreSwift";
 
+/// The states a piece of feedback can be in. `open` is what a submission starts as; the operator
+/// moves it to `reviewed` once they have read it, and `resolved` when there is nothing left to do
+/// (or nothing to do at all). Anything else is refused by name, so a typo can never park a row in
+/// a state no screen knows how to render.
+const FEEDBACK_STATUSES: [&str; 3] = ["open", "reviewed", "resolved"];
+
 #[derive(Deserialize)]
 pub struct SubmitFeedback {
     pub kind: String,
     pub screen: String,
     pub message: String,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateFeedback {
+    pub status: String,
 }
 
 fn clean_text(raw: &str, max: usize, label: &str) -> Result<String, AppError> {
@@ -113,9 +131,52 @@ pub async fn list_feedback(
     Ok(Json(json!({ "count": items.len(), "feedback": items })))
 }
 
+/// PATCH /api/feedback/:id — the operator moves one item along the queue.
+///
+/// WHY THIS EXISTS (2026-12-04): the read half shipped this morning and the operator's Feedback
+/// screen could only *look*. Every row carried a `status` column nobody rendered and nobody could
+/// change, so "has anyone dealt with this?" had no answer short of re-reading the mail. The queue
+/// is worked from the console, so the console needs the verb: `reviewed` = read and understood,
+/// `resolved` = nothing left to do, `open` = put it back. The row is the record; this changes its
+/// state and nothing else.
+pub async fn update_feedback(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateFeedback>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::auth::platform_admin::require_platform_admin(&state.db, &claims.sub).await?;
+
+    let status = req.status.trim().to_ascii_lowercase();
+    if !FEEDBACK_STATUSES.contains(&status.as_str()) {
+        return Err(AppError::Validation(format!(
+            "status must be one of: {}",
+            FEEDBACK_STATUSES.join(", ")
+        )));
+    }
+
+    let row = sqlx::query("UPDATE feedback SET status = $1 WHERE id = $2 RETURNING id, status")
+        .bind(&status)
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::Database)?;
+
+    let Some(row) = row else {
+        return Err(AppError::NotFound("no feedback with that id".into()));
+    };
+
+    Ok(Json(json!({
+        "ok": true,
+        "id": row.get::<Uuid, _>("id"),
+        "status": row.get::<String, _>("status"),
+    })))
+}
+
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/", routing::post(submit_feedback).get(list_feedback))
+        .route("/:id", routing::patch(update_feedback))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::middleware::auth_middleware,
