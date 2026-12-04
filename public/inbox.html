@@ -16,30 +16,6 @@
  <meta name="twitter:title" content="CoreSwift Inbox | One Private Mailbox, $1 a Month">
  <meta name="twitter:description" content="One private inbox on your own domain for $1 a month. Start free for 30 days, no card.">
  <meta name="twitter:image" content="https://coreswiftcrm.com/assets/og-coreswift.png">
- <!--
-   THE OFFER ON THIS PAGE IS THE LIVE `plans` ROW, not a copy of it. The row and its gates were read
-   on 2026-11-12 from the live database before this page was written:
-
-     select slug, price_monthly, price_yearly, is_active from plans where slug = 'inbox';
-       inbox | 1.00 | 10.00 | f          <- is_active is FALSE on purpose (see below)
-
-     plan_modules          -> inbox : private_email only (no CRM module granted at all)
-     plan_module_features  -> inbox : email_mailboxes = 1, email_domains = 1,
-                                     email_storage_mb = 5120 (5 GB), email_sending = on,
-                                     email_history_days = NULL
-
-   WHY THE PAGE SAYS THE PLAN IS NOT ON SALE YET: `plans.checkout_url` is empty for every plan on
-   this install, so no plan can take money. A page that pressed a buyer into a dead button is the
-   exact defect the fleet spent cards removing, so this page sells the one door that really works
-   today (the 30-day free mailbox) and states plainly that the $1 charge opens inside the workspace.
-   Nothing here invents a payment link.
-
-   WHEN CHECKOUT IS PROVEN: paste the Inbox plan's hosted payment page on Plans & Billing, prove it
-   opens, then run /opt/swift/bin/cs-inbox-plan.sh activate — that script refuses while the link is
-   missing or dead, flips `is_active` in one UPDATE when it opens, and then this page's availability
-   paragraph (searched for by `data-inbox-availability`) must be replaced to match. cs-inbox-plan.sh
-   check names this page and its availability sentence, so the two cannot silently disagree.
- -->
  <link rel="preconnect" href="https://fonts.googleapis.com">
  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
