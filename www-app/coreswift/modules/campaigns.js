@@ -363,9 +363,11 @@ async function cmEditStep(stepId) {
 }
 async function cmSaveStep(stepId) {
   try {
+    // Empty strings are sent as they are, never folded into null: the server's UPDATE uses COALESCE,
+    // so a null would KEEP the old value and a writer could add a subject but never clear one.
     await API.patch('/campaigns/steps/' + stepId, {
-      purpose: (document.getElementById('csPurpose').value || '').trim() || null,
-      subject: (document.getElementById('csSubject').value || '').trim() || null,
+      purpose: (document.getElementById('csPurpose').value || '').trim(),
+      subject: (document.getElementById('csSubject').value || '').trim(),
       body: document.getElementById('csBody').value || '',
       delay_days: parseInt(document.getElementById('csDelay').value, 10)
     });
