@@ -360,8 +360,20 @@ pub fn require_role(actual: &str, minimum: &str) -> bool {
 /// real account owner, which is what `native_apps::connect_app` was doing (its
 /// admin-only connectors were unreachable for owners AND for the platform admin,
 /// whose role is `agency_admin`).
+/// `impersonated` belongs here for the same reason: it is the marker an operator's
+/// "view as customer" token carries (`POST /api/admin/impersonate`, only mintable by a
+/// platform admin whose authority is resolved from the database by token subject). The
+/// console already renders that session as an administrator — `/api/auth/me` reports the
+/// operator's own `agency_admin` role — but every gate here answered 403, so the screens
+/// support actually needs (invites, API keys, sending domains, provider keys) refused him
+/// while `workspaces/handlers.rs` and `auth/team.rs` special-cased the marker by hand.
+/// Measured live 2026-12-05: `POST /api/auth/invite` -> 403 for an impersonation token,
+/// 422 (validation) for the operator's own token.
 pub fn is_account_admin(role: &str) -> bool {
-    matches!(role, "owner" | "account_owner" | "admin" | "agency_admin")
+    matches!(
+        role,
+        "owner" | "account_owner" | "admin" | "agency_admin" | "impersonated"
+    )
 }
 
 /// Refuse anything below account-admin. Used by the credential surfaces (issued API keys, BYOK
@@ -387,6 +399,38 @@ pub fn require_account_admin_for(c: &Claims, what: &str) -> Result<(), AppError>
 
 #[cfg(test)]
 mod tests {
+    use super::is_account_admin;
+
+    /// The role vocabulary this fleet actually stores, plus the impersonation marker. A
+    /// `member` (and a `company_admin`, which is NOT a workspace administrator here) must stay
+    /// refused; the marker must be admitted or "view as customer" answers 403 on every
+    /// credential surface (measured live 2026-12-05).
+    #[test]
+    fn impersonation_carries_workspace_admin_authority() {
+        for role in [
+            "owner",
+            "account_owner",
+            "admin",
+            "agency_admin",
+            "impersonated",
+        ] {
+            assert!(is_account_admin(role), "{role} must be an account admin");
+        }
+        for role in [
+            "member",
+            "team_member",
+            "company_admin",
+            "client_admin",
+            "user",
+            "",
+        ] {
+            assert!(
+                !is_account_admin(role),
+                "{role} must NOT be an account admin"
+            );
+        }
+    }
+
     use super::*;
 
     /// A pool that can never connect. The lazy pool spawns its maintenance task at construction,
