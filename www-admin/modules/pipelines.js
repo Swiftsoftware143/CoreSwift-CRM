@@ -1,6 +1,19 @@
 /* CoreSwift ADMIN console module: pipelines
  * Extracted verbatim from the single-file admin console (kanban t_19b1ae8a).
  */
+// A deal's value is stored WITH its own currency (multi-currency is core, David 2026-11-20), so a
+// single '$' prefix is a lie for every EUR/GBP deal. The Deals screen was fixed (commit 8e3a2aa) but
+// this one — the Sales group's "Pipelines & Deals" screen — still printed '$' for every row. Render
+// the row's own currency; a row with no stored currency means the workspace default (USD).
+function pipeMoney(v, cur) {
+  if (v === null || v === undefined) return '\u2014';
+  const code = String(cur || 'USD').toUpperCase();
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, maximumFractionDigits: 2 }).format(Number(v));
+  } catch (_) {
+    return code + ' ' + Number(v).toLocaleString();
+  }
+}
 
 async function showAddDealModal(){
   let opts='';
@@ -87,7 +100,7 @@ TAB_LOADERS['pipelines'] = async () => {
               // a cell fed by a key the route never returns is a lie; removal is the honest arm).
               html += '<tr>' +
                 '<td>' + fh(o.name) + '</td>' +
-                '<td>' + (o.value !== null && o.value !== undefined ? '$' + Number(o.value).toLocaleString() : '—') + '</td>' +
+                '<td>' + pipeMoney(o.value, o.currency) + '</td>' +
                 '<td>' + (o.probability !== null && o.probability !== undefined ? o.probability + '%' : '—') + '</td>' +
               '</tr>';
             });
