@@ -18,6 +18,7 @@ var GS_TIMER = null;
 var GS_SEQ = 0;
 var GS_ITEMS = [];
 var GS_ACTIVE = -1;
+var GS_LAST_Q = '';
 
 function gsById(id) { return document.getElementById(id); }
 
@@ -47,6 +48,12 @@ function gsInit() {
   var box = gsById('gsearchResults');
   if (box) {
     box.addEventListener('click', function (e) {
+      var add = e.target && e.target.closest ? e.target.closest('[data-gs-add]') : null;
+      if (add) {
+        e.preventDefault();
+        gsAddContact(GS_LAST_Q);
+        return;
+      }
       var btn = e.target && e.target.closest ? e.target.closest('[data-gs-kind]') : null;
       if (btn) {
         e.preventDefault();
@@ -70,6 +77,7 @@ function gsSchedule(raw) {
 }
 
 async function gsRun(q) {
+  GS_LAST_Q = q;
   var seq = ++GS_SEQ;
   try {
     var d = await API.get('/dashboard/search/query?q=' + encodeURIComponent(q));
@@ -126,12 +134,57 @@ function gsPaint(q, d) {
   var input = gsById('globalSearch');
   if (!box) return;
   if (!GS_ITEMS.length) {
-    gsPaintMessage('Nothing matches “' + q + '” in contacts, companies or deals.');
+    gsPaintNoMatch(q);
     return;
   }
   box.innerHTML = html;
   box.classList.add('open');
   if (input) input.setAttribute('aria-expanded', 'true');
+}
+
+function gsPaintNoMatch(q) {
+  GS_ITEMS = [];
+  GS_ACTIVE = -1;
+  var box = gsById('gsearchResults');
+  var input = gsById('globalSearch');
+  if (!box) return;
+  box.innerHTML =
+    '<div class="gsearch-empty">Nothing matches “' + gsEsc(q) + '” in contacts, companies or deals.</div>' +
+    '<button type="button" class="gsearch-item" data-ops="global-search-add" data-gs-add="1">➕ Add “' +
+    gsEsc(q) + '” as a contact</button>';
+  box.classList.add('open');
+  if (input) input.setAttribute('aria-expanded', 'true');
+}
+
+function gsSetValue(id, value) {
+  var el = gsById(id);
+  if (el) el.value = value;
+}
+
+/* A name that matches nothing is usually a person the operator has not added yet: open the new-contact
+ * form, pre-filled, instead of dead-ending the search. Nothing is created until Save is pressed. */
+function gsAddContact(term) {
+  var q = String(term == null ? '' : term).trim().replace(/^[“"]|[”"]$/g, '');
+  if (!q) return;
+  gsClose();
+  switchTab('contacts');
+  if (typeof showAddContactModal !== 'function') return;
+  showAddContactModal();
+  var isEmail = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(q);
+  if (isEmail) {
+    gsSetValue('ctAddEmail', q);
+  } else {
+    var parts = q.split(/\s+/);
+    if (parts.length === 1) {
+      gsSetValue('ctAddFirst', parts[0]);
+    } else {
+      gsSetValue('ctAddFirst', parts.slice(0, -1).join(' '));
+      gsSetValue('ctAddLast', parts[parts.length - 1]);
+    }
+  }
+  var focusEl = gsById(isEmail || !gsById('ctAddLast') ? 'ctAddFirst' : 'ctAddLast');
+  if (focusEl && focusEl.focus) focusEl.focus();
+  if (typeof toast === 'function') toast('Filled in from your search — press Save to create the contact', 'info');
 }
 
 function gsKey(e) {
