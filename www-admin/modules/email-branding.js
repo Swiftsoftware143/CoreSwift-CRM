@@ -117,6 +117,8 @@ async function loadBrandingTab() {
   } catch (e) { /* the signature is optional — a refusal must never blank the branding tab */ }
   const name = brand.brand_name || '';
   const color = brand.brand_color || '#4f46e5';
+  const supportName = brand.support_name || '';
+  const emailFrom = brand.email_from || '';
   const logo = brand.logo_url || '';
   const branded = !!(name || logo);
   // An unreadable document is NOT "this workspace has no branding". Rendering the empty form looked
@@ -140,6 +142,12 @@ async function loadBrandingTab() {
             '<input type="text" id="brandColor" value="' + escapeHtmlAttr(color) + '" placeholder="#4f46e5" style="flex:1">' +
           '</div>' +
           '<div class="form-hint">A hex colour such as #4f46e5. It draws the rule under your logo.</div>' +
+        '</div>' +
+        '<div class="form-group"><label>Support name</label>' +
+          '<input type="text" id="brandSupportName" maxlength="60" value="' + escapeHtmlAttr(supportName) + '" placeholder="e.g. Acme Help Desk"></div>' +
+        '<div class="form-group"><label>Email "from" name</label>' +
+          '<input type="text" id="brandEmailFrom" maxlength="60" value="' + escapeHtmlAttr(emailFrom) + '" placeholder="e.g. Acme Capital">' +
+          '<div class="form-hint">The name a recipient sees in the From line. Leave it empty to use the brand display name.</div>' +
         '</div>' +
       '</div>' +
       '<div>' +
@@ -190,8 +198,10 @@ async function loadBrandingTab() {
     picker.addEventListener('input', () => { hex.value = picker.value; markBrandingUnsaved(); });
     hex.addEventListener('input', () => { if (/^#[0-9a-fA-F]{6}$/.test(hex.value.trim())) picker.value = hex.value.trim(); markBrandingUnsaved(); });
   }
-  const nameField = document.getElementById('brandName');
-  if (nameField) nameField.addEventListener('input', () => markBrandingUnsaved());
+  ['brandName', 'brandSupportName', 'brandEmailFrom'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', markBrandingUnsaved);
+  });
   loadBrandPreview();
   const file = document.getElementById('brandLogoFile');
   if (file) file.addEventListener('change', uploadBrandingLogo);
@@ -205,15 +215,17 @@ function pickBrandLogo() {
 async function saveBranding() {
   const name = ((document.getElementById('brandName') || {}).value || '').trim();
   const color = ((document.getElementById('brandColor') || {}).value || '').trim();
+  const supportName = ((document.getElementById('brandSupportName') || {}).value || '').trim();
+  const emailFrom = ((document.getElementById('brandEmailFrom') || {}).value || '').trim();
   if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) {
     toast('The accent colour must be a six-digit hex value such as #4f46e5.', 'error');
     return;
   }
   // One writer per field: PUT /api/account/branding owns the branding columns and validates the
-  // whole payload BEFORE writing, so a bad colour cannot half-save the screen. Only the two fields
-  // this pane edits are sent — an absent field is left alone by the server.
+  // whole payload BEFORE writing, so a bad colour cannot half-save the screen. Every field this
+  // pane shows is sent, so an emptied box clears that field and the rest are untouched.
   try {
-    const d = await API.call('PUT', '/account/branding', { brand_name: name, brand_color: color });
+    const d = await API.call('PUT', '/account/branding', { brand_name: name, brand_color: color, support_name: supportName, email_from: emailFrom });
     toast((d && d.detail) || 'Email branding saved', 'success');
     loadBrandingTab();
   } catch(e) { toast('Save failed: ' + ((e && e.message) || e), 'error'); }
