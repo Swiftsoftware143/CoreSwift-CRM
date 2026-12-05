@@ -188,6 +188,22 @@ async function main() {
   check('B2 the colour / scheme / texture / gradient controls are VISIBLE in the running shell', visible);
   const swatches = await page.$eval('#brandStyleSwatches', el => el.textContent || '').catch(() => '');
   check('B2b the screen draws the generated palette', /Generated palette/i.test(swatches), swatches.slice(0, 60));
+  // THE GUIDE ENTRY LIVES ON THE SCREEN WHERE THEY CHANGE IT (David's rule: UI + API + MCP + guide).
+  const guide = await page.evaluate(() => {
+    const t = document.getElementById('ig-toggle');
+    if (!t) return { present: false };
+    const panel = document.getElementById('ig-panel');
+    if (panel && !panel.classList.contains('open')) t.click();
+    return {
+      present: true,
+      title: (document.getElementById('ig-title') || {}).textContent || '',
+      desc: (document.getElementById('ig-desc') || {}).textContent || '',
+      open: !!(panel && panel.classList.contains('open')),
+    };
+  });
+  check('B2c the branding screen carries its own guide entry (scheme models + contrast rule)',
+    guide.present && guide.open && /branding/i.test(guide.title) && /monochromatic/i.test(guide.desc) && /analogous/i.test(guide.desc) && /contrast/i.test(guide.desc),
+    `${guide.title}: ${String(guide.desc).slice(0, 70)}`);
 
   // set through the console's own Save
   await page.evaluate(() => {
@@ -258,6 +274,21 @@ async function main() {
   await pub1.reload({ waitUntil: 'networkidle2' }); await sleep(400);
   const wsBg = await pub1.evaluate(() => getComputedStyle(document.querySelector('.cta')).backgroundColor);
   check('B7 TWO calendars, two brands: demo override vs workspace default', demoBg === 'rgb(10, 125, 50)' && wsBg === 'rgb(222, 10, 7)', `demo=${demoBg} workspace=${wsBg}`);
+
+  // ANOTHER TENANT keeps ITS OWN colours on its own address — the same renderer, the same rules,
+  // no host-side override. Xride Drivers' workspace colour is #3b82f6.
+  const other = await browser.newPage();
+  await other.goto('https://xride-drivers.coreswiftcrm.com/b/consultations', { waitUntil: 'networkidle2' });
+  await other.waitForSelector('.cta', { timeout: 25000 });
+  await sleep(600);
+  const o = await other.evaluate(() => ({
+    bg: getComputedStyle(document.querySelector('.cta')).backgroundColor,
+    title: document.title,
+    by: (document.querySelector('.brandby') || {}).textContent || '',
+  }));
+  check('B7b ANOTHER tenant paints ITS own colour on its own public address',
+    o.bg === 'rgb(59, 130, 246)' && /Xride/i.test(o.title + ' ' + o.by), `${o.bg} · ${o.title}`);
+  await other.close();
 
   // logo upload renders publicly
   // A REAL 64x32 PNG (the previous inline blob had a corrupt deflate stream, so the server's own
