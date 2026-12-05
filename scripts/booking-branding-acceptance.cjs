@@ -42,7 +42,7 @@ function dbInit() {
 }
 function sql(q) {
   return execFileSync('docker', ['exec', '-e', `PGPASSWORD=${DB.pass}`, DB_CONTAINER,
-    'psql', '-U', DB.user, '-d', DB.name, '-At', '-v', 'ON_ERROR_STOP=1', '-c', q], { encoding: 'utf8' }).trim();
+    'psql', '-U', DB.user, '-d', DB.name, '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-c', q], { encoding: 'utf8' }).trim();
 }
 function b64(b) { return Buffer.from(b).toString('base64url'); }
 function jwt(sub, aid) {
@@ -82,6 +82,25 @@ function mcpText(res) {
   const t = (((res.result || {}).content) || [{}])[0].text || '';
   try { return JSON.parse(t); } catch (e) { return { raw: t }; }
 }
+/* AppError answers {"error":true,"message":"…"} — the sentence is in `message`, and `error` is a
+ * boolean flag. Read the words, never the flag (a flag stringifies to "true"). */
+function words(j) {
+  if (j && typeof j === 'object') return String(j.message || j.error || j.raw || '');
+  return String(j == null ? '' : j);
+}
+/* tools/list is PAGINATED (nextCursor). A real client follows the cursor; read every page. */
+async function mcpAllTools(token) {
+  const names = [];
+  let cursor = null, pages = 0;
+  do {
+    const r = await mcp(token, 'tools/list', cursor ? { cursor } : {});
+    const res = r.result || {};
+    (res.tools || []).forEach(t => names.push(t.name));
+    cursor = res.nextCursor || null;
+    pages++;
+  } while (cursor && pages < 40);
+  return { names, pages };
+}
 
 async function main() {
   dbInit();
@@ -107,15 +126,15 @@ async function main() {
     `primary=${pub.branding.style.primary} pattern=${pub.branding.style.pattern}`);
 
   st = await setApi({ primary_color: '#787878' });
-  const msg = (st.json && (st.json.error || st.json.message)) || JSON.stringify(st.json);
+  const msg = words(st.json);
   check('A3 an unreadable fill is REFUSED 4xx with the reason in words', st.status >= 400 && st.status < 500 && /readable|contrast/i.test(msg),
-    `HTTP ${st.status} "${String(msg).slice(0, 90)}"`);
+    `HTTP ${st.status} "${msg.slice(0, 90)}"`);
   const unchanged = sql(`SELECT primary_color FROM tenants WHERE id='${TENANT}'`);
   check('A3b …and nothing was written', unchanged === '#157d97', `db=${unchanged}`);
 
   const calId = sql(`SELECT id FROM booking_calendars WHERE tenant_id='${TENANT}' AND slug='demo'`);
   st = await httpReq(HOST, 'PATCH', `/api/booking/calendars/${calId}`, { settings: { theme: { brand: '#157d97', ink: '#111827', bg: '#0f172a' } } }, token);
-  const cmsg = (st.json && (st.json.error || st.json.message)) || JSON.stringify(st.json);
+  const cmsg = words(st.json);
   check('A4 a text/ground pair too close to read is REFUSED 4xx in words', st.status >= 400 && st.status < 500 && /too close|contrast|read/i.test(cmsg),
     `HTTP ${st.status} "${String(cmsg).slice(0, 90)}"`);
 
@@ -123,10 +142,10 @@ async function main() {
   const key = 'csk_' + crypto.randomBytes(32).toString('hex');
   const digest = crypto.createHash('sha256').update(key).digest('hex');
   const keyId = sql(`INSERT INTO personal_api_keys (tenant_id, user_id, name, key_hash, key_prefix, is_active, api_role) VALUES ('${TENANT}','${USER}','probe-branding-${Date.now()}','${digest}','${key.slice(0, 12)}',true,'workspace') RETURNING id`);
-  let tl = await mcp(key, 'tools/list', {});
-  const names = (((tl.result || {}).tools) || []).map(t => t.name);
+  const all = await mcpAllTools(key);
+  const names = all.names;
   check('M1 MCP tools/list offers the branding pair', names.includes('coreswift_booking_get_calendar_branding') && names.includes('coreswift_booking_set_calendar_branding'),
-    JSON.stringify(tl).slice(0, 220));
+    `${names.length} tool(s) over ${all.pages} page(s)`);
   let call = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_branding', arguments: { calendar_id: calId, colour: '#0a7d32', scheme: 'monochromatic' } }));
   check('M2 MCP set returns the SAME applied values the API computes', !!call.branding && call.branding.primary === '#0a7d32',
     `primary=${call.branding && call.branding.primary}`);
@@ -216,10 +235,13 @@ async function main() {
   await pub1.reload({ waitUntil: 'networkidle2' }); await sleep(500);
   check('B5 workspace restored: the public page paints SwiftSoftware red', await pub1.evaluate(() => getComputedStyle(document.querySelector('.cta')).backgroundColor) === 'rgb(222, 10, 7)');
 
-  // per-calendar override beside the workspace default, through the calendar's own panel
+  // per-calendar override beside the workspace default, through the calendar's own panel —
+  // walked the way a tenant does it: Booking tab -> click the calendar row -> Look and feel.
   await page.bringToFront();
-  await page.evaluate(id => window.bkOpenDetail(id, false), calId);
-  await page.waitForSelector('#bkThBrandHex', { visible: true, timeout: 20000 });
+  await page.evaluate(() => switchTab('booking'));
+  await page.waitForSelector(`tr[onclick*="bkOpen('${calId}')"]`, { timeout: 30000 });
+  await page.evaluate(id => document.querySelector(`tr[onclick*="bkOpen('${id}')"]`).click(), calId);
+  await page.waitForSelector('#bkThBrandHex', { visible: true, timeout: 30000 });
   const calVisible = await page.evaluate(() => ['bkThInherit', 'bkThBrand', 'bkThBrandHex', 'bkThScheme', 'bkThPattern', 'bkThGradient'].every(id => { const el = document.getElementById(id); return el && el.getBoundingClientRect().width > 0; }));
   check('B6 the CALENDAR Look and feel panel exposes colour/scheme/texture/gradient', calVisible);
   await page.evaluate(() => {
@@ -238,18 +260,27 @@ async function main() {
   check('B7 TWO calendars, two brands: demo override vs workspace default', demoBg === 'rgb(10, 125, 50)' && wsBg === 'rgb(222, 10, 7)', `demo=${demoBg} workspace=${wsBg}`);
 
   // logo upload renders publicly
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAYAAACinX6EAAAAP0lEQVR42u3PMQEAAAgDoJnc6BpjDyQgdWXm5wEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4NfQBAAABJ4m3AAAAAElFTkSuQmCC', 'base64');
+  // A REAL 64x32 PNG (the previous inline blob had a corrupt deflate stream, so the server's own
+  // image decoder refused it and the probe mis-read that refusal as "the page does not paint a logo").
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAAN0lEQVR42u3PQQkAAAgEsHsbx352N4NPYbACS02/FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQGBqwVuUchMFop3tAAAAABJRU5ErkJggg==', 'base64');
   fs.writeFileSync('/tmp/brand-probe-logo.png', png);
   await page.bringToFront();
   await page.goto(`https://${HOST}/#branding`, { waitUntil: 'networkidle2' });
-  await page.waitForSelector('#brandLogoFile', { timeout: 20000 });
+  await sleep(1500);
+  if (!(await page.$('#brandLogoFile'))) {
+    await page.evaluate(() => { if (typeof showApp === 'function') { try { showApp(); } catch (e) {} } if (typeof switchTab === 'function') { try { switchTab('branding'); } catch (e) {} } });
+    await sleep(1200);
+  }
+  await page.waitForSelector('#brandLogoFile', { timeout: 25000 });
   const input = await page.$('#brandLogoFile');
   await input.uploadFile('/tmp/brand-probe-logo.png');
   await page.evaluate(() => window.uploadBrandingLogo());
-  await sleep(2500);
-  await pub1.reload({ waitUntil: 'networkidle2' }); await sleep(600);
+  await sleep(3000);
+  const upStatus = await page.$eval('#brandingStatus', el => (el.textContent || '')).catch(() => '');
+  const storedLogo = sql(`SELECT coalesce(logo_url,'') FROM tenants WHERE id='${TENANT}'`);
+  await pub1.reload({ waitUntil: 'networkidle2' }); await sleep(700);
   const logo = await pub1.evaluate(() => { const img = document.querySelector('img.brandlogo'); return img ? { ok: img.complete && img.naturalWidth > 0, src: img.src } : null; });
-  check('B8 an uploaded logo renders on the PUBLIC page', !!logo && logo.ok, logo ? logo.src : 'no img');
+  check('B8 an uploaded logo renders on the PUBLIC page', !!logo && logo.ok, logo ? logo.src : `no img · status="${upStatus}" · stored="${storedLogo}"`);
 
   // unreadable colour refused ON SCREEN, nothing broken stored
   await page.bringToFront();

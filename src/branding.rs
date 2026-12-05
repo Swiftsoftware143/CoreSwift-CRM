@@ -403,6 +403,25 @@ pub async fn identity(pool: &PgPool, tenant_id: Uuid) -> Identity {
     }
 }
 
+/// The ABSOLUTE address of a stored logo pointer, so any host can load it.
+///
+/// The console writes a root-relative path (`/api/branding/logo/<id>?v=<n>`). A booking page may be
+/// served from a different host, and a vhost deliberately opens only the public paths it needs
+/// (booking.swiftsoftware.net answers 404 for `/api/branding/logo/…`), so a relative pointer is a
+/// broken image there. An already-absolute address passes through untouched.
+pub fn absolute_logo(url: &str) -> String {
+    let t = url.trim();
+    if t.is_empty() {
+        String::new()
+    } else if t.starts_with("http://") || t.starts_with("https://") {
+        t.to_string()
+    } else if t.starts_with('/') {
+        format!("{}{}", crate::email::APP_URL, t)
+    } else {
+        format!("{}/{}", crate::email::APP_URL, t)
+    }
+}
+
 /// The branding object a PUBLIC booking page paints, for one calendar's theme.
 ///
 /// ONE implementation, shared by the public endpoint and the MCP tools: the workspace's columns are
@@ -440,6 +459,21 @@ pub async fn booking_branding(pool: &PgPool, tenant_id: Uuid, theme: &Value) -> 
             .filter(|s| !s.is_empty())
         {
             o.insert("logo_url".into(), json!(logo));
+        }
+        // THE LOGO MUST BE LOADABLE FROM THE PAGE'S OWN HOST (measured live 2026-12-05). The console
+        // stores a root-relative pointer, but a booking page is served from ANOTHER host whose vhost
+        // opens only its own public API paths (booking.swiftsoftware.net proxies
+        // /api/public/booking/ and answers 404 for everything else under /api/), so the <img> 404ed
+        // and the owner's uploaded logo never appeared. The bytes are served anonymously by
+        // GET /api/branding/logo/:id on the app origin, so the payload carries the ABSOLUTE address —
+        // one fix for every booking surface (this host, the wildcard calendar host, a custom domain).
+        if let Some(cur) = o
+            .get("logo_url")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|s| !s.is_empty())
+        {
+            o.insert("logo_url".into(), json!(absolute_logo(&cur)));
         }
         o.insert(
             "primary".into(),
@@ -792,5 +826,19 @@ mod tests {
         let long = "A".repeat(200);
         let got = Branding::from_value(&json!({"brand_name": long})).unwrap();
         assert_eq!(got.brand_name.chars().count(), MAX_BRAND_NAME);
+    }
+
+    #[test]
+    fn a_stored_logo_pointer_is_handed_to_a_booking_page_as_an_absolute_address() {
+        // measured live 2026-12-05: booking.swiftsoftware.net opens only its own public API paths,
+        // so a root-relative <img src> 404ed and the owner's uploaded logo never rendered there.
+        let abs = absolute_logo("/api/branding/logo/abc?v=7");
+        assert!(abs.starts_with("https://"), "got {abs}");
+        assert!(abs.ends_with("/api/branding/logo/abc?v=7"), "got {abs}");
+        assert_eq!(
+            absolute_logo("https://cdn.example.com/x.png"),
+            "https://cdn.example.com/x.png"
+        );
+        assert_eq!(absolute_logo("   "), "");
     }
 }
