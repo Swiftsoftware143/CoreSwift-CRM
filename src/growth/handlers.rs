@@ -1452,7 +1452,23 @@ pub async fn delete_template(
     if r.rows_affected() == 0 {
         return Err(AppError::NotFound("Template not found".to_string()));
     }
-    Ok(Json(json!({"deleted": true})))
+    // OPEN tasks this checklist already generated go with it. Their `source_key` names a template
+    // that no longer exists, so nothing can ever close or re-run them, and the Tasks list has no
+    // bulk delete: they simply sit there and turn overdue (measured 2026-12-05 on the operator
+    // workspace — five deleted checklists had left ten open, overdue tasks that read as real work).
+    // COMPLETED tasks are history and stay; only the open ones nobody asked for are removed.
+    let key = format!("template:{id}:%");
+    let removed = sqlx::query(
+        "DELETE FROM tasks \
+          WHERE tenant_id = $1 AND source = 'template' AND status = 'open' \
+            AND source_key LIKE $2",
+    )
+    .bind(tenant)
+    .bind(&key)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    Ok(Json(json!({"deleted": true, "tasks_removed": removed})))
 }
 
 /// Materialise ONE run of a template: a task per item, then advance the date by the cadence.

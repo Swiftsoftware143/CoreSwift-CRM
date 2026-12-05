@@ -408,8 +408,13 @@ window.growthRenameTemplate = async function (id, current) {
 };
 
 window.growthDeleteTemplate = async function (id, name) {
-  if (!confirm('Delete the recurring checklist "' + name + '"? Tasks it already created stay.')) return;
-  try { await API.del('/growth/task-templates/' + id); toast('Checklist deleted', 'success'); growthLoadAll(true); }
+  if (!confirm('Delete the recurring checklist "' + name + '"? Open tasks it already created are removed with it; completed ones stay.')) return;
+  try {
+    const r = await API.del('/growth/task-templates/' + id);
+    const n = (r && r.tasks_removed) || 0;
+    toast(n ? 'Checklist deleted — ' + n + ' open task(s) removed' : 'Checklist deleted', 'success');
+    growthLoadAll(true);
+  }
   catch (e) { toast(e.message, 'error'); }
 };
 
