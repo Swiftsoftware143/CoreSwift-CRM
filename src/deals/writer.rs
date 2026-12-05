@@ -1119,6 +1119,22 @@ pub async fn upsert(
         req.contact_phone.as_deref(),
     )
     .await?;
+
+    // ── A WON DEAL MUST NAME A PERSON — THE PUSH/CREATE DOOR (2026-12-04) ───────────────────────
+    // The stage door and the status door both refuse a win with nobody attached; this writer — the
+    // one behind POST /api/deals (a new deal created already-won) and POST /api/external/deals (the
+    // other apps' push) — did not: measured live, POST /api/deals {"status":"won"} with no contact
+    // answered 201 and minted a won deal for money that no lifetime figure can count, while the same
+    // close was 422 on POST /deals/:id/status. Checked before any INSERT/UPDATE so a refused win
+    // writes nothing, and in the same one sentence every door uses (`sales_linkage::deal_refusal`).
+    if matches!(flags, Some((true, _))) && contact_id.is_none() {
+        let name = blank(&req.name)
+            .or_else(|| existing.as_ref().map(|d| d.name.clone()))
+            .unwrap_or_default();
+        return Err(AppError::Validation(crate::sales_linkage::deal_refusal(
+            &name,
+        )));
+    }
     let company_id = resolve_company(
         state,
         tenant_id,
