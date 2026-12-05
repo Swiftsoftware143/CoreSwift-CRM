@@ -72,7 +72,15 @@ pub struct Calendar {
     #[serde(default)]
     pub sponsor_tag: Option<String>,
     /// The key a payment provider must present when reporting a completed sale.
-    #[serde(default)]
+    ///
+    /// NEVER serialised into a calendar payload (2026-12-05). It is a bearer credential: whoever
+    /// holds it can POST `/api/public/booking/payments/<provider>` and mark an order PAID. It has
+    /// its own door — `GET /api/booking/calendars/:id/payment-wiring` hands it to the owner so it
+    /// can be pasted into the payment provider, and `.../rotate` replaces it. Until this attribute
+    /// the key rode along in the LIST and DETAIL responses, so every signed-in workspace member
+    /// received it merely by opening the calendar screen; no screen ever read it from there
+    /// (measured: 0 references in the console's calendar module).
+    #[serde(default, skip_serializing)]
     pub payment_webhook_key: Option<String>,
     pub created_at: DateTime<Utc>,
 }
