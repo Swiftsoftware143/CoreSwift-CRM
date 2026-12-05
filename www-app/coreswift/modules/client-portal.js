@@ -23,9 +23,12 @@
 // and POST /api/portal-admin/revoke { email } ends the outstanding link AND any open session.
 // Every send is capped at three per client per hour and recorded in the audit trail, so the
 // Activity list answers "did we send it?" with a name and a time.
-let CPORTAL = { data: null, files: null, filesBy: null };
+let CPORTAL = { data: null, files: null, filesBy: null, query: '', state: '' };
 
 TAB_RENDERERS['client-portal'] = () => {
+  // The markup is rebuilt empty on every visit, so the filter must start empty too — otherwise the
+  // table would be filtered by a query the (fresh) box does not show.
+  CPORTAL.query = ''; CPORTAL.state = '';
   return pageHeader('Clients & portal',
     'Give a client their own sign-in to your portal — and see, per client, whether they were sent one, used it, or never had one') +
   '<div id="cportalStatus" style="margin:0 0 12px;color:var(--text-secondary)"></div>' +
@@ -42,6 +45,18 @@ TAB_RENDERERS['client-portal'] = () => {
       '<button class="btn btn-primary" data-ops="cportal-invite" onclick="cportalInviteFromForm()">Send sign-in link</button>' +
       '<button class="btn btn-secondary" data-ops="cportal-copy-new" onclick="cportalCopyFromForm()">Copy a link instead</button>' +
     '</div>' +
+  '</div></div>' +
+  '<div class="card" id="cportalFilterCard" style="margin-bottom:12px;display:none"><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+    '<input type="search" id="cportalSearch" class="input" placeholder="Search by name or email" style="flex:1;min-width:220px" oninput="cportalApplyFilter()">' +
+    '<select id="cportalState" class="input" style="width:auto" onchange="cportalApplyFilter()" aria-label="Filter by portal state">' +
+      '<option value="">Everyone</option>' +
+      '<option value="invited">Link ready</option>' +
+      '<option value="active">Signed in</option>' +
+      '<option value="expired">Expired</option>' +
+      '<option value="revoked">Access withdrawn</option>' +
+      '<option value="not_invited">Not invited</option>' +
+    '</select>' +
+    '<span id="cportalCount" style="font-size:13px;color:var(--text-secondary)"></span>' +
   '</div></div>' +
   '<div id="cportalPanel"><div class="loading-wrap"><div class="spinner"></div> Loading your clients...</div></div>' +
   '<div id="cportalActivity"></div>';
@@ -107,7 +122,8 @@ function cportalPaint(data) {
       let h = '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">' +
         '<div style="flex:1;min-width:240px"><strong>Your portal</strong>' +
         '<div style="font-family:ui-monospace,monospace;font-size:13px;margin-top:2px">' + escapeHtml(data.portal_url || ('https://portal.' + domain)) + '</div>' +
-        '<div style="color:var(--text-secondary);font-size:12px;margin-top:4px">Your clients sign in there with the link you send — no password to remember.</div></div>' +
+        '<div style="color:var(--text-secondary);font-size:12px;margin-top:4px">Your clients sign in there with the link you send — no password to remember.</div>' +
+        '<div id="cportalStorage" style="color:var(--text-secondary);font-size:12px;margin-top:2px"></div></div>' +
         '<button class="btn btn-ghost btn-sm" onclick="cportalCopyText(' + JSON.stringify(data.portal_url || ('https://portal.' + domain)).replace(/"/g, '&quot;') + ')">Copy portal address</button>' +
         '</div></div>';
       if (!entitled) {
@@ -118,44 +134,15 @@ function cportalPaint(data) {
           '</div></div>';
       }
       addressBox.innerHTML = h;
+      cportalLoadStorage();
     }
   }
   const panel = document.getElementById('cportalPanel');
   if (!panel) return;
+  const filterCard = document.getElementById('cportalFilterCard');
   const clients = (data && Array.isArray(data.clients)) ? data.clients : [];
-  if (!clients.length) {
-    panel.innerHTML = '<div class="card"><div class="card-body"><p style="color:var(--text-secondary);margin:0">' +
-      'No contacts with an email address yet. Add a client under Contacts — then their row appears here, ready to invite.</p></div></div>';
-  } else {
-    let h = '<div class="card"><div class="table-wrap"><table><thead><tr>' +
-      '<th>Client</th><th>Portal</th><th>Last sent</th><th>Files</th><th style="text-align:right">Actions</th>' +
-      '</tr></thead><tbody>';
-    clients.forEach(function (c) {
-      const email = String(c.email || '');
-      const name = c.name ? escapeHtml(c.name) : escapeHtml(email.split('@')[0]);
-      const canResend = c.state === 'expired' || c.state === 'active' || c.state === 'invited';
-      // Revoke only where there is something to end: a live link, or a session that may be open.
-      // A client never invited has neither, and offering the control would promise an action that
-      // does nothing (the API now refuses it in words as well).
-      const canRevoke = c.state === 'invited' || c.state === 'active';
-      h += '<tr data-client="' + escapeHtmlAttr(email) + '">' +
-        '<td><div style="font-weight:600">' + name + '</div>' +
-          '<div style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(email) + '</div></td>' +
-        '<td>' + cportalStateBadge(c) + '</td>' +
-        '<td style="font-size:13px">' + cportalSentLine(c) + '</td>' +
-        '<td>' + (c.files ? '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">' + c.files + '</button>' : '<span style="color:var(--text-secondary)">0</span>') + '</td>' +
-        '<td style="text-align:right;white-space:nowrap">' +
-          '<button class="btn btn-primary btn-xs" data-ops="cportal-send-' + escapeHtmlAttr(email) + '" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', true)">' +
-            (canResend ? 'Resend' : 'Invite') + '</button> ' +
-          '<button class="btn btn-secondary btn-xs" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', false)">Copy link</button> ' +
-          '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Files</button>' +
-          (canRevoke ? ' ' + '<button class="btn btn-ghost btn-xs" onclick="cportalRevoke(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Revoke</button>' : '') +
-        '</td></tr>';
-      h += '<tr class="cportal-files-row" style="display:none"><td colspan="5" style="background:var(--surface-2,#f8fafc)"></td></tr>';
-    });
-    h += '</tbody></table></div></div>';
-    panel.innerHTML = h;
-  }
+  if (filterCard) filterCard.style.display = clients.length > 1 ? '' : 'none';
+  cportalRenderTable();
   const act = document.getElementById('cportalActivity');
   if (act) {
     const rows = (data && Array.isArray(data.activity)) ? data.activity : [];
@@ -182,6 +169,102 @@ function cportalPaint(data) {
     }
     h += '</div></div>';
     act.innerHTML = h;
+  }
+}
+
+// Does this client match the box and the state picker? Search covers the name AND the address,
+// because an operator remembers one or the other, and a filter that only matched the visible name
+// would answer "no matches" for a row the operator can plainly see.
+function cportalMatches(c) {
+  const q = String(CPORTAL.query || '').trim().toLowerCase();
+  const st = CPORTAL.state || '';
+  if (st && c.state !== st) return false;
+  if (!q) return true;
+  return ((c.name || '') + ' ' + (c.email || '')).toLowerCase().indexOf(q) !== -1;
+}
+
+// The table is painted from CPORTAL.data every time, so filtering and the server's own order can
+// never disagree — and an action that reloads (invite/resend/revoke) keeps the operator's filter.
+function cportalRenderTable() {
+  const panel = document.getElementById('cportalPanel');
+  if (!panel) return;
+  const data = CPORTAL.data || {};
+  const clients = (data && Array.isArray(data.clients)) ? data.clients : [];
+  if (!clients.length) {
+    panel.innerHTML = '<div class="card"><div class="card-body"><p style="color:var(--text-secondary);margin:0">' +
+      'No contacts with an email address yet. Add a client under Contacts — then their row appears here, ready to invite.</p></div></div>';
+    return;
+  }
+  const shown = clients.filter(cportalMatches);
+  const count = document.getElementById('cportalCount');
+  if (count) {
+    count.textContent = (CPORTAL.query || CPORTAL.state)
+      ? ('Showing ' + shown.length + ' of ' + clients.length)
+      : (clients.length + (clients.length === 1 ? ' client' : ' clients'));
+  }
+  if (!shown.length) {
+    panel.innerHTML = '<div class="card"><div class="card-body"><p style="color:var(--text-secondary);margin:0">' +
+      'No client matches that search. Clear the box or choose “Everyone” to see them all.</p></div></div>';
+    return;
+  }
+  let h = '<div class="card"><div class="table-wrap"><table><thead><tr>' +
+    '<th>Client</th><th>Portal</th><th>Last sent</th><th>Files</th><th style="text-align:right">Actions</th>' +
+    '</tr></thead><tbody>';
+  shown.forEach(function (c) {
+    const email = String(c.email || '');
+    const name = c.name ? escapeHtml(c.name) : escapeHtml(email.split('@')[0]);
+    const canResend = c.state === 'expired' || c.state === 'active' || c.state === 'invited';
+    // Revoke only where there is something to end: a live link, or a session that may be open.
+    // A client never invited has neither, and offering the control would promise an action that
+    // does nothing (the API now refuses it in words as well).
+    const canRevoke = c.state === 'invited' || c.state === 'active';
+    h += '<tr data-client="' + escapeHtmlAttr(email) + '">' +
+      '<td><div style="font-weight:600">' + name + '</div>' +
+        '<div style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(email) + '</div></td>' +
+      '<td>' + cportalStateBadge(c) + '</td>' +
+      '<td style="font-size:13px">' + cportalSentLine(c) + '</td>' +
+      '<td>' + (c.files ? '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">' + c.files + '</button>' : '<span style="color:var(--text-secondary)">0</span>') + '</td>' +
+      '<td style="text-align:right;white-space:nowrap">' +
+        '<button class="btn btn-primary btn-xs" data-ops="cportal-send-' + escapeHtmlAttr(email) + '" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', true)">' +
+          (canResend ? 'Resend' : 'Invite') + '</button> ' +
+        '<button class="btn btn-secondary btn-xs" onclick="cportalSend(' + JSON.stringify(email).replace(/"/g, '&quot;') + ', false)">Copy link</button> ' +
+        '<button class="btn btn-ghost btn-xs" onclick="cportalShowFiles(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Files</button>' +
+        (canRevoke ? ' ' + '<button class="btn btn-ghost btn-xs" onclick="cportalRevoke(' + JSON.stringify(email).replace(/"/g, '&quot;') + ')">Revoke</button>' : '') +
+      '</td></tr>';
+    h += '<tr class="cportal-files-row" style="display:none"><td colspan="5" style="background:var(--surface-2,#f8fafc)"></td></tr>';
+  });
+  h += '</tbody></table></div></div>';
+  panel.innerHTML = h;
+}
+
+function cportalApplyFilter() {
+  const box = document.getElementById('cportalSearch');
+  const pick = document.getElementById('cportalState');
+  CPORTAL.query = box ? box.value : '';
+  CPORTAL.state = pick ? pick.value : '';
+  cportalRenderTable();
+}
+
+// What clients have actually filed, and whether uploads can work at all — the one read behind this
+// line is GET /api/portal-admin/settings, which existed with no caller. A failure leaves the line
+// empty rather than printing a zero it did not measure.
+async function cportalLoadStorage() {
+  const box = document.getElementById('cportalStorage');
+  if (!box) return;
+  try {
+    const d = await API.get('/portal-admin/settings');
+    const files = Number(d && d.files) || 0;
+    const bytes = Number(d && d.bytes) || 0;
+    const size = bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB'
+      : (bytes ? Math.max(1, Math.round(bytes / 1024)) + ' KB' : '0 KB');
+    box.innerHTML = 'Clients have filed <strong>' + files + '</strong> document' + (files === 1 ? '' : 's') +
+      ' through the portal (' + size + '). ' +
+      (d && d.storage_ready
+        ? 'File storage is ready, so uploads work.'
+        : 'File storage is not set up on this deployment, so uploads are refused.');
+    if (!(d && d.storage_ready)) box.style.color = 'var(--warning)';
+  } catch (e) {
+    box.textContent = '';
   }
 }
 
