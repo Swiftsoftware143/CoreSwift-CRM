@@ -15,6 +15,11 @@
 //!   t_bda9b277); the names are unchanged, so a client that called them before the cleanup calls the
 //!   same names today. Each translates its flat arguments into the console call it always meant and
 //!   hands it to `api_proxy`, so the handler keeps its own tenancy, validation and audit.
+//! * two **calendar branding** tools ([`BRANDING_TOOL_NAMES`], kanban t_76e3d6e4): read the look a
+//!   calendar's public booking page really paints, and set it the way the console's Look and feel
+//!   panel does. SET forwards to the same `PATCH /api/booking/calendars/:id` handler (same hex /
+//!   scheme / pattern checks, same 4.5:1 readability refusal); GET answers from
+//!   `branding::booking_branding`, the ONE function the public page also uses.
 //! * **training** ([`crate::training::mcp::TRAINING_TOOL_NAMES`]) and **cadence**
 //!   ([`crate::cadence::mcp::CADENCE_TOOL_NAMES`]) as named tools (kanban t_27a5f29a): the catalogue,
 //!   a pre-signed lesson link, a watch-position save, and the default follow-up cadence's read and
@@ -137,15 +142,18 @@ pub async fn door_for_bearer(
 }
 
 fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
-    let registry = register_calendar_mirror_tools(
-        register_booking_tools(
-            register_api_tool(
-                crate::cadence::mcp::register(
-                    crate::training::mcp::register(
-                        crate::growth::mcp::register(
-                            crm::register(
-                                reads::register(
-                                    custom_object_registry(state, allow_delete)?,
+    let registry = register_branding_tools(
+        register_calendar_mirror_tools(
+            register_booking_tools(
+                register_api_tool(
+                    crate::cadence::mcp::register(
+                        crate::training::mcp::register(
+                            crate::growth::mcp::register(
+                                crm::register(
+                                    reads::register(
+                                        custom_object_registry(state, allow_delete)?,
+                                        state,
+                                    ),
                                     state,
                                 ),
                                 state,
@@ -155,9 +163,9 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
                         state,
                     ),
                     state,
+                    allow_delete,
                 ),
                 state,
-                allow_delete,
             ),
             state,
         ),
@@ -914,6 +922,242 @@ fn register_booking_tools(mut reg: Registry, state: &AppState) -> Registry {
     reg
 }
 
+// ── calendar branding: the style system on the agent door (kanban t_76e3d6e4) ────────────────
+//
+// David's rule is UI + API + MCP for ONE capability. The console edits a calendar's look through
+// `PATCH /api/booking/calendars/:id`; the SET tool forwards to exactly that handler, so the same
+// validation (hex shape, scheme/pattern enums, the 4.5:1 readability refusal) runs and nothing is
+// stored half-applied. The GET tool answers from `crate::branding::booking_branding` — the ONE
+// function the public booking page also calls — so an agent reads the colours a visitor really sees.
+
+pub const BRANDING_TOOL_NAMES: [&str; 2] = [
+    "coreswift_booking_get_calendar_branding",
+    "coreswift_booking_set_calendar_branding",
+];
+
+fn branding_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "coreswift_booking_get_calendar_branding".to_string(),
+            description: "READ. The look a calendar's public booking page really paints: whether it \
+                          inherits the workspace's branding or carries its own, the ONE base colour, \
+                          the scheme model (monochromatic or analogous), the gradient and the \
+                          texture, and the APPLIED palette (button, highlight, page ground and the \
+                          label colour chosen for each). Computed by the same function the public \
+                          page uses, so it is what a visitor sees."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::read("Read a calendar's branding".to_string()),
+            min_role: Role::ReadOnly,
+        },
+        ToolSpec {
+            name: "coreswift_booking_set_calendar_branding".to_string(),
+            description: "WRITE. Set a calendar's public booking page look, exactly as the console's \
+                          Look and feel panel does: ONE base colour plus a scheme model, an optional \
+                          gradient and texture, an optional logo and font. The server generates the \
+                          button, highlight, tints and page ground and REFUSES a colour that cannot \
+                          carry readable text (4.5:1), with the reason in words; nothing broken is \
+                          stored. Omit a field to leave it alone; send an empty string (or null) \
+                          for colour to go back to inheriting the workspace's branding. Scoped to \
+                          your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."},
+                    "colour": {"type": "string", "description": "The ONE base colour as #rrggbb. Empty string or null clears the override and inherits the workspace colour."},
+                    "scheme": {"type": "string", "enum": ["monochromatic", "analogous"], "description": "How the palette is generated from the colour. Omit to leave unchanged."},
+                    "gradient": {"type": "boolean", "description": "Light gradient on headers and section backgrounds."},
+                    "pattern": {"type": "string", "enum": ["none", "dots", "grid", "diagonal"], "description": "Low-contrast background texture."},
+                    "logo_url": {"type": "string", "description": "https:// address, or empty to use the workspace logo."},
+                    "font": {"type": "string", "enum": ["system", "inter", "rounded", "geometric", "humanist", "serif", "mono"], "description": "Font stack. Omit to leave unchanged."},
+                    "ink": {"type": "string", "description": "Optional text colour #rrggbb. Refused if it is too close to the background to read."},
+                    "background": {"type": "string", "description": "Optional page background #rrggbb."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write("Set a calendar's booking-page branding".to_string()),
+            min_role: Role::Workspace,
+        },
+    ]
+}
+
+fn register_branding_tools(mut reg: Registry, state: &AppState) -> Registry {
+    for spec in branding_specs() {
+        let name = spec.name.clone();
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            let name = name.clone();
+            Box::pin(async move {
+                match name.as_str() {
+                    "coreswift_booking_get_calendar_branding" => {
+                        get_calendar_branding(&st, &ctx, args).await
+                    }
+                    "coreswift_booking_set_calendar_branding" => {
+                        set_calendar_branding(&st, &ctx, args).await
+                    }
+                    other => Err(ToolError::Internal(format!(
+                        "branding tool {other} has no handler"
+                    ))),
+                }
+            })
+        });
+    }
+    reg
+}
+
+fn booking_err_to_tool(e: crate::booking::BookingError) -> ToolError {
+    use crate::booking::BookingError as B;
+    match e {
+        B::NotFound(_) => ToolError::NotFound,
+        B::Invalid(m) | B::Conflict(m) => ToolError::Invalid(m),
+        B::Db(inner) => ToolError::Internal(format!("booking read: {inner}")),
+    }
+}
+
+fn tenant_of(ctx: &Ctx) -> Result<Uuid, ToolError> {
+    ctx.scope.ids().first().copied().ok_or(ToolError::NotFound)
+}
+
+async fn get_calendar_branding(
+    state: &AppState,
+    ctx: &Ctx,
+    args: Value,
+) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let calendar_id = uuid_arg(&args, "calendar_id")?;
+    let mut conn = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
+    let cal = crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err_to_tool)?;
+    let theme = cal.settings.get("theme").cloned().unwrap_or(Value::Null);
+    let branding = crate::branding::booking_branding(&state.db, tenant, &theme).await;
+    Ok(json!({
+        "calendar_id": calendar_id,
+        "calendar": { "name": cal.name, "slug": cal.slug },
+        "inherits_workspace": theme.get("brand").and_then(Value::as_str).is_none(),
+        "theme": theme,
+        "branding": branding,
+    }))
+}
+
+async fn set_calendar_branding(
+    state: &AppState,
+    ctx: &Ctx,
+    args: Value,
+) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let calendar_id = uuid_arg(&args, "calendar_id")?;
+    let mut conn = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
+    let cal = crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err_to_tool)?;
+    drop(conn);
+
+    // FIELD-BY-FIELD over the stored theme, so a colour-only call cannot erase the font or the logo.
+    let mut theme = cal
+        .settings
+        .get("theme")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !theme.is_object() {
+        theme = json!({});
+    }
+    {
+        let t = theme
+            .as_object_mut()
+            .ok_or_else(|| ToolError::Internal("theme is not an object".into()))?;
+        if let Some(v) = args.get("colour") {
+            let value = v.as_str().map(str::trim);
+            match value {
+                Some("") => {
+                    t.remove("brand");
+                }
+                Some(hex) => {
+                    t.insert("brand".into(), json!(hex.to_lowercase()));
+                }
+                None if v.is_null() => {
+                    t.remove("brand");
+                }
+                None => {
+                    return Err(ToolError::Invalid(
+                        "colour must be a hex string such as #de0a07, or empty to inherit".into(),
+                    ))
+                }
+            }
+        }
+        for (arg, field) in [
+            ("scheme", "scheme"),
+            ("pattern", "pattern"),
+            ("font", "font"),
+            ("logo_url", "logo_url"),
+            ("ink", "ink"),
+            ("background", "bg"),
+        ] {
+            if let Some(v) = args.get(arg) {
+                match v.as_str().map(str::trim) {
+                    Some("") => {
+                        t.remove(field);
+                    }
+                    Some(text) => {
+                        t.insert(field.into(), json!(text));
+                    }
+                    None if v.is_null() => {
+                        t.remove(field);
+                    }
+                    None => {
+                        return Err(ToolError::Invalid(format!("{arg} must be text")));
+                    }
+                }
+            }
+        }
+        if let Some(v) = args.get("gradient") {
+            let g = v
+                .as_bool()
+                .ok_or_else(|| ToolError::Invalid("gradient must be true or false".into()))?;
+            t.insert("gradient".into(), json!(g));
+        }
+    }
+
+    // THE CONSOLE'S OWN HANDLER, not a second writer: same shape check, same scheme/pattern enums,
+    // same 4.5:1 refusal, same audit. A refusal reaches the caller as an `invalid` tool error that
+    // carries the app's sentence.
+    let body = json!({ "settings": { "theme": theme } });
+    forward(
+        state,
+        ctx,
+        "PATCH",
+        &format!("/api/booking/calendars/{calendar_id}"),
+        body,
+    )
+    .await?;
+
+    let branding = crate::branding::booking_branding(&state.db, tenant, &theme).await;
+    Ok(json!({
+        "set": true,
+        "calendar_id": calendar_id,
+        "theme": theme,
+        "branding": branding,
+    }))
+}
+
 /// Hand a call to the app's own handler as this account, exactly as the console would. The
 /// `{status, body}` shape is the same one `coreswift_api` returns, so a model reads both the same way.
 pub(crate) async fn forward(
@@ -1181,6 +1425,31 @@ mod tests {
             .find(|s| s.name == "coreswift_booking_rotate_payment_key")
             .expect("the rotation tool ships");
         assert!(rotate.annotations.destructive);
+    }
+
+    #[test]
+    fn the_branding_tools_are_named_prefixed_and_gated() {
+        let names: Vec<String> = branding_specs().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, BRANDING_TOOL_NAMES.to_vec());
+        for spec in branding_specs() {
+            assert!(spec.name.starts_with("coreswift_booking_"));
+            assert!(!DOMAIN_TOOL_NAMES.contains(&spec.name.as_str()));
+        }
+        let write = branding_specs()
+            .into_iter()
+            .find(|s| s.name.ends_with("set_calendar_branding"))
+            .expect("the set tool ships");
+        assert_eq!(write.min_role, Role::Workspace);
+        assert!(
+            !key_role(true, "read_only").can(write.min_role),
+            "a read-only key must not repaint a public page"
+        );
+        let read = branding_specs()
+            .into_iter()
+            .find(|s| s.name.ends_with("get_calendar_branding"))
+            .expect("the get tool ships");
+        assert_eq!(read.min_role, Role::ReadOnly);
+        assert!(key_role(false, "read_only").can(read.min_role));
     }
 
     #[test]

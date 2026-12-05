@@ -403,6 +403,62 @@ pub async fn identity(pool: &PgPool, tenant_id: Uuid) -> Identity {
     }
 }
 
+/// The branding object a PUBLIC booking page paints, for one calendar's theme.
+///
+/// ONE implementation, shared by the public endpoint and the MCP tools: the workspace's columns are
+/// the default, the calendar's own `settings.theme` wins field by field, and the palette is generated
+/// once by [`palette::resolve`] (so contrast rules are enforced in exactly one place). `None` when the
+/// workspace row cannot be read at all, which the page treats as "use the default look".
+pub async fn booking_branding(pool: &PgPool, tenant_id: Uuid, theme: &Value) -> Option<Value> {
+    let row: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT jsonb_build_object(\
+                 'name', coalesce(NULLIF(btrim(branding_name), ''), NULLIF(btrim(brand_support_name), ''), name),\
+                 'primary', NULLIF(btrim(primary_color), ''),\
+                 'accent', NULLIF(btrim(accent_color), ''),\
+                 'logo_url', NULLIF(btrim(logo_url), '')\
+             ),\
+             COALESCE(brand_style, '{}'::jsonb)\
+           FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (mut b, workspace_style) = row?;
+    let primary_column = b
+        .get("primary")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let style = palette::resolve(&style_spec(&primary_column, &workspace_style, theme));
+    if let Some(o) = b.as_object_mut() {
+        if let Some(logo) = theme
+            .get("logo_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            o.insert("logo_url".into(), json!(logo));
+        }
+        o.insert(
+            "primary".into(),
+            style.get("primary").cloned().unwrap_or(Value::Null),
+        );
+        o.insert(
+            "accent".into(),
+            style.get("accent").cloned().unwrap_or(Value::Null),
+        );
+        // `color` is the flat key older pages read; it carries the generated highlight.
+        o.insert(
+            "color".into(),
+            style.get("accent").cloned().unwrap_or(Value::Null),
+        );
+        o.insert("style".into(), style);
+    }
+    Some(b)
+}
+
 /// The style a booking page paints for ONE calendar.
 ///
 /// The workspace's own choices are the default: `tenants.primary_color` is the ONE chosen colour and

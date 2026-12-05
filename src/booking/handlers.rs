@@ -1385,66 +1385,16 @@ pub async fn public_calendar(
     // theme fields were stored but nothing on the customer-facing page read them, so every booking link
     // opened a default indigo form. The workspace's own brand name, colour and logo travel with the
     // calendar now, and the page paints them; a workspace with no branding set keeps the default look.
-    let brand_row: Option<(Value, Value)> = sqlx::query_as(
-        "SELECT jsonb_build_object(\
-                 'name', coalesce(NULLIF(btrim(branding_name), ''), NULLIF(btrim(brand_support_name), ''), name),\
-                 'primary', NULLIF(btrim(primary_color), ''),\
-                 'accent', NULLIF(btrim(accent_color), ''),\
-                 'logo_url', NULLIF(btrim(logo_url), '')\
-             ),\
-             COALESCE(brand_style, '{}'::jsonb)\
-           FROM tenants WHERE id = $1",
-    )
-    .bind(cal.tenant_id)
-    .fetch_optional(&pool)
-    .await
-    .ok()
-    .flatten();
-    // THE STYLE SYSTEM REACHES THE PAGE (kanban t_76e3d6e4, David 2026-12-05). The page
-    // read `logo_url` and the name but never the colour, so every booking link painted the default
+    // THE STYLE SYSTEM REACHES THE PAGE (kanban t_76e3d6e4, David 2026-12-05). The page read
+    // `logo_url` and the name but never the colour, so every booking link painted the default
     // indigo; and one flat colour cannot express a scheme model, a gradient or a texture.
     //
     // The workspace's own choices are the default; a per-CALENDAR theme wins field by field (one
     // workspace can run two brands from two calendars, stored on the calendar — no new table). The
-    // palette is generated HERE, once, so the page interpolates nothing and the console can show the
-    // identical swatches. `color` stays for older pages; it now carries the generated highlight.
-    let branding = brand_row.map(|(mut b, workspace_style)| {
-        let theme = cal.settings.get("theme").cloned().unwrap_or(Value::Null);
-        let primary_column = b
-            .get("primary")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let style = crate::branding::palette::resolve(&crate::branding::style_spec(
-            &primary_column,
-            &workspace_style,
-            &theme,
-        ));
-        if let Some(o) = b.as_object_mut() {
-            if let Some(logo) = theme
-                .get("logo_url")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                o.insert("logo_url".into(), serde_json::json!(logo));
-            }
-            o.insert(
-                "primary".into(),
-                style.get("primary").cloned().unwrap_or(Value::Null),
-            );
-            o.insert(
-                "accent".into(),
-                style.get("accent").cloned().unwrap_or(Value::Null),
-            );
-            o.insert(
-                "color".into(),
-                style.get("accent").cloned().unwrap_or(Value::Null),
-            );
-            o.insert("style".into(), style);
-        }
-        b
-    });
+    // palette is generated in `branding::booking_branding`, the ONE implementation the console's
+    // preview and the MCP tools also call, so no surface can disagree about a colour.
+    let theme = cal.settings.get("theme").cloned().unwrap_or(Value::Null);
+    let branding = crate::branding::booking_branding(&pool, cal.tenant_id, &theme).await;
     // THE PAYMENT TRAVELS WITH THE PRODUCT (2026-11-24). A position may carry its own checkout, so the
     // page is told, per product, WHEN it is paid for and WHERE — resolved here once (position, then
     // calendar, then the kind's default) instead of being re-derived in the browser. Only the https
