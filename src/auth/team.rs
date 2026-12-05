@@ -407,8 +407,9 @@ pub async fn invite_member(
             format!("{} has been added. We emailed {} their password for this workspace.", invited.name, invited.email)
         } else {
             format!(
-                "{} has been added, but the email carrying the password could not be sent. Share the \
-                 sign-in address and use \"Set a password\" in their profile, or ask us to resend it.",
+                "{} has been added, but the email carrying the password could not be sent. Press \
+                 \"Email them a reset link\" beside their name in the team list to send a one-hour \
+                 sign-in link, or share the sign-in address and use \"Set a password\" in their profile.",
                 invited.name
             )
         },

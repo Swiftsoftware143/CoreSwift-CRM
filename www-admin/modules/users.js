@@ -175,6 +175,8 @@ TAB_LOADERS['users'] = async () => {
               escapeHtml(u.name || '—'),
               escapeHtml(u.email || '—') + ((u.is_probe || isProbeOwner(u.email))
                 ? ' <span class="badge badge-warning" title="a deliberate test/probe workspace — a harness artifact, not a person">probe</span>'
+                : '') + (u.password_undelivered
+                ? ' <span class="badge badge-warning" title="This seat\'s password email never went out, so the person has no way in until somebody sends them a reset. Use Send reset on this row.">never got the login email</span>'
                 : ''),
               `<span class="badge ${u.role==='agency_admin'?'badge-primary':'badge-muted'}">${escapeHtml(roleLabel(u.role))}</span>` +
                 (u.tenant_name ? ` <span style="font-size:12px;color:var(--text-secondary)">${escapeHtml(u.tenant_name)}</span>` : ''),

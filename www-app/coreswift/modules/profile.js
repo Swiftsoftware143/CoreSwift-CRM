@@ -646,7 +646,11 @@ function teamPeopleHtml(d) {
       ? '<span style="color:var(--text-muted)">Removed</span>'
       : '<span style="color:var(--success,#34d399)">Active</span>';
     var warn = m.password_undelivered
-      ? '<div style="font-size:.75rem;color:var(--warning,#fbbf24)">The password email did not go out — ask them to use “Forgot password”.</div>'
+      ? '<div style="font-size:.75rem;color:var(--warning,#fbbf24)">The password email did not go out, so this person has no way in yet.' +
+        (canManage && m.is_active !== false && !m.is_owner && !m.is_me
+          ? ' <button class="btn btn-ghost btn-xs" style="margin-left:4px" onclick="resendSeatLogin(\'' + escapeHtmlAttr(String(m.id)) + '\',\'' + escapeHtmlAttr(m.email || '') + '\',this)">Email them a reset link</button>'
+          : ' Ask them to use "Forgot password".') +
+        '</div>'
       : '';
     var action = '';
     if (canManage && m.is_active !== false) {
@@ -668,6 +672,32 @@ function teamPeopleHtml(d) {
     '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Added</th><th>Status</th><th></th></tr></thead>' +
     '<tbody>' + body + '</tbody></table></div>' +
     '<p style="color:var(--text-secondary);font-size:.8rem;margin:10px 0 0">Removing somebody takes their access away and puts their conversations and inboxes back in the workspace. Nothing is deleted.</p>');
+}
+
+// A SEAT WHOSE PASSWORD MAIL NEVER WENT OUT (kanban follow-up to t_d841df4f). The roster already
+// said "the password email did not go out" and then left the owner with advice; the one thing an
+// owner can actually do from here is send the app's own one-hour reset link to that address, which
+// is the same route the login page's "Forgot password" uses (POST /api/auth/forgot-password).
+// The warning stays on the row afterwards on purpose: the latch records that the ORIGINAL mail
+// failed, and this press cannot prove the new one was delivered — so the sentence must not become
+// "all good" on a hopeful click. The server's own reply is what gets shown, never a promise we
+// invented.
+async function resendSeatLogin(id, email, btn) {
+  if (!email) { toast('That seat has no address to send a link to.', 'error'); return; }
+  if (btn && btn.disabled) return;
+  var label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+  try {
+    var r = await API.post('/auth/forgot-password', { email: email });
+    var msg = (r && (r.message || r.detail)) || 'If that address is registered, a one-hour sign-in link is on its way.';
+    toast(msg, 'success');
+    if (btn) btn.textContent = 'Link sent — send another';
+  } catch (e) {
+    toast('The link could not be sent: ' + ((e && e.message) || e), 'error');
+    if (btn) btn.textContent = label;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function inviteTeammate() {

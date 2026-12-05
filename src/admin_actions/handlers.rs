@@ -1052,6 +1052,13 @@ pub async fn list_all_users(
         /// "no plan" is a real state, never something to print as a guessed "Free").
         plan_slug: Option<String>,
         plan_name: Option<String>,
+        /// true when the credentials/password mail for this seat never went out
+        /// (`users.password_undelivered`, latched by signup, a team invite and the portfolio mint).
+        /// The seat is real either way — the person simply has no password — so the operator's list
+        /// has to say so instead of drawing an ordinary row and leaving the owner to discover it
+        /// when the teammate says they cannot sign in. `Send reset` beside it is the working
+        /// remedy (POST /api/auth/forgot-password).
+        password_undelivered: bool,
     }
 
     // ── PORTFOLIO IS NOT A CUSTOMER LIST (David, 2026-11-21) ──────────────────────────────────
@@ -1093,7 +1100,8 @@ pub async fn list_all_users(
                   u.created_at::text AS created_at,
                   EXISTS (SELECT 1 FROM portfolio_companies pc WHERE pc.account_tenant_id = u.tenant_id) AS is_portfolio,
                   EXISTS (SELECT 1 FROM tenants pt WHERE pt.id = u.tenant_id AND pt.probe_harness IS NOT NULL) AS is_probe,
-                  pl.slug AS plan_slug, pl.name AS plan_name
+                  pl.slug AS plan_slug, pl.name AS plan_name,
+                  COALESCE(u.password_undelivered, false) AS password_undelivered
            FROM users u
            LEFT JOIN tenants t ON t.id = u.tenant_id
            -- THE PLAN THE WORKSPACE IS ON. An operator reading this list could not tell which
