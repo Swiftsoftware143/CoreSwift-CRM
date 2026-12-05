@@ -61,6 +61,27 @@ pub struct ProfileHealthStatus {
     pub trial_expired: bool,
 }
 
+/// One row of GET /api/monitoring/account-health/profiles — what the console's picker shows.
+#[derive(Debug, Serialize)]
+pub struct ProfileListRow {
+    pub id: Uuid,
+    pub label: String,
+    pub unit: Option<String>,
+    pub current_state: Option<String>,
+    pub last_activity_at: Option<chrono::DateTime<Utc>>,
+}
+
+/// The workspace that owns a business profile: the row's OWN `tenant_id` when set — the column every
+/// read in this app scopes by (see `account::export`) — else the workspace of its linked user, for a
+/// row written before `tenant_id` was populated by its creator (kanban t_d075e1d8). A row with neither
+/// answers `None`, which every caller turns into the same 404 a missing id gets.
+const PROFILE_OWNER_SQL: &str = r#"
+    SELECT COALESCE(bp.tenant_id, u.tenant_id)
+    FROM business_profiles bp
+    LEFT JOIN users u ON u.id = bp.user_id
+    WHERE bp.id = $1
+"#;
+
 // ---------------------------------------------------------------------------
 // POST /api/account-health/check
 // ---------------------------------------------------------------------------
@@ -427,19 +448,17 @@ pub async fn record_milestone(
         )));
     }
 
-    // Look up the tenant_id for this profile
-    let tenant_id: Uuid = sqlx::query_scalar(
-        r#"
-        SELECT u.tenant_id
-        FROM business_profiles bp
-        JOIN users u ON bp.user_id = u.id
-        WHERE bp.id = $1
-        "#,
-    )
-    .bind(r.business_profile_id)
-    .fetch_one(&s.db)
-    .await
-    .map_err(|_| AppError::NotFound("Business profile not found".to_string()))?;
+    // Resolve the profile's OWNER workspace (its own tenant_id, else its user's), then require it to
+    // be the caller's. The check is done on the resolved owner, not on a fresh lookup after the
+    // milestone is written, so a foreign id is refused before any row exists (t_d075e1d8).
+    let owner: Option<Uuid> = sqlx::query_scalar(PROFILE_OWNER_SQL)
+        .bind(r.business_profile_id)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(|e| AppError::Internal(format!("Database error: {}", e)))?
+        .flatten();
+    let tenant_id =
+        owner.ok_or_else(|| AppError::NotFound("Business profile not found".to_string()))?;
 
     // TENANCY: a profile that belongs to someone else's workspace answers 404, exactly as a profile
     // that does not exist does — the caller learns nothing about other tenants' rows. The platform
@@ -536,11 +555,17 @@ pub async fn profile_health_status(
     Path(profile_id): Path<Uuid>,
 ) -> ApiResult<impl IntoResponse> {
     // Verify profile exists
-    // business_profiles.user_id is NULLABLE: a profile with no linked user is REAL data, and the
-    // lookup below already degrades gracefully (the bind matches no `users` row -> 404 "User not
-    // found"). Decoding it as `Uuid` made the same request a 500 before it got that far (t_d6eeea96).
-    let profile = sqlx::query_as::<_, (Uuid, Option<Uuid>)>(
-        "SELECT id, user_id FROM business_profiles WHERE id = $1",
+    // business_profiles.user_id is NULLABLE. Decoding it as `Uuid` made this a 500 before it got to
+    // the read (t_d6eeea96); it is decoded as Option and the health/activity read below degrades to
+    // "no signal, no events" rather than refusing a row the workspace legitimately owns.
+    // One lookup answers both questions: whose row it is (`tenant_id`, else its linked user's
+    // workspace) and which entity its health/activity belong to. A profile with no linked user is
+    // REAL data (t_d6eeea96) and is read by the workspace that owns the row instead of 404ing.
+    let profile = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+        r#"SELECT bp.user_id, COALESCE(bp.tenant_id, u.tenant_id)
+           FROM business_profiles bp
+           LEFT JOIN users u ON u.id = bp.user_id
+           WHERE bp.id = $1"#,
     )
     .bind(profile_id)
     .fetch_optional(&s.db)
@@ -548,16 +573,9 @@ pub async fn profile_health_status(
     .map_err(|e| AppError::Internal(format!("Database error: {}", e)))?
     .ok_or_else(|| AppError::NotFound("Business profile not found".to_string()))?;
 
-    let (_pid, user_id) = profile;
-
-    // Get tenant_id from user
+    let (user_id, owner) = profile;
     let tenant_id =
-        sqlx::query_scalar::<_, Option<Uuid>>("SELECT tenant_id FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(&s.db)
-            .await?
-            .flatten()
-            .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+        owner.ok_or_else(|| AppError::NotFound("Business profile not found".to_string()))?;
 
     // TENANCY: reading another workspace's profile activity is exactly the cross-tenant read the
     // fleet forbids. A foreign id answers the SAME 404 a missing one does (never 403, which would
@@ -633,4 +651,74 @@ pub async fn profile_health_status(
     };
 
     Ok((StatusCode::OK, Json(json!(status))))
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/monitoring/account-health/profiles
+// ---------------------------------------------------------------------------
+
+/// List the business profiles the CALLING workspace owns, for the console's picker.
+///
+/// Until this route existed the console had to ask the operator to paste a profile id by hand, so the
+/// account-health screen was unusable without reading the database (kanban t_d075e1d8). The list is
+/// scoped by the same owner rule the two account-health routes enforce — the row's own `tenant_id`,
+/// falling back to its linked user's workspace for legacy rows — so it can never enumerate another
+/// tenant's profiles, and a platform admin does not get a cross-workspace dump here (the console
+/// screen is a workspace tool; an operator with a foreign id still reaches it through the two routes).
+pub async fn list_profiles(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let caller = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let rows = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<chrono::DateTime<Utc>>,
+        ),
+    >(
+        r#"
+        SELECT bp.id,
+               bp.business_name,
+               bp.name,
+               bp.unit::text,
+               bp.current_state::text,
+               bp.last_activity_at
+        FROM business_profiles bp
+        LEFT JOIN users u ON u.id = bp.user_id
+        WHERE bp.tenant_id = $1
+           OR (bp.tenant_id IS NULL AND u.tenant_id = $1)
+        ORDER BY COALESCE(bp.last_activity_at, bp.created_at) DESC NULLS LAST
+        LIMIT 200
+        "#,
+    )
+    .bind(caller)
+    .fetch_all(&s.db)
+    .await
+    .map_err(|e| AppError::Internal(format!("Failed to list business profiles: {}", e)))?;
+
+    let profiles: Vec<ProfileListRow> = rows
+        .into_iter()
+        .map(
+            |(id, business_name, name, unit, current_state, last_activity_at)| ProfileListRow {
+                id,
+                // `business_name` is the column the profile writers set; `name` is the legacy label.
+                // A row with neither still gets a stable, readable label instead of an empty option.
+                label: business_name
+                    .filter(|v| !v.trim().is_empty())
+                    .or_else(|| name.filter(|v| !v.trim().is_empty()))
+                    .unwrap_or_else(|| "Business profile".to_string()),
+                unit,
+                current_state,
+                last_activity_at,
+            },
+        )
+        .collect();
+
+    Ok((StatusCode::OK, Json(json!({ "profiles": profiles }))))
 }

@@ -19,6 +19,7 @@ async function loadMonitoringTab() {
   try {
     const health = await API.get('/monitoring/health');
     const thresholds = famList(await API.get('/monitoring/thresholds'), 'thresholds');
+    const profiles = famList(await API.get('/monitoring/account-health/profiles'), 'profiles');
     let h = '<div class="stats-grid">' +
       '<div class="stat-card accent"><div class="stat-icon">🧠</div><div class="stat-value">' + (health.score !== undefined ? health.score : '—') + '</div><div class="stat-label">Health score</div></div>' +
       '<div class="stat-card"><div class="stat-icon">🚦</div><div class="stat-value">' + fh(health.risk_level) + '</div><div class="stat-label">Risk level</div></div>' +
@@ -30,10 +31,19 @@ async function loadMonitoringTab() {
           return [fh(t.name), fh(t.metric), fh(t.operator), t.value, fh(t.risk_level),
             '<button class="btn btn-ghost btn-xs" onclick="monDeleteThreshold(\'' + t.id + '\')">Delete</button>'];
         }), 'No thresholds configured.'), '');
-    h += '<br>' + card('Account-health signal',
-      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
-        '<div><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Business profile id</label>' +
-        '<input type="text" id="monProfile" placeholder="uuid" style="padding:8px;min-width:300px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)"></div>' +
+    // The account-health card. The workspace's profiles come from the app itself now (t_d075e1d8):
+    // the screen used to ask the operator to paste a profile id copied from the database, which is not
+    // something a customer can do. With no profiles the card says so in plain words instead of
+    // offering controls that can only fail.
+    const profileOptions = profiles.map(function (p) {
+      const state = p.current_state ? ' — ' + String(p.current_state).replace(/_/g, ' ') : '';
+      return '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(p.label) + escapeHtml(state) + '</option>';
+    }).join('');
+    h += '<br>' + card('Account-health signal', profiles.length ?
+      ('<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
+        '<div><label for="monProfile" style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Business profile</label>' +
+        '<select id="monProfile" style="padding:8px;min-width:300px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)">' +
+        profileOptions + '</select></div>' +
         '<button class="btn btn-secondary btn-sm" onclick="monCheckProfile()">Load status</button>' +
       '</div>' +
       '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:12px">' +
@@ -43,12 +53,12 @@ async function loadMonitoringTab() {
           '<option value="first_campaign">First campaign</option><option value="first_automation">First automation</option></select></div>' +
         '<button class="btn btn-primary btn-sm" onclick="monRecordMilestone()">Record</button>' +
       '</div>' +
-      // Written for the person using the screen, not for us (t_f621aa30): the old text explained our
-      // own API gaps ("flagged for the owner") to a customer. The tenant-scoping gap it described is
-      // tracked as its own defect card; it does not belong in the product's own words.
-      '<p class="config-hint">Paste the business profile id from your account when you record a milestone. ' +
-      'The id is not listed here yet, so copy it from the business profile you created.</p>' +
-      '<div id="monProfileOut" style="margin-top:12px"></div>', '');
+      '<p class="config-hint">Pick a profile to see its health, then record a milestone against it. ' +
+      'A milestone is added to the profile\'s activity and lifts its health score.</p>' +
+      '<div id="monProfileOut" style="margin-top:12px"></div>')
+      :
+      ('<p style="color:var(--text-secondary);margin:0">No business profiles in this workspace yet. ' +
+       'A profile shows up here as soon as one is created for this workspace.</p>'), '');
     el.innerHTML = h;
   } catch (e) { famErr(el, 'Monitoring', e); }
 }
@@ -92,9 +102,10 @@ function monDeleteThreshold(id) {
   });
 }
 async function monCheckProfile() {
-  const pid = (document.getElementById('monProfile').value || '').trim();
+  const pidEl = document.getElementById('monProfile');
+  const pid = pidEl ? (pidEl.value || '').trim() : '';
   const out = document.getElementById('monProfileOut');
-  if (!pid) { toast('Enter a business profile id', 'error'); return; }
+  if (!pid) { toast('Choose a business profile first', 'error'); return; }
   try {
     const s = await API.get('/monitoring/account-health/status/' + pid);
     out.innerHTML = '<pre style="white-space:pre-wrap;font-size:.78rem;color:var(--text-secondary)">' +
@@ -102,8 +113,9 @@ async function monCheckProfile() {
   } catch (e) { famErr(out, 'Account health status', e); }
 }
 async function monRecordMilestone() {
-  const pid = (document.getElementById('monProfile').value || '').trim();
-  if (!pid) { toast('Enter a business profile id first', 'error'); return; }
+  const pidEl = document.getElementById('monProfile');
+  const pid = pidEl ? (pidEl.value || '').trim() : '';
+  if (!pid) { toast('Choose a business profile first', 'error'); return; }
   try {
     await API.post('/monitoring/account-health/milestone', {
       business_profile_id: pid, milestone_type: document.getElementById('monMilestone').value

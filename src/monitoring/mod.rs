@@ -39,6 +39,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/account-health/status/:profile_id",
             axum::routing::get(account_health_handler::profile_health_status),
         )
+        .route(
+            "/account-health/profiles",
+            axum::routing::get(account_health_handler::list_profiles),
+        )
         // Plan gating — the admin controls this module per plan
         // (the module & feature registry is the source of truth for the admin UI — see src/module_registry).
         .layer(axum::middleware::from_fn_with_state(
