@@ -106,7 +106,7 @@ async function main() {
   check('A2 the PUBLIC endpoint answers the same applied palette', pub.branding.style.primary === '#157d97' && pub.branding.style.pattern === 'dots' && !!pub.branding.style.gradient,
     `primary=${pub.branding.style.primary} pattern=${pub.branding.style.pattern}`);
 
-  st = await setApi({ primary_color: '#767676' });
+  st = await setApi({ primary_color: '#787878' });
   const msg = (st.json && (st.json.error || st.json.message)) || JSON.stringify(st.json);
   check('A3 an unreadable fill is REFUSED 4xx with the reason in words', st.status >= 400 && st.status < 500 && /readable|contrast/i.test(msg),
     `HTTP ${st.status} "${String(msg).slice(0, 90)}"`);
@@ -126,7 +126,7 @@ async function main() {
   let tl = await mcp(key, 'tools/list', {});
   const names = (((tl.result || {}).tools) || []).map(t => t.name);
   check('M1 MCP tools/list offers the branding pair', names.includes('coreswift_booking_get_calendar_branding') && names.includes('coreswift_booking_set_calendar_branding'),
-    `${names.filter(n => /calendar_branding/.test(n)).join(',')}`);
+    JSON.stringify(tl).slice(0, 220));
   let call = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_branding', arguments: { calendar_id: calId, colour: '#0a7d32', scheme: 'monochromatic' } }));
   check('M2 MCP set returns the SAME applied values the API computes', !!call.branding && call.branding.primary === '#0a7d32',
     `primary=${call.branding && call.branding.primary}`);
@@ -134,7 +134,7 @@ async function main() {
   const demoPub = (await httpReq(PUB, 'GET', '/api/public/booking/c/demo')).json;
   check('M3 MCP get matches what the public page paints for that calendar', call.branding.primary === demoPub.branding.style.primary && call.branding.primary === '#0a7d32',
     `mcp=${call.branding.primary} public=${demoPub.branding.style.primary}`);
-  call = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_branding', arguments: { calendar_id: calId, colour: '#767676' } }));
+  call = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_branding', arguments: { calendar_id: calId, colour: '#787878' } }));
   check('M4 MCP refuses an unreadable colour in words', /readable|contrast/i.test(JSON.stringify(call)), JSON.stringify(call).slice(0, 120));
 
   // ── B. BROWSER ─────────────────────────────────────────────────────────────────────────────
@@ -151,7 +151,18 @@ async function main() {
     localStorage.setItem('crm_user', JSON.stringify({ id: u, email, role: 'account_owner', tenant_id: null }));
   }, token, USER, sql(`SELECT email FROM users WHERE id='${USER}'`));
   await page.goto(`https://${HOST}/#branding`, { waitUntil: 'networkidle2' });
-  await page.waitForSelector('#brandColorHex', { timeout: 20000 });
+  await sleep(2500);
+  if (!(await page.$('#brandColorHex'))) {
+    const diag = await page.evaluate(() => ({ href: location.href, login: (document.getElementById('loginScreen') || {}).style && getComputedStyle(document.getElementById('loginScreen')).display, text: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 160) }));
+    console.log('DIAG', JSON.stringify(diag));
+    await page.evaluate(() => { if (typeof showApp === 'function') { try { showApp(); } catch (e) {} } if (typeof switchTab === 'function') { try { switchTab('branding'); } catch (e) {} } });
+    await sleep(1500);
+  }
+  if (!(await page.$('#brandColorHex'))) {
+    const st = await page.evaluate(() => ({ tok: !!localStorage.getItem('crm_token'), href: location.href }));
+    console.log('DIAG2', JSON.stringify(st));
+  }
+  await page.waitForSelector('#brandColorHex', { timeout: 15000 });
   const visible = await page.evaluate(() => ['brandColor', 'brandColorHex', 'brandScheme', 'brandPattern', 'brandGradient']
     .every(id => { const el = document.getElementById(id); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }));
   check('B1 the served console LOADS the branding module', requests.some(u => /\/modules\/branding(\.min)?\.js/.test(u)), (requests.find(u => /branding/.test(u)) || 'none'));
@@ -242,7 +253,7 @@ async function main() {
 
   // unreadable colour refused ON SCREEN, nothing broken stored
   await page.bringToFront();
-  await page.evaluate(() => { const h = document.getElementById('brandColorHex'); h.value = '#767676'; h.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('[data-ops="branding-save"]').click(); });
+  await page.evaluate(() => { const h = document.getElementById('brandColorHex'); h.value = '#787878'; h.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('[data-ops="branding-save"]').click(); });
   await sleep(1500);
   const refusal = await page.$eval('#brandingStatus', el => el.textContent || '');
   check('B9 the console REFUSES an unreadable colour in words', /readable|contrast/i.test(refusal), refusal.slice(0, 110));

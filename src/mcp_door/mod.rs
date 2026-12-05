@@ -1144,7 +1144,7 @@ async fn set_calendar_branding(
         state,
         ctx,
         "PATCH",
-        &format!("/api/booking/calendars/{calendar_id}"),
+        &format!("booking/calendars/{calendar_id}"),
         body,
     )
     .await?;
