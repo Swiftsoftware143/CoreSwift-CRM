@@ -996,7 +996,10 @@ function bkThemePanel(cal) {
       '<label>Font<select id="bkThFont">' + fonts.map(function (f) {
         return '<option value="' + f[0] + '"' + ((t.font || 'system') === f[0] ? ' selected' : '') + '>' + f[1] + '</option>';
       }).join('') + '</select></label>' +
-      '<label>Logo address (https)<input id="bkThLogo" placeholder="https://…/logo.png" value="' + escapeHtml(t.logo_url || '') + '"></label>' +
+      '<label>Logo for this booking page<input type="file" id="bkThLogoFile" accept="image/png,image/jpeg,image/gif,image/webp" onchange="bkUploadLogo(this)"><span class="muted" style="font-weight:400">PNG, JPEG, GIF or WebP. A large image is shrunk for you. It goes on this page, and becomes your workspace logo everywhere else too.</span></label>' +
+      '<label>Or paste a logo address (https)<input id="bkThLogo" placeholder="https://…/logo.png" value="' + escapeHtml(t.logo_url || '') + '" oninput="bkPaintLogoPreview()"><span class="muted" style="font-weight:400">Leave it empty to use your workspace logo.</span></label>' +
+      '<div id="bkThLogoPreview" style="margin:0 0 10px">' + bkLogoPreviewHtml(t.logo_url) + '</div>' +
+      '<div class="bk-form"><label>&nbsp;</label><div style="padding-top:6px"><button type="button" class="btn btn-secondary btn-sm" onclick="bkUseWorkspaceLogo()">Use my workspace logo</button> <button type="button" class="btn btn-ghost btn-sm" onclick="bkClearLogo()">Remove from this page</button></div></div>' +
       '<label>Checkout link for paid items<input id="bkCheckout" placeholder="https://…/pay" value="' + escapeHtml((cal.settings && cal.settings.checkout_url) || '') + '"><span class="muted" style="font-weight:400">When a booking costs money, the buyer is sent here with their reference. Leave empty and the thank-you page says a payment link is coming.</span></label>' +
     '</div>' +
     '<button class="btn btn-primary" onclick="bkSaveTheme()">Save look</button>' +
@@ -1011,8 +1014,10 @@ async function bkSaveTheme() {
     bg: document.getElementById('bkThBg').value,
     font: document.getElementById('bkThFont').value
   };
-  var logo = (document.getElementById('bkThLogo').value || '').trim();
-  if (logo) theme.logo_url = logo;
+  // ALWAYS written, including empty (2026-12-05): before this, the field only sent a logo when it
+  // was non-empty, so an owner who cleared it stayed stuck with the wrong picture. An empty value is
+  // valid server-side and the public page then falls back to the workspace logo.
+  theme.logo_url = (document.getElementById('bkThLogo').value || '').trim();
   try {
     var checkout = (document.getElementById('bkCheckout').value || '').trim();
     await bkCall('PATCH', '/calendars/' + BK.current, {
@@ -1022,6 +1027,99 @@ async function bkSaveTheme() {
     bkRender();
     bkFlash('Look saved — your booking page uses it now.');
   } catch (e) { bkFlash(e.message, false); }
+}
+
+/* A logo the owner can SEE and PICK, instead of a URL they must host somewhere else first
+ * (2026-12-05). The panel used to ask for a pasted https address — the only picture surface in this
+ * app that did — so an owner whose logo was on their laptop had no way to put it on the booking page,
+ * and one whose logo was already uploaded under Branding had to go and find its address. The upload
+ * writes the SAME workspace logo the Branding screen writes (POST /api/account/branding/logo, the
+ * only writer of tenants.logo_url), and this page's theme then points at the served copy. */
+var BK_LOGO_MAX_BYTES = 2031616;
+
+function bkLogoAbsolute(u) {
+  var s = String(u || '').trim();
+  if (!s) return '';
+  if (/^https:\/\//i.test(s)) return s;
+  if (s.charAt(0) === '/') return location.origin + s;
+  return '';
+}
+
+function bkLogoPreviewHtml(u) {
+  var abs = bkLogoAbsolute(u);
+  if (!abs) {
+    return '<span class="muted" style="font-size:12.5px">No logo of its own — the page shows your workspace logo, or just your business name if you have none.</span>';
+  }
+  return '<img src="' + escapeHtml(abs) + '" alt="Logo preview" style="height:44px;width:auto;max-width:220px;object-fit:contain;border-radius:6px;background:#fff;padding:4px;border:1px solid #e2e8f0">';
+}
+
+function bkPaintLogoPreview() {
+  var box = document.getElementById('bkThLogoPreview');
+  var f = document.getElementById('bkThLogo');
+  if (box) box.innerHTML = bkLogoPreviewHtml(f ? f.value : '');
+}
+
+async function bkUploadLogo(input) {
+  if (!input || !input.files || !input.files[0]) return;
+  var file = input.files[0];
+  var toSend = file;
+  if (file.size > BK_LOGO_MAX_BYTES - 65536) {
+    bkFlash('Shrinking that image so it fits…');
+    try { toSend = await window.csShrinkImage(file, BK_LOGO_MAX_BYTES - 65536, 1600); } catch (_) { toSend = null; }
+    if (!toSend || toSend.size > BK_LOGO_MAX_BYTES - 65536) {
+      bkFlash('That image could not be shrunk to fit — please choose a smaller one.', false);
+      return;
+    }
+  }
+  var fd = new FormData();
+  var name = (toSend !== file)
+    ? (String(file.name || 'logo').replace(/\.[^.]+$/, '') + '.jpg')
+    : (file.name || 'logo');
+  fd.append('file', toSend, name);
+  try {
+    var res = await fetch('/api/account/branding/logo', {
+      method: 'POST', headers: { 'Authorization': 'Bearer ' + STATE.token }, body: fd,
+    });
+    if (!res.ok) {
+      var detail = '';
+      try { var j = await res.json(); detail = (j && (j.message || j.error)) || ''; } catch (_) {}
+      throw new Error(detail || ('HTTP ' + res.status));
+    }
+    var d = await res.json();
+    var abs = bkLogoAbsolute(d && d.logo_url);
+    var field = document.getElementById('bkThLogo');
+    if (field) field.value = abs;
+    bkPaintLogoPreview();
+    await bkSaveTheme();
+    bkFlash('Logo uploaded and saved — your booking page uses it now.');
+  } catch (e) {
+    bkFlash('Could not upload that image: ' + e.message, false);
+  } finally {
+    input.value = '';
+  }
+}
+
+async function bkUseWorkspaceLogo() {
+  try {
+    var d = await API.get('/account/branding');
+    var abs = bkLogoAbsolute(d && d.logo_url);
+    if (!abs) {
+      bkFlash('Your workspace has no logo yet — upload one here, or add it under Branding.', false);
+      return;
+    }
+    var field = document.getElementById('bkThLogo');
+    if (field) field.value = abs;
+    bkPaintLogoPreview();
+    await bkSaveTheme();
+    bkFlash('Saved — this page uses your workspace logo.');
+  } catch (e) { bkFlash('Could not read your workspace logo: ' + e.message, false); }
+}
+
+function bkClearLogo() {
+  var field = document.getElementById('bkThLogo');
+  if (field) field.value = '';
+  bkPaintLogoPreview();
+  bkSaveTheme();
 }
 
 /* Who hears about a booking, when to remind them, and what tag the contact gets. Three lists saved
