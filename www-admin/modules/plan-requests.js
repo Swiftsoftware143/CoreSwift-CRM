@@ -85,7 +85,7 @@ async function loadPlanRequestsTab() {
       const actions = mintBtn + seatBtn + buttons;
       return [
         escapeHtml(r.tenant_name || 'Signup \u2014 no workspace yet'),
-        escapeHtml(r.requested_by || '\u2014'),
+        escapeHtml(r.requested_by || '\u2014') + selfRequestChip(r),
         '<strong>' + escapeHtml(r.plan_name || r.plan_slug || '\u2014') + '</strong>' +
           (r.plan_slug ? '<div style="font-size:11px;color:var(--text-muted)">' + escapeHtml(r.plan_slug) + '</div>' : '') +
           // WHAT THE ASK IS WORTH (2026-12-03). The operator decides the sale on this row; the
@@ -247,3 +247,4 @@ TAB_RENDERERS['plan-requests'] = () => {
   };
 
 TAB_LOADERS['plan-requests'] = async () => { await loadPlanRequestsTab(); };
+function selfRequestChip(r){try{var u=JSON.parse(localStorage.getItem("crm_user")||"null")||{};var me=String(u.email||"").toLowerCase(),them=String(r&&r.contact_email||"").toLowerCase();if(me&&them&&me===them){return ' <span class="badge badge-muted" title="This request came from your own workspace - no customer is waiting">Your own request</span>'}}catch(e){}return ""}
