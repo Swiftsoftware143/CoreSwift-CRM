@@ -456,8 +456,12 @@
       // line is a courtesy, the tiles are the product.
       try {
         (function askLimits() {
-          var parts = window.location.pathname.split('/').filter(Boolean);
-          var last = parts.length ? decodeURIComponent(parts[parts.length - 1]) : '';
+          // THE CALENDAR'S OWN SLUG, resolved once at the top of this page (a ?c= link, a
+          // /book/<name> and a /b/<name> all reach here). Deriving it from the path's last segment
+          // instead made an app-host ?c= link ask a calendar called "book.html" for its limits: the
+          // request 404'd and the visitor was never told that more dates open later, so a short list
+          // read as a closed door on the page that exists to sell the slot.
+          var last = (cal.slug || SLUG || '');
           if (!last) return;
           fetch('/api/public/booking/c/' + encodeURIComponent(last) + '/limits',
                 { headers: { 'Accept': 'application/json' } })
