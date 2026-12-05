@@ -1335,7 +1335,9 @@ fn price(items: &[ResolvedItem], bundles: &[Bundle]) -> Quote {
 
 fn validate_items(items: &[OrderItemInput]) -> Result<()> {
     if items.is_empty() || items.len() > MAX_ITEMS {
-        return Err(BookingError::invalid("an order needs 1-{MAX_ITEMS} items"));
+        return Err(BookingError::invalid(format!(
+            "an order needs 1-{MAX_ITEMS} items"
+        )));
     }
     Ok(())
 }
