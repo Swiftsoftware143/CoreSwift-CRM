@@ -33,7 +33,7 @@ const PROBE_EMAIL = `probe-minify-${STAMP}@local.coreswift`;
 const PROBE_PASS = `ProbeMinify!${STAMP}`;
 
 const TREE = {
-  tenant: { dir: '/opt/swift/nginx/www-app/coreswift/modules', expect: 42, host: HOST_T, tabs: ['dashboard', 'contacts', 'tasks', 'tickets', 'analytics', 'feedback'] },
+  tenant: { dir: '/opt/swift/nginx/www-app/coreswift/modules', expect: 43, host: HOST_T, tabs: ['dashboard', 'contacts', 'tasks', 'tickets', 'analytics', 'feedback'] },
   admin: { dir: '/opt/swift/nginx/www-admin/coreswift/modules', expect: 53, host: HOST_A, tabs: ['dashboard', 'tickets', 'features-plans', 'users', 'tenants', 'plan-requests', 'tasks', 'integrations', 'feedback'] },
 };
 

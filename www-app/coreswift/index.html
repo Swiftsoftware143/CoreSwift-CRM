@@ -127,6 +127,20 @@ a:hover{color:var(--accent-hover)}
 .header-left{display:flex;align-items:center;gap:12px}
 .header-title{font-size:1.1rem;font-weight:600}
 .header-right{display:flex;align-items:center;gap:12px}
+/* Global data search (contacts, companies, deals). The sidebar box finds SCREENS; this one
+   searches records through GET /api/dashboard/search/query. */
+.gsearch{position:relative;flex:1 1 260px;max-width:420px;min-width:180px;margin-left:12px}
+.gsearch input{width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text-primary);font-size:13px;font-family:inherit}
+.gsearch input::placeholder{color:var(--text-secondary,#64748b)}
+.gsearch input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px rgba(37,99,235,.15)}
+.gsearch-results{position:absolute;top:calc(100% + 6px);left:0;right:0;display:none;z-index:2000;max-height:60vh;overflow:auto;background:var(--bg-card,var(--bg-secondary));border:1px solid var(--border);border-radius:10px;box-shadow:0 14px 34px rgba(0,0,0,.35);padding:4px 0}
+.gsearch-results.open{display:block}
+.gsearch-group{padding:6px 12px 2px;font-size:.7rem;letter-spacing:.05em;text-transform:uppercase;color:var(--text-secondary,#64748b)}
+.gsearch-item{display:block;width:100%;text-align:left;padding:8px 12px;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
+.gsearch-item:hover,.gsearch-item.active{background:var(--bg-secondary)}
+.gsearch-item small{display:block;margin-top:2px;font-size:.75rem;color:var(--text-secondary,#64748b)}
+.gsearch-empty{padding:12px;font-size:.85rem;color:var(--text-secondary,#64748b)}
+@media (max-width:700px){.header-left{flex-wrap:wrap;row-gap:4px}.gsearch{flex:1 1 100%;max-width:none;margin:2px 0 0}}
 .user-btn{display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);color:var(--text-primary);cursor:pointer;font-size:.85rem;transition:all .2s}
 .user-btn:hover{background:var(--bg-hover)}
 .avatar{width:28px;height:28px;border-radius:50%;background:var(--accent);display:flex;align-items:center;justify-content:center;font-weight:600;font-size:.75rem;color:#fff;flex-shrink:0}
@@ -523,6 +537,15 @@ tr:hover td{background:var(--bg-hover)}
     <header class="header">
       <div class="header-left">
         <span class="header-title" id="pageTitle">Dashboard</span>
+        <!-- Global DATA search (contacts, companies, deals). Distinct from #sidebarSearch, which
+             filters the list of screens. Ctrl/Cmd+K focuses it; results open their own editor. -->
+        <div class="gsearch">
+          <input id="globalSearch" type="search" autocomplete="off" role="combobox" aria-expanded="false"
+                 aria-controls="gsearchResults" aria-label="Search contacts, companies and deals"
+                 data-ops="global-search-input"
+                 placeholder="Search contacts, companies, deals…  ⌘K">
+          <div class="gsearch-results" id="gsearchResults" role="listbox" aria-label="Search results"></div>
+        </div>
       </div>
       <div class="header-right">
         <button id="themeToggle" class="btn btn-ghost btn-sm" onclick="themeToggle()" title="Switch day / night mode" style="margin-right:6px">🌙</button>
@@ -630,6 +653,7 @@ tr:hover td{background:var(--bg-hover)}
 <script src="/modules/custom-objects.min.js?v=a6ce12505b"></script>
 <script src="/inline-guide-widget.js?v=20261126b"></script>
 <script src="/modules/inbox-mail.min.js?v=6b7aae0ec0"></script>
+<script src="/modules/search.min.js?v=471e0c1e70"></script>
 
 <!--B209-FEEDBACK-APP-->
 <!-- feedback from inside the customer app: posts to /api/v1/feedback -->
