@@ -546,6 +546,18 @@ async fn console_update(
 
     let flags = writer::status_flags_pub(req.status.as_deref())?;
 
+    // A WON DEAL MUST NAME A PERSON — THE FOURTH DOOR (2026-12-04). `set_status` (the console's
+    // "Mark won" and the outside push) refuses a win with no contact attached, because such a sale
+    // counts toward nobody's lifetime value. This PATCH door carried the same `status` field and
+    // skipped the rule entirely: measured live, PATCH {"status":"won"} on a contact-less console
+    // deal answered 200 and set is_won, while POST /deals/:id/status answered 422 with the same
+    // request. The refusal is checked BEFORE the UPDATE so a refused win writes nothing.
+    if matches!(flags, Some((true, _))) && contact_id.is_none() && existing.contact_id.is_none() {
+        return Err(AppError::Validation(crate::sales_linkage::deal_refusal(
+            &existing.name,
+        )));
+    }
+
     // A currency the console sends is normalized and validated; a blank one keeps the deal's own.
     let currency: Option<String> = match writer::blank_pub(&req.currency) {
         None => None,
@@ -616,9 +628,29 @@ async fn console_update(
         .bind(writer::blank_pub(&req.notes))
         .bind(req.metadata.clone())
         .bind(owner_id)
-        .bind(flags.map(|f| f.0))
-        .bind(flags.map(|f| f.1))
-        .bind(writer::blank_pub(&req.lost_reason))
+        // A STATUS CHANGE IS NOT THIS UPDATE'S JOB EITHER (2026-12-04). Writing is_won/is_lost here
+        // set the badge and left the card in its old stage: the board and the flags disagreed, the
+        // won/lost stage move never ran (so no stage history and no stage hook fired), and the
+        // purchase ledger, the contact rule and the contact score that `set_status` owns were all
+        // skipped. Measured live: PATCH {"status":"won"} answered 200 with is_won=true while the
+        // deal sat in "New Lead". The flags are therefore left untouched when `status` is present
+        // and the transition runs through the ONE status writer below — the same rule the stage
+        // comment above states for stage_id.
+        .bind(if req.status.is_some() {
+            None
+        } else {
+            flags.map(|f| f.0)
+        })
+        .bind(if req.status.is_some() {
+            None
+        } else {
+            flags.map(|f| f.1)
+        })
+        .bind(if req.status.is_some() {
+            None
+        } else {
+            writer::blank_pub(&req.lost_reason)
+        })
         .bind(req.exchange_rate)
         .bind(rate_date)
         .fetch_one(&state.db)
@@ -641,13 +673,32 @@ async fn console_update(
     )
     .await?;
 
+    let mut out = row;
     if let Some(sid) = wanted_stage {
         if sid != existing.stage_id {
             let (moved, _) = writer::move_stage(state, tenant, existing.id, sid, actor).await?;
-            return Ok(moved);
+            out = moved;
         }
     }
-    Ok(row)
+    // A `status` ON THIS PATCH GOES THROUGH THE ONE STATUS WRITER (2026-12-04). `set_status` moves
+    // the deal to the pipeline's won/lost stage (so the board and the badge agree), fires the stage
+    // hooks and history, feeds the purchase ledger, refuses a win with no contact attached and
+    // re-scores the contact on a real transition. This door wrote the flags alone and did none of
+    // it. Applied after the explicit stage move so `status: won/lost` wins, exactly as the field's
+    // own doc promises.
+    if let Some(status) = req.status.as_deref() {
+        let closed = writer::set_status(
+            state,
+            tenant,
+            existing.id,
+            status,
+            req.lost_reason.as_deref(),
+            actor,
+        )
+        .await?;
+        return Ok(closed);
+    }
+    Ok(out)
 }
 
 pub async fn delete(
