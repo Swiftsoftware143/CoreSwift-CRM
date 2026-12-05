@@ -440,10 +440,10 @@ tr:hover td{background:var(--bg-hover)}
         <span class="nav-icon">🗺️</span>
         <span class="nav-text">Roadmap</span>
       </a>
-      <a class="nav-item" href="https://swiftsoftware.net/coreswift-feedback" target="_blank" rel="noopener" style="text-decoration:none">
-        <span class="nav-icon">💬</span>
-        <span class="nav-text">Feedback</span>
-      </a>
+      <!-- The Feedback nav item is a REAL screen now (the customer's own words, read from
+           GET /api/feedback and worked with PATCH /api/feedback/:id). The marketing page that used
+           to sit here carried a mailto: form, so it could not show a single message a customer
+           had actually sent from their console. -->
       <button class="collapse-btn" onclick="toggleSidebar()">
         <span id="collapseIcon">◀</span>
         <span class="nav-text">Collapse</span>
@@ -508,7 +508,7 @@ tr:hover td{background:var(--bg-hover)}
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
-<script src="/modules/core.min.js?v=c9de12ca21"></script>
+<script src="/modules/core.min.js?v=974ac692c1"></script>
 <script src="/modules/tickets.min.js?v=ba108618ba"></script>
 <script src="/modules/features-plans.min.js?v=824d8f6e8d"></script>
 <script src="/modules/training.min.js?v=884cfc4d71"></script>
@@ -560,7 +560,7 @@ tr:hover td{background:var(--bg-hover)}
 <script src="/modules/webhooks.min.js?v=aace998a62"></script>
 <script src="/modules/audit-log.min.js?v=6a64adf1c6"></script>
 <script src="/modules/monitoring.min.js?v=e9d770b53d"></script>
-<script src="/modules/inbox-mail.min.js?v=f87105fb04"></script>
+<script src="/modules/inbox-mail.min.js?v=f5ad031d0b"></script>
 <script src="/inline-guide-widget.js?v=20261119a"></script>
 </body>
 </html>

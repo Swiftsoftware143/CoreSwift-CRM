@@ -423,6 +423,13 @@ const ADMIN_MENU = [
   // source='plan_request' and the plan in `plan_slug`, so it is NOT the Support Tickets tab:
   // that list is the OPERATOR's own workspace only and could never show a customer's ask.
   { id:'plan-requests', icon:'📥', label:'Plan Requests' },
+  // THE CUSTOMER'S OWN WORDS (read, 2026-12-04): POST /api/feedback has been writing rows since
+  // kanban B209 and the operator queue that reads them (TAB_RENDERERS['feedback'] +
+  // GET/PATCH /api/feedback) has been in inbox-mail.js the whole time — but no menu entry ever
+  // named it, so the ONLY "Feedback" link in this sidebar opened the marketing page at
+  // swiftsoftware.net/coreswift-feedback, whose form is a `mailto:`. The working queue could be
+  // reached only by typing the tab id. This is the entry that makes the queue one click away.
+  { id:'feedback', icon:'💬', label:'Feedback' },
   // REMOVE TEST ROWS (kanban t_dcd01365): the standing cleanup David approved on 2026-11-30 —
   // a row that proves from itself that it is a test row may go without a per-row approval.
   // Dry run first, typed word to commit, tier C and machinery never selectable.
