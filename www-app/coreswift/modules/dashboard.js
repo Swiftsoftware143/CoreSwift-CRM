@@ -35,6 +35,35 @@ function dashWonValue(stats) {
     ? '—'
     : plMoney(stats.total_revenue, PL_CURRENCY || '');
 }
+
+// Open pipeline: the money still in play, and how many deals carry it. Every tile on this screen
+// names its own source, and this one's is GET /api/deals/report — whose per-pipeline `reporting`
+// block is ALREADY converted to the workspace's reporting currency (`unconverted_count` names any
+// deal that had no rate, so the figure can say so instead of quietly leaving it out). Same rule as
+// won value: one number per currency, never dollars added to euros (David, 2026-11-20).
+// Returns null when the route did not answer, so the tile paints '—' rather than a fabricated 0.
+function dashOpenTotals(report) {
+  if (!report || !Array.isArray(report.reports)) return null;
+  const byCur = {};
+  let deals = 0, unconverted = 0, seen = false;
+  report.reports.forEach(function (r) {
+    if (!r) return;
+    const rep = r.reporting || {};
+    const cur = rep.currency || r.currency || '';
+    const v = Number(rep.open_value);
+    if (isFinite(v)) { byCur[cur] = (byCur[cur] || 0) + v; seen = true; }
+    const c = Number(rep.open_count);
+    if (isFinite(c)) { deals += c; seen = true; }
+    const u = Number(rep.unconverted_count);
+    if (isFinite(u)) unconverted += u;
+  });
+  if (!seen) return null;
+  const keys = Object.keys(byCur);
+  const text = keys.length > 1
+    ? keys.map(function (c) { return plMoney(byCur[c], c); }).join(' + ')
+    : plMoney(keys.length ? byCur[keys[0]] : 0, keys.length ? keys[0] : (PL_CURRENCY || ''));
+  return { deals: deals, text: text, unconverted: unconverted };
+}
 /* tab registry entry moved out of the base literal */
 TAB_RENDERERS['dashboard'] = () => {
     return pageHeader('Dashboard', 'Overview of your CRM performance') +
@@ -56,6 +85,7 @@ TAB_LOADERS['dashboard'] = async () => {
     //   Pipelines     -> GET /api/pipelines       (the tenant's ACTIVE pipelines — the read its tab makes)
     //   Open Tickets  -> GET /api/tickets/stats   (count of status = 'open')
     //   Tracked Links -> GET /api/tracked-links   (the tenant's links)
+    //   Open Deals / Open Pipeline -> GET /api/deals/report (per-pipeline reporting currency)
     // A source that does not answer (module off -> 402, endpoint down) renders '—', never a fabricated
     // 0. Two tiles were DROPPED because there is no source to name: "Emails Sent" (nothing in this API
     // exposes a sent-email count) and "Events This Week" (GET /api/events filters by source /
@@ -74,11 +104,12 @@ TAB_LOADERS['dashboard'] = async () => {
     const cnt = (v) => (typeof v === 'number' && isFinite(v)) ? v : '—';
     const money = (v) => (typeof v === 'number' && isFinite(v)) ? '$' + v.toFixed(2) : '—';
     try {
-      const [statsS, pipesS, ticketsS, linksS] = await Promise.all([
+      const [statsS, pipesS, ticketsS, linksS, dealsS] = await Promise.all([
         source('/dashboard/stats'), source('/pipelines'), source('/tickets/stats'),
-        source('/tracked-links')
+        source('/tracked-links'), source('/deals/report')
       ]);
       const stats = statsS.value, pipes = pipesS.value, tickets = ticketsS.value, links = linksS.value;
+      const openTotals = dashOpenTotals(dealsS.value);
       // The tile that IS gated names the LEVEL that carries it, and nothing else: the plan row
       // settles it (support_tickets is false on Free and present on every paid plan), so the note
       // does not depend on checkPlan() having landed yet — first paint said "this plan" otherwise.
@@ -90,6 +121,11 @@ TAB_LOADERS['dashboard'] = async () => {
           { icon:'🏢', label:'Companies', value: cnt(stats && stats.total_companies) },
           { icon:'🎯', label:'Opportunities', value: cnt(stats && stats.total_opportunities) },
           { icon:'💰', label:'Won Deal Value', value: dashWonValue(stats) },
+          { icon:'🤝', label:'Open Deals', value: openTotals ? cnt(openTotals.deals) : '—', note: dealsS.gated ? 'On paid plans' : '', tip: dealsS.note },
+          { icon:'📊', label:'Open Pipeline', value: openTotals ? openTotals.text : '—',
+            note: openTotals && openTotals.unconverted > 0
+              ? (openTotals.unconverted + (openTotals.unconverted === 1 ? ' deal without a rate' : ' deals without a rate'))
+              : (dealsS.gated ? 'On paid plans' : ''), tip: dealsS.note },
           { icon:'📈', label:'Pipelines', value: cnt(pipes && Array.isArray(pipes.pipelines) ? pipes.pipelines.length : null) },
           { icon:'🎫', label:'Open Tickets', value: cnt(tickets && tickets.open), note: gateNote, tip: ticketsS.note },
           { icon:'🔗', label:'Tracked Links', value: cnt(links && Array.isArray(links.links) ? links.links.length : null) },
