@@ -143,7 +143,7 @@ fn render_vars(vars: &serde_json::Value, app_name: &str, app_url: &str) -> serde
 /// legacy shape), so a template that would be mailed with literal braces is reported instead of
 /// shipped. A `{{key}}` token must be name-shaped; a single-brace token is reported only when the
 /// name is one of `known_fields`, which keeps an HTML template's CSS out of the report.
-fn leftover_placeholders(rendered: &str, known_fields: &[&str]) -> Vec<String> {
+pub(crate) fn leftover_placeholders(rendered: &str, known_fields: &[&str]) -> Vec<String> {
     let chars: Vec<char> = rendered.chars().collect();
     let mut found: Vec<String> = Vec::new();
     let mut i = 0;

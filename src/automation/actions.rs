@@ -296,6 +296,71 @@ async fn exec_notify(db: &PgPool, rule: &AutomationRule, tenant_id: Uuid) -> Res
     Ok(())
 }
 
+/// The merge fields an AUTOMATION email can fill from the record it fired for.
+///
+/// The template editor advertises the server's own list (`GET /api/email-templates/merge-fields`),
+/// so this must fill that same vocabulary or the screen would promise tokens that arrive as literal
+/// braces. What an automation knows is the CONTACT it fired for plus the workspace's brand — there is
+/// no plan, token or password in an automation, and those stay unresolved on purpose (a credential
+/// placeholder that cannot be filled refuses the send in `exec_send_email`).
+async fn merge_vars(
+    db: &PgPool,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+    to: &str,
+) -> serde_json::Value {
+    let contact: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = if entity_type == "contact" {
+        sqlx::query_as(
+            "SELECT first_name, last_name, email, company FROM contacts \
+                  WHERE id=$1 AND tenant_id=$2",
+        )
+        .bind(entity_id)
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
+    let (first, last, email, company) = contact.unwrap_or((None, None, None, None));
+    let first = first.unwrap_or_default();
+    let last = last.unwrap_or_default();
+    let name = format!("{} {}", first, last).trim().to_string();
+    let email = email
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| to.to_string());
+    let account_name: Option<String> = sqlx::query_scalar("SELECT name FROM tenants WHERE id=$1")
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    let brand = crate::branding::load(db, tenant_id).await;
+    let logo_url = brand
+        .as_ref()
+        .and_then(|b| b.resolve_logo_url(crate::email::APP_URL))
+        .unwrap_or_default();
+    serde_json::json!({
+        "name": name,
+        "first_name": first,
+        "last_name": last,
+        "email": email,
+        "company": company.unwrap_or_default(),
+        "account_name": account_name.unwrap_or_default(),
+        "app_name": "CoreSwift CRM",
+        "app_url": crate::email::APP_URL,
+        "brand_name": brand.as_ref().map(|b| b.brand_name.clone()).unwrap_or_default(),
+        "logo_url": logo_url,
+    })
+}
+
 /// Execute send_email action — sends an email via the comms provider
 async fn exec_send_email(
     db: &PgPool,
@@ -331,33 +396,94 @@ async fn exec_send_email(
         .or(contact_email)
         .ok_or_else(|| AppError::Validation("No recipient email available".into()))?;
 
-    let subject = rule
+    // ── THE TEMPLATE'S OWN SUBJECT AND BODY, RENDERED FOR THIS CONTACT (measured 2026-12-05) ──────
+    // Two defects lived here, both visible to a customer:
+    //   * only the template's BODY was loaded, so a rule that named a template mailed the rule's
+    //     placeholder subject `Automated Message` and threw the template's subject away;
+    //   * nothing substituted merge fields, so an operator's `Hi {{name}}` reached the recipient as
+    //     the literal text `Hi {{name}}` — the registry lane (`email::send_template_email`) renders,
+    //     warns on unresolved fields and refuses a literal credential placeholder, and this lane
+    //     did none of it.
+    // The fields an automation can know are the contact it fired for plus the workspace's brand, so
+    // the same `{{name}}` / `{{first_name}}` / `{{brand_name}}` vocabulary the template editor
+    // advertises is what gets filled here.
+    let configured_subject = rule
         .action_config
         .get("subject")
         .and_then(|v| v.as_str())
-        .unwrap_or("Automated Message");
+        .unwrap_or("");
     let body = rule
         .action_config
         .get("body")
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let body_text = if !body.is_empty() {
-        body.to_string()
-    } else if let Some(tid) = template_id {
-        // Load template body
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT body FROM message_templates WHERE id=$1 AND tenant_id=$2",
-        )
-        .bind(Uuid::parse_str(tid).unwrap_or(Uuid::nil()))
-        .bind(tenant_id)
-        .fetch_optional(db)
-        .await?
-        .flatten()
-        .unwrap_or_else(|| "No template body".to_string())
+    let (template_subject, template_body) = if body.is_empty() {
+        match template_id {
+            Some(tid) => {
+                let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                    "SELECT subject, body FROM message_templates WHERE id=$1 AND tenant_id=$2",
+                )
+                .bind(Uuid::parse_str(tid).unwrap_or(Uuid::nil()))
+                .bind(tenant_id)
+                .fetch_optional(db)
+                .await?;
+                match row {
+                    Some((subj, b)) => (
+                        subj.filter(|s| !s.trim().is_empty()),
+                        b.filter(|b| !b.trim().is_empty()),
+                    ),
+                    None => (None, None),
+                }
+            }
+            None => (None, None),
+        }
     } else {
-        "Automated message".to_string()
+        (None, None)
     };
+
+    let raw_subject = if !configured_subject.trim().is_empty() {
+        configured_subject.to_string()
+    } else {
+        template_subject.unwrap_or_else(|| "Automated Message".to_string())
+    };
+    let raw_body = if !body.is_empty() {
+        body.to_string()
+    } else {
+        template_body.unwrap_or_else(|| "Automated message".to_string())
+    };
+
+    let vars = merge_vars(db, tenant_id, entity_type, entity_id, &to).await;
+    let subject = crate::email::render_template(&raw_subject, &vars);
+    let body_text = crate::email::render_template(&raw_body, &vars);
+    let known = crate::email::get_merge_fields("default");
+    for (field, text) in [("subject", subject.as_str()), ("body", body_text.as_str())] {
+        let leftover = crate::email::leftover_placeholders(text, &known);
+        if leftover.is_empty() {
+            continue;
+        }
+        // A literal `{{password}}`/`{{token}}` is a broken message, not a cosmetic defect — the
+        // registry lane refuses it and so does this one (never mail a credential placeholder).
+        if leftover
+            .iter()
+            .any(|k| k.as_str() == "password" || k.as_str() == "token")
+        {
+            tracing::error!(
+                tenant = %tenant_id, rule = %rule.id, field, placeholders = ?leftover,
+                "automation email REFUSED — a credential placeholder could not be filled"
+            );
+            return Err(AppError::Validation(format!(
+                "This automation's template carries {{{{{}}}}} in its {field}, which this message \
+                 cannot fill. Nothing was sent.",
+                leftover[0]
+            )));
+        }
+        tracing::warn!(
+            tenant = %tenant_id, rule = %rule.id, field, placeholders = ?leftover,
+            "automation email placeholder is UNRESOLVED and will be sent literally — templates use \
+             {{key}} double braces and only contact/brand fields can be filled"
+        );
+    }
 
     // Insert into outbound_messages for delivery — marked as the AUTOMATION lane so it leaves from
     // the account's `mg.<domain>` subdomain, never the main domain a human's replies arrive on
@@ -373,7 +499,7 @@ async fn exec_send_email(
     .bind(msg_id)
     .bind(tenant_id)
     .bind(&to)
-    .bind(subject)
+    .bind(&subject)
     .bind(&body_text)
     .bind(automation_domain.as_deref())
     .execute(db)
