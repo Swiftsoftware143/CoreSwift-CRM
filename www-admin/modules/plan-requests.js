@@ -72,7 +72,8 @@ async function loadPlanRequestsTab() {
       const seatBtn = (r.tenant_id && r.plan_slug && r.plan_on_sale !== false && state !== 'closed')
         ? '<button class="btn btn-primary btn-xs" data-ops="plan-request-seat" onclick="seatPlanRequest(\''
           + escapeHtmlAttr(r.id) + '\',\'' + escapeHtmlAttr(r.tenant_id) + '\',\''
-          + escapeHtmlAttr(r.plan_slug) + '\',this)">Seat this plan</button> '
+          + escapeHtmlAttr(r.plan_slug) + '\',this,\''
+          + escapeHtmlAttr(String(r.requested_billing_cycle || 'monthly')) + '\')">Seat this plan</button> '
         : '';
       // NO WORKSPACE YET: the request came from someone with no account (the public $1 Inbox form,
       // or a signup that asked for a plan before confirming). "Seat this plan" needs a tenant; this
@@ -88,12 +89,17 @@ async function loadPlanRequestsTab() {
         escapeHtml(r.requested_by || '\u2014') + selfRequestChip(r),
         '<strong>' + escapeHtml(r.plan_name || r.plan_slug || '\u2014') + '</strong>' +
           (r.plan_slug ? '<div style="font-size:11px;color:var(--text-muted)">' + escapeHtml(r.plan_slug) + '</div>' : '') +
-          // WHAT THE ASK IS WORTH (2026-12-03). The operator decides the sale on this row; the
-          // amount the plan's own record carries belongs beside its name, not one screen away in
-          // Billing & Plans. Absent for a plan row the catalogue no longer holds.
-          (typeof r.plan_price_monthly === 'number' && r.plan_price_monthly > 0
-            ? '<div style="font-size:11px;color:var(--text-secondary)">$' + r.plan_price_monthly.toFixed(2) + '/mo</div>'
-            : '') +
+          // WHAT THE ASK IS WORTH (2026-12-03; interval added 2026-12-05). The operator decides the
+          // sale on this row, and the amount the customer pressed belongs beside the plan's name —
+          // as an ANNUAL figure when they pressed "Request yearly", not the monthly price with the
+          // real interval buried in the note. `requested_price` comes from the plan's own row for
+          // the interval asked at; the monthly price remains the fallback for older rows.
+          (typeof r.requested_price === 'number' && r.requested_price > 0
+            ? '<div style="font-size:11px;color:var(--text-secondary)">$' + r.requested_price.toFixed(2) +
+              (String(r.requested_billing_cycle || '') === 'yearly' ? '/yr' : '/mo') + '</div>'
+            : (typeof r.plan_price_monthly === 'number' && r.plan_price_monthly > 0
+              ? '<div style="font-size:11px;color:var(--text-secondary)">$' + r.plan_price_monthly.toFixed(2) + '/mo</div>'
+              : '')) +
           // A request for a plan NOT on sale yet cannot be seated and cannot be charged; say so on
           // the row instead of letting the operator discover it at the seat step.
           (r.plan_on_sale === false
@@ -151,8 +157,10 @@ async function setPlanRequestState(id, state, btn) {
 // the catalogue carries. A workspace already at or above the asked tier is closed with a neutral
 // status and its plan is NOT touched — closing a stale request must never demote a customer who
 // has since moved higher.
-async function seatPlanRequest(id, tenantId, planSlug, btn) {
+async function seatPlanRequest(id, tenantId, planSlug, btn, cycle) {
   if (!id || !tenantId || !planSlug) return;
+  const billingCycle = String(cycle || '') === 'yearly' ? 'yearly' : 'monthly';
+  const cycleWord = billingCycle === 'yearly' ? 'yearly (one charge for twelve months)' : 'monthly';
   if (btn) { btn.disabled = true; btn.textContent = 'Seating\u2026'; }
   try {
     const plans = famList(await API.get('/billing/plans'), 'plans');
@@ -162,6 +170,11 @@ async function seatPlanRequest(id, tenantId, planSlug, btn) {
     };
     const wanted = plans.find(function (x) { return String(x.slug) === String(planSlug); });
     const wantedName = wanted ? (wanted.name || wanted.slug) : planSlug;
+    // THE AMOUNT THE CUSTOMER PRESSED (migration 262): a yearly ask is seated at the annual price,
+    // and the sentence the operator confirms names that amount rather than the monthly one.
+    const wantedCyclePrice = wanted
+      ? Number(billingCycle === 'yearly' ? (wanted.price_yearly || 0) : (wanted.price_monthly || 0))
+      : 0;
 
     let current = null;
     try {
@@ -170,8 +183,14 @@ async function seatPlanRequest(id, tenantId, planSlug, btn) {
     } catch (_) { current = null; }
 
     if (current && String(current.slug || '') === String(planSlug)) {
+      // SAME TIER, POSSIBLY A DIFFERENT INTERVAL. Closing here would silently drop an annual ask
+      // from a workspace that is only on the monthly price of the same plan, so the interval is
+      // written (the plan itself does not move) and the request is then closed.
+      await API.put('/admin/tenants/' + encodeURIComponent(tenantId) + '/plan',
+        { plan_slug: planSlug, billing_cycle: billingCycle });
       await API.patch('/v1/admin/plan-requests/' + encodeURIComponent(id), { status: 'closed' });
-      toast('That workspace is already on ' + (current.name || wantedName) + ' — closed the request, plan unchanged.', 'success');
+      toast('Already on ' + (current.name || wantedName) + ' \u2014 billing interval set to '
+        + cycleWord + ', request closed.', 'success');
       await loadPlanRequestsTab();
       return;
     }
@@ -184,14 +203,17 @@ async function seatPlanRequest(id, tenantId, planSlug, btn) {
       await loadPlanRequestsTab();
       return;
     }
-    if (!window.confirm('Seat the ' + wantedName + ' plan on this workspace?\n\nNothing is charged here — this only changes the plan the account is on, and it closes the request.')) {
+    if (!window.confirm('Seat the ' + wantedName + ' plan on this workspace at the '
+      + (wantedCyclePrice > 0 ? '$' + wantedCyclePrice.toFixed(2) + (billingCycle === 'yearly' ? '/yr' : '/mo') + ' ' : '')
+      + cycleWord + ' interval?\n\nNothing is charged here — this only changes the plan the account is on, and it closes the request.')) {
       if (btn) { btn.disabled = false; btn.textContent = 'Seat this plan'; }
       return;
     }
-    const r = await API.put('/admin/tenants/' + encodeURIComponent(tenantId) + '/plan', { plan_slug: planSlug });
+    const r = await API.put('/admin/tenants/' + encodeURIComponent(tenantId) + '/plan',
+      { plan_slug: planSlug, billing_cycle: billingCycle });
     const got = (r && r.plan && (r.plan.name || r.plan.slug)) || wantedName;
     await API.patch('/v1/admin/plan-requests/' + encodeURIComponent(id), { status: 'closed' });
-    toast('Seated on ' + got + ' — the request is closed.', 'success');
+    toast('Seated on ' + got + ' (' + cycleWord + ') — the request is closed.', 'success');
     await loadPlanRequestsTab();
   } catch (e) {
     toast('Could not seat the plan: ' + planGateText(e), 'error');

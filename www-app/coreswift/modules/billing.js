@@ -764,8 +764,13 @@ async function billingRequestPlan(btn) {
   btn.textContent = 'Sending…';
   try {
     const onInbox = String(STATE.planName || '').toLowerCase() === 'inbox';
+    // WHICH PRICE: this screen used to advertise "or $290/yr — two months free" under a single
+    // button that asked monthly, so the annual ask was unrecordable here. The yearly button names
+    // the interval and the server stores it for the operator's seat step (migration 262).
+    const wantYearly = String(btn.getAttribute('data-pay-interval') || '') === 'year';
     const d = await API.call('POST', '/v1/plan-requests', {
       plan_slug: slug,
+      billing_cycle: wantYearly ? 'yearly' : 'monthly',
       note: 'Asked from the Plans & Billing plan list while on ' + (STATE.planName || 'no plan') + ' today.'
         + (onInbox
           ? ' IMPORTANT: this upgrade must cancel the $1 Inbox subscription in the same step — the '
@@ -860,7 +865,10 @@ TAB_LOADERS['billing'] = async () => {
                 ? `<div class="form-hint" data-plan-asked="1" style="margin-top:10px">Asked — ${already === 'contacted' ? 'our team has been in touch' : 'it is with our team'}.</div>`
                 : (!priced
                   ? `<div class="form-hint" data-plan-free="1" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid workspace here.</div>`
-                  : `<button class="btn btn-primary btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" style="margin-top:10px">Request this plan</button>`))}
+                  : `<button class="btn btn-primary btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" style="margin-top:10px">Request this plan</button>`
+                    + (yearly > 0
+                      ? ` <button class="btn btn-ghost btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" data-pay-interval="year" style="margin-top:10px">Request yearly — $${yearly}/yr</button>`
+                      : '')))}
             <div data-billing-plan-note="1" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
           </div>`;
         });

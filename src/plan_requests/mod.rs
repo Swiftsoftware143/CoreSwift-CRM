@@ -100,6 +100,15 @@ pub struct PlanRequestRow {
     /// decides a sale on this row, so the amount being asked for belongs beside the plan's name
     /// instead of one screen away. NULL when the catalogue row is gone.
     pub plan_price_monthly: Option<f64>,
+    /// The interval the customer asked at ('monthly' | 'yearly'), recorded from the pressed button
+    /// (`data-pay-interval`) rather than inferred from the note's prose. NULL for a row filed by a
+    /// door with no interval choice (signup) or before migration 262 — both mean monthly, which is
+    /// the cycle `PUT /api/admin/tenants/:id/plan` has always defaulted to.
+    pub requested_billing_cycle: Option<String>,
+    /// What the REQUESTED interval costs, from the plan's own row: `price_yearly` for a yearly ask,
+    /// else `price_monthly`. The operator is deciding on this amount, and an annual ask must not
+    /// read as a monthly price.
+    pub requested_price: Option<f64>,
     /// The plan the workspace is on RIGHT NOW — its active `tenant_plans` row, the same row the
     /// resolver and Billing & Plans read. It makes an upgrade and a stale (or already-higher)
     /// request two different answers on sight, before the operator presses anything. NULL for a
@@ -128,6 +137,9 @@ const LIST_SQL: &str = r#"
            p.name AS plan_name,
            COALESCE(p.is_active, true) AS plan_on_sale,
            p.price_monthly::float8 AS plan_price_monthly,
+           t.requested_billing_cycle,
+           (CASE WHEN t.requested_billing_cycle = 'yearly'
+                 THEN p.price_yearly::float8 ELSE p.price_monthly::float8 END) AS requested_price,
            cur.slug AS current_plan_slug,
            cur.name AS current_plan_name,
            t.description AS note,
@@ -162,6 +174,9 @@ const ONE_SQL: &str = r#"
            p.name AS plan_name,
            COALESCE(p.is_active, true) AS plan_on_sale,
            p.price_monthly::float8 AS plan_price_monthly,
+           t.requested_billing_cycle,
+           (CASE WHEN t.requested_billing_cycle = 'yearly'
+                 THEN p.price_yearly::float8 ELSE p.price_monthly::float8 END) AS requested_price,
            cur.slug AS current_plan_slug,
            cur.name AS current_plan_name,
            t.description AS note,
@@ -194,6 +209,10 @@ pub struct OwnPlanRequestRow {
     pub plan_name: Option<String>,
     /// The stored ticket status, verbatim — never rewritten.
     pub status: String,
+    /// The interval this workspace asked at ('monthly' | 'yearly'), so the customer's own list can
+    /// say "Yearly" beside a plan it asked for at the annual price instead of showing the tier
+    /// alone and leaving the interval unstated.
+    pub requested_billing_cycle: Option<String>,
     /// The canonical word the customer reads, filled after the read.
     #[sqlx(skip)]
     pub state: String,
@@ -207,6 +226,7 @@ const OWN_SQL: &str = r#"
            t.plan_slug,
            p.name AS plan_name,
            t.status,
+           t.requested_billing_cycle,
            t.created_at
       FROM tickets t
       LEFT JOIN plans p ON p.slug = t.plan_slug
@@ -308,6 +328,21 @@ pub struct CreatePlanRequestBody {
     pub plan_slug: String,
     #[serde(default)]
     pub note: Option<String>,
+    /// Which price the customer pressed: "monthly" (the plain button) or "yearly" (the
+    /// "Request yearly — $290/yr" button). Optional so an older client keeps working; NULL and
+    /// "monthly" mean the same thing to the seat step (`tenant_plans` defaults to monthly).
+    #[serde(default)]
+    pub billing_cycle: Option<String>,
+}
+
+/// The one vocabulary this door stores for `billing_cycle` — the same words `tenant_plans` holds,
+/// so the operator's seat call can pass the value through without a translation table.
+pub fn normalise_billing_cycle(raw: Option<&str>) -> Option<&'static str> {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") | Some("month") | Some("monthly") => Some("monthly"),
+        Some("year") | Some("yearly") | Some("annual") | Some("annually") => Some("yearly"),
+        Some(_) => None,
+    }
 }
 
 /// `POST /api/v1/plan-requests` — a signed-in customer asks for a plan.
@@ -343,17 +378,35 @@ pub async fn create_plan_request(
     // A plan may be REQUESTED even when it is not on sale yet (the console shows the $1 Inbox door
     // with a request path on purpose); what a request must name is a REAL plan with a price. `free`
     // is not a purchase and is refused above.
-    let plan: Option<(String, String, bool)> = sqlx::query_as(
-        "SELECT slug, name, COALESCE(is_active, true) FROM plans \
-          WHERE slug = $1 AND COALESCE(price_monthly, 0) > 0",
+    //
+    // WHICH PRICE (migration 262): the customer pressed either "Request this plan" or "Request
+    // yearly — $290/yr". The interval is DATA on the row, not a sentence in the note, because the
+    // operator's seat step is where it becomes money and prose cannot be passed to
+    // `PUT /api/admin/tenants/:id/plan`. An unrecognised word is refused before anything is written,
+    // rather than silently folded to monthly — a request that records a different interval from the
+    // one the buyer pressed is the same defect one layer down.
+    let Some(requested_cycle) = normalise_billing_cycle(body.billing_cycle.as_deref()) else {
+        return Err(AppError::Validation(
+            "Choose a billing interval — monthly, or yearly for the annual price.".into(),
+        ));
+    };
+    let plan: Option<(String, String, bool, Option<f64>, Option<f64>)> = sqlx::query_as(
+        "SELECT slug, name, COALESCE(is_active, true), price_monthly::float8, price_yearly::float8 \
+           FROM plans WHERE slug = $1 AND COALESCE(price_monthly, 0) > 0",
     )
     .bind(&slug)
     .fetch_optional(&s.db)
     .await?;
-    let Some((plan_slug, plan_name, plan_on_sale)) = plan else {
+    let Some((plan_slug, plan_name, plan_on_sale, plan_price_monthly, plan_price_yearly)) = plan
+    else {
         return Err(AppError::Validation(
             "That is not a plan this installation sells. Ask for one from the plan list in your console.".into(),
         ));
+    };
+    let requested_price = if requested_cycle == "yearly" {
+        plan_price_yearly
+    } else {
+        plan_price_monthly
     };
 
     let (who, email): (String, String) = sqlx::query_as(
@@ -378,95 +431,123 @@ pub async fn create_plan_request(
     }
 
     let subject = format!("Plan request: {plan_name} plan");
+    let cycle_word = if requested_cycle == "yearly" {
+        "yearly"
+    } else {
+        "monthly"
+    };
+    let price_line = match requested_price {
+        Some(p) if requested_cycle == "yearly" => {
+            format!("Billing interval: yearly — ${p:.2} a year")
+        }
+        Some(p) => format!("Billing interval: monthly — ${p:.2} a month"),
+        None => format!("Billing interval: {cycle_word}"),
+    };
     let mut message = format!(
         "A signed-in workspace asked for the {plan_name} plan ({plan_slug}) from Plans & Billing. \
          Nothing was charged: self-serve checkout is not open on this installation, so the switch \
-         has to be made by the CoreSwift team.\n\nPlan: {plan_name} ({plan_slug})\n\
+         has to be made by the CoreSwift team.\n\nPlan: {plan_name} ({plan_slug})\n{price_line}\n\
          Workspace: {tenant_id}\nRequested by: {who} <{email}>"
     );
     if let Some(n) = &note {
         message.push_str(&format!("\n\nNote from the customer: {n}"));
     }
 
-    // Idempotent while a request for the same plan is still open: a double press is one ask.
-    let inserted: Option<Uuid> = sqlx::query_scalar(
-        r#"INSERT INTO tickets
-               (tenant_id, subject, description, status, priority, source, plan_slug,
-                contact_email, contact_name)
-           SELECT $1::uuid, $2, $3, 'open', 'medium', 'plan_request', $4, $5, $6
-            WHERE NOT EXISTS (
-                SELECT 1 FROM tickets
-                 WHERE tenant_id = $1::uuid AND source = 'plan_request' AND plan_slug = $4
-                   AND status IN ('open', 'pending'))
-           RETURNING id"#,
+    // Idempotent while a request for the same plan is still open: a double press is one ask —
+    // but the INTERVAL is the customer's latest intent, so a second press at the other price
+    // rewrites that one row instead of filing a duplicate. Two open rows for one plan on one
+    // workspace would leave the operator choosing which price the customer meant.
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tickets \
+          WHERE tenant_id = $1 AND source = 'plan_request' AND plan_slug = $2 \
+            AND status IN ('open', 'pending') \
+          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant_id)
-    .bind(&subject)
-    .bind(&message)
     .bind(&plan_slug)
-    .bind(&email)
-    .bind(&who)
     .fetch_optional(&s.db)
     .await?;
 
-    let Some(ticket_id) = inserted else {
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM tickets \
-              WHERE tenant_id = $1 AND source = 'plan_request' AND plan_slug = $2 \
-                AND status IN ('open', 'pending') \
-              ORDER BY created_at DESC LIMIT 1",
+    let Some(ticket_id) = existing else {
+        let ticket_id: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO tickets
+                   (tenant_id, subject, description, status, priority, source, plan_slug,
+                    contact_email, contact_name, requested_billing_cycle)
+               VALUES ($1, $2, $3, 'open', 'medium', 'plan_request', $4, $5, $6, $7)
+               RETURNING id"#,
         )
         .bind(tenant_id)
+        .bind(&subject)
+        .bind(&message)
         .bind(&plan_slug)
-        .fetch_optional(&s.db)
+        .bind(&email)
+        .bind(&who)
+        .bind(requested_cycle)
+        .fetch_one(&s.db)
         .await?;
-        tracing::info!(plan = %plan_slug, tenant = %tenant_id,
-            "plan request already open for this workspace — not filed twice");
+
+        // Tell the operator AFTER the row committed. Best effort: the row is the record.
+        let (notified, notified_reason) = match crate::email::send_support_request_operator_alert(
+            &s.db, &who, &email, &subject, &message,
+        )
+        .await
+        {
+            Ok(crate::email::SupportAlert::Sent) => (true, None),
+            Ok(crate::email::SupportAlert::Withheld(reason)) => {
+                tracing::info!(ticket = %ticket_id, reason, "plan-request operator alert withheld");
+                (false, Some(reason.to_string()))
+            }
+            Err(e) => {
+                tracing::warn!(ticket = %ticket_id,
+                    "plan-request operator alert was not sent: {e}");
+                (
+                    false,
+                    Some("no notification email could be sent".to_string()),
+                )
+            }
+        };
+
         return Ok((
-            axum::http::StatusCode::OK,
+            axum::http::StatusCode::CREATED,
             Json(json!({
-                "status": "existing",
-                "id": existing,
+                "status": "filed",
+                "id": ticket_id,
                 "plan_slug": plan_slug,
                 "plan_name": plan_name,
                 "plan_on_sale": plan_on_sale,
-                "queue_status": "open"
+                "billing_cycle": requested_cycle,
+                "requested_price": requested_price,
+                "queue_status": "open",
+                "notified": notified,
+                "notified_reason": notified_reason
             })),
         ));
     };
 
-    // Tell the operator AFTER the row committed. Best effort: the row is the record.
-    let (notified, notified_reason) = match crate::email::send_support_request_operator_alert(
-        &s.db, &who, &email, &subject, &message,
+    // The ask is already in the queue: keep ONE row, refresh it to the interval just pressed, and
+    // attempt no second alert (the operator has already been told about this plan).
+    sqlx::query(
+        "UPDATE tickets SET requested_billing_cycle = $2, description = $3, updated_at = NOW() \
+          WHERE id = $1",
     )
-    .await
-    {
-        Ok(crate::email::SupportAlert::Sent) => (true, None),
-        Ok(crate::email::SupportAlert::Withheld(reason)) => {
-            tracing::info!(ticket = %ticket_id, reason, "plan-request operator alert withheld");
-            (false, Some(reason.to_string()))
-        }
-        Err(e) => {
-            tracing::warn!(ticket = %ticket_id,
-                    "plan-request operator alert was not sent: {e}");
-            (
-                false,
-                Some("no notification email could be sent".to_string()),
-            )
-        }
-    };
-
+    .bind(ticket_id)
+    .bind(requested_cycle)
+    .bind(&message)
+    .execute(&s.db)
+    .await?;
+    tracing::info!(plan = %plan_slug, tenant = %tenant_id, cycle = %requested_cycle,
+        "plan request already open for this workspace — interval refreshed, not filed twice");
     Ok((
-        axum::http::StatusCode::CREATED,
+        axum::http::StatusCode::OK,
         Json(json!({
-            "status": "filed",
+            "status": "existing",
             "id": ticket_id,
             "plan_slug": plan_slug,
             "plan_name": plan_name,
             "plan_on_sale": plan_on_sale,
-            "queue_status": "open",
-            "notified": notified,
-            "notified_reason": notified_reason
+            "billing_cycle": requested_cycle,
+            "requested_price": requested_price,
+            "queue_status": "open"
         })),
     ))
 }

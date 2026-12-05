@@ -1099,6 +1099,9 @@ async function requestPlanChange(idx, btn) {
     const onInbox = String(STATE.planName || '').toLowerCase() === 'inbox';
     const d = await API.call('POST', '/v1/plan-requests', {
       plan_slug: p.slug || '',
+      // WHICH PRICE (migration 262): the pressed button says it, and the server records it as data
+      // so the operator's seat step bills the interval the customer actually chose.
+      billing_cycle: wantYearly ? 'yearly' : 'monthly',
       note: 'Asked from Plans & Billing while on ' + (STATE.planName || 'no plan') + ' today.'
         + (wantYearly
           ? ' REQUESTED AT THE YEARLY PRICE: $' + yearlyPrice + ' a year, one charge for twelve months'
