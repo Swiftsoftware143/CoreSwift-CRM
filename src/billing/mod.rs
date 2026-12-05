@@ -9,6 +9,7 @@ pub mod handlers;
 pub mod lines;
 pub mod models;
 pub mod readiness;
+pub mod revenue;
 
 use crate::AppState;
 use axum::{middleware, Router};
@@ -70,6 +71,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/readiness",
             axum::routing::get(readiness::payment_readiness),
         )
+        // WHAT DOES THIS INSTALL BILL EACH MONTH? (2026-12-05). The operator's MRR/ARR read: active
+        // customer subscriptions at their plan's own price, with the portfolio/platform/probe seats
+        // counted separately so the number never flatters itself. Platform-admin only, like readiness.
+        .route("/revenue", axum::routing::get(revenue::revenue_summary))
         // CAN A BUYER PAY BY CARD? (kanban t_da0e10b9). The hosted-link arm below is one way to be
         // paid; this is the other, and it is the one that cannot rot: the session is minted from the
         // plan row we hold, against the operator's own provider secret. A buyer pressing "Pay by

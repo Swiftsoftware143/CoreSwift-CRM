@@ -2154,20 +2154,24 @@ mod tests {
     /// state change: open / reviewed / resolved) joined `NESTS`, so the census can see it at last.
     /// Both paths sit behind that router's own auth middleware and join no allowlist; the 22
     /// root-level mounts are unchanged.
+    /// 703 mounted / 681 on `/api**` / 22 root-level (2026-12-05, RECURRING REVENUE): +1 on
+    /// `/api**` — `GET /api/billing/revenue`, the operator's MRR/ARR read. It is platform-admin
+    /// only inside the handler (the same gate as `/api/billing/readiness`), joins no allowlist, and
+    /// the 22 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            702,
+            703,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 680,
+            api, 681,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus
