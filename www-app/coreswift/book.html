@@ -468,12 +468,27 @@
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (d) {
               if (!d || !d.more_later) return;
-              var host = document.getElementById('calBlurb');
-              if (!host || document.getElementById('bkMoreLater')) return;
+              if (document.getElementById('bkMoreLater')) return;
               var line = document.createElement('span');
               line.id = 'bkMoreLater';
-              line.style.cssText = 'display:block;margin-top:6px;font-size:13px;opacity:.85';
               line.textContent = 'More dates open as the calendar advances.';
+              // EMBEDDED MODE HIDES THE HERO (body.embed header.hero{display:none}), so the line a
+              // customer's own site shows was invisible exactly where most visitors arrive. There it
+              // goes into a slim bar above the tiles instead — a sibling of #body, because every
+              // repaint replaces #body's contents.
+              if (document.body.classList.contains('embed')) {
+                line.style.cssText = 'display:block;margin:0 0 10px;font-size:13px;opacity:.85';
+                var bar = document.createElement('div');
+                bar.id = 'bkMoreLaterBar';
+                var bodyEl = document.getElementById('body');
+                if (!bodyEl) return;
+                bar.appendChild(line);
+                bodyEl.parentNode.insertBefore(bar, bodyEl);
+                return;
+              }
+              var host = document.getElementById('calBlurb');
+              if (!host) return;
+              line.style.cssText = 'display:block;margin-top:6px;font-size:13px;opacity:.85';
               host.appendChild(line);
             })
             .catch(function () {});
