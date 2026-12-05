@@ -1,6 +1,17 @@
 /* CoreSwift ADMIN console module: deals
  * Extracted verbatim from the single-file admin console (kanban t_19b1ae8a).
  */
+// A deal's value is stored WITH its own currency (multi-currency is core, David 2026-11-20),
+// so a single '$' prefix is a lie for every EUR/GBP workspace: render the row's own currency.
+function dealMoney(v, cur) {
+  if (v === null || v === undefined) return '—';
+  const code = String(cur || 'USD').toUpperCase();
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency: code, maximumFractionDigits: 2 }).format(Number(v));
+  } catch (_) {
+    return code + ' ' + Number(v).toLocaleString();
+  }
+}
 TAB_RENDERERS['deals'] = () => {
     return pageHeader('Pipelines & Deals', 'Track deals through your sales pipeline',
       '<button class="btn btn-primary btn-sm" onclick="showAddDealModal()">+ Add Deal</button>') +
@@ -45,7 +56,7 @@ TAB_LOADERS['deals'] = async () => {
               // a cell fed by a key the route never returns is a lie; removal is the honest arm).
               html += '<tr>' +
                 '<td>' + fh(o.name) + '</td>' +
-                '<td>' + (o.value !== null && o.value !== undefined ? '$' + Number(o.value).toLocaleString() : '—') + '</td>' +
+                '<td>' + dealMoney(o.value, o.currency) + '</td>' +
                 '<td>' + (o.probability !== null && o.probability !== undefined ? o.probability + '%' : '—') + '</td>' +
               '</tr>';
             });
