@@ -188,6 +188,12 @@ pub struct Booking {
     pub id: Uuid,
     pub order_id: Uuid,
     pub resource_id: Uuid,
+    /// The booked position's own name, joined in on reads (`booking_resources.name`) so the console
+    /// can say WHAT was booked, not just when. Null on write paths that RETURN a booking row without
+    /// the join — additive, never a rename, so older consoles keep working.
+    #[serde(default)]
+    #[sqlx(default)]
+    pub resource_name: Option<String>,
     pub slot_id: Option<Uuid>,
     pub starts_at: DateTime<Utc>,
     pub ends_at: DateTime<Utc>,

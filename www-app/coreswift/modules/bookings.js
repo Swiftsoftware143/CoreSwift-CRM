@@ -218,6 +218,11 @@ document.addEventListener('click', function (ev) {
 // calendar's own date (never fed through `new Date`, which reads it as UTC midnight and can slide a
 // day in a negative offset); a timestamp is printed in the reader's own zone WITH that zone named,
 // the same rule the booking page and the confirmation mail follow.
+//
+// WHAT was booked (same measurement): the positions now carry `resource_name`, the position's own
+// name from booking_resources (e.g. "Sponsored Post"). Before it was joined in, every POSITION cell
+// was blank because the row has no label/product_name/slot_name. The older keys stay in the chain so
+// a cached console against an older server still prints whatever it can.
 function bkMoment(v) {
   var s = String(v || '');
   if (!s) return '';
@@ -238,7 +243,7 @@ async function bkOpenOrder(id) {
   const o = (d && (d.order || d)) || {};
   const bk = (d && (d.bookings || d.positions)) || [];
   const rows = (Array.isArray(bk) ? bk : []).map(function (b) {
-    return [escapeHtml(String(b.label || b.product_name || b.slot_name || '')),
+    return [escapeHtml(String(b.resource_name || b.label || b.product_name || b.slot_name || '')),
       escapeHtml(bkMoment(b.start_date || b.start || b.starts_at)),
       escapeHtml(bkMoment(b.end_date || b.end || b.ends_at)),
       escapeHtml(String(b.status || ''))];

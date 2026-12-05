@@ -1904,7 +1904,11 @@ pub async fn create_order(
 
 async fn bookings_of(conn: &mut PgConnection, order_id: Uuid) -> Result<Vec<Booking>> {
     Ok(sqlx::query_as::<_, Booking>(
-        "SELECT * FROM booking_bookings WHERE order_id = $1 ORDER BY starts_at, created_at",
+        "SELECT b.*, r.name AS resource_name
+           FROM booking_bookings b
+           LEFT JOIN booking_resources r ON r.id = b.resource_id
+          WHERE b.order_id = $1
+          ORDER BY b.starts_at, b.created_at",
     )
     .bind(order_id)
     .fetch_all(conn)
