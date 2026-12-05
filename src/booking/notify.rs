@@ -119,6 +119,29 @@ fn money(cents: i64) -> String {
     format!("${}.{:02}", cents / 100, (cents % 100).abs())
 }
 
+/// The clock a booking line is at: 12-hour with AM/PM and the zone it is in.
+///
+/// The mail used to print `%H:%M` — 24-hour, and no clock named — while the booking PAGE labels
+/// every time with the zone it is in (2026-12-05). The confirmation is the copy a customer keeps and
+/// acts on ("move it, cancel it"), so a bare "10:00" there is ambiguous twice over: the reader cannot
+/// tell the half of the day, nor whose clock. `%Z` prints the calendar's own abbreviation ("EST").
+fn clock_label<Tz>(local: &chrono::DateTime<Tz>) -> String
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    let h24: u32 = local.format("%H").to_string().parse().unwrap_or(0);
+    let h12 = if h24 % 12 == 0 { 12 } else { h24 % 12 };
+    let ampm = if h24 < 12 { "AM" } else { "PM" };
+    format!(
+        "{}:{} {} {}",
+        h12,
+        local.format("%M"),
+        ampm,
+        local.format("%Z")
+    )
+}
+
 /// The items rendered as plain lines, in the calendar's own time zone where it can be resolved.
 fn items_text(ctx: &Context) -> String {
     if ctx.lines.is_empty() {
@@ -128,21 +151,53 @@ fn items_text(ctx: &Context) -> String {
     ctx.lines
         .iter()
         .map(|l| match tz {
-            Some(tz) => format!(
-                "- {} — {} — {}",
-                l.resource_name,
-                l.starts_at.with_timezone(&tz).format("%a %d %b %Y, %H:%M"),
-                money(l.price_cents)
-            ),
+            Some(tz) => {
+                let local = l.starts_at.with_timezone(&tz);
+                format!(
+                    "- {} — {}, {} — {}",
+                    l.resource_name,
+                    local.format("%a %d %b %Y"),
+                    clock_label(&local),
+                    money(l.price_cents)
+                )
+            }
             None => format!(
-                "- {} — {} — {}",
+                "- {} — {}, {} — {}",
                 l.resource_name,
-                l.starts_at.format("%a %d %b %Y, %H:%M UTC"),
+                l.starts_at.format("%a %d %b %Y"),
+                clock_label(&l.starts_at),
                 money(l.price_cents)
             ),
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::clock_label;
+
+    #[test]
+    fn the_clock_names_the_zone_and_the_half_of_day() {
+        use chrono::TimeZone;
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 10, 15, 0, 0)
+            .unwrap();
+        let ny: chrono_tz::Tz = "America/New_York".parse().unwrap();
+        // 15:00 UTC is 10:00 in New York in December — 12-hour, morning, and the zone named.
+        assert_eq!(clock_label(&at.with_timezone(&ny)), "10:00 AM EST");
+        // Midnight-to-noon arithmetic: 00:05 is 12:05 AM, noon is 12:00 PM, 23:00 is 11:00 PM.
+        let early = chrono::Utc.with_ymd_and_hms(2026, 12, 10, 0, 5, 0).unwrap();
+        assert_eq!(clock_label(&early), "12:05 AM UTC");
+        let noon = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 10, 12, 0, 0)
+            .unwrap();
+        assert_eq!(clock_label(&noon), "12:00 PM UTC");
+        let evening = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 10, 23, 0, 0)
+            .unwrap();
+        assert_eq!(clock_label(&evening), "11:00 PM UTC");
+    }
 }
 
 fn first_item(ctx: &Context) -> String {
