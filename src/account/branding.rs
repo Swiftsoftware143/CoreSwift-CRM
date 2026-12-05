@@ -21,12 +21,12 @@
 //! rules in `crate::branding`; this module only wires them to HTTP and to the caller's tenant.
 
 use axum::{
-    extract::{Extension, Path, Request, State},
+    extract::{Extension, Path, Query, Request, State},
     http::HeaderMap,
     response::Response,
     Json,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::models::Claims;
@@ -148,9 +148,44 @@ pub async fn delete_logo(
 pub async fn get_branding(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    Query(preview): Query<StylePreviewQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let identity = crate::branding::identity(&s.db, tenant_id).await;
+    let workspace_style: Value =
+        sqlx::query_scalar("SELECT COALESCE(brand_style, '{}'::jsonb) FROM tenants WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await?
+            .unwrap_or_else(|| json!({}));
+    // What the page will paint with the values SAVED right now. A preview request (?base=...) resolves
+    // the same generator over the operator's unsaved choices, so the console's swatches and the public
+    // page cannot disagree — the server is the one implementation of the contrast rules.
+    let saved_spec =
+        crate::branding::style_spec(&identity.primary_color, &workspace_style, &json!({}));
+    let saved_style = crate::branding::palette::resolve(&saved_spec);
+    let preview_style = preview.base.as_deref().map(|base| {
+        let mut spec = saved_spec.clone();
+        spec.base = base.trim().to_string();
+        if let Some(v) = preview
+            .scheme
+            .as_deref()
+            .and_then(crate::branding::palette::Scheme::parse)
+        {
+            spec.scheme = v;
+        }
+        if let Some(v) = preview.gradient {
+            spec.gradient = v;
+        }
+        if let Some(v) = preview
+            .pattern
+            .as_deref()
+            .and_then(crate::branding::palette::Pattern::parse)
+        {
+            spec.pattern = v;
+        }
+        crate::branding::palette::resolve(&spec)
+    });
 
     let signature: Option<(String, String, String, String, String)> = sqlx::query_as(
         "SELECT full_name, job_title, company, phone, line
@@ -193,8 +228,15 @@ pub async fn get_branding(
         "support_name": identity.support_name,
         "email_from": identity.email_from,
         "brand_color": identity.color,
+        "primary_color": identity.primary_color,
         "logo_url": identity.logo_url,
         "unbranded": identity.unbranded,
+        "style": saved_style,
+        "preview": preview_style,
+        // The operator's raw choices, so the form re-opens on exactly what is stored.
+        "scheme": workspace_style.get("scheme").and_then(Value::as_str).unwrap_or("monochromatic"),
+        "gradient": workspace_style.get("gradient").and_then(Value::as_bool).unwrap_or(false),
+        "pattern": workspace_style.get("pattern").and_then(Value::as_str).unwrap_or("none"),
         "signature": signature,
         "portal": portal,
         "portal_entitled": portal_entitled,
@@ -212,6 +254,20 @@ pub async fn get_branding(
     })))
 }
 
+/// The console's unsaved-preview query on `GET /api/account/branding`. Read-only: it resolves the
+/// same palette generator over these values and writes nothing.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct StylePreviewQuery {
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub scheme: Option<String>,
+    #[serde(default)]
+    pub gradient: Option<bool>,
+    #[serde(default)]
+    pub pattern: Option<String>,
+}
+
 #[derive(Debug, serde::Deserialize)]
 pub struct BrandingWrite {
     #[serde(default)]
@@ -222,6 +278,17 @@ pub struct BrandingWrite {
     pub email_from: Option<String>,
     #[serde(default)]
     pub brand_color: Option<String>,
+    /// The ONE base/button colour (tenants.primary_color). `brand_color` above stays the email/portal
+    /// highlight (`accent_color`), so existing callers keep their meaning.
+    #[serde(default)]
+    pub primary_color: Option<String>,
+    /// The three treatments of the style system; absent leaves the stored choice alone.
+    #[serde(default)]
+    pub scheme: Option<String>,
+    #[serde(default)]
+    pub gradient: Option<bool>,
+    #[serde(default)]
+    pub pattern: Option<String>,
 }
 
 /// `PUT /api/account/branding` — the ONE writer of the branding columns.
@@ -239,8 +306,83 @@ pub async fn save_branding(
         "support_name": body.support_name,
         "email_from": body.email_from,
         "brand_color": body.brand_color,
+        "primary_color": body.primary_color,
     });
     crate::branding::validate_write(&raw).map_err(AppError::BadRequest)?;
+    // THE COLOUR MUST CARRY A LABEL (David, 2026-12-05). A mid-tone that neither white nor ink can
+    // read is refused HERE, in words, instead of being saved and repaired behind the operator's back:
+    // the page would otherwise show a button that is not the colour they picked.
+    if let Some(c) = body
+        .primary_color
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    {
+        if crate::branding::palette::readable_label(c).is_none() {
+            let ratio = crate::branding::palette::contrast_ratio(c, "#ffffff")
+                .max(crate::branding::palette::contrast_ratio(c, "#0f172a"));
+            return Err(AppError::BadRequest(format!(
+                "That colour cannot carry readable text: the best label reaches only {ratio:.1}:1 \
+                 (4.5:1 is the minimum). Pick a darker or lighter shade of the same colour."
+            )));
+        }
+    }
+    // The scheme model and the texture are enums, not free text.
+    let scheme = body
+        .scheme
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            crate::branding::palette::Scheme::parse(s)
+                .map(|v| match v {
+                    crate::branding::palette::Scheme::Monochromatic => "monochromatic",
+                    crate::branding::palette::Scheme::Analogous => "analogous",
+                })
+                .ok_or_else(|| {
+                    AppError::BadRequest(
+                        "The scheme model must be 'monochromatic' or 'analogous'.".to_string(),
+                    )
+                })
+        })
+        .transpose()?;
+    let pattern = body
+        .pattern
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            crate::branding::palette::Pattern::parse(s)
+                .map(|v| match v {
+                    crate::branding::palette::Pattern::None => "none",
+                    crate::branding::palette::Pattern::Dots => "dots",
+                    crate::branding::palette::Pattern::Grid => "grid",
+                    crate::branding::palette::Pattern::Diagonal => "diagonal",
+                })
+                .ok_or_else(|| {
+                    AppError::BadRequest(
+                        "The texture must be one of: none, dots, grid, diagonal.".to_string(),
+                    )
+                })
+        })
+        .transpose()?;
+    let primary_color = body
+        .primary_color
+        .as_ref()
+        .map(|c| c.trim().to_lowercase())
+        .filter(|c| !c.is_empty());
+    let mut style_patch = serde_json::Map::new();
+    if let Some(v) = scheme {
+        style_patch.insert("scheme".into(), json!(v));
+    }
+    if let Some(v) = body.gradient {
+        style_patch.insert("gradient".into(), json!(v));
+    }
+    if let Some(v) = pattern {
+        style_patch.insert("pattern".into(), json!(v));
+    }
+    let has_style = !style_patch.is_empty();
+    let style_patch = Value::Object(style_patch);
 
     let clean = |v: &Option<String>| -> Option<String> {
         v.as_ref()
@@ -262,8 +404,10 @@ pub async fn save_branding(
             brand_support_name = CASE WHEN $3 THEN $4 ELSE brand_support_name END, \
             brand_email_from   = CASE WHEN $5 THEN $6 ELSE brand_email_from   END, \
             accent_color       = CASE WHEN $7 THEN $8 ELSE accent_color       END, \
+            primary_color      = CASE WHEN $9 THEN $10 ELSE primary_color      END, \
+            brand_style        = CASE WHEN $11 THEN (COALESCE(brand_style, '{}'::jsonb) || $12::jsonb) ELSE brand_style END, \
             updated_at         = NOW() \
-          WHERE id = $9",
+          WHERE id = $13",
     )
     .bind(has(&body.brand_name))
     .bind(&brand_name)
@@ -273,11 +417,26 @@ pub async fn save_branding(
     .bind(&email_from)
     .bind(has(&body.brand_color))
     .bind(&brand_color)
+    .bind(body.primary_color.is_some())
+    .bind(&primary_color)
+    .bind(has_style)
+    .bind(&style_patch)
     .bind(tenant_id)
     .execute(&s.db)
     .await?;
 
     let identity = crate::branding::identity(&s.db, tenant_id).await;
+    let workspace_style: Value =
+        sqlx::query_scalar("SELECT COALESCE(brand_style, '{}'::jsonb) FROM tenants WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await?
+            .unwrap_or_else(|| json!({}));
+    let style = crate::branding::palette::resolve(&crate::branding::style_spec(
+        &identity.primary_color,
+        &workspace_style,
+        &json!({}),
+    ));
 
     // The saved-message must describe surfaces this workspace ACTUALLY has.
     //
@@ -307,7 +466,9 @@ pub async fn save_branding(
         "support_name": identity.support_name,
         "email_from": identity.email_from,
         "brand_color": identity.color,
+        "primary_color": identity.primary_color,
         "logo_url": identity.logo_url,
+        "style": style,
         "portal_entitled": portal_entitled,
         "detail": detail,
     })))

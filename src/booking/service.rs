@@ -413,10 +413,79 @@ fn validate_theme(theme: &serde_json::Value) -> Result<()> {
         let Some(s) = v.as_str() else {
             return Err(BookingError::invalid("theme.logo_url must be an address"));
         };
-        if !s.trim().is_empty() && !s.trim().starts_with("https://") {
+        let t = s.trim();
+        // An uploaded logo is served by this app at a root path; anything else must be https.
+        if !t.is_empty() && !t.starts_with("https://") && !t.starts_with("/api/branding/logo/") {
             return Err(BookingError::invalid(
                 "theme.logo_url must start with https://",
             ));
+        }
+    }
+    // THE STYLE SYSTEM (kanban t_76e3d6e4, David 2026-12-05): the calendar picks ONE colour and a
+    // scheme model; the page generates the rest. These are the only three treatments, so "scheme +
+    // gradient + pattern" is the cap by construction.
+    if let Some(v) = obj.get("scheme") {
+        let Some(s) = v.as_str() else {
+            return Err(BookingError::invalid(
+                "theme.scheme must be 'monochromatic' or 'analogous'",
+            ));
+        };
+        if crate::branding::palette::Scheme::parse(s).is_none() {
+            return Err(BookingError::invalid(
+                "theme.scheme must be 'monochromatic' or 'analogous'",
+            ));
+        }
+    }
+    if let Some(v) = obj.get("gradient") {
+        if !v.is_boolean() {
+            return Err(BookingError::invalid(
+                "theme.gradient must be true or false",
+            ));
+        }
+    }
+    if let Some(v) = obj.get("pattern") {
+        let Some(s) = v.as_str() else {
+            return Err(BookingError::invalid(
+                "theme.pattern must be one of: none, dots, grid, diagonal",
+            ));
+        };
+        if crate::branding::palette::Pattern::parse(s).is_none() {
+            return Err(BookingError::invalid(
+                "theme.pattern must be one of: none, dots, grid, diagonal",
+            ));
+        }
+    }
+    // READABILITY IS REFUSED IN WORDS (David, 2026-12-05): a fill that cannot carry a label, or a
+    // text/background pair a reader could not read, is rejected here rather than saved and repaired
+    // behind the owner's back. The generator keeps a hue but never silently repaints a chosen colour.
+    if let Some(b) = obj.get("brand").and_then(Value::as_str).map(str::trim) {
+        if !b.is_empty() && crate::branding::palette::readable_label(b).is_none() {
+            let ratio = crate::branding::palette::contrast_ratio(b, "#ffffff")
+                .max(crate::branding::palette::contrast_ratio(b, "#0f172a"));
+            return Err(BookingError::invalid(format!(
+                "That brand colour cannot carry readable text (best contrast {ratio:.1}:1, 4.5:1 is the minimum). Pick a darker or lighter shade."
+            )));
+        }
+    }
+    if let (Some(i), Some(b)) = (
+        obj.get("ink").and_then(Value::as_str).map(str::trim),
+        obj.get("bg").and_then(Value::as_str).map(str::trim),
+    ) {
+        let ratio = crate::branding::palette::contrast_ratio(i, b);
+        if ratio < 4.5 {
+            return Err(BookingError::invalid(format!(
+                "Text colour and page background are too close to read ({ratio:.1}:1, 4.5:1 is the minimum). Pick a darker text colour or a lighter background."
+            )));
+        }
+    }
+    if let Some(a) = obj.get("accent").and_then(Value::as_str).map(str::trim) {
+        if !a.is_empty() {
+            let ratio = crate::branding::palette::contrast_ratio(a, "#ffffff");
+            if ratio < 4.5 {
+                return Err(BookingError::invalid(format!(
+                    "That highlight colour is too light to read as text on a white card ({ratio:.1}:1, 4.5:1 is the minimum). Pick a darker shade."
+                )));
+            }
         }
     }
     Ok(())

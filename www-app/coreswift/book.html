@@ -7,7 +7,12 @@
 <style>
   :root{
     --ink:#0f172a; --ink-2:#475569; --muted:#64748b; --line:#e2e8f0; --card:#ffffff; --bg:#f8fafc;
-    --brand:#6366f1; --brand-soft:#eef2ff; --ok:#059669; --warn:#b45309; --bad:#dc2626;
+    /* The style system paints these from ONE chosen colour (see applyBranding): --brand is the
+       action colour, --accent the highlight, and every label takes its own readable colour so a
+       light fill can never end up white-on-white. */
+    --brand:#6366f1; --brand-soft:#eef2ff; --accent:#6366f1; --accent-soft:#eef2ff;
+    --on-brand:#ffffff; --on-accent:#ffffff;
+    --ok:#059669; --warn:#b45309; --bad:#dc2626;
     --shadow-sm:0 1px 2px rgba(15,23,42,.06);
     --shadow-md:0 6px 18px rgba(15,23,42,.08);
     --shadow-lg:0 18px 40px rgba(15,23,42,.12);
@@ -44,11 +49,13 @@
   body{margin:0;background:var(--bg);color:var(--ink);
        font:15px/1.5 "Inter","Plus Jakarta Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
        -webkit-font-smoothing:antialiased}
-  a{color:var(--brand);text-decoration:none}
+  a{color:var(--accent);text-decoration:none}
   .wrap{max-width:1180px;margin:0 auto;padding:26px 20px 170px}
   header.hero{margin-bottom:18px}
   header.hero h1{margin:0 0 6px;font-size:26px;letter-spacing:-.02em}
   header.hero p{margin:0;color:var(--muted);font-size:14px}
+  header.hero .brandby{margin:0 0 6px;color:var(--muted);font-size:13px;font-weight:600;
+                       letter-spacing:.02em}
 
   /* ---- filter bar ------------------------------------------------------------------ */
   .filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:18px 0}
@@ -57,7 +64,7 @@
         transition:background .15s ease,border-color .15s ease,transform .12s ease}
   .pill:hover{background:#f1f5f9}
   .pill:active{transform:scale(.97)}
-  .pill.on{background:var(--brand-soft);border-color:var(--brand);color:var(--brand)}
+  .pill.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
   .spacer{flex:1}
   .dates{display:flex;gap:8px;align-items:center;font-size:13px;color:var(--muted)}
   .dates input{border:1px solid var(--line);border-radius:9px;padding:7px 9px;font:inherit;font-size:13px;background:#fff}
@@ -74,8 +81,8 @@
         transition:transform .14s ease,box-shadow .18s ease,border-color .18s ease,background .18s ease}
   .tile:hover{transform:translateY(-2px);box-shadow:var(--shadow-md)}
   .tile:active{transform:scale(.98)}
-  .tile.on{border-color:var(--brand);background:var(--brand-soft);
-           box-shadow:0 0 0 2px var(--brand),0 8px 22px rgba(99,102,241,.20)}
+  .tile.on{border-color:var(--accent);background:var(--accent-soft);
+           box-shadow:0 0 0 2px var(--accent),0 8px 22px rgba(15,23,42,.12)}
   .tile.off{opacity:.5;cursor:not-allowed;filter:grayscale(.15)}
   .tile.off:hover{transform:none;box-shadow:var(--shadow-sm)}
   .tile .placement{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
@@ -88,8 +95,8 @@
   /* A free slot says so. It used to print "$0.00", which reads as a mispriced product rather than
      an included demo or consultation (measured 2026-12-03: 122 of them on the demo page). */
   .tile .price .free{font-size:13px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
-  .tick{position:absolute;top:10px;right:10px;width:22px;height:22px;border-radius:50%;background:var(--brand);color:#fff;
-        display:none;place-items:center;font-size:13px;font-weight:700;box-shadow:0 2px 6px rgba(99,102,241,.45)}
+  .tick{position:absolute;top:10px;right:10px;width:22px;height:22px;border-radius:50%;background:var(--accent);color:var(--on-accent);
+        display:none;place-items:center;font-size:13px;font-weight:700;box-shadow:0 2px 6px rgba(15,23,42,.22)}
   .tile.on .tick{display:grid}
   .sold{position:absolute;top:10px;right:10px;background:#f1f5f9;color:var(--muted);border-radius:999px;
         padding:3px 9px;font-size:11px;font-weight:700;letter-spacing:.04em}
@@ -108,9 +115,9 @@
   .row{display:flex;justify-content:space-between;padding:4px 0}
   .row.big{font-size:17px;font-weight:800;letter-spacing:-.01em;padding-top:8px}
   .row.save{color:var(--ok);font-weight:700}
-  .badge-rule{display:inline-block;margin-top:8px;background:var(--brand-soft);color:var(--brand);
+  .badge-rule{display:inline-block;margin-top:8px;background:var(--accent-soft);color:var(--accent);
               border-radius:8px;padding:5px 9px;font-size:11.5px;font-weight:700}
-  .cta{width:100%;margin-top:14px;border:none;border-radius:11px;background:var(--brand);color:#fff;
+  .cta{width:100%;margin-top:14px;border:none;border-radius:11px;background:var(--brand);color:var(--on-brand);
        font:inherit;font-weight:700;font-size:15px;padding:13px;cursor:pointer;
        box-shadow:0 8px 20px rgba(99,102,241,.28);transition:transform .12s ease,box-shadow .18s ease}
   .cta:hover{box-shadow:0 10px 26px rgba(99,102,241,.36)}
@@ -381,21 +388,12 @@
   };
 
   function applyTheme(cal) {
+    // ONLY the font stack is left here: every colour, the background treatments and the logo are
+    // resolved by the SERVER's style generator (applyBranding), so there is one implementation of
+    // the contrast rules and the page cannot re-paint a value the server refused.
     var theme = (cal && cal.settings && cal.settings.theme) || {};
-    var root = document.documentElement;
-    if (theme.brand) {
-      root.style.setProperty('--brand', theme.brand);
-      root.style.setProperty('--brand-soft', theme.brand + '1a');
-    }
-    if (theme.ink) root.style.setProperty('--ink', theme.ink);
-    if (theme.bg) root.style.setProperty('--bg', theme.bg);
     var font = FONTS[theme.font] || FONTS.system;
     document.body.style.fontFamily = font;
-    var title = document.getElementById('calName');
-    if (theme.logo_url && title) {
-      title.innerHTML = '<img src="' + theme.logo_url.replace(/"/g, '') +
-        '" alt="" style="height:34px;width:auto;display:block;margin-bottom:8px">' + title.innerHTML;
-    }
   }
 
   function api(path, opts) {
@@ -475,10 +473,14 @@
   function boot() {
     if (!SLUG) { hostRoot(); return; }
     api('/c/' + encodeURIComponent(SLUG) + (WSQ ? '?' + WSQ : '')).then(function (payload) {
-      // the endpoint answers {calendar, resources, bundles}; a bare calendar object is accepted too
+      // the endpoint answers {calendar, resources, bundles, branding}; a bare calendar object is
+      // accepted too. THE BRANDING WAS DROPPED HERE (measured 2026-12-05): it lives beside
+      // `calendar`, not inside it, so the page read an empty object and painted the default indigo
+      // while the API had answered the workspace's real colour.
       var cal = payload.calendar || payload;
       if (!cal.resources && payload.resources) cal.resources = payload.resources;
       if (!cal.bundles && payload.bundles) cal.bundles = payload.bundles;
+      if (payload.branding) cal.branding = payload.branding;
       STATE.cal = cal;
       // The questions this calendar asks. A failure here must not stop a booking: the server enforces
       // the mandatory ones anyway, and an empty list simply means "no extra questions".
@@ -546,16 +548,38 @@
       // a generic indigo form: the brand colour, name and logo the owner already set are applied here.
       // Anything unset is left alone, so a workspace with no branding keeps the default page.
       (function applyBranding() {
-        // The owner's per-calendar theme wins (that is the screen they set), and the workspace branding
-        // is the fallback for a calendar that never had one.
+        // THE SERVER'S PALETTE, PAINTED AS-IS. `b.style` is generated from ONE chosen colour (the
+        // workspace's, or this calendar's override) with every label contrast-checked; the flat keys
+        // are the older shape and keep working for a page cached against an older API.
         var theme = (cal.settings && cal.settings.theme) || {};
         var b = cal.branding || {};
-        var brand = theme.brand || b.color || '';
+        var style = b.style || null;
         var roots = document.documentElement.style;
-        if (brand && /^#[0-9a-fA-F]{3,8}$/.test(brand)) roots.setProperty('--brand', brand);
-        if (theme.ink && /^#[0-9a-fA-F]{3,8}$/.test(theme.ink)) roots.setProperty('--ink', theme.ink);
-        if (theme.bg && /^#[0-9a-fA-F]{3,8}$/.test(theme.bg)) roots.setProperty('--bg', theme.bg);
-        if (!brand && !theme.ink && !theme.bg && !b.name && !(theme.logo_url || b.logo_url)) return;
+        function paint(name, v, allowShort) {
+          if (!v || typeof v !== 'string') return;
+          if (!/^#[0-9a-fA-F]{6}$/.test(v) && !(allowShort && /^#[0-9a-fA-F]{3}$/.test(v))) return;
+          roots.setProperty(name, v);
+        }
+        if (style) {
+          paint('--brand', style.primary);
+          paint('--brand-soft', style.soft);
+          paint('--accent', style.accent);
+          paint('--accent-soft', style.accent_soft);
+          paint('--bg', style.bg);
+          paint('--ink', style.ink);
+          paint('--on-brand', style.on_primary);
+          paint('--on-accent', style.on_accent);
+          paintBackground(style);
+        } else {
+          // Older payload: one colour, one label, no treatments.
+          var brand = theme.brand || b.primary || b.color || b.accent || '';
+          paint('--brand', brand, true);
+          paint('--accent', theme.accent || brand, true);
+          if (/^#[0-9a-fA-F]{6}$/.test(brand || '')) roots.setProperty('--brand-soft', brand + '22');
+          if (/^#[0-9a-fA-F]{6}$/.test(theme.accent || '')) roots.setProperty('--accent-soft', (theme.accent || brand) + '22');
+          paint('--ink', theme.ink, true);
+          paint('--bg', theme.bg, true);
+        }
         var logoUrl = theme.logo_url || b.logo_url;
         if (b.name) {
           var h1 = document.getElementById('calName');
@@ -573,11 +597,63 @@
           }
         }
       })();
+      // The treatments: a gradient and/or a low-contrast texture built from the SAME palette. At most
+      // one gradient + one pattern, and the server caps the texture's opacity, so the copy stays
+      // readable. Both are background layers under the page's ink, never over it.
+      function paintBackground(style) {
+        var layers = [];
+        var sizes = [];
+        if (style.gradient && style.gradient.from && style.gradient.to) {
+          layers.push('linear-gradient(' + (style.gradient.angle || 135) + 'deg,' +
+            style.gradient.from + ' 0%,' + style.gradient.to + ' 100%)');
+          sizes.push('auto');
+        }
+        var pat = patternLayer(style.pattern, style.ink || '#0f172a', style.pattern_opacity);
+        if (pat) { layers.push(pat.image); sizes.push(pat.size); }
+        if (!layers.length) return;
+        document.body.style.backgroundImage = layers.join(',');
+        document.body.style.backgroundSize = sizes.join(',');
+        document.body.style.backgroundRepeat = layers.map(function (_, i) { return i === 0 && style.gradient ? 'no-repeat' : 'repeat'; }).join(',');
+      }
+      function patternLayer(name, ink, opacity) {
+        var op = (typeof opacity === 'number' && opacity > 0 && opacity <= 0.12) ? opacity : 0.055;
+        var rgb = hexToRgb(ink);
+        if (!rgb) return null;
+        var c = 'rgba(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ',' + op + ')';
+        if (name === 'dots') return { image: 'radial-gradient(' + c + ' 1.1px, transparent 1.2px)', size: '18px 18px' };
+        if (name === 'grid') return {
+          image: 'linear-gradient(' + c + ' 1px, transparent 1px), linear-gradient(90deg,' + c + ' 1px, transparent 1px)',
+          size: '26px 26px'
+        };
+        if (name === 'diagonal') return { image: 'repeating-linear-gradient(45deg,' + c + ' 0 1px, transparent 1px 12px)', size: 'auto' };
+        return null;
+      }
+      function hexToRgb(hex) {
+        var m = /^#([0-9a-fA-F]{6})$/.exec(hex || '');
+        if (!m) return null;
+        return {
+          r: parseInt(m[1].slice(0, 2), 16),
+          g: parseInt(m[1].slice(2, 4), 16),
+          b: parseInt(m[1].slice(4, 6), 16)
+        };
+      }
       applyTheme(cal);
       el('calName').textContent = cal.name || 'Book';
       el('calBlurb').textContent = cal.description ||
         'Pick what you want below. Nothing is reserved until you confirm.';
-      document.title = (cal.name || 'Book') + ' — booking';
+      // THE BRAND'S OWN NAME, in the header and the tab: a reader who opens a link for SwiftSoftware
+      // should see whose calendar it is, not only the appointment's name.
+      var bname = (cal.branding && cal.branding.name) || '';
+      if (bname) {
+        var hero = document.querySelector('header.hero');
+        if (hero && !hero.querySelector('.brandby')) {
+          var by = document.createElement('p');
+          by.className = 'brandby';
+          by.textContent = bname;
+          hero.insertBefore(by, el('calName'));
+        }
+      }
+      document.title = (cal.name || 'Book') + (bname ? ' — ' + bname : ' — booking');
       return loadAvailability();
     }).catch(function (e) {
       el('calName').textContent = 'Calendar unavailable';

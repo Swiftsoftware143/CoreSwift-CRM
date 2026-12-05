@@ -167,10 +167,28 @@ TAB_RENDERERS['branding'] = () => {
     '<div class="form-group"><label for="brandEmailFrom">Email &ldquo;from&rdquo; name</label>' +
       '<input type="text" id="brandEmailFrom" maxlength="80" placeholder="e.g. Giraudy Capital" oninput="markBrandingUnsaved()">' +
       '<span class="form-hint">The friendly name on the messages your customers receive. The sending address stays the one this app has verified, so mail keeps arriving.</span></div>' +
-    '<div class="form-group"><label for="brandColor">Accent colour</label> ' +
-      '<input type="color" id="brandColor" value="#4f46e5" style="width:64px;height:34px;padding:2px;vertical-align:middle" oninput="syncBrandColourFromPicker();markBrandingUnsaved();paintBrandPreview()"> ' +
-      '<input type="text" id="brandColorHex" maxlength="7" placeholder="#4f46e5" style="width:96px;font-family:ui-monospace,monospace" oninput="syncBrandColourFromHex();markBrandingUnsaved();paintBrandPreview()">' +
-      '<span class="form-hint">Six-digit hex such as #4f46e5. Anything else is refused: this value is painted into the page, so a stray rule would become a broken page.</span></div>',
+    '<div class="form-group"><label for="brandColor">Brand colour &mdash; the ONE colour</label> ' +
+      '<input type="color" id="brandColor" value="#6366f1" style="width:64px;height:34px;padding:2px;vertical-align:middle" oninput="syncBrandColourFromPicker();markBrandingUnsaved();paintBrandPreview()"> ' +
+      '<input type="text" id="brandColorHex" maxlength="7" placeholder="#6366f1" style="width:96px;font-family:ui-monospace,monospace" oninput="syncBrandColourFromHex();markBrandingUnsaved();paintBrandPreview()">' +
+      '<span class="form-hint">Six-digit hex such as #de0a07. Everything else &mdash; the button label, the highlight, the soft tints, the page ground &mdash; is generated from this one value and contrast-checked, so a colour that cannot carry readable text is refused in words instead of painting a broken page.</span></div>' +
+    '<div class="form-group"><label for="brandScheme">Scheme model</label>' +
+      '<select id="brandScheme" onchange="markBrandingUnsaved();paintBrandPreview()">' +
+        '<option value="monochromatic">Monochromatic &mdash; one hue, stepped lightness</option>' +
+        '<option value="analogous">Analogous &mdash; a neighbouring hue for highlights</option>' +
+      '</select>' +
+      '<span class="form-hint">Generated from your colour, so nobody hand-picks six swatches. Monochromatic keeps one hue; analogous takes the neighbouring hue for highlights.</span></div>' +
+    '<div class="form-group"><label for="brandPattern">Background texture</label>' +
+      '<select id="brandPattern" onchange="markBrandingUnsaved();paintBrandPreview()">' +
+        '<option value="none">None</option>' +
+        '<option value="dots">Dots</option>' +
+        '<option value="grid">Grid</option>' +
+        '<option value="diagonal">Diagonal lines</option>' +
+      '</select>' +
+      '<span class="form-hint">A subtle, low-contrast texture behind the page. Scheme + gradient + texture is the maximum &mdash; there is nothing else to stack.</span></div>' +
+    '<div class="form-group"><label style="display:flex;align-items:center;gap:8px;font-weight:600"><input type="checkbox" id="brandGradient" style="width:auto" onchange="markBrandingUnsaved();paintBrandPreview()"> Gradient header and section backgrounds</label>' +
+      '<span class="form-hint">A light blend of the same scheme with a sane default stop. Text stays in your readable ink colour over it.</span></div>' +
+    '<div id="brandStyleSwatches" class="form-hint" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center"></div>' +
+    '<div id="brandStyleError" class="form-hint" style="margin-top:6px"></div>',
     '<button class="btn btn-primary" data-ops="branding-save" onclick="saveBranding()">Save branding</button>') +
   '<br>' +
   card('Logo', '' +
@@ -229,9 +247,18 @@ async function loadBrandingTab() {
     set('brandName', d.brand_name);
     set('brandSupportName', d.support_name);
     set('brandEmailFrom', d.email_from);
-    const colour = /^#[0-9a-fA-F]{6}$/.test(d.brand_color || '') ? d.brand_color : '#4f46e5';
-    set('brandColor', colour);
-    set('brandColorHex', colour);
+    // The ONE base colour is `primary_color`; `brand_color` is the older accent and stays the
+    // fallback so an account that never picked a base still opens on its established colour.
+    const base = /^#[0-9a-fA-F]{6}$/.test(d.primary_color || '')
+      ? d.primary_color
+      : (/^#[0-9a-fA-F]{6}$/.test(d.brand_color || '') ? d.brand_color : '#6366f1');
+    set('brandColor', base);
+    set('brandColorHex', base);
+    set('brandScheme', d.scheme || 'monochromatic');
+    set('brandPattern', d.pattern || 'none');
+    const grad = document.getElementById('brandGradient');
+    if (grad) grad.checked = !!d.gradient;
+    paintStyleSwatches(d.style || null);
     renderBrandLogoPreview(d.logo_url || '');
     // The portal address, and WHY the card is inert when the feature is not sold to this workspace.
     set('portalDomain', (d.portal && d.portal.domain) || '');
@@ -246,6 +273,7 @@ async function loadBrandingTab() {
       where.innerHTML = (d.where_it_shows || []).map(function (w) { return '<li>' + escapeHtml(w) + '</li>'; }).join('');
     }
     paintBrandPreview(d);
+    refreshBrandStyle();
     loadBrandPreview();
     loadSignatureFields();
     if (status) status.textContent = '';
@@ -268,6 +296,50 @@ function syncBrandColourFromHex() {
   if (picker && hex && /^#[0-9a-fA-F]{6}$/.test(hex.value || '')) picker.value = hex.value.toLowerCase();
 }
 
+// THE GENERATED PALETTE, straight from the server (David, 2026-12-05). The console does not
+// re-implement the contrast rules: it asks the same generator the public page uses, over the values
+// on screen, and draws the answer. One implementation, so the swatches cannot disagree with the page.
+let BRAND_PREVIEW_TIMER = null;
+async function refreshBrandStyle() {
+  const hex = ((document.getElementById('brandColorHex') || {}).value || '').trim();
+  if (!/^#[0-9a-fA-F]{6}$/.test(hex)) return;
+  const scheme = ((document.getElementById('brandScheme') || {}).value) || 'monochromatic';
+  const pattern = ((document.getElementById('brandPattern') || {}).value) || 'none';
+  const gradient = !!((document.getElementById('brandGradient') || {}).checked);
+  try {
+    const d = await API.get('/account/branding?base=' + encodeURIComponent(hex) +
+      '&scheme=' + encodeURIComponent(scheme) + '&gradient=' + (gradient ? 'true' : 'false') +
+      '&pattern=' + encodeURIComponent(pattern));
+    paintStyleSwatches(d.preview || d.style || null);
+    paintBrandPreviewError('');
+  } catch (e) {
+    paintBrandPreviewError(e && e.message ? e.message : 'Could not check that colour.');
+  }
+}
+function paintStyleSwatches(style) {
+  const box = document.getElementById('brandStyleSwatches');
+  if (!box) return;
+  if (!style) { box.textContent = ''; return; }
+  const swatch = (label, colour, on) =>
+    '<span style="display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border,#e5e7eb);' +
+    'border-radius:8px;padding:4px 8px;background:#fff">' +
+    '<span style="width:16px;height:16px;border-radius:4px;background:' + escapeHtml(colour) + ';border:1px solid rgba(0,0,0,.12)"></span>' +
+    '<span style="font-size:12px">' + escapeHtml(label) + ' <code>' + escapeHtml(colour) + '</code></span></span>';
+  box.innerHTML =
+    '<span style="font-size:12px;font-weight:600">Generated palette</span>' +
+    swatch('Button', style.primary, style.on_primary) +
+    swatch('Highlight', style.accent, style.on_accent) +
+    swatch('Page', style.bg, style.ink) +
+    (style.gradient ? '<span style="font-size:12px">Gradient on</span>' : '') +
+    (style.pattern && style.pattern !== 'none' ? '<span style="font-size:12px">Texture: ' + escapeHtml(style.pattern) + '</span>' : '');
+}
+function paintBrandPreviewError(msg) {
+  const box = document.getElementById('brandStyleError');
+  if (!box) return;
+  box.textContent = msg || '';
+  box.style.color = msg ? '#b42318' : '';
+}
+
 // The sign-in page, drawn from what is on screen NOW. A rendering of the same three values the server
 // paints, not a second copy of the page: no logo means the name in text, never a broken <img>.
 function paintBrandPreview(fromServer) {
@@ -279,12 +351,15 @@ function paintBrandPreview(fromServer) {
   };
   const name = val('brandName') || (fromServer && fromServer.brand_name) || 'Your Business';
   const support = val('brandSupportName') || name;
-  let colour = val('brandColorHex') || (fromServer && fromServer.brand_color) || '#4f46e5';
-  if (!/^#[0-9a-fA-F]{6}$/.test(colour)) colour = '#4f46e5';
+  let colour = val('brandColorHex') || (fromServer && fromServer.primary_color) ||
+    (fromServer && fromServer.brand_color) || '#6366f1';
+  if (!/^#[0-9a-fA-F]{6}$/.test(colour)) colour = '#6366f1';
   const logo = (fromServer && fromServer.logo_url) || '';
   const logoBox = logo
     ? '<img src="' + escapeHtml(logo) + '" alt="' + escapeHtml(name) + '" style="max-height:56px;max-width:240px;display:block;margin:0 auto">'
     : '<div style="font:700 22px/1.3 -apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827">' + escapeHtml(name) + '</div>';
+  clearTimeout(BRAND_PREVIEW_TIMER);
+  BRAND_PREVIEW_TIMER = setTimeout(refreshBrandStyle, 250);
   box.innerHTML =
     '<div style="padding:34px 22px 26px;text-align:center">' +
       logoBox +
@@ -431,12 +506,18 @@ async function saveBranding() {
     brand_name: val('brandName'),
     support_name: val('brandSupportName'),
     email_from: val('brandEmailFrom'),
+    // The base colour is the ONE choice; `brand_color` keeps its established meaning (the
+    // email/portal accent) and follows the same value so those surfaces stay branded too.
+    primary_color: val('brandColorHex'),
     brand_color: val('brandColorHex'),
+    scheme: val('brandScheme') || 'monochromatic',
+    gradient: !!((document.getElementById('brandGradient') || {}).checked),
+    pattern: val('brandPattern') || 'none',
   };
   // The SAME rule the server applies, checked here first so the operator is told before a round trip:
   // a colour is written into a stylesheet, so it must be exactly #rrggbb.
-  if (payload.brand_color && !/^#[0-9a-fA-F]{6}$/.test(payload.brand_color)) {
-    if (status) status.textContent = 'The accent colour must be a six-digit hex value such as #4f46e5.';
+  if (payload.primary_color && !/^#[0-9a-fA-F]{6}$/.test(payload.primary_color)) {
+    if (status) status.textContent = 'The brand colour must be a six-digit hex value such as #de0a07.';
     return;
   }
   try {

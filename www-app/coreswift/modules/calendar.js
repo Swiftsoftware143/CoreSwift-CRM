@@ -984,18 +984,36 @@ function bkCopy(id) {
  * page as CSS variables. */
 function bkThemePanel(cal) {
   var t = (cal.settings && cal.settings.theme) || {};
+  var inherit = !t.brand;
   var fonts = [['system','System sans'],['inter','Inter'],['rounded','Rounded'],['geometric','Geometric'],
                ['humanist','Humanist'],['serif','Serif'],['mono','Monospace']];
+  var schemes = [['monochromatic','Monochromatic — one hue, stepped lightness'],
+                 ['analogous','Analogous — a neighbouring hue for highlights']];
+  var patterns = [['none','None'],['dots','Dots'],['grid','Grid'],['diagonal','Diagonal lines']];
+  var disabled = inherit ? ' disabled' : '';
   return '<div class="card" style="margin-bottom:18px">' +
     '<h3 style="margin-top:0">Look and feel</h3>' +
-    '<p class="muted" style="margin-top:-6px">What your customers see on the booking page.</p>' +
+    '<p class="muted" style="margin-top:-6px">What your customers see on the booking page. Pick ONE colour and a scheme model — the page generates the button, the highlight, the tints, the gradient and the texture from it, and every label is contrast-checked before it is saved.</p>' +
     '<div class="bk-form">' +
-      '<label>Brand colour<input id="bkThBrand" type="color" value="' + escapeHtml(t.brand || '#6366f1') + '"></label>' +
-      '<label>Text colour<input id="bkThInk" type="color" value="' + escapeHtml(t.ink || '#0f172a') + '"></label>' +
-      '<label>Page background<input id="bkThBg" type="color" value="' + escapeHtml(t.bg || '#f8fafc') + '"></label>' +
+      '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThInherit" style="width:auto"' + (inherit ? ' checked' : '') + ' onchange="bkThemeInheritToggle()"> Use my workspace colour and style<span class="muted" style="font-weight:400">Uncheck to give this one calendar its own brand.</span></label>' +
+      '<label>Brand colour — the ONE colour<input id="bkThBrand" type="color" value="' + escapeHtml(t.brand || '#6366f1') + '"' + disabled + ' oninput="bkSyncThemeHex()"></label>' +
+      '<label>Hex<input id="bkThBrandHex" maxlength="7" placeholder="#6366f1" value="' + escapeHtml(t.brand || '') + '" style="font-family:ui-monospace,monospace"' + disabled + ' oninput="bkSyncThemePicker()"></label>' +
+      '<label>Scheme model<select id="bkThScheme"' + disabled + '>' + schemes.map(function (o) {
+        return '<option value="' + o[0] + '"' + ((t.scheme || 'monochromatic') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+      }).join('') + '</select></label>' +
+      '<label>Background texture<select id="bkThPattern"' + disabled + '>' + patterns.map(function (o) {
+        return '<option value="' + o[0] + '"' + ((t.pattern || 'none') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+      }).join('') + '</select><span class="muted" style="font-weight:400">A subtle, low-contrast texture. Scheme + gradient + texture is the maximum; nothing else stacks.</span></label>' +
+      '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThGradient" style="width:auto"' + (t.gradient ? ' checked' : '') + disabled + '> Gradient header and section backgrounds<span class="muted" style="font-weight:400">A light blend of the same scheme, with a sane default stop.</span></label>' +
       '<label>Font<select id="bkThFont">' + fonts.map(function (f) {
         return '<option value="' + f[0] + '"' + ((t.font || 'system') === f[0] ? ' selected' : '') + '>' + f[1] + '</option>';
       }).join('') + '</select></label>' +
+      '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThInkOn" style="width:auto"' + (t.ink ? ' checked' : '') + ' onchange="bkThemeAdvancedToggle()"> Override the text colour</label>' +
+      '<label>Text colour<input id="bkThInk" type="color" value="' + escapeHtml(t.ink || '#0f172a') + '"' + (t.ink ? '' : ' disabled') + ' oninput="bkSyncInkHex()"></label>' +
+      '<label>Text hex<input id="bkThInkHex" maxlength="7" value="' + escapeHtml(t.ink || '#0f172a') + '" style="font-family:ui-monospace,monospace"' + (t.ink ? '' : ' disabled') + ' oninput="bkSyncInkPicker()"></label>' +
+      '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThBgOn" style="width:auto"' + (t.bg ? ' checked' : '') + ' onchange="bkThemeAdvancedToggle()"> Override the page background</label>' +
+      '<label>Page background<input id="bkThBg" type="color" value="' + escapeHtml(t.bg || '#f8fafc') + '"' + (t.bg ? '' : ' disabled') + ' oninput="bkSyncBgHex()"></label>' +
+      '<label>Background hex<input id="bkThBgHex" maxlength="7" value="' + escapeHtml(t.bg || '#f8fafc') + '" style="font-family:ui-monospace,monospace"' + (t.bg ? '' : ' disabled') + ' oninput="bkSyncBgPicker()"></label>' +
       '<label>Logo for this booking page<input type="file" id="bkThLogoFile" accept="image/png,image/jpeg,image/gif,image/webp" onchange="bkUploadLogo(this)"><span class="muted" style="font-weight:400">PNG, JPEG, GIF or WebP. A large image is shrunk for you. It goes on this page, and becomes your workspace logo everywhere else too.</span></label>' +
       '<label>Or paste a logo address (https)<input id="bkThLogo" placeholder="https://…/logo.png" value="' + escapeHtml(t.logo_url || '') + '" oninput="bkPaintLogoPreview()"><span class="muted" style="font-weight:400">Leave it empty to use your workspace logo.</span></label>' +
       '<div id="bkThLogoPreview" style="margin:0 0 10px">' + bkLogoPreviewHtml(t.logo_url) + '</div>' +
@@ -1007,13 +1025,57 @@ function bkThemePanel(cal) {
     '</div>';
 }
 
+/* The picker and the hex box are two views of ONE value, and the inheritance checkbox decides
+ * whether this calendar carries its own colour at all. */
+function bkThemeInheritToggle() {
+  var on = !(document.getElementById('bkThInherit') || {}).checked;
+  ['bkThBrand', 'bkThBrandHex', 'bkThScheme', 'bkThPattern', 'bkThGradient'].forEach(function (id) {
+    var el = document.getElementById(id); if (el) el.disabled = !on;
+  });
+}
+function bkPair(picker, hex, from) {
+  var p = document.getElementById(picker), h = document.getElementById(hex);
+  if (!p || !h) return;
+  if (from === 'picker') h.value = (p.value || '').toLowerCase();
+  if (from === 'hex' && /^#[0-9a-fA-F]{6}$/.test(h.value || '')) p.value = h.value.toLowerCase();
+}
+function bkSyncThemeHex() { bkPair('bkThBrand', 'bkThBrandHex', 'picker'); }
+function bkSyncThemePicker() { bkPair('bkThBrand', 'bkThBrandHex', 'hex'); }
+function bkSyncInkHex() { bkPair('bkThInk', 'bkThInkHex', 'picker'); }
+function bkSyncInkPicker() { bkPair('bkThInk', 'bkThInkHex', 'hex'); }
+function bkSyncBgHex() { bkPair('bkThBg', 'bkThBgHex', 'picker'); }
+function bkSyncBgPicker() { bkPair('bkThBg', 'bkThBgHex', 'hex'); }
+function bkThemeAdvancedToggle() {
+  [['bkThInkOn', 'bkThInk', 'bkThInkHex'], ['bkThBgOn', 'bkThBg', 'bkThBgHex']].forEach(function (t) {
+    var on = (document.getElementById(t[0]) || {}).checked;
+    [t[1], t[2]].forEach(function (id) { var el = document.getElementById(id); if (el) el.disabled = !on; });
+  });
+}
+
 async function bkSaveTheme() {
-  var theme = {
-    brand: document.getElementById('bkThBrand').value,
-    ink: document.getElementById('bkThInk').value,
-    bg: document.getElementById('bkThBg').value,
-    font: document.getElementById('bkThFont').value
-  };
+  var inherit = (document.getElementById('bkThInherit') || {}).checked;
+  var theme = { font: document.getElementById('bkThFont').value };
+  // PER-CALENDAR OVERRIDE, FIELD BY FIELD. Inheriting means the keys are absent from the saved theme,
+  // so the page falls back to the workspace's colour and scheme. Unchecking writes this calendar's
+  // own ONE colour plus its scheme model and treatments; the server refuses a colour that cannot
+  // carry a readable label, and says why.
+  if (!inherit) {
+    var hex = (document.getElementById('bkThBrandHex').value || '').trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(hex)) {
+      bkFlash('A brand colour must be a six-digit hex value such as #157d97.', false);
+      return;
+    }
+    theme.brand = hex.toLowerCase();
+    theme.scheme = document.getElementById('bkThScheme').value;
+    theme.gradient = !!(document.getElementById('bkThGradient') || {}).checked;
+    theme.pattern = document.getElementById('bkThPattern').value;
+  }
+  if ((document.getElementById('bkThInkOn') || {}).checked) {
+    theme.ink = document.getElementById('bkThInk').value;
+  }
+  if ((document.getElementById('bkThBgOn') || {}).checked) {
+    theme.bg = document.getElementById('bkThBg').value;
+  }
   // ALWAYS written, including empty (2026-12-05): before this, the field only sent a logo when it
   // was non-empty, so an owner who cleared it stayed stuck with the wrong picture. An empty value is
   // valid server-side and the public page then falls back to the workspace logo.

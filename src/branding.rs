@@ -36,6 +36,8 @@
 //! * [`identity`] — the identity a CLIENT-FACING page paints. Never `None`: the workspace's own name
 //!   and the default colour stand in, so a portal is never headerless and never somebody else's.
 
+pub mod palette;
+
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -187,6 +189,9 @@ pub struct Identity {
     pub name: String,
     /// The colour to paint, already validated (never a raw stored string).
     pub color: String,
+    /// The workspace's own base/button colour from `tenants.primary_color` (validated hex, else the
+    /// same fallback as `color`). This is the ONE colour the booking style system generates from.
+    pub primary_color: String,
     /// The logo path/URL as stored, or empty. Callers resolve it for their own origin.
     pub logo_url: String,
     /// The support/portal name, falling back to the business name.
@@ -337,6 +342,7 @@ pub async fn identity(pool: &PgPool, tenant_id: Uuid) -> Identity {
     let fallback = Identity {
         name: String::new(),
         color: DEFAULT_BRAND_COLOR.to_string(),
+        primary_color: DEFAULT_BRAND_COLOR.to_string(),
         logo_url: String::new(),
         support_name: String::new(),
         email_from: String::new(),
@@ -363,7 +369,8 @@ pub async fn identity(pool: &PgPool, tenant_id: Uuid) -> Identity {
     };
     // The colour: a chosen accent, then the legacy primary, then the default — and only a HEX value
     // can be painted, because this string is interpolated into a stylesheet.
-    let stored_color = [trimmed(s.accent_color), trimmed(s.primary_color)]
+    let primary_stored = trimmed(s.primary_color);
+    let stored_color = [trimmed(s.accent_color), primary_stored.clone()]
         .into_iter()
         .find(|c| is_hex_color(c))
         .unwrap_or_else(|| DEFAULT_BRAND_COLOR.to_string());
@@ -376,9 +383,15 @@ pub async fn identity(pool: &PgPool, tenant_id: Uuid) -> Identity {
     } else {
         email_from_stored
     };
+    let primary_color = if is_hex_color(&primary_stored) {
+        primary_stored.to_lowercase()
+    } else {
+        stored_color.clone()
+    };
     Identity {
         name: name.clone(),
         color: stored_color,
+        primary_color,
         logo_url,
         support_name: if support_name.is_empty() {
             name
@@ -387,6 +400,73 @@ pub async fn identity(pool: &PgPool, tenant_id: Uuid) -> Identity {
         },
         email_from,
         unbranded,
+    }
+}
+
+/// The style a booking page paints for ONE calendar.
+///
+/// The workspace's own choices are the default: `tenants.primary_color` is the ONE chosen colour and
+/// `tenants.brand_style` holds the scheme model / gradient / pattern. A calendar that set any of them
+/// in `settings.theme` wins FIELD BY FIELD, so one workspace can run two brands from two calendars
+/// without a second store (`theme.brand` is the calendar's base colour, `theme.accent` an explicit
+/// highlight, `theme.scheme` / `theme.gradient` / `theme.pattern` its treatments).
+///
+/// Only hex values reach the generator; anything else is ignored so a hand-edited row cannot paint.
+pub fn style_spec(
+    primary_column: &str,
+    workspace_style: &Value,
+    theme: &Value,
+) -> palette::StyleSpec {
+    let th = theme.as_object();
+    let ws = workspace_style.as_object();
+    let hex = |v: Option<&Value>| -> Option<String> {
+        v.and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| is_hex_color(s))
+            .map(|s| s.to_lowercase())
+    };
+    let base = hex(th.and_then(|o| o.get("brand")))
+        .or_else(|| {
+            if is_hex_color(primary_column) {
+                Some(primary_column.trim().to_lowercase())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| palette::DEFAULT_BASE.to_string());
+    let scheme = th
+        .and_then(|o| o.get("scheme"))
+        .and_then(Value::as_str)
+        .and_then(palette::Scheme::parse)
+        .or_else(|| {
+            ws.and_then(|o| o.get("scheme"))
+                .and_then(Value::as_str)
+                .and_then(palette::Scheme::parse)
+        })
+        .unwrap_or_default();
+    let gradient = th
+        .and_then(|o| o.get("gradient"))
+        .and_then(Value::as_bool)
+        .or_else(|| ws.and_then(|o| o.get("gradient")).and_then(Value::as_bool))
+        .unwrap_or(false);
+    let pattern = th
+        .and_then(|o| o.get("pattern"))
+        .and_then(Value::as_str)
+        .and_then(palette::Pattern::parse)
+        .or_else(|| {
+            ws.and_then(|o| o.get("pattern"))
+                .and_then(Value::as_str)
+                .and_then(palette::Pattern::parse)
+        })
+        .unwrap_or_default();
+    palette::StyleSpec {
+        base,
+        scheme,
+        gradient,
+        pattern,
+        accent_override: hex(th.and_then(|o| o.get("accent"))),
+        ink_override: hex(th.and_then(|o| o.get("ink"))),
+        bg_override: hex(th.and_then(|o| o.get("bg"))),
     }
 }
 
@@ -403,15 +483,16 @@ pub fn validate_write(v: &Value) -> Result<(), String> {
         ("brand_name", "Business display name", MAX_BRAND_NAME),
         ("support_name", "Support / portal name", MAX_DISPLAY_NAME),
         ("email_from", "Email from name", MAX_DISPLAY_NAME),
-        ("brand_color", "Brand colour", 7),
+        ("brand_color", "Highlight colour", 7),
+        ("primary_color", "Button colour", 7),
     ] {
         match obj.get(key) {
             None | Some(Value::Null) => {}
             Some(Value::String(s)) => {
                 let t = s.trim();
-                if key == "brand_color" {
+                if key == "brand_color" || key == "primary_color" {
                     if !t.is_empty() && !is_hex6(t) {
-                        return Err("Brand colour must be a hex colour such as #4f46e5".to_string());
+                        return Err(format!("{label} must be a hex colour such as #4f46e5"));
                     }
                 } else {
                     if t.chars().any(|c| c.is_control()) {
