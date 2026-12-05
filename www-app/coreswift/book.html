@@ -247,7 +247,7 @@
   // the workspace travels as ?w= when the address could be ambiguous, and nowhere else
   var WSQ = ADDR.ws ? ('w=' + encodeURIComponent(ADDR.ws)) : '';
   var STATE = {
-    form: [], cal: null, avail: [], picked: {}, quote: null, filter: 'all', busy: false };
+    form: [], cal: null, avail: [], picked: {}, quote: null, filter: 'all', busy: false, limits: null };
   var EMBEDDED = /[?&]embed=1/.test(location.search);
   // WHERE THIS VISITOR CAME FROM (2026-11-25). A tracking link lands here with ?t= or ?tracking=, and
   // that value rides on the order so the sponsor's issue can be traced back to the source that sold it.
@@ -467,7 +467,15 @@
                 { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.ok ? r.json() : null; })
             .then(function (d) {
-              if (!d || !d.more_later) return;
+              if (!d) return;
+              // WHAT THIS CALENDAR ACTUALLY HAS OPEN (2026-12-05). `open_total` counts every open
+              // time in the widest window the calendar will ever publish, so 0 means no date range
+              // can help. The empty grid used to advise "try a wider range" in exactly that case:
+              // advice that can never work on a page whose whole job is taking a booking. Keep the
+              // number and repaint an empty grid so the copy tells the truth.
+              STATE.limits = d.limits || null;
+              if (STATE.avail && STATE.avail.length === 0) render();
+              if (!d.more_later) return;
               if (document.getElementById('bkMoreLater')) return;
               var line = document.createElement('span');
               line.id = 'bkMoreLater';
@@ -560,6 +568,21 @@
     return names;
   }
 
+  // AN EMPTY GRID MUST NOT GIVE ADVICE THAT CANNOT WORK (2026-12-05). Two different nothings look
+  // identical on screen: "no times in the dates you picked" (widen the range) and "this calendar has
+  // no open times at all" (no range will ever help). The limits call already knows the difference —
+  // open_total is counted over the widest window the calendar publishes — so the second case names
+  // the two ways a person can actually get helped, the same two the missing-calendar state names.
+  function emptyGridHtml() {
+    var lim = STATE.limits;
+    if (lim && lim.open_total === 0) {
+      return '<div class="empty">This calendar has no open times yet. ' +
+        'If you were expecting to book here, please contact the business directly and they will ' +
+        'help \u2014 if you followed a link in an email, reply to that email.</div>';
+    }
+    return '<div class="empty">Nothing is open in these dates. Try a wider range.</div>';
+  }
+
   function render() {
     var cal = STATE.cal || {};
     var res = resources();
@@ -599,7 +622,7 @@
         '<span class="meta">' + (a.remaining > 1 ? a.remaining + ' places left' : 'One place') + '</span>' +
         '<span class="price">' + priceHtml(a) + '</span>' +
         '</button>';
-    }).join('') : '<div class="empty">Nothing is open in these dates. Try a wider range.</div>';
+    }).join('') : emptyGridHtml();
 
     var picked = Object.keys(STATE.picked).map(function (k) {
       return STATE.avail.filter(function (a) { return keyOf(a) === k; })[0];
