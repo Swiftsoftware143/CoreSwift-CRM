@@ -9,7 +9,7 @@
 //! trial-specific detection, milestone tracking, and churn prevention actions.
 
 use axum::{
-    extract::{Json, Path, State},
+    extract::{Extension, Json, Path, State},
     http::StatusCode,
     response::IntoResponse,
 };
@@ -19,6 +19,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::models::AccountHealth;
+use crate::auth::{models::Claims, platform_admin};
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
 
@@ -74,9 +75,19 @@ pub struct ProfileHealthStatus {
 /// actions (delayed_actions / followup_queue entries).
 pub async fn run_health_check(
     State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
     Json(r): Json<HealthCheckRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let tenant_filter = r.tenant_id;
+    // TENANCY (kanban t_da0e10b9's monitoring flag, fixed 2026-12-05): this scans EVERY workspace's
+    // profiles and writes signals and follow-ups into them, so it is an operator action. A tenant
+    // session may only ever run it for its OWN account: the body's `tenant_id` is honoured for a
+    // platform admin and IGNORED otherwise, so "no id" can no longer mean "all tenants".
+    let caller = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let tenant_filter = if platform_admin::is_platform_admin(&s.db, &c.sub).await? {
+        r.tenant_id
+    } else {
+        Some(caller)
+    };
     let mut stats = HealthCheckResponse {
         checked: 0,
         at_risk: 0,
@@ -399,6 +410,7 @@ pub async fn run_health_check(
 /// If `first_automation`, triggers a congratulatory delayed_action.
 pub async fn record_milestone(
     State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
     Json(r): Json<MilestoneRequest>,
 ) -> ApiResult<impl IntoResponse> {
     // Validate milestone_type
@@ -428,6 +440,14 @@ pub async fn record_milestone(
     .fetch_one(&s.db)
     .await
     .map_err(|_| AppError::NotFound("Business profile not found".to_string()))?;
+
+    // TENANCY: a profile that belongs to someone else's workspace answers 404, exactly as a profile
+    // that does not exist does — the caller learns nothing about other tenants' rows. The platform
+    // operator keeps the cross-workspace reach an operator needs.
+    let caller = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    if tenant_id != caller && !platform_admin::is_platform_admin(&s.db, &c.sub).await? {
+        return Err(AppError::NotFound("Business profile not found".to_string()));
+    }
 
     // Record the milestone in event_logs
     let event_id = Uuid::new_v4();
@@ -512,6 +532,7 @@ pub async fn record_milestone(
 ///   - Days remaining in trial (calculated from tenant_plans)
 pub async fn profile_health_status(
     State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
     Path(profile_id): Path<Uuid>,
 ) -> ApiResult<impl IntoResponse> {
     // Verify profile exists
@@ -537,6 +558,14 @@ pub async fn profile_health_status(
             .await?
             .flatten()
             .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
+
+    // TENANCY: reading another workspace's profile activity is exactly the cross-tenant read the
+    // fleet forbids. A foreign id answers the SAME 404 a missing one does (never 403, which would
+    // confirm the row exists); the platform operator keeps the cross-workspace read.
+    let caller = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    if tenant_id != caller && !platform_admin::is_platform_admin(&s.db, &c.sub).await? {
+        return Err(AppError::NotFound("Business profile not found".to_string()));
+    }
 
     // Fetch account health record
     let health = sqlx::query_as::<_, AccountHealth>(
