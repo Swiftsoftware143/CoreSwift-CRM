@@ -174,14 +174,16 @@ async function calHostCheckDomain() {
   }
 }
 
-async function calHostRemoveDomain() {
-  try {
-    CALHOST = await API.del('/calendar-host/custom-domain');
-    calHostRender();
-    calHostSay('Removed. Your calendar still answers at its system address.');
-  } catch (e) {
-    calHostSay(e.message, true);
-  }
+function calHostRemoveDomain() {
+  confirmThen('Remove the custom address from this calendar? It keeps answering at its system address.', async function () {
+    try {
+      CALHOST = await API.del('/calendar-host/custom-domain');
+      calHostRender();
+      calHostSay('Removed. Your calendar still answers at its system address.');
+    } catch (e) {
+      calHostSay(e.message, true);
+    }
+  });
 }
 
 async function loadCalendarTab() {
@@ -1791,13 +1793,15 @@ async function bkToggleFieldRequired(id, required) {
   } catch (e) { bkFieldFlash(e.message, false); }
 }
 
-async function bkDeleteField(id) {
-  try {
-    await API.delete('/booking/form-fields/' + encodeURIComponent(id));
-    await bkLoadFormFields();
-    bkRender();
-    bkFieldFlash('Question removed. Answers already given stay on their bookings.', true);
-  } catch (e) { bkFieldFlash(e.message, false); }
+function bkDeleteField(id) {
+  confirmThen('Remove this booking question? Answers already given stay on their bookings.', async function () {
+    try {
+      await API.delete('/booking/form-fields/' + encodeURIComponent(id));
+      await bkLoadFormFields();
+      bkRender();
+      bkFieldFlash('Question removed. Answers already given stay on their bookings.', true);
+    } catch (e) { bkFieldFlash(e.message, false); }
+  });
 }
 
 /* GETTING PAID — the default for this calendar, and where each product's own checkout goes.
@@ -2580,9 +2584,11 @@ async function bkConfirmOrder(id) {
   catch (e) { bkFlash(e.message, false); }
 }
 
-async function bkCancelOrder(id) {
-  try { await bkCall('POST', '/orders/' + id + '/cancel', {}); bkLoadOrders(); bkFlash('Order cancelled — the slots are free again.'); }
-  catch (e) { bkFlash(e.message, false); }
+function bkCancelOrder(id) {
+  confirmThen('Cancel this booking? The slots go back into the calendar.', async function () {
+    try { await bkCall('POST', '/orders/' + id + '/cancel', {}); bkLoadOrders(); bkFlash('Order cancelled — the slots are free again.'); }
+    catch (e) { bkFlash(e.message, false); }
+  });
 }
 
 // Remove a TEST order from the list. Only offered where the API says the row proves it is a test row

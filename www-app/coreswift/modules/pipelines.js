@@ -99,7 +99,15 @@ function plCurrencies(deals) {
 }
 
 function pipelinesShell() {
-  return pageHeader('Pipelines & Deals', 'Every deal your account is working — by stage, by owner, by currency',
+  // ONE screen, reached from two entries: Sales > Pipelines & Deals (pipeline setup) and the
+  // top-level Deals tab David asked for on 2026-11-20 ("a whole separate tab that says deals").
+  // The header used to say "Pipelines & Deals" on BOTH, so opening Deals showed a screen titled
+  // something else (t_f621aa30). Title follows the door; the content is one workspace either way.
+  const asDeals = STATE.activeTab === 'deals';
+  return pageHeader(asDeals ? 'Deals' : 'Pipelines & Deals',
+    asDeals
+      ? 'Every deal this workspace is working — its stage, its owner, its money'
+      : 'Every deal your account is working — by stage, by owner, by currency',
     '<button class="btn btn-primary btn-sm" onclick="plNewPipeline()">+ New Pipeline</button>' +
     '<button class="btn btn-secondary btn-sm" onclick="plCsvImportPick()">⬆ Import deals</button>' +
     '<button class="btn btn-secondary btn-sm" onclick="csvExportDeals()">⬇ Export deals</button>' +
@@ -594,12 +602,14 @@ async function plToggleTask(taskId, done) {
   } catch (e) { toast('Update failed: ' + e.message, 'error'); }
 }
 
-async function plDeleteTask(taskId) {
+function plDeleteTask(taskId) {
   if (!PL_DETAIL) return;
-  try {
-    await API.del('/deals/' + PL_DETAIL.deal.id + '/tasks/' + taskId);
-    await plOpenDeal(PL_DETAIL.deal.id);
-  } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
+  confirmThen('Delete this task from the deal?', async function () {
+    try {
+      await API.del('/deals/' + PL_DETAIL.deal.id + '/tasks/' + taskId);
+      await plOpenDeal(PL_DETAIL.deal.id);
+    } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
+  });
 }
 
 function plUploadFile() {
@@ -642,12 +652,14 @@ function plDownloadFile(attId, filename) {
   }).catch(function (e) { toast('Download failed: ' + e.message, 'error'); });
 }
 
-async function plDeleteFile(attId) {
+function plDeleteFile(attId) {
   if (!PL_DETAIL) return;
-  try {
-    await API.del('/deals/' + PL_DETAIL.deal.id + '/attachments/' + attId);
-    await plOpenDeal(PL_DETAIL.deal.id);
-  } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
+  confirmThen('Delete this attachment from the deal?', async function () {
+    try {
+      await API.del('/deals/' + PL_DETAIL.deal.id + '/attachments/' + attId);
+      await plOpenDeal(PL_DETAIL.deal.id);
+    } catch (e) { toast('Delete failed: ' + e.message, 'error'); }
+  });
 }
 
 // ── the deal writer's contract, shown in the app ──────────────────────────────────────────
@@ -986,9 +998,11 @@ async function plCreateHook(pid) {
   } catch (e) { toast('Hook failed: ' + e.message, 'error'); }
 }
 
-async function plDeleteHook(id, pid) {
-  try { await API.del('/deals/stage-automations/' + id); plStageHooks(pid); }
-  catch (e) { toast('Delete failed: ' + e.message, 'error'); }
+function plDeleteHook(id, pid) {
+  confirmThen('Remove this stage automation? The stage stops tagging or starting it.', async function () {
+    try { await API.del('/deals/stage-automations/' + id); plStageHooks(pid); }
+    catch (e) { toast('Delete failed: ' + e.message, 'error'); }
+  });
 }
 
 // ---------------------------------------------------------------- DRAG & DROP BOARD
@@ -1234,7 +1248,10 @@ document.addEventListener('click', function (ev) {
 
 TAB_RENDERERS['deals'] = pipelinesShell;
 
-TAB_LOADERS['pipelines'] = loadPipelinesTab;
+// The shell always renders the Deal fields and Lost reasons panels, so EVERY entry that opens it must
+// fill them. Before this, only the Deals entry did: opening Pipelines & Deals from the Sales group
+// left those two panels silently empty on the same screen (t_f621aa30).
+TAB_LOADERS['pipelines'] = function () { loadPipelinesTab(); dlLoadFields(); dlLoadLostReasons(); };
 TAB_LOADERS['deals'] = function () { loadPipelinesTab(); dlLoadFields(); dlLoadLostReasons(); };
 
 // ── Deals (opportunities) CSV — the export's own header names round-trip ────

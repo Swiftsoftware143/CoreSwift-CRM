@@ -581,16 +581,20 @@ async function uploadBrandingLogo() {
   } catch (e) { if (status) status.textContent = 'Upload failed: ' + e.message; }
 }
 
-async function removeBrandingLogo() {
-  const status = document.getElementById('brandingStatus');
-  try {
-    const res = await fetch('/api/account/branding/logo', {
-      method: 'DELETE', headers: { 'Authorization': 'Bearer ' + STATE.token },
-    });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    await loadBrandingTab();
-    if (status) status.textContent = 'Logo removed. Your name and colour were kept.';
-  } catch (e) { if (status) status.textContent = 'Remove failed: ' + e.message; }
+function removeBrandingLogo() {
+  // A destructive control asks in words first (t_f621aa30): removing the logo is visible to every
+  // client on the portal and the booking page, so it is not a one-click action.
+  confirmThen('Remove the logo from your branding? Your name and colour stay.', async function () {
+    const status = document.getElementById('brandingStatus');
+    try {
+      const res = await fetch('/api/account/branding/logo', {
+        method: 'DELETE', headers: { 'Authorization': 'Bearer ' + STATE.token },
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      await loadBrandingTab();
+      if (status) status.textContent = 'Logo removed. Your name and colour were kept.';
+    } catch (e) { if (status) status.textContent = 'Remove failed: ' + e.message; }
+  });
 }
 /* tab registry entry moved out of the base literal */
 TAB_RENDERERS['configuration'] = () => {

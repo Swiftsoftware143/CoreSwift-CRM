@@ -154,9 +154,11 @@ async function scCreateThreshold() {
   } catch (e) { toast('Add failed: ' + e.message, 'error'); }
 }
 function scDeleteThreshold(id) {
-  API.del('/scoring/thresholds/' + id)
-    .then(function () { toast('Threshold deleted', 'success'); loadScoringTab(); })
-    .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  confirmThen('Delete this scoring threshold? Contacts stop being scored against it.', function () {
+    API.del('/scoring/thresholds/' + id)
+      .then(function () { toast('Threshold deleted', 'success'); loadScoringTab(); })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
 }
 function scPickContact() {
   const sel = document.getElementById('scContact');

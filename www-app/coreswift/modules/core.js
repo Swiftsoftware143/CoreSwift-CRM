@@ -380,10 +380,53 @@ function themeApply(name) {
   if (b) { b.textContent = (t === 'light') ? '\uD83C\uDF19' : '\uD83C\uDF12'; b.title = (t === 'light') ? 'Switch to night mode' : 'Switch to day mode'; }
   var s2 = document.getElementById('themeToggleSide');
   if (s2) s2.textContent = (t === 'light') ? '\uD83C\uDF19' : '\uD83C\uDF12';
+  // The brand accent's hover shade is derived from the theme, so re-derive it on every switch.
+  if (typeof applyWorkspaceAccent === 'function') applyWorkspaceAccent(window.__csBrandStyle || null);
 }
 function themeToggle() {
   themeApply(document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light');
 }
+
+// ── THE WORKSPACE'S OWN COLOUR, NOT OURS (kanban t_f621aa30, 2026-12-05) ────────────────────────
+// Every primary button, active nav row, link and badge in this console was painted in our stock
+// indigo, so a workspace branded red still looked like the unbranded product. The branding record
+// already carries a contrast-checked palette (style.accent / style.on_primary / style.soft), so the
+// console paints ITS OWN accent variables from that record. Indigo stays the fallback for an account
+// that has never picked a colour, and the hover shade is derived per theme so a hovered button never
+// goes muddy in day mode.
+function csHex2rgb(h) {
+  return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+}
+function csMixHex(hex, other, k) {
+  var a = csHex2rgb(hex), b = csHex2rgb(other);
+  var out = a.map(function (v, i) { return Math.round(v + (b[i] - v) * k); });
+  return '#' + out.map(function (v) { return ('0' + v.toString(16)).slice(-2); }).join('');
+}
+function applyWorkspaceAccent(style) {
+  window.__csBrandStyle = style || null;
+  var root = document.documentElement;
+  var accent = (style && /^#[0-9a-fA-F]{6}$/.test(style.accent || '')) ? style.accent : '';
+  if (!accent) {
+    // No colour picked: fall back to the shipped theme values, so a workspace that never chose one
+    // is never left with the PREVIOUS tenant's accent after a workspace switch.
+    root.style.removeProperty('--accent');
+    root.style.removeProperty('--accent-hover');
+    root.style.removeProperty('--accent-subtle');
+    return;
+  }
+  var dark = root.getAttribute('data-theme') !== 'light';
+  var rgb = csHex2rgb(accent);
+  root.style.setProperty('--accent', accent);
+  root.style.setProperty('--accent-hover', csMixHex(accent, dark ? '#ffffff' : '#000000', 0.18));
+  root.style.setProperty('--accent-subtle', 'rgba(' + rgb.join(',') + ',' + (dark ? '0.16' : '0.10') + ')');
+}
+async function loadWorkspaceAccent() {
+  try {
+    var d = await API.get('/account/branding');
+    if (d && !d.unbranded) applyWorkspaceAccent(d.style || null);
+  } catch (e) { /* the stock accent is a fine answer when the record cannot be read */ }
+}
+
 (function themeBoot() {
   // THE SHARED COOKIE WINS (CEO correction, 2026-11-21). This function runs AFTER the <head> boot, so
   // reading localStorage first here would undo a choice made on another CoreSwift address — which is
@@ -593,6 +636,9 @@ function showApp() {
   window.CS_ACCOUNT_ADMIN = ['owner','account_owner','admin','agency_admin'].indexOf(STATE.user.role) >= 0;
   paintAvatar();
   renderSidebar();
+  // Paint the workspace's own colour before the first screen, so the console never flashes our stock
+  // indigo and then changes (t_f621aa30). Fire-and-forget: the stock accent is the fallback.
+  loadWorkspaceAccent();
   switchTab('dashboard');
   // DEEP LINK (?tab=billing). The mail client's storage banner has to send an owner to the screen
   // that sells more storage; before this the console ignored the query string, so the only door was

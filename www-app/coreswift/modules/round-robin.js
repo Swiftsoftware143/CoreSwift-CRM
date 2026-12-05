@@ -136,9 +136,11 @@ async function rrCreateMember(teamId) {
   } catch (e) { toast('Add failed: ' + e.message, 'error'); }
 }
 function rrRemoveMember(teamId, memberId) {
-  API.del('/round-robin/teams/' + teamId + '/members/' + memberId)
-    .then(function () { toast('Member removed', 'success'); rrLoadMembers(teamId); })
-    .catch(function (e) { toast('Remove failed: ' + e.message, 'error'); });
+  confirmThen('Remove this person from the round-robin team? They stop receiving its leads.', function () {
+    API.del('/round-robin/teams/' + teamId + '/members/' + memberId)
+      .then(function () { toast('Member removed', 'success'); rrLoadMembers(teamId); })
+      .catch(function (e) { toast('Remove failed: ' + e.message, 'error'); });
+  });
 }
 async function rrAssignments(teamId) {
   const el = document.getElementById('rrAssign-' + teamId);

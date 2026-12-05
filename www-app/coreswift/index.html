@@ -398,16 +398,16 @@ tr:hover td{background:var(--bg-hover)}
                display:flex; flex-direction:column; gap:6px; font:inherit; color:inherit; }
     .bk-type:hover { transform:translateY(-2px); box-shadow:0 6px 18px rgba(15,23,42,.08); }
     .bk-type:active { transform:scale(.98); }
-    .bk-type.on { border-color:#6366f1; box-shadow:0 0 0 2px #6366f1, 0 6px 18px rgba(99,102,241,.18); background:#eef2ff; }
+    .bk-type.on { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent), 0 6px 18px var(--accent-subtle); background:var(--accent-subtle); }
     .bk-type-ico { font-size:20px; }
     .bk-type-title { font-weight:700; font-size:14px; }
     .bk-type-blurb { font-size:12.5px; color:#64748b; line-height:1.45; }
-    .bk-tick { position:absolute; top:10px; right:10px; background:#6366f1; color:#fff; width:20px; height:20px;
+    .bk-tick { position:absolute; top:10px; right:10px; background:var(--accent); color:#fff; width:20px; height:20px;
                border-radius:50%; display:grid; place-items:center; font-size:12px; }
     .bk-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; margin:12px 0; }
     .bk-form label { display:flex; flex-direction:column; gap:4px; font-size:12.5px; color:#475569; font-weight:600; }
     .bk-form input, .bk-form select { padding:8px 10px; border:1px solid #e2e8f0; border-radius:8px; font:inherit; font-size:13px; font-weight:400; color:#0f172a; background:#fff; }
-    .bk-form input:focus, .bk-form select:focus { outline:none; border-color:#6366f1; box-shadow:0 0 0 3px rgba(99,102,241,.15); }
+    .bk-form input:focus, .bk-form select:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-subtle); }
     .bk-flash { margin-left:10px; font-size:13px; font-weight:600; }
     .bk-flash.good { color:#059669; }
     .bk-flash.bad { color:#dc2626; }
@@ -422,13 +422,13 @@ tr:hover td{background:var(--bg-hover)}
        Do not darken a grey that already sits on a dark surface: the muted greys were LIGHTENED for
        dark and DARKENED for light in the token blocks above, and both clear 4.5:1 on their own
        surfaces (dark #8e96a3 on #222532 = 5.11:1; light #5d6673 on #eef0f6 = 5.10:1). */
-    .btn-primary{background:#4f46e5}
+    .btn-primary{background:var(--accent)}
     .btn-primary:hover{background:#4338ca}
-    html[data-theme="dark"] .badge-primary{color:#a5b4fc}
+    html[data-theme="dark"] .badge-primary{color:var(--accent-hover)}
     .btn-danger{background:#b91c1c}
     .btn-danger:hover{background:#991b1b;opacity:1}
     html[data-theme="light"] .nav-item.active{color:var(--text-primary)}
-    html[data-theme="dark"] a{color:#a5b4fc}
+    html[data-theme="dark"] a{color:var(--accent-hover)}
     html[data-theme="dark"] a:hover{color:#c7d2fe}
     html[data-theme="dark"] .badge-error{color:#fca5a5}
     html[data-theme="dark"] .plan-chip{color:#c7d2fe}
@@ -610,17 +610,17 @@ tr:hover td{background:var(--bg-hover)}
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
-<script src="/modules/core.min.js?v=6a8722c9de"></script>
+<script src="/modules/core.min.js?v=d63d1a8199"></script>
 <script src="/modules/feedback.min.js?v=7df9f09d5d"></script>
 <script src="/modules/billing.min.js?v=17085fe0ee"></script>
 <script src="/modules/messages.min.js?v=58b35fc47e"></script>
-<script src="/modules/pipelines.min.js?v=db890f89fa"></script>
+<script src="/modules/pipelines.min.js?v=f1f5a43369"></script>
 <script src="/modules/mcp.min.js?v=f8a80ba1d8"></script>
-<script src="/modules/branding.min.js?v=bed06199dc"></script>
+<script src="/modules/branding.min.js?v=9bb0966ec2"></script>
 <script src="/modules/profile.min.js?v=6f8c941bb1"></script>
 <script src="/modules/inbox.min.js?v=c7ae9432c8"></script>
 <script src="/modules/portfolio.min.js?v=94e22e7e8d"></script>
-<script src="/modules/integrations.min.js?v=2ac03f2021"></script>
+<script src="/modules/integrations.min.js?v=2c261e3574"></script>
 <script src="/modules/ai.min.js?v=4a80440079"></script>
 <script src="/modules/contacts.min.js?v=fe37a5bfba"></script>
 <script src="/modules/automation.min.js?v=33f94e7a2a"></script>
@@ -633,24 +633,24 @@ tr:hover td{background:var(--bg-hover)}
 <script src="/modules/bookings.min.js?v=3224fe4c94"></script>
 <script src="/modules/dashboard.min.js?v=27791b33c5"></script>
 <script src="/modules/campaigns.min.js?v=5250ff1f39"></script>
-<script src="/modules/lists.min.js?v=84a475edb3"></script>
-<script src="/modules/tags.min.js?v=c58dbb460c"></script>
+<script src="/modules/lists.min.js?v=b34d7b9c85"></script>
+<script src="/modules/tags.min.js?v=79c93ac165"></script>
 <script src="/modules/analytics.min.js?v=1f0c5cbdc3"></script>
 <script src="/modules/checklists.min.js?v=fdb1f2108f"></script>
-<script src="/modules/round-robin.min.js?v=a2f438caac"></script>
-<script src="/modules/monitoring.min.js?v=7307d5098f"></script>
+<script src="/modules/round-robin.min.js?v=82c32cfaf1"></script>
+<script src="/modules/monitoring.min.js?v=562f468011"></script>
 <script src="/modules/operator-actions.min.js?v=e5855e7f1f"></script>
 <script src="/modules/client-portal.min.js?v=6334abdb28"></script>
 <script src="/modules/duplicates.min.js?v=74008bb692"></script>
 <script src="/modules/data-mapping.min.js?v=aecf197751"></script>
-<script src="/modules/calendar.min.js?v=4918d5709d"></script>
+<script src="/modules/calendar.min.js?v=c1b2d4be14"></script>
 <script src="/modules/telnyx.min.js?v=39a87381b0"></script>
 <script src="/modules/products.min.js?v=c453864899"></script>
-<script src="/modules/tasks.min.js?v=54507d0cfb"></script>
+<script src="/modules/tasks.min.js?v=40e403a288"></script>
 <script src="/modules/growth.min.js?v=c03d45043b"></script>
 <script src="/modules/guide.min.js?v=4159f98970"></script>
 <script src="/modules/mail-compliance.min.js?v=5bdfcf18c0"></script>
-<script src="/modules/custom-objects.min.js?v=a6ce12505b"></script>
+<script src="/modules/custom-objects.min.js?v=c1f6cb4a28"></script>
 <script src="/inline-guide-widget.js?v=20261126b"></script>
 <script src="/modules/inbox-mail.min.js?v=6b7aae0ec0"></script>
 <script src="/modules/search.min.js?v=4dc65ba5d1"></script>
@@ -739,8 +739,8 @@ tr:hover td{background:var(--bg-hover)}
 
   var fab = el('button',
     'position:fixed;right:20px;bottom:80px;z-index:1000;display:none;align-items:center;gap:8px;' +
-    'background:#4f46e5;color:#fff;border:none;border-radius:24px;padding:11px 16px;font-size:13px;' +
-    'font-weight:600;cursor:pointer;box-shadow:0 4px 16px rgba(99,102,241,.4);font-family:inherit');
+    'background:var(--accent);color:#fff;border:none;border-radius:24px;padding:11px 16px;font-size:13px;' +
+    'font-weight:600;cursor:pointer;box-shadow:0 4px 16px var(--accent-subtle);font-family:inherit');
   fab.id = 'fbFab';
   fab.type = 'button';
   fab.setAttribute('aria-label', 'Send feedback');
@@ -811,11 +811,11 @@ tr:hover td{background:var(--bg-hover)}
     'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 20px;' +
     'border-top:1px solid #e5e7eb;flex-wrap:wrap');
   var links = el('div', 'font-size:12px');
-  var up = el('a', 'color:#4f46e5;text-decoration:none;margin-right:14px', "What's new");
+  var up = el('a', 'color:var(--accent);text-decoration:none;margin-right:14px', "What's new");
   up.href = 'https://swiftsoftware.net/updates';
   up.target = '_blank';
   up.rel = 'noopener';
-  var rm = el('a', 'color:#4f46e5;text-decoration:none', 'Roadmap');
+  var rm = el('a', 'color:var(--accent);text-decoration:none', 'Roadmap');
   rm.href = 'https://swiftsoftware.net/roadmap';
   rm.target = '_blank';
   rm.rel = 'noopener';
@@ -828,7 +828,7 @@ tr:hover td{background:var(--bg-hover)}
     'font-size:13px;font-weight:600;cursor:pointer;color:#374151;font-family:inherit', 'Cancel');
   cancel.type = 'button';
   var send = el('button',
-    'background:#4f46e5;border:1px solid #4f46e5;border-radius:8px;padding:9px 14px;' +
+    'background:var(--accent);border:1px solid var(--accent);border-radius:8px;padding:9px 14px;' +
     'font-size:13px;font-weight:600;cursor:pointer;color:#fff;font-family:inherit', 'Send feedback');
   send.type = 'button';
   send.id = 'fbSend';
@@ -845,9 +845,9 @@ tr:hover td{background:var(--bg-hover)}
   function paint() {
     kindBtns.forEach(function (b) {
       var on = b.getAttribute('data-fb-kind') === kind;
-      b.style.background = on ? '#4f46e5' : '#fff';
+      b.style.background = on ? 'var(--accent)' : '#fff';
       b.style.color = on ? '#fff' : '#374151';
-      b.style.borderColor = on ? '#4f46e5' : '#d1d5db';
+      b.style.borderColor = on ? 'var(--accent)' : '#d1d5db';
     });
   }
 

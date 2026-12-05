@@ -43,8 +43,11 @@ async function loadMonitoringTab() {
           '<option value="first_campaign">First campaign</option><option value="first_automation">First automation</option></select></div>' +
         '<button class="btn btn-primary btn-sm" onclick="monRecordMilestone()">Record</button>' +
       '</div>' +
-      '<p class="config-hint">Note: no endpoint lists business profiles, so the profile id is entered by hand. ' +
-      'The two account-health routes also do not check that the profile belongs to the calling tenant — flagged for the owner.</p>' +
+      // Written for the person using the screen, not for us (t_f621aa30): the old text explained our
+      // own API gaps ("flagged for the owner") to a customer. The tenant-scoping gap it described is
+      // tracked as its own defect card; it does not belong in the product's own words.
+      '<p class="config-hint">Paste the business profile id from your account when you record a milestone. ' +
+      'The id is not listed here yet, so copy it from the business profile you created.</p>' +
       '<div id="monProfileOut" style="margin-top:12px"></div>', '');
     el.innerHTML = h;
   } catch (e) { famErr(el, 'Monitoring', e); }
@@ -82,9 +85,11 @@ async function monCreateThreshold() {
   } catch (e) { toast('Create failed: ' + e.message, 'error'); }
 }
 function monDeleteThreshold(id) {
-  API.del('/monitoring/thresholds/' + id)
-    .then(function () { toast('Threshold deleted', 'success'); loadMonitoringTab(); })
-    .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  confirmThen('Delete this health threshold? Nothing will alert on it afterwards.', function () {
+    API.del('/monitoring/thresholds/' + id)
+      .then(function () { toast('Threshold deleted', 'success'); loadMonitoringTab(); })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
 }
 async function monCheckProfile() {
   const pid = (document.getElementById('monProfile').value || '').trim();

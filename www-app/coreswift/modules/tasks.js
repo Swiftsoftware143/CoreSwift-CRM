@@ -52,6 +52,11 @@ function taskTile(label, value, accent) {
 }
 
 async function loadTasksTab() {
+  // The hot-lead bar is an INDEPENDENT card. It used to be loaded at the END of this function,
+  // and the empty-list branch below returns early — so a workspace with no tasks was left showing
+  // "Loading the hot-lead bar..." forever (measured on the live console, t_f621aa30). Load it first,
+  // so no branch of the task list can strand it.
+  loadLeadTaskBar();
   const el = document.getElementById('tasksTable');
   if (el) {
     try {
@@ -98,7 +103,6 @@ async function loadTasksTab() {
         escapeHtml(planGateText(e)) + '</p>';
     }
   }
-  loadLeadTaskBar();
 }
 
 async function loadLeadTaskBar() {

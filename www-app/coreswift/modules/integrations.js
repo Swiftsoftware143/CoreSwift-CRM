@@ -1149,9 +1149,11 @@ async function imCreateMappingSubmit(tagId) {
   } catch (e) { toast('Create failed: ' + e.message, 'error'); }
 }
 function imDeleteMapping(id) {
-  API.del('/integrations/mappings/' + id)
-    .then(function () { toast('Mapping deleted', 'success'); imLoadMappings(); })
-    .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  confirmThen('Delete this data mapping? Fields mapped through it stop syncing.', function () {
+    API.del('/integrations/mappings/' + id)
+      .then(function () { toast('Mapping deleted', 'success'); imLoadMappings(); })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
 }
 
 // ── Native connector SYNC — the unfinished half of the connectors contract ─────

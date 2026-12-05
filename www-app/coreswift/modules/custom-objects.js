@@ -181,13 +181,37 @@ function coKindChanged() {
   if (o) { o.disabled = !k || k.value !== 'enum'; if (o.disabled) o.value = ''; }
 }
 
+// A creation control opens the console's own dialog, like every other screen (t_f621aa30). This used
+// to ask in two browser prompt() boxes — inconsistent with the rest of the product, unlabelled, and
+// silently doing nothing wherever a browser blocks prompts.
 function coNewObject() {
-  var slug = prompt('Short name for the object (letters, digits, underscores; starts with a letter)\ne.g. machines');
-  if (!slug) return;
-  var name = prompt('What should the screen call it?\ne.g. Machines');
-  if (!name) return;
-  API.post('/objects', { slug: slug.trim(), name: name.trim() })
-    .then(function (r) { toast('Object created', 'success'); CO.slug = (r && r.object && r.object.slug) || slug.trim(); return coLoad(); })
+  showModal('New custom object',
+    '<p class="config-desc">An object is a list of records you define yourself — machines, properties, suppliers. ' +
+    'Name it here; its fields come next.</p>' +
+    '<div class="form-group"><label for="coNewSlug">Short name (letters, digits and underscores; starts with a letter)</label>' +
+    '<input type="text" id="coNewSlug" placeholder="machines"></div>' +
+    '<div class="form-group"><label for="coNewName">What the screen should call it</label>' +
+    '<input type="text" id="coNewName" placeholder="Machines"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="coCreateObject()">Create object</button>');
+  var el = document.getElementById('coNewSlug');
+  if (el) el.focus();
+}
+
+function coCreateObject() {
+  var slugEl = document.getElementById('coNewSlug');
+  var nameEl = document.getElementById('coNewName');
+  var slug = ((slugEl && slugEl.value) || '').trim();
+  var name = ((nameEl && nameEl.value) || '').trim();
+  if (!slug) { toast('Give the object a short name first.', 'error'); if (slugEl) slugEl.focus(); return; }
+  if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(slug)) {
+    toast('The short name must start with a letter and use only letters, digits and underscores.', 'error');
+    if (slugEl) slugEl.focus();
+    return;
+  }
+  if (!name) name = slug;
+  API.post('/objects', { slug: slug, name: name })
+    .then(function (r) { closeModal(); toast('Object created', 'success'); CO.slug = (r && r.object && r.object.slug) || slug; return coLoad(); })
     .catch(function (e) { toast('Could not create that object: ' + e.message, 'error'); });
 }
 

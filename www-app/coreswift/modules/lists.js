@@ -256,9 +256,11 @@ async function lsMembers(listId) {
   } catch (e) { famErr(el, 'List members', e); }
 }
 function lsRemoveMember(listId, contactId) {
-  API.del('/lists/' + listId + '/members/' + contactId)
-    .then(function () { toast('Member removed', 'success'); lsMembers(listId); loadListsTab(); })
-    .catch(function (e) { toast('Remove failed: ' + e.message, 'error'); });
+  confirmThen('Remove this person from the list? The contact stays in your CRM.', function () {
+    API.del('/lists/' + listId + '/members/' + contactId)
+      .then(function () { toast('Member removed', 'success'); lsMembers(listId); loadListsTab(); })
+      .catch(function (e) { toast('Remove failed: ' + e.message, 'error'); });
+  });
 }
 function lsEvaluate(listId) {
   API.post('/lists/' + listId + '/evaluate', {})
