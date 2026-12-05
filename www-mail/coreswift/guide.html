@@ -1664,9 +1664,12 @@ POST /api/public/contact</pre>
 
   <div class="card">
     <h3>Health Monitor</h3>
-    <p>Account health is computed by the API: <code>POST /api/monitoring/account-health/check</code> runs an analysis and <code>GET /api/monitoring/health</code> reads it. In the console, the platform-admin <strong>Monitoring</strong> screen renders those endpoints; there is no "Run Health Check" button in the tenant account.</p>
+    <p>Account health is computed by the API: <code>POST /api/monitoring/account-health/check</code> runs an analysis and <code>GET /api/monitoring/health</code> reads it. In the console, the <strong>Monitoring</strong> screen lists this workspace's business profiles, shows a profile's health status and recent activity, and records a milestone against the profile you pick; there is no "Run Health Check" button in the tenant account.</p>
     <pre>POST /api/monitoring/account-health/check
-GET /api/monitoring/health</pre>
+GET /api/monitoring/health
+GET /api/monitoring/account-health/profiles
+GET /api/monitoring/account-health/status/:profile_id
+POST /api/monitoring/account-health/milestone</pre>
   </div>
 
   <div class="card">
