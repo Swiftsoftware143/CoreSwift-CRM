@@ -11,24 +11,19 @@
 const IMP_ID_KEY = 'crm_imp_id';
 
 // ── EMAIL BRANDING (per-account identity on transactional email) ──────────────────────────────
-// Reads/writes this account's own settings document and logo:
-//   brand_name / brand_color -> PATCH /api/account/:id/settings  (settings.email_branding)
-//   logo BYTES               -> POST|DELETE /api/account/branding/logo
-// The settings write REPLACES the whole document (`UPDATE tenants SET settings=$1`), so the save
-// reads the current one and MERGES — other keys (communications, ai, support_email_box_id) must
-// survive. `logo_url` is deliberately omitted: the logo endpoints own it and the server preserves
-// the stored value when the key is absent.
-function _acctId() {
-  // Under impersonation the account being VIEWED is the target, not the operator's own: the
-  // token moves only `aid`, and /api/auth/me keeps reporting the operator's account_id
-  // (measured live 2026-10-18). Reading the operator's id here made the branding pane read and
-  // PATCH the operator's own tenants.settings while the banner named the customer.
-  try {
-    const impId = localStorage.getItem(IMP_ID_KEY);
-    if (impId) return impId;
-  } catch (e) { /* private mode / storage disabled: fall through to the session's own account */ }
-  return STATE.user && STATE.user.account_id;
-}
+// ONE store, ONE writer per field (migration 234): the `tenants` branding columns are read and
+// written through the canonical endpoints, the SAME ones the tenant console uses:
+//   name / colour / support name / from-name -> GET|PUT /api/account/branding
+//   logo BYTES                                -> POST|DELETE /api/account/branding/logo
+// The tenant is taken from the JWT claim (`aid`), never from a path id: under impersonation the
+// token itself is the customer's, so this panel edits the workspace the red banner names.
+//
+// MEASURED DEFECT this replaces (fixed 2026-12-05): this panel still read and wrote the RETIRED
+// `tenants.settings -> email_branding` document. `GET /api/account/:id/settings` no longer returns
+// that key, so the panel always painted "not branded" for a workspace that had a logo, and every
+// save was refused by the server (`update_settings` rejects the key outright, to stop a second
+// writable copy being recreated). The panel could therefore never save branding from the admin
+// console at all.
 
 // The email this workspace REALLY sends, fetched from the mail path — never redrawn here.
 //
@@ -103,16 +98,13 @@ async function sendBrandingPreview() {
 async function loadBrandingTab() {
   const wrap = document.getElementById('brandPane');
   if (!wrap) return;
-  const acct = _acctId();
   let brand = {};
   let loadFailed = false;
-  if (acct) {
-    try {
-      const res = await API.get('/account/' + encodeURIComponent(acct) + '/settings');
-      const doc = (res && res.settings) || {};
-      if (doc && typeof doc.email_branding === 'object' && doc.email_branding) brand = doc.email_branding;
-    } catch(e) { loadFailed = true; }
-  }
+  // ONE round trip from the canonical columns. No path id: the tenant is the JWT claim, so an
+  // impersonation token reads the customer's branding and the operator's own session reads theirs.
+  try {
+    brand = (await API.get('/account/branding')) || {};
+  } catch (e) { loadFailed = true; }
   // The workspace signature (kanban cron 2026-11-15). GET|PUT /api/private-email/signature/workspace
   // is the ONLY writer of the tenant default the send path prints under the logo, and the mail client
   // tells a user to set it in Email Branding — a route with no UI is a defect by this fleet's rule.
@@ -132,7 +124,7 @@ async function loadBrandingTab() {
   // could reasonably believe their branding had been lost. Name the failure and point at a reload;
   // the save itself refuses an unreadable document (see saveBranding).
   const loadNotice = loadFailed
-    ? '<div class="form-hint" data-ops="branding-load-failed" style="margin-bottom:12px;padding:10px 12px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2;color:#991b1b">Could not read this workspace\'s settings, so the fields below may be incomplete. Reload the page before saving \u2014 nothing has been changed.</div>'
+    ? '<div class="form-hint" data-ops="branding-load-failed" style="margin-bottom:12px;padding:10px 12px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2;color:#991b1b">Could not read this workspace\'s branding, so the fields below may be incomplete. Reload the page before saving \u2014 nothing has been changed.</div>'
     : '';
   wrap.innerHTML = card(
     '<span class="card-title">Your branding on transactional email</span>' +
@@ -211,33 +203,20 @@ function pickBrandLogo() {
 }
 
 async function saveBranding() {
-  const acct = _acctId();
-  if (!acct) { toast('No account on this session', 'error'); return; }
   const name = ((document.getElementById('brandName') || {}).value || '').trim();
   const color = ((document.getElementById('brandColor') || {}).value || '').trim();
-  // The settings write REPLACES the whole document (UPDATE tenants SET settings = $1), so this save
-  // must echo every other key back. A failed READ therefore cannot be read as "this workspace has no
-  // other settings": doing that wrote `{email_branding}` alone and silently destroyed the rest of the
-  // document (measured 2026-10-21 on a scratch workspace — an unrelated `keep_me` key vanished).
-  // Abort and say so instead; the tenant console's own save has always propagated the read failure.
-  let doc;
-  try {
-    const cur = await API.get('/account/' + encodeURIComponent(acct) + '/settings');
-    doc = (cur && cur.settings) || {};
-  } catch(e) {
-    toast('Could not read this workspace\'s settings, so nothing was saved: ' + ((e && e.message) || e), 'error');
+  if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) {
+    toast('The accent colour must be a six-digit hex value such as #4f46e5.', 'error');
     return;
   }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
-    toast('The workspace settings document is not an object, so nothing was saved — this needs an operator.', 'error');
-    return;
-  }
+  // One writer per field: PUT /api/account/branding owns the branding columns and validates the
+  // whole payload BEFORE writing, so a bad colour cannot half-save the screen. Only the two fields
+  // this pane edits are sent — an absent field is left alone by the server.
   try {
-    doc.email_branding = { brand_name: name, brand_color: color };
-    await API.patch('/account/' + encodeURIComponent(acct) + '/settings', doc);
-    toast('Email branding saved', 'success');
+    const d = await API.call('PUT', '/account/branding', { brand_name: name, brand_color: color });
+    toast((d && d.detail) || 'Email branding saved', 'success');
     loadBrandingTab();
-  } catch(e) { toast('Save failed: ' + e.message, 'error'); }
+  } catch(e) { toast('Save failed: ' + ((e && e.message) || e), 'error'); }
 }
 
 // The workspace signature save (kanban cron 2026-11-15). PUT /api/private-email/signature/workspace is
