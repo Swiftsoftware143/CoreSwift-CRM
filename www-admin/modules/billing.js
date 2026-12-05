@@ -87,12 +87,75 @@ function planPriceHtml(p, compact) {
   if (compact) return '$' + escapeHtml(String(monthly)) + '/mo' + term;
   return '<div class="plan-price">$' + escapeHtml(String(monthly)) + '<span>/mo</span>' + term + '</div>';
 }
+// ── Recurring revenue: the operator's MRR / ARR read ─────────────────────────
+// GET /api/billing/revenue (platform-admin only, src/billing/revenue.rs) shipped with NO caller, so
+// the one number this business is worth per month could not be read from any screen — the Revenue
+// group's only tab was a plan list. This card is that read. Every figure comes from the server: the
+// monthly price a subscription actually bills (a yearly plan divided by twelve), its own/portfolio/
+// probe buckets kept OUT of MRR, and past-due seats named as owed rather than taken.
+async function loadRevenueCard() {
+  const el = document.getElementById('revCard');
+  if (!el) return;
+  const money = function (cents) {
+    return '$' + (Number(cents || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+  try {
+    const d = await API.get('/billing/revenue');
+    const mrr = Number(d.mrr_cents || 0), arr = Number(d.arr_cents || 0);
+    let h = '<div class="stats-grid">' +
+      '<div class="stat-card" data-revenue-mrr="' + escapeHtml(String(mrr)) + '"><div class="stat-value">' + escapeHtml(money(mrr)) +
+      '</div><div class="stat-label">MRR &mdash; billed each month</div></div>' +
+      '<div class="stat-card" data-revenue-arr="' + escapeHtml(String(arr)) + '"><div class="stat-value">' + escapeHtml(money(arr)) +
+      '</div><div class="stat-label">ARR &mdash; a year at this rate</div></div>' +
+      '<div class="stat-card"><div class="stat-value">' + escapeHtml(String(d.paying_customers || 0)) +
+      '</div><div class="stat-label">Paying customers</div></div>' +
+      '<div class="stat-card"><div class="stat-value">' + escapeHtml(String(d.customers_on_free || 0)) +
+      '</div><div class="stat-label">On the free plan</div></div>' +
+      '</div>';
+    const byPlan = d.by_plan || [];
+    if (byPlan.length) {
+      h += '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;margin-top:14px">' +
+        '<thead><tr><th style="text-align:left;padding:6px">Plan</th><th style="text-align:right;padding:6px">Customers</th>' +
+        '<th style="text-align:right;padding:6px">MRR</th><th style="text-align:right;padding:6px">Share</th></tr></thead><tbody>' +
+        byPlan.map(function (p) {
+          return '<tr><td style="padding:6px;border-top:1px solid var(--border,#2a2a2a)">' + escapeHtml(p.name || p.slug) + '</td>' +
+            '<td style="padding:6px;text-align:right;border-top:1px solid var(--border,#2a2a2a)">' + escapeHtml(String(p.workspaces || 0)) + '</td>' +
+            '<td style="padding:6px;text-align:right;border-top:1px solid var(--border,#2a2a2a)">' + escapeHtml(money(p.mrr_cents)) + '</td>' +
+            '<td style="padding:6px;text-align:right;border-top:1px solid var(--border,#2a2a2a)">' + escapeHtml(String(p.share_pct || 0)) + '%</td></tr>';
+        }).join('') + '</tbody></table></div>';
+    } else {
+      h += '<p class="form-hint" style="margin-top:12px">No paid customer subscription is active yet, so nothing is billed. A plan request from a workspace arrives in <strong>Plan Requests</strong>; switching it on there starts the clock.</p>';
+    }
+    const atRisk = d.at_risk || [];
+    if (atRisk.length) {
+      h += '<p style="color:var(--warning,#f59e0b);margin-top:12px" data-revenue-at-risk="' + escapeHtml(String(atRisk.length)) + '"><strong>' +
+        escapeHtml(String(atRisk.length)) + ' past due:</strong> ' +
+        atRisk.map(function (r) { return escapeHtml(r.name || r.workspace) + ' (' + escapeHtml(money(r.monthly_cents)) + '/mo)'; }).join(', ') +
+        ' &mdash; owed, not taken, so not counted above.</p>';
+    }
+    const own = Number(d.own_workspaces || 0);
+    h += '<p class="form-hint" style="margin-top:12px" data-revenue-own="' + escapeHtml(String(own)) + '"><strong>Your own ' +
+      escapeHtml(String(own)) + ' workspace(s) are not in this figure.</strong> At their plan prices they would add ' +
+      escapeHtml(money(d.own_seats_cents)) + '/mo; the platform workspace, portfolio companies and test rows are counted apart so ' +
+      'this number is only money a customer pays.' +
+      (Number(d.trials || 0) ? ' ' + escapeHtml(String(d.trials)) + ' workspace(s) on trial bill nothing yet.' : '') +
+      (Number(d.test_workspaces || 0) ? ' ' + escapeHtml(String(d.test_workspaces)) + ' test row(s) are excluded.' : '') + '</p>' +
+      '<p class="form-hint">' + escapeHtml(d.note || '') + '</p>';
+    el.innerHTML = card('Recurring revenue', h);
+  } catch (e) {
+    el.innerHTML = card('Recurring revenue', '<p style="color:var(--text-secondary)">Could not read the recurring figure: ' +
+      escapeHtml(e && e.message ? e.message : String(e)) + '</p>');
+  }
+}
+
 TAB_RENDERERS['billing'] = () => {
     return pageHeader('Billing & Plans', 'Manage subscription plans and pricing') +
+    '<div id="revCard"><div class="loading-wrap"><div class="spinner"></div> Reading the recurring figure...</div></div>' +
     '<div id="plansContent"><div class="loading-wrap"><div class="spinner"></div> Loading plans...</div></div>';
   };
 
 TAB_LOADERS['billing'] = async () => {
+    await loadRevenueCard();
     const plansContentEl = document.getElementById('plansContent');
     if (!plansContentEl) return;
     try {
