@@ -209,6 +209,27 @@ document.addEventListener('click', function (ev) {
 
 // GET /api/booking/orders/:id — one order with its booked positions. The orders table could
 // confirm/cancel/mark-paid and never show what was actually booked or what the buyer entered.
+//
+// WHICH COLUMNS THE SERVER ACTUALLY SENDS (measured 2026-12-05, order f51d9fef): the positions
+// carry `starts_at`/`ends_at` (ISO instants) — NOT `start_date`/`start`/`end_date`/`end`. The modal
+// read only the second set, so every APPOINTMENT booking showed a blank From/To: the operator could
+// open the order and still not see when the appointment is. Date-range calendars (ad slots) do send
+// `start_date`/`end_date`, so both shapes are honoured here. A plain `YYYY-MM-DD` is printed as the
+// calendar's own date (never fed through `new Date`, which reads it as UTC midnight and can slide a
+// day in a negative offset); a timestamp is printed in the reader's own zone WITH that zone named,
+// the same rule the booking page and the confirmation mail follow.
+function bkMoment(v) {
+  var s = String(v || '');
+  if (!s) return '';
+  if (!/[T:]/.test(s)) return s;                 // a calendar date, not an instant
+  var d = new Date(s);
+  if (isNaN(d.getTime())) return s;
+  try {
+    return d.toLocaleString(undefined, { weekday: 'short', day: '2-digit', month: 'short',
+      year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  } catch (_) { return d.toLocaleString(); }
+}
+
 async function bkOpenOrder(id) {
   if (!id) { toast('That order has no id', 'error'); return; }
   let d = null;
@@ -218,7 +239,8 @@ async function bkOpenOrder(id) {
   const bk = (d && (d.bookings || d.positions)) || [];
   const rows = (Array.isArray(bk) ? bk : []).map(function (b) {
     return [escapeHtml(String(b.label || b.product_name || b.slot_name || '')),
-      escapeHtml(String(b.start_date || b.start || '')), escapeHtml(String(b.end_date || b.end || '')),
+      escapeHtml(bkMoment(b.start_date || b.start || b.starts_at)),
+      escapeHtml(bkMoment(b.end_date || b.end || b.ends_at)),
       escapeHtml(String(b.status || ''))];
   });
   const line = function (k, v) { return '<div class="form-group"><label>' + k + '</label><div>' + (v === null || v === undefined || v === '' ? '—' : escapeHtml(String(v))) + '</div></div>'; };
