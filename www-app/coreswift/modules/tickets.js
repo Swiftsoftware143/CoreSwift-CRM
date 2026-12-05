@@ -297,7 +297,7 @@ TAB_LOADERS['tickets'] = async () => {
       );
     } catch(e) {
       ticketsTableEl.innerHTML = (e && e.planGate)
-        ? `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">\u{1F512} ${escapeHtml(e.planMessage || 'Support tickets is not available on your current plan. Upgrade to access it.')}</p><p style="color:var(--text-secondary);margin-top:10px">Requests your customers submit through the 💬 My Support portal or the embed widget are still accepted and stored while you are on this plan — the intake is not plan-gated — and they appear in this list as soon as the plan includes Support tickets.</p></div></div>`
+        ? `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">\u{1F512} ${escapeHtml(e.planMessage || 'Support tickets is not available on your current plan. Upgrade to access it.')}</p><p style="color:var(--text-secondary);margin-top:10px">Requests your customers submit through the 💬 My Support portal or the embed widget are still accepted and stored while you are on this plan — the intake is not plan-gated — and they appear in this list as soon as the plan includes Support tickets.</p><div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" onclick="switchTab('billing')">See plans</button><span style="font-size:13px;color:var(--text-secondary)">Every plan and its price are on the Billing screen, and a request from there reaches our team.</span></div></div></div>`
         : `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('your support tickets'))}</p></div></div>`;
     }
   };
