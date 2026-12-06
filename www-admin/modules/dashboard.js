@@ -132,10 +132,50 @@ async function loadPaymentGap() {
   const hbtn = box.querySelector('[data-open-howpay]');
   if (hbtn) hbtn.onclick = () => switchTab('how-customers-pay');
 }
+// ── WHO ASKED TO BUY, AND IS NOBODY LOOKING? (2026-12-06) ───────────────────────────────────────
+// A customer pressing "Request this plan" files a row the operator must act on by hand — the
+// request is the ONLY way a paid plan is sold while no card till exists. Until now that demand
+// lived on one tab and in an email: if the mail bounced or the tab was never opened, a buyer's ask
+// sat unseen on the dashboard the operator opens every day. This card reads the operator queue and
+// says how many asks are still OPEN (`queue_status === 'open'`; `contacted` means somebody is on
+// it, `closed` needs nothing).
+//
+// NON-VACUITY: painted only from a SUCCESSFUL read, never from a failed one (a 500 must not claim
+// "no customers are waiting"), and an empty queue clears the card rather than showing a zero.
+async function loadPlanAsks() {
+  const box = document.getElementById('askCard');
+  if (!box) return;
+  if (!isPlatformUser()) return;          // the queue is platform-admin only
+  let r;
+  try { r = await API.get('/v1/admin/plan-requests'); } catch (_) { return; }   // failed read -> no card
+  const items = Array.isArray(r && r.items) ? r.items : null;
+  if (!items) return;
+  const open = items.filter(it => it && String(it.queue_status || '').toLowerCase() === 'open');
+  if (!open.length) { box.innerHTML = ''; return; }
+  const rows = open.slice(0, 3).map(it => {
+    const plan = String(it.plan_name || it.plan_slug || 'a plan');
+    const ws = String(it.tenant_name || it.contact_email || 'a workspace');
+    const amount = (typeof it.requested_price === 'number' && isFinite(it.requested_price))
+      ? ' — $' + it.requested_price.toFixed(2) + (String(it.requested_billing_cycle || '').toLowerCase() === 'yearly' ? '/yr' : '/mo')
+      : '';
+    return '<li style="margin:2px 0">' + escapeHtml(plan) + ' &mdash; ' + escapeHtml(ws) + escapeHtml(amount) + '</li>';
+  }).join('');
+  const more = open.length > 3 ? '<div style="font-size:12px;color:#64748b;margin-top:2px">and ' + (open.length - 3) + ' more</div>' : '';
+  box.innerHTML = '<div class="card" data-console="plan-asks-waiting" style="border-left:4px solid #2563eb">'
+    + '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">'
+    + '<div><div style="font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.04em">Buy-intent waiting</div>'
+    + '<div style="font-size:20px;font-weight:800">' + open.length + (open.length === 1 ? ' customer asked to buy' : ' customers asked to buy') + '</div>'
+    + '<ul style="margin:6px 0 0;padding-left:18px;color:#475569;font-size:13px">' + rows + '</ul>' + more + '</div>'
+    + '<div><button type="button" class="btn btn-primary" data-open-asks="1">Review requests</button></div>'
+    + '</div></div>';
+  const btn = box.querySelector('[data-open-asks]');
+  if (btn) btn.onclick = () => switchTab('plan-requests');
+}
 TAB_RENDERERS['dashboard'] = () => {
     return pageHeader('Dashboard', 'Overview of your CRM performance') +
     '<div class="stats-grid" id="statsGrid"><div class="loading-wrap"><div class="spinner"></div> Loading stats...</div></div>' +
     '<div id="payCard"></div>' +
+    '<div id="askCard"></div>' +
     '<div id="dashboardExtra"></div>';
   };
 
@@ -245,4 +285,6 @@ TAB_LOADERS['dashboard'] = async () => {
     }
     // CAN ANYBODY PAY? (kanban t_f11f71fb, 2026-11-11) — see loadPaymentGap() below.
     loadPaymentGap();
+    // WHO ASKED TO BUY — see loadPlanAsks() above.
+    loadPlanAsks();
   };
