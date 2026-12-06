@@ -66,7 +66,7 @@ pub async fn upload_logo(
     // STORAGE (B206): a full account keeps accepting mail but takes no new files. Refused BEFORE the
     // bytes are read/stored, with the real numbers in the sentence.
     crate::private_email::storage::enforce_new_file_room(&s.db, tenant_id, "logo").await?;
-    let (content_type, bytes) =
+    let (source_content_type, bytes) =
         crate::image_store::read_request_image(&s, &headers, request).await?;
     let source_bytes = bytes.len();
 
@@ -79,10 +79,15 @@ pub async fn upload_logo(
             .map_err(|e| AppError::Internal(format!("Could not process that image: {e}")))?
             .map_err(AppError::BadRequest)?;
     let byte_len = bytes.len();
+    // The stored BYTES are always PNG (process_logo_for_email re-encodes), so the stored TYPE is
+    // PNG too — binding the sniffed type of the original bytes labelled a JPEG upload's PNG bytes
+    // as `image/jpeg`, and that wrong type reached both the public serve route and the inline
+    // signature part of every outbound mail. See image_store::LOGO_STORED_CONTENT_TYPE.
+    let content_type = crate::image_store::LOGO_STORED_CONTENT_TYPE;
 
     sqlx::query(UPSERT_LOGO)
         .bind(tenant_id)
-        .bind(&content_type)
+        .bind(content_type)
         .bind(&bytes)
         .bind(width_px as i32)
         .bind(height_px as i32)
@@ -106,6 +111,7 @@ pub async fn upload_logo(
     Ok(Json(json!({
         "logo_url": logo_url,
         "content_type": content_type,
+        "source_content_type": source_content_type,
         "bytes": byte_len,
         "source_bytes": source_bytes,
         "width_px": width_px,

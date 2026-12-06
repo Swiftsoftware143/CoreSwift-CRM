@@ -172,6 +172,17 @@ where
 //
 // A resized copy is what gets stored, so every mail path (signature, branded header) inherits it.
 
+/// The `tenant_logos.content_type` that EVERY stored logo carries.
+///
+/// [`process_logo_for_email`] re-encodes every upload as PNG (Outlook cannot draw WebP, and GIF is
+/// a poor fit for a still logo), so the stored type is PNG whatever the customer sent. The handler
+/// used to keep the SNIFFED type of the ORIGINAL bytes, which labelled the PNG with `image/jpeg`
+/// the moment a customer uploaded a JPEG: the inline signature part of every outbound mail then
+/// declared `Content-Type: image/jpeg` over PNG bytes, the public serve route answered the same
+/// wrong type, and a mail client that trusts the declared part type drew nothing instead of the
+/// workspace's logo. Fixed 2026-12-06. The handlers must store THIS, never the sniffed type.
+pub const LOGO_STORED_CONTENT_TYPE: &str = "image/png";
+
 /// The size the logo is drawn at in an email, in CSS pixels.
 pub const LOGO_DISPLAY_W: u32 = 220;
 pub const LOGO_DISPLAY_H: u32 = 88;
@@ -261,6 +272,27 @@ mod tests {
         webp.extend_from_slice(&[0, 0, 0, 0]);
         webp.extend_from_slice(b"WEBP");
         assert_eq!(sniff(&webp), Some("image/webp"));
+    }
+
+    #[test]
+    fn a_jpeg_logo_is_stored_as_png_and_declared_as_png() {
+        // The invariant the upload handler depends on: whatever the customer sends, the bytes it
+        // stores are PNG, so the type it stores must be PNG too.
+        let src = image::RgbImage::from_pixel(8, 8, image::Rgb([10, 120, 200]));
+        let mut jpeg = Vec::new();
+        src.write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("encode test jpeg");
+        assert_eq!(sniff(&jpeg), Some("image/jpeg"));
+        let (png, _w, _h) = process_logo_for_email(&jpeg).expect("jpeg must process");
+        assert_eq!(
+            &png[..8],
+            &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
+            "processed bytes must be PNG"
+        );
+        assert_eq!(LOGO_STORED_CONTENT_TYPE, "image/png");
     }
 
     #[test]
