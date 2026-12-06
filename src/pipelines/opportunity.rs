@@ -53,6 +53,8 @@ pub struct OpportunityFull {
     pub company_id: Option<Uuid>,
     pub name: String,
     pub notes: Option<String>,
+    /// `amount` is accepted as a synonym: outside systems call a deal's money an amount.
+    #[serde(alias = "amount")]
     pub value: Option<f64>,
     pub currency: Option<String>,
     pub probability: Option<i32>,
@@ -97,6 +99,8 @@ pub struct CreateOpportunityRequest {
     pub contact_phone: Option<String>,
     pub company_id: Option<Uuid>,
     pub notes: Option<String>,
+    /// `amount` is accepted as a synonym: outside systems call a deal's money an amount.
+    #[serde(alias = "amount")]
     pub value: Option<f64>,
     pub currency: Option<String>,
     pub probability: Option<i32>,

@@ -166,6 +166,8 @@ pub struct DealUpsert {
     pub contact_phone: Option<String>,
     pub company_id: Option<Uuid>,
     pub company_name: Option<String>,
+    /// `amount` is accepted as a synonym: outside systems call a deal's money an amount.
+    #[serde(alias = "amount")]
     pub value: Option<f64>,
     pub currency: Option<String>,
     pub probability: Option<i32>,
@@ -346,4 +348,35 @@ pub struct ReportingTotals {
     pub lost_value: f64,
     pub win_rate: f64,
     pub unconverted_count: i64,
+}
+
+#[cfg(test)]
+mod amount_alias_tests {
+    use super::DealUpsert;
+
+    /// METERED 2026-12-06: a push that named the money `amount` (the obvious outsider spelling)
+    /// answered 201 and stored `value = NULL`, because serde ignores an unknown field. `title` was
+    /// already aliased; `amount` now is too, so both natural spellings land in the deal's row.
+    #[test]
+    fn a_push_may_name_the_money_amount_and_the_deal_its_title() {
+        let req: DealUpsert = serde_json::from_value(serde_json::json!({
+            "title": "A deal from an outside system",
+            "amount": 4321.99
+        }))
+        .expect("an outsider-shaped push must deserialize");
+        assert_eq!(req.name.as_deref(), Some("A deal from an outside system"));
+        assert_eq!(req.value, Some(4321.99));
+    }
+
+    /// The CRM's own spellings must keep working; an alias is additive, never a replacement.
+    #[test]
+    fn the_crm_spelling_still_works() {
+        let req: DealUpsert = serde_json::from_value(serde_json::json!({
+            "name": "Console deal",
+            "value": 10.0
+        }))
+        .expect("the console payload must deserialize");
+        assert_eq!(req.name.as_deref(), Some("Console deal"));
+        assert_eq!(req.value, Some(10.0));
+    }
 }
