@@ -98,6 +98,9 @@ async function loadTasksTab() {
       });
       el.innerHTML = tiles + dataTable(['Task', 'Lead', 'Due', 'Source', 'Status', ''], body,
         'No task in this filter yet.');
+      // The nav count reads the same source, so it follows every complete / reopen / add / delete
+      // this screen performs rather than going stale until the next reload.
+      if (typeof refreshFollowupBadge === 'function') refreshFollowupBadge();
     } catch (e) {
       el.innerHTML = '<p style="color:var(--error)">Could not load the task list: ' +
         escapeHtml(planGateText(e)) + '</p>';

@@ -636,6 +636,9 @@ function showApp() {
   window.CS_ACCOUNT_ADMIN = ['owner','account_owner','admin','agency_admin'].indexOf(STATE.user.role) >= 0;
   paintAvatar();
   renderSidebar();
+  // Work waiting is visible from EVERY screen, not only after opening Tasks: the badge reads the
+  // same count the Tasks tab reads, and stays silent (no number) when the read fails or is gated.
+  refreshFollowupBadge();
   // Paint the workspace's own colour before the first screen, so the console never flashes our stock
   // indigo and then changes (t_f621aa30). Fire-and-forget: the stock accent is the fallback.
   loadWorkspaceAccent();
@@ -863,7 +866,7 @@ function renderSidebar() {
       const lockedName = (STATE.planLocked && STATE.planLocked[it.id]) || '';
       h += `<button type="button" class="nav-item${STATE.activeTab===it.id?' active':''}" onclick="switchTab('${it.id}')" data-tab="${it.id}" aria-label="${it.label}">
         <span class="nav-icon">${it.icon}</span>
-        <span class="nav-text">${it.label}</span>${lockedName ? `<span class="nav-plan" style="margin-left:auto;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:9px;color:#c2a14a;background:rgba(194,161,74,.14);border:1px solid rgba(194,161,74,.35);flex:none" title="${lockedName} is not included in your ${STATE.planName || 'current'} plan">Upgrade</span>` : ''}
+        <span class="nav-text">${it.label}</span>${it.id === 'tasks' ? '<span id="navFollowupCount" class="nav-count" style="margin-left:auto;font-size:.66rem;font-weight:700;line-height:1.4;padding:0 6px;border-radius:9px;color:#fff;background:#dc2626;flex:none;display:none" title="Open follow-ups"></span>' : ''}${lockedName ? `<span class="nav-plan" style="margin-left:auto;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:9px;color:#c2a14a;background:rgba(194,161,74,.14);border:1px solid rgba(194,161,74,.35);flex:none" title="${lockedName} is not included in your ${STATE.planName || 'current'} plan">Upgrade</span>` : ''}
       </button>`;
     }
   }
@@ -1099,6 +1102,8 @@ async function checkPlan() {
     }
     STATE.planLocked = locked;
     if (typeof renderSidebar === 'function') renderSidebar();
+    // renderSidebar rebuilds the nav, so the follow-up count has to be repainted with it.
+    if (typeof refreshFollowupBadge === 'function') refreshFollowupBadge();
     // The pane may already be open (a reload lands on the saved tab): repaint it through the same
     // gate the click would now take, so a Free workspace never sits on a live screen of dead controls.
     if (STATE.activeTab && locked[STATE.activeTab] && !PLAN_LOCK_OWN_GATE[STATE.activeTab] && TAB_RENDERERS[STATE.activeTab]) {
@@ -1107,6 +1112,29 @@ async function checkPlan() {
   } catch (e2) {
     // No read, no badge. The pane's own 402 sentence still explains the gate to whoever lands on it.
   }
+}
+
+// ── THE NAV COUNT: work waiting is visible from EVERY screen ───────────────────────────────────
+// The default cadence files follow-up tasks on its own, and until now a task announced itself only
+// after the customer opened the Tasks tab. This reads the SAME count that screen reads
+// (GET /tasks?status=open&limit=1 answers open_count) and paints it beside the Tasks entry. It is
+// deliberately silent on any failure — a plan gate or an outage must not leave a stale number in the
+// nav — and it never invents a zero: no response, no badge.
+async function refreshFollowupBadge() {
+  const el = document.getElementById('navFollowupCount');
+  if (!el) return;
+  let r = null;
+  try { r = await API.get('/tasks?status=open&limit=1'); }
+  catch (e) { el.textContent = ''; el.style.display = 'none'; return; }
+  const still = document.getElementById('navFollowupCount');
+  if (still !== el) return;                    // the nav was rebuilt while we waited
+  const n = (r && typeof r.open_count === 'number') ? r.open_count : null;
+  if (n === null) { el.textContent = ''; el.style.display = 'none'; return; }
+  if (n > 0) {
+    el.textContent = n > 99 ? '99+' : String(n);
+    el.title = n === 1 ? '1 open follow-up' : n + ' open follow-ups';
+    el.style.display = '';
+  } else { el.textContent = ''; el.style.display = 'none'; }
 }
 
 function showUpgradeBanner() {
