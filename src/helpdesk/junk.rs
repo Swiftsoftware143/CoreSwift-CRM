@@ -432,6 +432,53 @@ fn is_credential_phishing(subject: &str, body_plain: &str) -> bool {
     claim && ACTIONS.iter().any(|m| s.contains(m))
 }
 
+/// A message that carries an AUTHENTICATION CODE for some OTHER account: a sign-in code, a
+/// verification code, a one-time password. No human writes one of these when asking us for help.
+///
+/// Measured 2026-12-04: `creativecenter@tiktok-for-business.com` sent "Confirm your TikTok For
+/// Business Creative Center Register email!" — "Please enter this code on the TikTok Business
+/// Creative Center registration page: UDMEY3 … Verification code expires after 48 hours. If you
+/// didn't request a verification code, please ignore this message." — and the operator's CRM
+/// gained it as a CONTACT named `creativecenter`. Every rule above missed it: the sender is an
+/// ordinary address, the subject is not a machine report, and there is no unsubscribe, no campaign
+/// plumbing and no expiry-phish claim.
+///
+/// BOTH halves are required — an authentication-code phrase AND the custody sentence only a robot
+/// writes ("do not share this code", "expires after …", "if you didn't request … ignore") — and a
+/// subject that reads like a person asking is excluded outright. A customer writing "I never got my
+/// verification code, can you help?" carries the phrase but no custody sentence, and a forwarded
+/// copy carries `Fwd:`/`Re:`; both still reach a person.
+fn body_is_an_authentication_code_message(subject: &str, body_plain: &str) -> bool {
+    let s = body_plain.trim().to_ascii_lowercase();
+    if s.is_empty() || subject_is_a_person_asking(subject) {
+        return false;
+    }
+    const CODE_PHRASES: &[&str] = &[
+        "verification code",
+        "one-time code",
+        "one time code",
+        "one-time password",
+        "security code",
+        "login code",
+        "sign-in code",
+        "your code is",
+        "the code is",
+        "this code is",
+    ];
+    const CUSTODY: &[&str] = &[
+        "do not share",
+        "don't share",
+        "never share",
+        "expires after",
+        "expires in",
+        "if you didn't request",
+        "if you did not request",
+        "ignore this message",
+        "no longer valid",
+    ];
+    CODE_PHRASES.iter().any(|m| s.contains(m)) && CUSTODY.iter().any(|m| s.contains(m))
+}
+
 /// Would filing this message put noise in the queue?
 ///
 /// `body_plain` is only consulted for the advert rule, together with an impersonated desk address.
@@ -477,6 +524,11 @@ pub fn is_noise(
     // A credential-harvesting mail that claims our own mailbox expired and offers a link to
     // "restore" it. Read from the body's own words, because it arrives from an ordinary address.
     if is_credential_phishing(subject, body_plain) {
+        return true;
+    }
+    // A sign-in / verification code minted for some OTHER account. Machinery, even from an
+    // ordinary-looking address (see `body_is_an_authentication_code_message`).
+    if body_is_an_authentication_code_message(subject, body_plain) {
         return true;
     }
     // Bulk promotional mail wearing a desk address. Both halves are required: see the module note.
@@ -564,6 +616,36 @@ here: https://mailbox-alerts-secure.net/restore?mail=support@zaarhub.com";
             "Free Hollywood listing for Scooter Repair",
             "offers@directory-promo.net",
             "Please add the shop as a free basic listing. Reply STOP to opt out."
+        ));
+    }
+
+    #[test]
+    fn a_verification_code_minted_for_someone_else_is_noise_and_a_customer_asking_is_not() {
+        // Reproduced live 2026-12-04: this exact message minted the CRM contact "creativecenter".
+        let tiktok = "To verify your account on TikTok Business Creative Center Please enter this \
+code on the TikTok Business Creative Center registration page: UDMEY3 Verification code expires \
+after 48 hours. If you didn't request a verification code, please ignore this message.";
+        assert!(body_is_an_authentication_code_message(
+            "Confirm your TikTok For Business Creative Center Register email!",
+            tiktok
+        ));
+        assert!(noise(
+            "Confirm your TikTok For Business Creative Center Register email!",
+            "creativecenter@tiktok-for-business.com",
+            tiktok
+        ));
+
+        // A customer who never got their own code is work for a person: the phrase is there but
+        // neither custody sentence is, and the subject asks.
+        assert!(!noise(
+            "Never got my verification code, can you help?",
+            "dana@acme.com",
+            "I never got my verification code for the portal. Please resend it."
+        ));
+        // A customer forwarding the machine mail for advice still reaches a person.
+        assert!(!body_is_an_authentication_code_message(
+            "Fwd: Confirm your account email",
+            tiktok
         ));
     }
 
