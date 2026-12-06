@@ -123,6 +123,13 @@ function mcRender(ov, list, wrap) {
     tiles += mcTile('Test messages excluded', String(rates.test_messages_excluded),
       'Sent by our own checks to reserved test addresses. Left out of the rates above — a test address can only bounce.');
   }
+  // OUR DELIVERY SINKS ARE NOT CUSTOMERS EITHER (2026-12-05). A proof harness addresses
+  // `nobody-sink+…@<customer-domain>`, which looks like a real recipient but never reports a
+  // delivery — counting it once held this pane at 32% on a domain whose customer mail was fine.
+  if ((rates.sink_messages_excluded || 0) > 0) {
+    tiles += mcTile('Sink messages excluded', String(rates.sink_messages_excluded),
+      'Sent to our own delivery sinks while testing. Left out of the rates above — a sink never reports a delivery.');
+  }
 
   var options = MC_CLASSES.map(function (c) {
     return '<option value="' + mcEsc(c.id) + '">' + mcEsc(c.label) + '</option>';

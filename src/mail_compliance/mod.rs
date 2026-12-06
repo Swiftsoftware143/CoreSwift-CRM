@@ -354,6 +354,14 @@ fn is_test_recipient(addr: &str) -> bool {
         || crate::security::probe_addr::harness_mail_stem(addr).is_some()
 }
 
+/// True when the address is one of the fleet's own delivery sinks (`nobody-sink+…@<domain>`,
+/// `<app>-sink@…`). Reporting-only: the SEND path must keep handing these to the provider, because
+/// proof harnesses read what lands there. See
+/// [`crate::security::probe_addr::sink_recipient`].
+fn addr_is_sink(addr: &str) -> bool {
+    crate::security::probe_addr::sink_recipient(addr).is_some()
+}
+
 /// Delivery evidence for one account, computed from the event ledger over a window.
 ///
 /// Rates describe mail to REAL people. Fleet harness addresses
@@ -378,6 +386,15 @@ pub async fn rates(db: &PgPool, tenant_id: Uuid, days: i64) -> Value {
         (0i64, 0i64, 0i64, 0i64, 0i64);
     for (address, event, n) in &events {
         if address.as_deref().is_some_and(is_test_recipient) {
+            continue;
+        }
+        // A DELIVERY SINK IS OUR OWN PLUMBING (2026-12-05). See
+        // [`crate::security::probe_addr::sink_recipient`]: `nobody-sink+…@<customer-domain>` can
+        // never report a delivery, so an event on one is not evidence about customer mail.
+        if address
+            .as_deref()
+            .is_some_and(|a| !a.is_empty() && addr_is_sink(a))
+        {
             continue;
         }
         match event.as_str() {
@@ -405,9 +422,17 @@ pub async fn rates(db: &PgPool, tenant_id: Uuid, days: i64) -> Value {
 
     let mut sent = 0i64;
     let mut test_excluded = 0i64;
+    let mut sink_excluded = 0i64;
     for (address, status, n) in &sends {
         if address.as_deref().is_some_and(is_test_recipient) {
             test_excluded += n;
+            continue;
+        }
+        if address
+            .as_deref()
+            .is_some_and(|a| !a.is_empty() && addr_is_sink(a))
+        {
+            sink_excluded += n;
             continue;
         }
         if status == "sent" {
@@ -433,6 +458,10 @@ pub async fn rates(db: &PgPool, tenant_id: Uuid, days: i64) -> Value {
         "complaint_rate_ceiling": 0.3,
         // Our own checks, kept out of the numbers above and reported so the exclusion is visible.
         "test_messages_excluded": test_excluded,
+        // The fleet's own delivery sinks (`nobody-sink+…@<customer-domain>`) are not customer mail
+        // either: a sink can never report a delivery, so counting it holds the rate down for no
+        // reason. Reported, never silently dropped.
+        "sink_messages_excluded": sink_excluded,
         "no_events_yet": delivered + bounced + complained + dropped + failed == 0,
     })
 }

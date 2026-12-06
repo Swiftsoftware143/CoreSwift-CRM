@@ -2158,20 +2158,25 @@ mod tests {
     /// `/api**` — `GET /api/billing/revenue`, the operator's MRR/ARR read. It is platform-admin
     /// only inside the handler (the same gate as `/api/billing/readiness`), joins no allowlist, and
     /// the 22 root-level mounts are unchanged.
+    /// 704 mounted / 682 on `/api**` / 22 root-level (2026-12-06, MONITORING PROFILES): +1 on
+    /// `/api**` — the account-health profile list the Monitoring screen now reads instead of asking
+    /// the operator to paste a profile id (kanban t_d075e1d8, commit a26bbb4). It shipped without
+    /// moving this pin — the deploy gate does not run `cargo test`, which is how a stale census
+    /// survives a green deploy. No allowlist entry: the handler scopes on the caller's own workspace.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            703,
+            704,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 681,
+            api, 682,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

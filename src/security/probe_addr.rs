@@ -408,6 +408,35 @@ pub fn harness_mail_stem(addr: &str) -> Option<&'static str> {
         .find_map(|token| HARNESS_LOCAL_STEMS.iter().copied().find(|s| *s == token))
 }
 
+/// Local-part shapes the fleet's own DELIVERY SINKS use, on a domain that may be a real
+/// customer's (`nobody-sink+fs-nopick<ts>@xridedrivers.com`, `<app>-sink@…`, a bare `sink@…`).
+///
+/// MEASURED 2026-12-04/05 on this deployment, live: ten sends to
+/// `nobody-sink+…@xridedrivers.com` and two more from a sibling app's sender sat in the operator's
+/// `email_message_log` as ordinary `sent` rows. A sink never reports a delivery, so they filled the
+/// Mail-compliance pane's "awaiting the provider's report" bucket and held the delivery rate at
+/// 32.3% on a domain whose customer mail was fine — the same false alarm the reserved-domain class
+/// caused before it was excluded.
+///
+/// REPORTING-ONLY. Deliberately NOT part of [`harness_domain`]/[`harness_mail_stem`]: those are
+/// consulted by the SEND path, and suppressing a sink would break the proof harnesses that read
+/// what lands there. This predicate exists so a COMPLIANCE number can stop counting our own
+/// plumbing as a customer's mail.
+pub fn sink_recipient(addr: &str) -> Option<&'static str> {
+    let (local, _domain) = addr.rsplit_once('@')?;
+    let local = local.trim().to_ascii_lowercase();
+    if local.is_empty() {
+        return None;
+    }
+    if local.starts_with("nobody-sink") {
+        return Some("nobody-sink");
+    }
+    if local == "sink" || local.ends_with("-sink") || local.ends_with("+sink") {
+        return Some("sink-local-part");
+    }
+    None
+}
+
 /// Fictitious numbers that can never receive a text.
 ///
 /// NANP reserves exchange `555` with subscriber `0100`–`0199` for fiction — `813-555-0101`,
@@ -462,6 +491,32 @@ mod synthetic_requester_tests {
             synthetic_requester("someone@gmail.com", "Probe Workspace"),
             Some("probe")
         );
+    }
+
+    #[test]
+    fn sink_recipients_are_our_own_plumbing() {
+        // Measured live 2026-12-04: ten sends to nobody-sink+…@xridedrivers.com and two more from
+        // a sibling app's sender sat in the operator's log as ordinary 'sent' rows.
+        assert_eq!(
+            sink_recipient("nobody-sink+fs-nopick1796400336@xridedrivers.com"),
+            Some("nobody-sink")
+        );
+        assert_eq!(
+            sink_recipient("Nobody-Sink@albert-tire.com"),
+            Some("nobody-sink")
+        );
+        assert_eq!(
+            sink_recipient("funnelswift-sink@xridedrivers.com"),
+            Some("sink-local-part")
+        );
+        assert_eq!(
+            sink_recipient("sink@albert-tire.com"),
+            Some("sink-local-part")
+        );
+        // Control: a real customer, and an address that merely CONTAINS the word, stay out.
+        assert_eq!(sink_recipient("owner@albert-tire.com"), None);
+        assert_eq!(sink_recipient("sinkhole.dana@albert-tire.com"), None);
+        assert_eq!(sink_recipient("marketing@albert-tire.com"), None);
     }
 
     #[test]
