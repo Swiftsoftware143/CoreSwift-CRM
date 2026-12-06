@@ -677,6 +677,54 @@ pub async fn ticket_stats(
         .and_then(|r| r.count)
         .unwrap_or(0);
 
+    // ── CUSTOMERS WAITING ON A FIRST REPLY (2026-12-06) ────────────────────────────────────────
+    // A ticket is only visible to someone who opens the Tickets screen, and this module's own docs
+    // record the cost: a customer email asking to move a booked consultation sat `new` in its
+    // workspace for sixteen days. The workspace's bell carries a notice per arrival, but nothing on
+    // the FIRST screen says "someone is still waiting". This is that number: unanswered, still in
+    // the queue, oldest first. `first_responded_at IS NULL` is the same predicate the "due" view
+    // uses, so the card and the work queue can never disagree about who is waiting.
+    //
+    // One row (the oldest) with a window COUNT(*) — so an empty queue costs no extra query and a
+    // busy one still answers in one round trip.
+    #[derive(FromRow)]
+    struct WaitingRow {
+        count: i64,
+        oldest_days: i32,
+        number: Option<i32>,
+        subject: String,
+        contact_name: Option<String>,
+        contact_email: Option<String>,
+    }
+
+    let waiting = sqlx::query_as::<_, WaitingRow>(
+        r#"SELECT COUNT(*) OVER () AS count,
+                  GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (NOW() - created_at)) / 86400))::int
+                      AS oldest_days,
+                  number, subject, contact_name, contact_email
+             FROM tickets
+            WHERE tenant_id = $1
+              AND source <> 'plan_request'
+              AND first_responded_at IS NULL
+              AND status IN ('new', 'open', 'pending', 'on_hold')
+            ORDER BY created_at ASC
+            LIMIT 1"#,
+    )
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?;
+
+    let awaiting_reply = match waiting {
+        Some(w) => json!({
+            "count": w.count,
+            "oldest_days": w.oldest_days,
+            "oldest_number": w.number,
+            "oldest_subject": w.subject,
+            "oldest_from": w.contact_name.or(w.contact_email),
+        }),
+        None => json!({ "count": 0 }),
+    };
+
     Ok(Json(json!({
         "total": total,
         "open": open,
@@ -685,7 +733,8 @@ pub async fn ticket_stats(
         "pending": pending,
         "in_progress": in_progress,
         "resolved": resolved,
-        "closed": closed
+        "closed": closed,
+        "awaiting_reply": awaiting_reply
     })))
 }
 

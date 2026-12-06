@@ -68,6 +68,7 @@ function dashOpenTotals(report) {
 TAB_RENDERERS['dashboard'] = () => {
     return pageHeader('Dashboard', 'Overview of your CRM performance') +
     '<div id="firstSteps"></div>' +
+    '<div id="dashAwaiting"></div>' +
     '<div id="dashFollowups"></div>' +
     '<div class="stats-grid" id="statsGrid"><div class="loading-wrap"><div class="spinner"></div> Loading stats...</div></div>' +
     '<div id="dashboardExtra"></div>';
@@ -141,6 +142,10 @@ TAB_LOADERS['dashboard'] = async () => {
         });
       }
       statsGridEl.innerHTML = html || '<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">Dashboard stats unavailable — no source answered.</p></div></div>';
+      // The card is painted from the SAME answer the Open Tickets tile reads (`GET /api/tickets/stats`),
+      // so the tile and the card can never disagree — and a plan that does not include the desk
+      // answers 402, which paints nothing (the tile already names the plan).
+      paintDashAwaiting(tickets);
 
     // ── GET SET UP: what is actually true in this account ──────────────────────────────────────
     // This card used to be a special case: it painted ONLY when seven counters were all zero, and it
@@ -211,6 +216,45 @@ TAB_LOADERS['dashboard'] = async () => {
     // the stats grid (or the usage notices) down with it.
     paintDashFollowups();
   };
+
+// ── CUSTOMERS WAITING ON A FIRST REPLY — the first screen says who is still waiting ───────────
+// Measured 2026-12-06: a customer email ("Can I move my consultation?") sat `new` in its workspace
+// for sixteen days. The bell carries one notice per arrival, but a notice scrolls away and the
+// Tickets tab is a place you have to remember to open. This card reads the SAME count the Open
+// Tickets tile reads (the `awaiting_reply` block of GET /api/tickets/stats): unanswered, still in
+// the queue, oldest first. It paints ONLY when the server reported at least one waiting customer —
+// a failed or plan-gated read paints nothing, because "nobody is waiting" is a claim about the
+// account and not about the request.
+function paintDashAwaiting(tickets) {
+  const box = document.getElementById('dashAwaiting');
+  if (!box) return;
+  const a = tickets && tickets.awaiting_reply;
+  const n = a ? (Number(a.count) || 0) : 0;
+  if (!a || n < 1) { box.innerHTML = ''; return; }
+  const days = Number(a.oldest_days) || 0;
+  const wait = days >= 1
+    ? 'the oldest has been waiting ' + days + (days === 1 ? ' day' : ' days')
+    : 'the oldest arrived today';
+  const who = a.oldest_from ? String(a.oldest_from) : '';
+  const oldest = a.oldest_subject
+    ? (a.oldest_number ? '#' + a.oldest_number + ' · ' : '') + String(a.oldest_subject)
+    : '';
+  let h = '<div class="card" data-dash-awaiting="' + n + '" style="margin-bottom:16px"><div class="card-body">';
+  h += '<div style="display:flex;align-items:flex-start;gap:12px">';
+  h += '<div style="flex:1"><h3 style="margin:0 0 4px">Customers waiting for a reply</h3>';
+  h += '<p style="color:var(--text-secondary);font-size:13px;margin:0">' +
+       (n === 1 ? '1 customer wrote in and nobody has answered yet'
+                : n + ' customers wrote in and nobody has answered yet') +
+       ' — ' + wait + '.</p>';
+  if (oldest) {
+    h += '<p style="margin:6px 0 0;font-size:13px"><strong>' + escapeHtml(oldest) + '</strong>' +
+         (who ? ' — ' + escapeHtml(who) : '') + '</p>';
+  }
+  h += '</div>';
+  h += '<button type="button" class="btn btn-primary btn-sm" data-ops="dash-awaiting-open" onclick="switchTab(\'tickets\')">Open Tickets</button>';
+  h += '</div></div></div>';
+  box.innerHTML = h;
+}
 
 // ── FOLLOW-UPS — the behaviour the product runs by default, on the first screen ──────────────
 // A new workspace lands on a Dashboard whose tiles are all zero, while the default cadence
