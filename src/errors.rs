@@ -76,6 +76,21 @@ pub enum AppError {
     #[error("{0}")]
     RateLimited(String),
 
+    /// 429 — THE SIGN-IN ATTEMPT GUARD (kanban t_7be42aa6, `auth::attempt_guard`): too many failed
+    /// sign-ins for this account or this address inside 15 minutes. The sentence is the fleet
+    /// standard, word for word, and it is deliberately the SAME whether or not the address exists —
+    /// an account-keyed refusal that confirmed the account would be an existence oracle. Carries the
+    /// remaining time twice: in the sentence (whole minutes) and as `retry_after_seconds` + a
+    /// `Retry-After` header (seconds), so a console and a script both get an honest answer.
+    #[error("too many attempts")]
+    TooManyAttempts { retry_after_seconds: i64 },
+
+    /// 429 — the same ceiling on the password-recovery doors, in their OWN bucket. A separate
+    /// variant only because the sentence must not tell somebody whose reset is throttled to "reset
+    /// your password": the shape (429 + `Retry-After` + seconds) is identical.
+    #[error("too many reset requests")]
+    TooManyResetRequests { retry_after_seconds: i64 },
+
     /// 503 — The deployment is missing OPERATOR configuration this request needs (a phone provider,
     /// an outbound transport), so nothing was attempted. Distinct from [`Internal`]: that means THIS
     /// service is faulty, and answering 500 puts an operator's setup gap in front of a buyer as a
@@ -136,6 +151,24 @@ impl IntoResponse for AppError {
             AppError::ForbiddenReason(msg) => (StatusCode::FORBIDDEN, msg.clone()),
             AppError::UpgradeRequired(msg) => (StatusCode::PAYMENT_REQUIRED, msg.clone()),
             AppError::RateLimited(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),
+            AppError::TooManyAttempts {
+                retry_after_seconds,
+            } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "Too many attempts. Try again in {} minutes, or reset your password.",
+                    minutes_from_seconds(*retry_after_seconds)
+                ),
+            ),
+            AppError::TooManyResetRequests {
+                retry_after_seconds,
+            } => (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!(
+                    "Too many reset requests. Try again in {} minutes.",
+                    minutes_from_seconds(*retry_after_seconds)
+                ),
+            ),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
             AppError::Duplicate(msg) => (StatusCode::CONFLICT, msg.clone()),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
@@ -192,14 +225,49 @@ impl IntoResponse for AppError {
             }
         };
 
-        let body = Json(json!({
+        // The attempt guard's refusals carry the remaining time TWICE: in the sentence (whole
+        // minutes, what a person reads) and as `retry_after_seconds` in the body plus a standard
+        // `Retry-After` header (seconds, what a script obeys). Both come from the same number, so
+        // they can never disagree.
+        let retry_after = match &self {
+            AppError::TooManyAttempts {
+                retry_after_seconds,
+            }
+            | AppError::TooManyResetRequests {
+                retry_after_seconds,
+            } => Some(*retry_after_seconds),
+            _ => None,
+        };
+
+        let mut payload = json!({
             "error": true,
             "message": message,
             "code": status.as_u16()
-        }));
+        });
+        if let Some(seconds) = retry_after {
+            payload["retry_after_seconds"] = json!(seconds.max(1));
+        }
 
-        (status, body).into_response()
+        let mut response = (status, Json(payload)).into_response();
+        if let Some(seconds) = retry_after {
+            // A header value, not a sentence: `Retry-After` is defined in seconds (RFC 9110 §10.2.3).
+            if let Ok(value) = axum::http::HeaderValue::from_str(&seconds.max(1).to_string()) {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, value);
+            }
+        }
+        response
     }
+}
+
+/// Whole minutes for a caller-facing sentence: rounded UP, minimum 1 — "try again in 0 minutes"
+/// would be a promise the clock cannot keep.
+fn minutes_from_seconds(seconds: i64) -> i64 {
+    let seconds = seconds.max(1);
+    let whole = seconds / 60;
+    let partial = i64::from(seconds % 60 != 0);
+    (whole + partial).max(1)
 }
 
 /// Helper type alias for API results.

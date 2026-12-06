@@ -21,11 +21,6 @@ pub struct AppConfig {
     /// present a credential. A signed-in console session must not be throttled at the anonymous rate,
     /// so the console tier is the more generous of the two. `CONSOLE_RATE_LIMIT_PER_MINUTE`.
     pub console_rate_limit_per_minute: u32,
-    /// Password recovery (forgot/reset). David, 2026-10-02: *"if you mean forgot password then yeah 3
-    /// attempts"* — its own window, because a reset request SENDS AN EMAIL: the abuse is mail-bombing a
-    /// person and probing reset tokens, not general request volume.
-    pub password_rate_limit_max: u32,
-    pub password_rate_limit_window_minutes: u32,
     pub score_cache_ttl: u64,
     pub list_cache_ttl: u64,
     pub session_cache_ttl: u64,
@@ -91,9 +86,15 @@ impl AppConfig {
             .parse::<i64>()
             .map_err(|e| anyhow::anyhow!("Invalid JWT_REFRESH_TOKEN_EXPIRY: {}", e))?;
 
+        // 10, not 5 (kanban t_7be42aa6). The governor on this group is a VOLUME ceiling for
+        // /register and /refresh — at 5/min it answered the SIXTH sign-in attempt with its generic
+        // "Too many requests. Please slow down.", which hid the attempt limit entirely (the defect
+        // this card closes). The binding constraint on sign-in is now the DB-backed attempt guard
+        // (5 failures / 15 min per ACCOUNT and per IP), which is far stricter than 10/min: this
+        // number only has to be high enough that the guard answers first.
         #[allow(clippy::unwrap_used)]
         let auth_rate_limit_per_minute = env::var("AUTH_RATE_LIMIT_PER_MINUTE")
-            .unwrap_or_else(|_| "5".to_string())
+            .unwrap_or_else(|_| "10".to_string())
             .parse::<u32>()
             .map_err(|e| anyhow::anyhow!("Invalid AUTH_RATE_LIMIT_PER_MINUTE: {}", e))?;
 
@@ -108,18 +109,6 @@ impl AppConfig {
             .unwrap_or_else(|_| "600".to_string())
             .parse::<u32>()
             .map_err(|e| anyhow::anyhow!("Invalid CONSOLE_RATE_LIMIT_PER_MINUTE: {}", e))?;
-
-        #[allow(clippy::unwrap_used)]
-        let password_rate_limit_max = env::var("PASSWORD_RATE_LIMIT_MAX")
-            .unwrap_or_else(|_| "3".to_string())
-            .parse::<u32>()
-            .map_err(|e| anyhow::anyhow!("Invalid PASSWORD_RATE_LIMIT_MAX: {}", e))?;
-
-        #[allow(clippy::unwrap_used)]
-        let password_rate_limit_window_minutes = env::var("PASSWORD_RATE_LIMIT_WINDOW_MINUTES")
-            .unwrap_or_else(|_| "15".to_string())
-            .parse::<u32>()
-            .map_err(|e| anyhow::anyhow!("Invalid PASSWORD_RATE_LIMIT_WINDOW_MINUTES: {}", e))?;
 
         #[allow(clippy::unwrap_used)]
         let score_cache_ttl = env::var("SCORE_CACHE_TTL")
@@ -196,8 +185,6 @@ impl AppConfig {
             auth_rate_limit_per_minute,
             api_rate_limit_per_minute,
             console_rate_limit_per_minute,
-            password_rate_limit_max,
-            password_rate_limit_window_minutes,
             score_cache_ttl,
             list_cache_ttl,
             session_cache_ttl,

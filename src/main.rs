@@ -535,13 +535,14 @@ async fn main() -> anyhow::Result<()> {
 
     // Rate-limit posture in the boot log for the same reason the body deadline is above: the
     // bounds an operator relies on have to be readable without opening the source (t_3130f105).
+    // The password-recovery line is gone with the governor limiter it described: that surface is
+    // now the DB-backed attempt guard (kanban t_7be42aa6) — 5 attempts / 15 min per account AND per
+    // IP, backoff 15/30/60/120 min capped at 4 h, in its own buckets.
     tracing::info!(
-        "API rate limits (per IP): {} /min anonymous, {} /min with a bearer credential, {} /min on auth routes, {} per {} min on password recovery",
+        "API rate limits (per IP): {} /min anonymous, {} /min with a bearer credential, {} /min on auth routes; sign-in and password recovery use the attempt guard (5 / 15 min per account and per IP)",
         config.api_rate_limit_per_minute,
         config.console_rate_limit_per_minute,
-        config.auth_rate_limit_per_minute,
-        config.password_rate_limit_max,
-        config.password_rate_limit_window_minutes
+        config.auth_rate_limit_per_minute
     );
 
     // Build the complete router

@@ -1,8 +1,7 @@
 //! Rate limiting middleware using the `governor` crate.
 //!
-//! Provides three rate limiters, all keyed by the client IP:
+//! Provides two rate limiters, both keyed by the client IP:
 //! - Auth routes: stricter limit (default 5/min per IP) — credential guessing.
-//! - Password recovery: strictest, window-shaped (default 3 per 15 min per IP) — reset mailing.
 //! - General API: browser-sized (default 120/min per IP), plus a SEPARATE and more generous bucket
 //!   (default 600/min per IP) for requests that present a credential, so a signed-in console session
 //!   is never throttled at the anonymous rate. See `api_rate_limit_middleware`.
@@ -37,12 +36,6 @@ pub struct RateLimiterState {
     pub auth_limiter:
         Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
     pub api_limiter: Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
-    /// Password reset/recovery — the strictest of the three. David, 2026-10-02: *"if you mean forgot
-    /// password then yeah 3 attempts"*. Its own limiter rather than a share of the auth one, because a
-    /// reset request sends an EMAIL: the abuse is mail-bombing a real person and probing reset tokens,
-    /// not the general request rate.
-    pub password_limiter:
-        Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
     /// The general API bucket (kanban t_3130f105), in two tiers that share this struct: `api_limiter`
     /// carries traffic that presents no credential, `console_limiter` carries traffic that does. Both
     /// are keyed by the CLIENT IP — a header cannot be rotated to mint a fresh bucket — so the
@@ -65,26 +58,10 @@ impl RateLimiterState {
         let api_quota = Quota::per_minute(api_burst);
         let console_quota = Quota::per_minute(console_burst);
 
-        // 3 attempts per window (default 15 minutes). Window-shaped rather than per-minute because
-        // "3 per minute" would allow 180 reset emails an hour — no protection at all for the case it
-        // exists for.
-        let password_max =
-            NonZeroU32::new(config.password_rate_limit_max).unwrap_or(nonzero!(3u32));
-        // `Quota::with_period` returns Option (None on a zero period), so the fallback takes no
-        // argument — and `max(1)` means a mistyped env var degrades to a 1-minute window instead of
-        // silently disabling the limit.
-        let password_window = std::time::Duration::from_secs(
-            60 * config.password_rate_limit_window_minutes.max(1) as u64,
-        );
-        let password_quota = Quota::with_period(password_window)
-            .unwrap_or_else(|| Quota::per_minute(password_max))
-            .allow_burst(password_max);
-
         Self {
             auth_limiter: Arc::new(GovernorRateLimiter::keyed(auth_quota)),
             api_limiter: Arc::new(GovernorRateLimiter::keyed(api_quota)),
             console_limiter: Arc::new(GovernorRateLimiter::keyed(console_quota)),
-            password_limiter: Arc::new(GovernorRateLimiter::keyed(password_quota)),
         }
     }
 }
@@ -100,25 +77,6 @@ pub async fn auth_rate_limit_middleware(
         return next.run(req).await;
     }
     match state.auth_limiter.check_key(&ip) {
-        Ok(_) => next.run(req).await,
-        Err(_) => rate_limit_response(),
-    }
-}
-
-/// Password recovery middleware — applied to `/forgot-password` and `/reset-password`.
-///
-/// Strictest limit in the app, and its own bucket: these two routes EMAIL somebody, so the abuse is
-/// mail-bombing a real person and probing reset tokens, not general request volume.
-pub async fn password_rate_limit_middleware(
-    State(state): State<RateLimiterState>,
-    req: Request,
-    next: Next,
-) -> Response {
-    let ip = extract_client_ip(&req);
-    if is_internal(ip) {
-        return next.run(req).await;
-    }
-    match state.password_limiter.check_key(&ip) {
         Ok(_) => next.run(req).await,
         Err(_) => rate_limit_response(),
     }

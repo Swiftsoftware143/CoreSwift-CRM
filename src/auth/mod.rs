@@ -3,6 +3,7 @@
 //! Provides register, login, refresh, logout, invite management, and current-user endpoints.
 //! Users are "team members" belonging to an "account" (tenant in DB).
 
+pub mod attempt_guard;
 pub mod boundary;
 pub mod handlers;
 pub mod middleware;
@@ -103,9 +104,11 @@ pub fn router(state: AppState) -> Router<AppState> {
 
     // The public group reads bodies too (/register, /login, /refresh, /forgot-password,
     // /reset-password all take a `Json` payload), and a stranger can reach every one of them.
-    // PASSWORD RECOVERY — its own group with the STRICTEST limit. David, 2026-10-02: *"if you mean
-    // forgot password then yeah 3 attempts"*. Split out of `public` because these two routes SEND AN
-    // EMAIL: the abuse is mail-bombing a real person and probing reset tokens, not general traffic.
+    // PASSWORD RECOVERY — its own group. Split out of `public` because these two routes SEND AN EMAIL
+    // and are throttled by the attempt guard in their OWN buckets (`auth::attempt_guard`, 5 requests
+    // / 15 min per account and per IP), so hammering reset can never lock sign-in and hammering
+    // sign-in can never lock reset (kanban t_7be42aa6). The old per-IP governor limiter that used to
+    // sit on this group was retired with that change — see the note below.
     let password = Router::new()
         .route(
             "/forgot-password",
@@ -115,10 +118,12 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/reset-password",
             axum::routing::post(handlers::reset_password),
         )
-        .layer(axum::middleware::from_fn_with_state(
-            state.rate_limiter.clone(),
-            crate::rate_limiter::password_rate_limit_middleware,
-        ))
+        // The per-IP volume limiter that used to sit here (`password_rate_limit_middleware`,
+        // 3 per 15 min) is RETIRED (kanban t_7be42aa6): the in-app attempt guard now owns this
+        // surface, in its own buckets, and it is strictly stronger — per ACCOUNT as well as per IP,
+        // with increasing backoff, an audit line and the human sentence. Keeping the old limiter in
+        // front would have answered the 4th request with a generic "Too many requests" and hidden
+        // the attempt limit entirely, which is exactly the defect this card closes.
         .layer(axum::middleware::from_fn_with_state(
             body_deadline,
             crate::body_deadline::body_read_deadline_middleware,
