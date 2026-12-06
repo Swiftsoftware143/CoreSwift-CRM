@@ -84,9 +84,21 @@ async function loadTrainingTab() {
     TR_STATE.current = null;
     trRenderList();
   } catch (e) {
-    el.innerHTML = '<div class="card"><h3>Training is not open on this plan</h3>' +
-      '<p>' + escapeHtml(e.message) + '</p>' +
-      '<button class="btn btn-primary" onclick="openUpgradeModal()">See plans</button> ' +
+    // TWO DIFFERENT FAILURES, TWO DIFFERENT ANSWERS (2026-12-06). This arm used to print "Training
+    // is not open on this plan" for EVERY failure and offer "Try again" beside it — so a timeout or
+    // a 500 told the customer a falsehood about their plan, and a real plan refusal offered a retry
+    // that can never succeed. The entitlement gate now answers 402 like every other plan gate on
+    // this app, and API.call marks that shape `planGate`; a genuine failure is everything else.
+    if (e && e.planGate) {
+      el.innerHTML = '<div class="card"><h3>Training is not open on this plan</h3>' +
+        '<p>' + escapeHtml(e.planMessage || e.message) + '</p>' +
+        '<button class="btn btn-primary" onclick="openUpgradeModal()">See plans</button></div>';
+      return;
+    }
+    el.innerHTML = '<div class="card"><h3>Could not load the training library</h3>' +
+      '<p>' + escapeHtml((e && e.message) || 'The library did not answer.') + '</p>' +
+      '<p class="muted" style="font-size:12px">This is not a plan problem — the request failed. ' +
+      'Trying again is safe.</p>' +
       '<button class="btn" onclick="loadTrainingTab()">Try again</button></div>';
   }
 }

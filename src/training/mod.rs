@@ -147,13 +147,21 @@ fn identity(c: &Claims) -> Result<(Uuid, Uuid), AppError> {
 }
 
 /// The entitlement gate, in words: a workspace whose plan does not include the training library is
-/// refused `403` and is told what unlocks it. Reuses [`crate::features::feature_gate_open`], so the
+/// refused **402** and is told what unlocks it. Reuses [`crate::features::feature_gate_open`], so the
 /// gate and the admin panel read the SAME registry rows and cannot drift.
+///
+/// 402, not 403 (2026-12-06). This is an ENTITLEMENT gate — bought away by a plan — and every other
+/// entitlement gate in this app answers `AppError::UpgradeRequired` (402): support tickets, AI
+/// scoring, learning-from-tickets. A 403 meant the console's own gate detector (`API.call`, which
+/// keys on 402) never saw it, so the Training pane could not tell "your plan does not include this"
+/// from "you are not allowed"; it fell into its generic failure arm and offered a "Try again" that
+/// could never succeed. 403 stays the vocabulary of an AUTHORISATION refusal (a role that may not
+/// act), which is a different question with a different fix.
 async fn require_training_access(db: &PgPool, tenant_id: Uuid) -> Result<(), AppError> {
     if crate::features::feature_gate_open(db, tenant_id, ENTITLEMENT_KEY).await? {
         return Ok(());
     }
-    Err(AppError::ForbiddenReason(
+    Err(AppError::UpgradeRequired(
         "Training videos are not included in this workspace's plan, so no video link can be made. \
          Every paid plan includes the training library — upgrade the plan, or ask your operator to \
          switch training on for it."
