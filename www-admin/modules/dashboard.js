@@ -101,13 +101,13 @@ async function loadPaymentGap() {
     parts.push('No processor chosen: ' + missing.join(', ') + '. A buyer who picks ' + (missing.length === 1 ? 'that plan' : 'one of those') + ' can only ask you to switch it by hand, so nothing is charged.');
   }
   if (unusable.length) {
-    parts.push('Processor not proved: ' + unusable.join(', ') + '. Open Integration Center &rarr; Provider keys, paste the keys and press Test connection, then choose that processor on the plan.');
+    parts.push('Processor not proved: ' + unusable.join(', ') + '. Open Integration Center → Provider keys, paste the keys and press Test connection, then choose that processor on the plan.');
   }
   if (dead.length) {
     parts.push('Processor has no key: ' + dead.join(', ') + '. The plan names a processor this install cannot charge on, so a buyer pressing Upgrade is refused.');
   }
   if (noCardCheckout) {
-    parts.push('Card payments inside the app are not set up: open Integration Center &rarr; Provider keys, paste your Stripe, NMI or Electronic Payments keys in your own SwiftSoftware workspace and press Test connection — then every plan can be bought with a card on the processor it names.');
+    parts.push('Card payments inside the app are not set up: open Integration Center → Provider keys, paste your Stripe, NMI or Electronic Payments keys in your own SwiftSoftware workspace and press Test connection — then every plan can be bought with a card on the processor it names.');
   }
   if (noHowToPay) {
     parts.push('And the price list does not tell a visitor how to pay either: open Billing → How Customers Pay and write the directions. Until you do, the public pricing page hides that block, so a visitor who wants a paid plan is never told where the money goes.');
