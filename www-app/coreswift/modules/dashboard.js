@@ -237,9 +237,9 @@ async function paintDashFollowups() {
        '<div style="flex:1"><h3 style="margin:0 0 4px">Follow-ups</h3>' +
        '<p style="color:var(--text-secondary);font-size:13px;margin:0">' +
        (open > 0
-         ? 'CoreSwift files one when a lead arrives. These are the ones still waiting on a person' +
+         ? 'Open follow-ups still waiting on a person' +
            (over > 0 ? ' — <strong>' + over + ' past due</strong>.' : '.')
-         : 'Nothing is waiting on you. CoreSwift files a follow-up automatically when a new lead arrives.') +
+         : 'Nothing is waiting on you. Follow-ups you file — or that CoreSwift&rsquo;s automations raise — land here.') +
        '</p></div>' +
        '<button type="button" class="btn btn-ghost btn-sm" data-ops="dash-followups-all" onclick="switchTab(\'tasks\')">All tasks</button>' +
        '</div>';
