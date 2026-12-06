@@ -200,6 +200,31 @@ const LOGO_MAX_ALLOC: u64 = 64 * 1024 * 1024;
 /// CPU-bound on purpose: callers run it inside `spawn_blocking` so a big decode cannot stall the
 /// async reactor that is also serving mail for every other account.
 pub fn process_logo_for_email(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    fit_inside_png(bytes, LOGO_STORE_W, LOGO_STORE_H)
+}
+
+/// The box a profile picture is stored in, in pixels.
+///
+/// The picture is DRAWN at 72 px on the Profile screen and smaller in the header chip, so 256 is
+/// more than 3x the largest place it appears: sharp on a retina phone, and still a few tens of KB
+/// instead of the multi-megabyte camera original. Before 2026-12-06 an avatar was stored at
+/// whatever size the browser sent (up to the 2 MB envelope) and served at 72 px, so every profile
+/// page paid for the full photo on every load.
+pub const AVATAR_STORE_PX: u32 = 256;
+
+/// Decode an uploaded profile picture, fit it inside [`AVATAR_STORE_PX`], and return
+/// `(png_bytes, w, h)`.
+///
+/// Same pipeline as the workspace logo, and for the same reasons: never upscale, and re-encode as
+/// PNG so the stored bytes and the stored type always agree (`image/png`). Callers run it inside
+/// `spawn_blocking`; a decode is CPU-bound.
+pub fn process_avatar(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
+    fit_inside_png(bytes, AVATAR_STORE_PX, AVATAR_STORE_PX)
+}
+
+/// Decode `bytes`, fit it inside `box_w` x `box_h` preserving aspect ratio (never upscaling), and
+/// re-encode as PNG. The ONE decode/resize/re-encode path shared by the logo and the avatar.
+fn fit_inside_png(bytes: &[u8], box_w: u32, box_h: u32) -> Result<(Vec<u8>, u32, u32), String> {
     use image::{ImageFormat, ImageReader};
     use std::io::Cursor;
 
@@ -219,10 +244,7 @@ pub fn process_logo_for_email(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), Strin
     }
 
     // Fit inside the box, preserving aspect ratio, and never upscale.
-    let scale = f64::min(
-        LOGO_STORE_W as f64 / w as f64,
-        LOGO_STORE_H as f64 / h as f64,
-    );
+    let scale = f64::min(box_w as f64 / w as f64, box_h as f64 / h as f64);
     let out_img = if scale < 1.0 {
         let nw = ((w as f64) * scale).round().max(1.0) as u32;
         let nh = ((h as f64) * scale).round().max(1.0) as u32;
@@ -293,6 +315,37 @@ mod tests {
             "processed bytes must be PNG"
         );
         assert_eq!(LOGO_STORED_CONTENT_TYPE, "image/png");
+    }
+
+    #[test]
+    fn an_avatar_is_fitted_and_never_upscaled() {
+        // A big camera JPEG lands inside the 256px box ...
+        let big = image::RgbImage::from_pixel(1200, 1200, image::Rgb([200, 40, 90]));
+        let mut jpeg = Vec::new();
+        big.write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .expect("encode big jpeg");
+        let (png, w, h) = process_avatar(&jpeg).expect("avatar must process");
+        assert_eq!((w, h), (AVATAR_STORE_PX, AVATAR_STORE_PX));
+        assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert!(
+            png.len() < jpeg.len(),
+            "stored avatar must be smaller than a 1200px source"
+        );
+
+        // ... and a picture already smaller than the box is left at its own size.
+        let small = image::RgbImage::from_pixel(64, 64, image::Rgb([1, 2, 3]));
+        let mut png_in = Vec::new();
+        small
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_in),
+                image::ImageFormat::Png,
+            )
+            .expect("encode small png");
+        let (_, w2, h2) = process_avatar(&png_in).expect("small avatar must process");
+        assert_eq!((w2, h2), (64, 64));
     }
 
     #[test]

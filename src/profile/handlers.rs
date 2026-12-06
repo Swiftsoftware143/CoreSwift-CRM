@@ -277,8 +277,28 @@ pub async fn upload_avatar(
     if let Ok(tenant_id) = Uuid::parse_str(&c.aid) {
         crate::private_email::storage::enforce_new_file_room(&s.db, tenant_id, "picture").await?;
     }
-    let (content_type, bytes) =
+    let (source_content_type, bytes) =
         crate::image_store::read_request_image(&s, &headers, request).await?;
+    let source_bytes = bytes.len();
+    // NORMALISE (2026-12-06): the picture is DRAWN at 72 px on this screen and smaller in the
+    // header chip, so there is no reason to keep the multi-megabyte camera original the picker
+    // sent. Fit it inside `image_store::AVATAR_STORE_PX` and re-encode as PNG, the same pipeline
+    // the workspace logo already uses — so any client (browser, phone, API) gets the same result
+    // and the stored bytes and declared type always agree. An animated GIF keeps its original
+    // bytes: the decoder returns only the first frame, and losing the animation would be a
+    // regression for a customer who chose one.
+    let (content_type, bytes) = if source_content_type == "image/gif" {
+        (source_content_type.to_string(), bytes)
+    } else {
+        let (png, _w, _h) =
+            tokio::task::spawn_blocking(move || crate::image_store::process_avatar(&bytes))
+                .await
+                .map_err(|e| AppError::Internal(format!("Could not process that picture: {e}")))?
+                .map_err(|detail| {
+                    AppError::BadRequest(format!("That picture could not be read: {detail}"))
+                })?;
+        ("image/png".to_string(), png)
+    };
     let byte_len = bytes.len();
 
     sqlx::query(
@@ -311,6 +331,10 @@ pub async fn upload_avatar(
         "avatar_url": avatar_url,
         "content_type": content_type,
         "bytes": byte_len,
+        // The picture as the caller sent it, so a console can tell "we shrank it" from "it was
+        // already small" without reading the byte counts.
+        "source_bytes": source_bytes,
+        "source_content_type": source_content_type,
     })))
 }
 
