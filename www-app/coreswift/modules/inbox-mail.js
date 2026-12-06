@@ -450,7 +450,7 @@
       + esc(st.quota_human || '') + ' used (' + pct + '%)</span></div>'
       + '<div style="height:8px;border-radius:999px;background:rgba(128,128,128,.25);margin:8px 0 6px;overflow:hidden">'
       + '<i style="display:block;height:100%;width:' + pct + '%;background:' + colour + '"></i></div>'
-      + '<div style="font-size:12px;opacity:.75">Incoming mail is never refused and nothing is deleted to make room.</div>';
+      + '<div style="font-size:12px;opacity:.75">A full mailbox never refuses an incoming message and nothing is deleted to make room.</div>';
     if (st.banner) {
       var b = st.banner;
       var bg = b.level >= 100 ? 'rgba(220,38,38,.14)' : (b.level >= 75 ? 'rgba(245,158,11,.16)' : 'rgba(59,130,246,.12)');
@@ -648,6 +648,37 @@
     return (f && f.name) ? f.name : 'Mail';
   }
 
+  // INBOUND IS NOT STORAGE (2026-12-06). The storage line above is about QUOTA: a full mailbox
+  // refuses a new attachment, never a delivery. That is a different axis from AUTHENTICATION, and
+  // conflating the two put a false promise on a live screen: measured 2026-12-06, five verified
+  // domains in this account carried `inbound_mode=webhook` with no Mailgun webhook signing key and
+  // POST /api/v1/webhooks/mailgun/inbound was refusing every delivery to them (container log:
+  // "inbound webhook refused: no signing key is configured for this domain tenant=…"), while this
+  // screen read "Incoming mail is never refused" over an empty inbox. A customer writing to
+  // support@ got silence and the operator saw nothing wrong. The server already reports the verdict
+  // per domain (`webhook_signing_key_status`), so the screen states it instead of hiding it.
+  function inboundRefusedHtml() {
+    var bad = (S.domains || []).filter(function (d) {
+      // Only a webhook receiver can be unarmed. `none` sends only; SendGrid authenticates its own way.
+      if ((d.inbound_provider || 'mailgun') !== 'mailgun') return false;
+      // Any verdict other than `usable` (`missing`, `malformed`, …) means the receiver refuses.
+      return d.webhook_signing_key_status !== 'usable';
+    });
+    if (!bad.length) return '';
+    var names = bad.map(function (d) { return d.domain || ''; }).filter(Boolean);
+    var list = names.slice(0, 5).join(', ')
+      + (names.length > 5 ? ' and ' + (names.length - 5) + ' more' : '');
+    return '<div data-inbound-refused="' + bad.length + '" style="padding:12px 14px;border-radius:8px;'
+      + 'background:rgba(220,38,38,.12);border:1px solid rgba(220,38,38,.5);margin-bottom:16px">'
+      + '<strong>Incoming mail is being refused for '
+      + (bad.length === 1 ? 'one of your domains' : bad.length + ' of your domains') + '.</strong>'
+      + '<div style="font-size:12.5px;opacity:.9;margin-top:4px">No Mailgun webhook signing key is set for '
+      + esc(list) + ', so every delivery to an address on ' + (bad.length === 1 ? 'it' : 'them')
+      + ' is rejected before it reaches this inbox. It is not a storage problem \u2014 the message never gets here. '
+      + 'Paste the domain\u2019s signing key under <strong>Email Domains &amp; Sending \u2192 Inbound mail</strong> to start receiving.</div>'
+      + '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" onclick="switchTab(\'email-settings\')">Fix incoming mail</button></div></div>';
+  }
+
   function render() {
     var c = S.counts || {};
     return '<div>'
@@ -667,6 +698,7 @@
       + (S.err ? '<div style="padding:8px;margin-bottom:8px;border-radius:6px;background:rgba(220,80,80,.15)">' + esc(S.err) + '</div>' : '')
       + trialBannerHtml()
       + storagePanelHtml()
+      + inboundRefusedHtml()
       + '<div style="padding:14px;border:1px solid rgba(128,128,128,.3);border-radius:8px;margin-bottom:16px">'
       + '<h4 style="margin:0 0 10px">Your inboxes</h4>' + inboxesHtml() + '</div>'
       + spamRulesPanelHtml()
