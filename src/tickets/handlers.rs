@@ -960,24 +960,49 @@ pub async fn file_signup_plan_request(
     email: &str,
     name: &str,
     raw_slug: &str,
+    raw_cycle: Option<&str>,
 ) -> Result<Option<serde_json::Value>, AppError> {
     let slug = raw_slug.trim().to_lowercase();
     if slug.is_empty() || slug == "free" {
         return Ok(None);
     }
-    let plan: Option<(String, String, bool)> = sqlx::query_as(
-        "SELECT slug, name, COALESCE(is_active, true) FROM plans \
-          WHERE slug = $1 AND COALESCE(price_monthly, 0) > 0",
+    // THE INTERVAL IS DATA TOO (2026-12-06). The price list prints "or $1,490 a year" on every paid
+    // card; before this, the word never survived sign-up, so every request the operator seated was
+    // monthly no matter which price the buyer had pressed — the same defect `plan_slug` closed one
+    // field up. An unrecognised word is NOT folded into a guess: the row is still filed (the account
+    // is already real) with NO interval, exactly as before this argument existed, and the log names
+    // the word so nobody has to guess later.
+    let cycle: Option<&'static str> = match raw_cycle.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(raw) => match crate::plan_requests::normalise_billing_cycle(Some(raw)) {
+            Some(c) => Some(c),
+            None => {
+                tracing::warn!(
+                    cycle = %raw,
+                    "signup carried an interval this door does not recognise — the request is filed without one"
+                );
+                None
+            }
+        },
+        None => None,
+    };
+    let plan: Option<(String, String, bool, Option<f64>, Option<f64>)> = sqlx::query_as(
+        "SELECT slug, name, COALESCE(is_active, true), price_monthly::float8, price_yearly::float8 \
+           FROM plans WHERE slug = $1 AND COALESCE(price_monthly, 0) > 0",
     )
     .bind(&slug)
     .fetch_optional(db)
     .await?;
-    let Some((plan_slug, plan_name, on_sale)) = plan else {
+    let Some((plan_slug, plan_name, on_sale, price_monthly, price_yearly)) = plan else {
         tracing::warn!(
             plan = %slug,
             "signup named a plan this installation does not price — no plan request filed"
         );
         return Ok(None);
+    };
+    let requested_price = match cycle {
+        Some("yearly") => price_yearly,
+        Some(_) => price_monthly,
+        None => None,
     };
 
     let subject = format!("Plan request at signup: {plan_name} plan");
@@ -987,6 +1012,19 @@ pub async fn file_signup_plan_request(
          CoreSwift team. Nothing was charged.\n\nPlan: {plan_name} ({plan_slug})\n\
          Signed up as: {email}"
     );
+    // The price line makes the operator's seat step unambiguous: `PUT /api/admin/tenants/:id/plan`
+    // takes the interval, and a request that does not name one is how a yearly buyer gets seated
+    // monthly. Written from the PLAN ROW, never from anything the request supplied.
+    let price_line = match (cycle, requested_price) {
+        (Some("yearly"), Some(p)) => Some(format!("Billing interval: yearly — ${p:.2} a year")),
+        (Some(_), Some(p)) => Some(format!("Billing interval: monthly — ${p:.2} a month")),
+        (Some(c), None) => Some(format!("Billing interval: {c}")),
+        (None, _) => None,
+    };
+    if let Some(line) = price_line {
+        message.push('\n');
+        message.push_str(&line);
+    }
     if !on_sale {
         message.push_str(
             "\n\nThe plan is not on sale yet: this is a waiting-list ask. There is no payment page \
@@ -1004,8 +1042,8 @@ pub async fn file_signup_plan_request(
     let filed: Option<Uuid> = sqlx::query_scalar(
         r#"INSERT INTO tickets
                (tenant_id, subject, description, status, priority, source, plan_slug,
-                contact_email, contact_name)
-           SELECT $6, $1, $2, 'open', 'medium', 'plan_request', $5, $3, $4
+                contact_email, contact_name, requested_billing_cycle)
+           SELECT $6, $1, $2, 'open', 'medium', 'plan_request', $5, $3, $4, $7
             WHERE NOT EXISTS (
                 SELECT 1 FROM tickets
                  WHERE tenant_id = $6 AND source = 'plan_request' AND plan_slug = $5
@@ -1022,6 +1060,7 @@ pub async fn file_signup_plan_request(
     })
     .bind(&plan_slug)
     .bind(tenant_id)
+    .bind(cycle)
     .fetch_optional(db)
     .await?;
 
@@ -1031,9 +1070,37 @@ pub async fn file_signup_plan_request(
             address = %email,
             "signup plan request already on the queue — not filed twice"
         );
+        // The INTERVAL is the buyer's latest press, exactly as the signed-in door treats a second
+        // ask: one row per plan, but the interval on it is the one they pressed last. Without this a
+        // retry that named yearly would leave the operator reading monthly.
+        if cycle.is_some() {
+            let already: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM tickets \
+                  WHERE tenant_id = $1 AND source = 'plan_request' AND plan_slug = $2 \
+                    AND status IN ('open','pending') \
+                  ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(tenant_id)
+            .bind(&plan_slug)
+            .fetch_optional(db)
+            .await?;
+            if let Some(id) = already {
+                sqlx::query(
+                    "UPDATE tickets SET requested_billing_cycle = $2, description = $3, \
+                            updated_at = NOW() WHERE id = $1",
+                )
+                .bind(id)
+                .bind(cycle)
+                .bind(&message)
+                .execute(db)
+                .await?;
+            }
+        }
         return Ok(Some(json!({
             "plan_slug": plan_slug,
             "plan_name": plan_name,
+            "billing_cycle": cycle,
+            "requested_price": requested_price,
             "status": "existing"
         })));
     };
@@ -1053,6 +1120,8 @@ pub async fn file_signup_plan_request(
     Ok(Some(json!({
         "plan_slug": plan_slug,
         "plan_name": plan_name,
+        "billing_cycle": cycle,
+        "requested_price": requested_price,
         "ticket_id": ticket_id,
         "status": "filed"
     })))

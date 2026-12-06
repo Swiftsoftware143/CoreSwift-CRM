@@ -150,6 +150,15 @@ pub struct RegisterRequest {
     /// so asking for it is not an ask.
     #[serde(default)]
     pub plan_slug: Option<String>,
+    /// OPTIONAL: the billing interval the visitor picked beside that tier — the price list prints
+    /// "or $1,490 a year" on every paid card, and until now nothing carried that word through
+    /// sign-up, so the request the operator seats was ALWAYS monthly. The same defect the `plan_slug`
+    /// field above closed, one field down: the buyer's pick evaporated and a yearly buyer would be
+    /// seated on the monthly price. `monthly`/`yearly` are the only accepted words (the signed-in
+    /// door refuses anything else); an unrecognised value is not folded to a guess — the request is
+    /// filed with no interval rather than inventing one.
+    #[serde(default)]
+    pub billing_cycle: Option<String>,
 }
 
 /// Register response with account info included.

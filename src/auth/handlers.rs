@@ -314,7 +314,12 @@ pub async fn register(
     // then says nothing about the plan rather than promising a request nobody filed.
     let plan_request = match req.plan_slug.as_deref() {
         Some(slug) => crate::tickets::handlers::file_signup_plan_request(
-            &state.db, tenant_id, &req.email, &req.name, slug,
+            &state.db,
+            tenant_id,
+            &req.email,
+            &req.name,
+            slug,
+            req.billing_cycle.as_deref(),
         )
         .await
         .unwrap_or_else(|e| {

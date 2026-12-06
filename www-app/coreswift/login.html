@@ -145,6 +145,13 @@ button:disabled{opacity:.6;cursor:not-allowed}
   var PLAN = '';
   try { PLAN = (new URLSearchParams(window.location.search).get('plan') || '').trim().toLowerCase(); } catch (e) { PLAN = ''; }
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(PLAN) || PLAN === 'free') PLAN = '';
+  // THE INTERVAL THE BUYER PRESSED (2026-12-06). The price list prints "or $1,490 a year" beside
+  // every paid tier, and its annual button carries `&cycle=yearly` alongside `?plan=<slug>`. Before
+  // this the word stopped at the form: the request the operator seats was always monthly, so a yearly
+  // buyer would be switched on at the monthly price. Anything else is dropped, never guessed.
+  var CYCLE = '';
+  try { CYCLE = (new URLSearchParams(window.location.search).get('cycle') || '').trim().toLowerCase(); } catch (e) { CYCLE = ''; }
+  if (CYCLE !== 'yearly' && CYCLE !== 'monthly') CYCLE = '';
   var PLAN_NAMES = { starter: 'Starter', professional: 'Professional', enterprise: 'Enterprise', agency: 'Agency' };
   function planLabel() {
     return PLAN_NAMES[PLAN] || (PLAN.charAt(0).toUpperCase() + PLAN.slice(1));
@@ -228,8 +235,16 @@ button:disabled{opacity:.6;cursor:not-allowed}
           }
           var m = money(p.price_monthly), y = money(p.price_yearly);
           if (m === null || parseFloat(p.price_monthly) <= 0) return;
-          var line = ' It costs ' + m + ' per month';
-          if (y !== null && parseFloat(p.price_yearly) > 0) line += ' (or ' + y + ' a year)';
+          // The interval the buyer pressed leads the sentence, so a yearly pick is visibly carried
+          // through the form instead of being silently re-read as monthly.
+          var line;
+          if (CYCLE === 'yearly' && y !== null && parseFloat(p.price_yearly) > 0) {
+            line = ' You picked the yearly price: ' + y + ' a year';
+            if (m !== null) line += ' (or ' + m + ' a month)';
+          } else {
+            line = ' It costs ' + m + ' per month';
+            if (y !== null && parseFloat(p.price_yearly) > 0) line += ' (or ' + y + ' a year)';
+          }
           planNote.textContent += line + ' once the workspace is on that plan.';
         })
         .catch(function () { /* the note still names the tier */ });
@@ -531,6 +546,9 @@ button:disabled{opacity:.6;cursor:not-allowed}
     // by the same POST that mints the account (kanban t_71a3a39f) — no second call the page could
     // lose to a dropped connection.
     if (PLAN) body.plan_slug = PLAN;
+    // The interval travels with it for the same reason: the request the team seats must name the
+    // price the buyer pressed, not the default.
+    if (PLAN && CYCLE) body.billing_cycle = CYCLE;
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span>' + (INVITE ? 'Joining…' : 'Creating account…');
     postSignup(body).then(function (first) {
