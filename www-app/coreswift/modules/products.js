@@ -15,6 +15,11 @@
 // ── PRODUCTS & LIFETIME VALUE (kanban C8) ────────────────────────────────────────────────────────────
 // Everything here is doable in the account: a catalogue you can add to, a purchase you can record
 // against a person, and the lifetime value the app computes from those records.
+// The catalogue as last read, so an Edit can fill the form without another round-trip, and the id
+// being edited (null = the form is in "add" mode). Both are top-level so the minified twin keeps them.
+let pvLastRows = [];
+let pvEditing = null;
+
 function productsShell() {
   return '<h2>Products &amp; Lifetime Value</h2>' +
     '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">What you sell</h3>' +
@@ -23,7 +28,8 @@ function productsShell() {
         '<label>Name<input id="pvName" placeholder="Starter Package"></label>' +
         '<label>Price ($)<input id="pvPrice" type="number" min="0" step="0.01" value="0.00"><span class="muted" style="font-weight:400">Dollars and cents — type 135 for $135.00</span></label>' +
         '<label>Charged<select id="pvInterval"><option value="one_off">Once</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></label>' +
-        '<button class="btn btn-primary btn-sm" onclick="pvAddProduct()">Add product</button>' +
+        '<button class="btn btn-primary btn-sm" id="pvSaveBtn" onclick="pvAddProduct()">Add product</button>' +
+        '<button class="btn btn-secondary btn-sm" id="pvCancelBtn" style="display:none" onclick="pvCancelEdit()">Cancel</button>' +
       '</div><div id="pvMsg" style="margin-top:6px"></div>' +
     '</div>' +
     '<div class="card"><h3 style="margin-top:0">What one customer has spent</h3>' +
@@ -42,17 +48,68 @@ async function pvAddProduct() {
   const interval = document.getElementById('pvInterval').value;
   const msg = document.getElementById('pvMsg');
   if (!name) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">A product needs a name.</span>'; return; }
+  const editing = pvEditing;
   try {
-    await API.post('/products', { name: name, price_cents: price, interval: interval });
-    if (msg) msg.innerHTML = '<span style="color:var(--success)">Product added.</span>';
+    // ONE form, two actions: without an id it adds, with one it CHANGES the catalogue row in place
+    // (name, price, charge interval) instead of forcing a retire-and-re-add — which used to be the
+    // only way to correct a price, and left the old row retired with a misleading retired entry.
+    if (editing) {
+      await API.patch('/products/' + encodeURIComponent(editing), { name: name, price_cents: price, interval: interval });
+      if (msg) msg.innerHTML = '<span style="color:var(--success)">Saved &ldquo;' + escapeHtml(name) + '&rdquo;.</span>';
+      pvCancelEdit();
+    } else {
+      await API.post('/products', { name: name, price_cents: price, interval: interval });
+      if (msg) msg.innerHTML = '<span style="color:var(--success)">Product added.</span>';
+      document.getElementById('pvName').value = '';
+    }
     pvLoadProducts();
   } catch (e) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>'; }
 }
 
+// Fill the ONE form with the row's current values and switch it to "save" mode. The id comes from the
+// catalogue row, never from free text, so the PATCH can only address a product this account just listed.
+function pvEditProduct(id) {
+  const r = (pvLastRows || []).filter(function (x) { return String(x.id) === String(id); })[0];
+  if (!r) return;
+  pvEditing = r.id;
+  const n = document.getElementById('pvName'), p = document.getElementById('pvPrice'), i = document.getElementById('pvInterval');
+  if (n) n.value = r.name || '';
+  if (p) p.value = (Number(r.price_cents || 0) / 100).toFixed(2);
+  if (i) i.value = r.interval || 'one_off';
+  const btn = document.getElementById('pvSaveBtn'), cx = document.getElementById('pvCancelBtn'), msg = document.getElementById('pvMsg');
+  if (btn) btn.textContent = 'Save changes';
+  if (cx) cx.style.display = '';
+  if (msg) msg.innerHTML = '<span class="muted">Editing &ldquo;' + escapeHtml(r.name) + '&rdquo; — change the fields below, then Save changes.</span>';
+  if (n && n.scrollIntoView) n.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  if (n && n.focus) n.focus();
+}
+
+function pvCancelEdit() {
+  pvEditing = null;
+  const n = document.getElementById('pvName'), p = document.getElementById('pvPrice'), i = document.getElementById('pvInterval');
+  if (n) n.value = '';
+  if (p) p.value = '0.00';
+  if (i) i.value = 'one_off';
+  const btn = document.getElementById('pvSaveBtn'), cx = document.getElementById('pvCancelBtn');
+  if (btn) btn.textContent = 'Add product';
+  if (cx) cx.style.display = 'none';
+}
+
 async function pvRetireProduct(id) {
-  if (!confirmThen('Retire this product? It is marked retired in the catalogue - it can no longer be picked for a new sale, and purchases already recorded keep their name and value.')) return;
-  try { await API.del('/products/' + encodeURIComponent(id)); pvLoadProducts(); }
+  if (!confirmThen('Retire this product? It is marked retired in the catalogue - it can no longer be picked for a new sale, and purchases already recorded keep their name and value. You can put it back with Reactivate.')) return;
+  try { await API.del('/products/' + encodeURIComponent(id)); if (pvEditing === id) pvCancelEdit(); pvLoadProducts(); }
   catch (e) { window.alert('Could not retire it: ' + (e.message || e)); }
+}
+
+// Retiring was ONE-WAY from the console: the DELETE marks the row inactive and the only control on an
+// inactive row disappeared, while PATCH /api/products/<id> could already set is_active back. A product
+// retired by mistake left the operator re-adding it under a second name.
+async function pvReactivateProduct(id) {
+  try {
+    const r = (pvLastRows || []).filter(function (x) { return String(x.id) === String(id); })[0] || {};
+    await API.patch('/products/' + encodeURIComponent(id), { name: r.name || 'Product', is_active: true });
+    pvLoadProducts();
+  } catch (e) { window.alert('Could not put it back: ' + (e.message || e)); }
 }
 
 async function pvLoadProducts() {
@@ -62,13 +119,20 @@ async function pvLoadProducts() {
   try { const d = await API.get('/products'); rows = (d && d.products) || []; }
   catch (e) { err = e.message || String(e); }
   if (err) { el.innerHTML = '<p style="color:var(--danger)">' + escapeHtml(err) + '</p>'; return; }
+  pvLastRows = rows;
   if (!rows.length) { el.innerHTML = '<p class="muted" style="margin:0">Nothing in the catalogue yet. Add your first product below — until then a purchase can still be recorded as a one-off.</p>'; return; }
   el.innerHTML = '<table class="table"><thead><tr><th>Product</th><th>Price</th><th>Charged</th><th></th></tr></thead><tbody>' +
     rows.map(function (r) {
       const label = { one_off: 'Once', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[r.interval] || r.interval;
+      const idAttr = escapeHtmlAttr(r.id);
       return '<tr><td>' + escapeHtml(r.name) + (r.is_active ? '' : ' <span class="badge">retired</span>') + '</td>' +
         '<td>' + bkMoney(r.price_cents) + '</td><td>' + escapeHtml(label) + '</td>' +
-        '<td style="text-align:right">' + (r.is_active ? '<button class="btn btn-secondary btn-sm" onclick="pvRetireProduct(\'' + escapeHtmlAttr(r.id) + '\')">Retire</button>' : '') + '</td></tr>';
+        '<td style="text-align:right;white-space:nowrap">' +
+          '<button class="btn btn-secondary btn-sm" onclick="pvEditProduct(\'' + idAttr + '\')">Edit</button> ' +
+          (r.is_active
+            ? '<button class="btn btn-secondary btn-sm" onclick="pvRetireProduct(\'' + idAttr + '\')">Retire</button>'
+            : '<button class="btn btn-primary btn-sm" onclick="pvReactivateProduct(\'' + idAttr + '\')">Reactivate</button>') +
+        '</td></tr>';
     }).join('') + '</tbody></table>';
 }
 
