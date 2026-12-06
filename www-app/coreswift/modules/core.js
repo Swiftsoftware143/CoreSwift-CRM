@@ -1099,6 +1099,11 @@ async function checkPlan() {
     }
     STATE.planLocked = locked;
     if (typeof renderSidebar === 'function') renderSidebar();
+    // The pane may already be open (a reload lands on the saved tab): repaint it through the same
+    // gate the click would now take, so a Free workspace never sits on a live screen of dead controls.
+    if (STATE.activeTab && locked[STATE.activeTab] && !PLAN_LOCK_OWN_GATE[STATE.activeTab] && TAB_RENDERERS[STATE.activeTab]) {
+      renderTab(STATE.activeTab);
+    }
   } catch (e2) {
     // No read, no badge. The pane's own 402 sentence still explains the gate to whoever lands on it.
   }
@@ -1397,9 +1402,37 @@ async function openUpgradeModal() {
 }
 
 // ===== TAB RENDERING =====
+// ── A PLAN THIS WORKSPACE DOES NOT OWN IS THE GATE, NOT A SCREEN OF DEAD CONTROLS (2026-12-05) ──
+// The sidebar already names the limit ("Upgrade", from GET /billing/entitlements). Until now the
+// live pane was still built underneath it, so a Free workspace was offered "Hand a lead to the
+// team", "+ New Team", "+ Add Endpoint", an "Ask" box and a working-looking "Score destinations"
+// form — every one of which can only answer 402/403, on a screen whose own sentence said the
+// feature was not included. Those panes now paint the gate alone, with the feature the server
+// named and one door to the price list. Five panes keep their own gate because their UN-gated
+// first step is real work: the ticket list's intake note, the portal address step, writing help
+// articles by hand, alert rules under Notifications, and Training (which names its lessons).
+const PLAN_LOCK_OWN_GATE = { 'tickets': 1, 'client-portal': 1, 'knowledge': 1, 'notifications': 1, 'training': 1 };
+function planGatePanel(tabId) {
+  const feature = (STATE.planLocked && STATE.planLocked[tabId]) || 'This screen';
+  const plan = STATE.planName || 'current';
+  const fe = escapeHtml(feature);
+  return '<div class="card"><div class="card-body" data-plan-gate="' + escapeHtmlAttr(tabId) + '">' +
+    '<p style="color:var(--text-secondary);margin:0">\u{1F512} ' + fe + ' is not included in your ' + escapeHtml(plan) +
+    ' plan, so there is nothing to set up on this screen yet.</p>' +
+    '<p style="font-size:13px;color:var(--text-secondary);margin:10px 0 0">Nothing this workspace already holds is lost — ' +
+    'the screen fills in the moment a plan that includes ' + fe + ' is switched on.</p>' +
+    '<div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap">' +
+    '<button type="button" class="btn btn-primary btn-sm" onclick="switchTab(\'billing\')">See plans</button>' +
+    '<span style="font-size:13px;color:var(--text-secondary)">Every plan and its price are on the Billing screen, and a request from there reaches our team.</span>' +
+    '</div></div></div>';
+}
 function renderTab(tabId) {
   const container = document.getElementById('tabPanels');
   const fn = TAB_RENDERERS[tabId];
+  if (fn && STATE.planLocked && STATE.planLocked[tabId] && !PLAN_LOCK_OWN_GATE[tabId]) {
+    container.innerHTML = planGatePanel(tabId);
+    return;
+  }
   if (fn) {
     container.innerHTML = fn();
     a11yBindLabels(container);
