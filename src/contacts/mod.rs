@@ -81,6 +81,14 @@ pub fn router(state: AppState) -> Router<AppState> {
             axum::routing::get(crate::products::list_purchases)
                 .post(crate::products::create_purchase),
         )
+        // CORRECTING a recorded sale (2026-12-06). Without these two verbs the ledger was
+        // append-only, so a refund or a mistyped amount could never be put right and the lifetime
+        // figure stayed wrong for good.
+        .route(
+            "/:id/purchases/:purchase_id",
+            axum::routing::patch(crate::products::update_purchase)
+                .delete(crate::products::delete_purchase),
+        )
         .route(
             "/:id/lifetime-value",
             axum::routing::get(crate::products::lifetime_value),

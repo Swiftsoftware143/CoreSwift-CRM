@@ -359,6 +359,143 @@ pub async fn create_purchase(
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }
 
+/// A CORRECTION to one recorded sale. Every field is optional — a refund flips `status`, a typo fixes
+/// `amount_cents`, and nothing else has to be resent.
+#[derive(Debug, Deserialize)]
+pub struct PurchaseUpdate {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub amount_cents: Option<i64>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub paid_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// `PATCH /api/contacts/:id/purchases/:purchase_id` — correct one recorded sale.
+///
+/// WHY THIS EXISTS (2026-12-06). The ledger could only ever be APPENDED to. `purchases.status`
+/// already carries `refunded`, the lifetime-value read already excludes refunds, and the console's
+/// own State picker offers "Refunded" — but nothing could ever change a row once written, so a
+/// refunded customer's lifetime figure stayed inflated for ever and a mistyped amount could never be
+/// fixed. A number an account cannot correct is not a record, it is a rumour. Scoped to the caller's
+/// tenant AND the contact the sale is attached to, so a purchase id from another account answers 404.
+pub async fn update_purchase(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path((contact_id, purchase_id)): Path<(Uuid, Uuid)>,
+    Json(b): Json<PurchaseUpdate>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let status = match b.status.as_deref() {
+        Some(raw) => {
+            let v = raw.trim().to_ascii_lowercase();
+            if !STATUSES.contains(&v.as_str()) {
+                return Err(AppError::BadRequest(format!(
+                    "status must be one of {}",
+                    STATUSES.join(", ")
+                )));
+            }
+            Some(v)
+        }
+        None => None,
+    };
+    if let Some(a) = b.amount_cents {
+        if a < 0 {
+            return Err(AppError::BadRequest(
+                "an amount cannot be negative — record a refund by changing the state".into(),
+            ));
+        }
+    }
+    let row: Option<(Uuid, String, i64, String)> = sqlx::query_as(
+        "UPDATE purchases SET
+            status = COALESCE($4, status),
+            amount_cents = COALESCE($5, amount_cents),
+            currency = COALESCE($6, currency),
+            note = COALESCE($7, note),
+            paid_at = COALESCE($8, paid_at),
+            updated_at = now()
+          WHERE id = $1 AND tenant_id = $2 AND contact_id = $3
+          RETURNING id, status, amount_cents, currency",
+    )
+    .bind(purchase_id)
+    .bind(tenant_id)
+    .bind(contact_id)
+    .bind(status.as_deref())
+    .bind(b.amount_cents)
+    .bind(b.currency.as_deref())
+    .bind(b.note.as_deref())
+    .bind(b.paid_at)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let Some((id, new_status, amount, currency)) = row else {
+        return Err(AppError::NotFound(
+            "no such purchase on this contact".into(),
+        ));
+    };
+    crate::audit::logger::log_event(
+        &state.db,
+        tenant_id,
+        Some(user_of(&c)),
+        "purchase.update",
+        "purchase",
+        Some(id),
+        Some(json!({
+            "contact_id": contact_id, "status": new_status, "amount_cents": amount,
+            "currency": currency
+        })),
+        None,
+    )
+    .await;
+    Ok(Json(json!({
+        "id": id, "status": new_status, "amount_cents": amount, "currency": currency
+    })))
+}
+
+/// `DELETE /api/contacts/:id/purchases/:purchase_id` — remove a sale that was recorded against the
+/// wrong person or by mistake. The audit log keeps what was removed; the figure is corrected.
+pub async fn delete_purchase(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path((contact_id, purchase_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let row: Option<(Uuid, String, i64)> = sqlx::query_as(
+        "DELETE FROM purchases
+          WHERE id = $1 AND tenant_id = $2 AND contact_id = $3
+          RETURNING id, product_name, amount_cents",
+    )
+    .bind(purchase_id)
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let Some((id, product_name, amount_cents)) = row else {
+        return Err(AppError::NotFound(
+            "no such purchase on this contact".into(),
+        ));
+    };
+    crate::audit::logger::log_event(
+        &state.db,
+        tenant_id,
+        Some(user_of(&c)),
+        "purchase.delete",
+        "purchase",
+        Some(id),
+        Some(json!({
+            "contact_id": contact_id, "product_name": product_name, "amount_cents": amount_cents
+        })),
+        None,
+    )
+    .await;
+    Ok(Json(json!({ "deleted": true, "id": id })))
+}
+
 /// Record a PAID BOOKING in the purchases ledger, so lifetime value counts money the account has already
 /// taken rather than only what was typed in by hand (kanban C8).
 ///

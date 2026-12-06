@@ -160,8 +160,20 @@ async function pvLoadContact() {
       // number over a gap. An empty caption is the only honest "there is nothing missing".
       (ltv.unlinked_sales_caption ? '<p style="margin:0 0 8px;color:var(--warning);font-weight:500">' + escapeHtml(ltv.unlinked_sales_caption) + '</p>' : '') +
       (ltv.orders_without_contact ? '<p class="muted" style="margin:0 0 8px">' + ltv.orders_without_contact + ' booking' + (ltv.orders_without_contact === 1 ? '' : 's') + ' on this account name nobody at all — marking one paid will ask you who the customer was.</p>' : '') +
-      (rows.length ? '<table class="table"><thead><tr><th>Product</th><th>Amount</th><th>State</th></tr></thead><tbody>' +
-        rows.map(function (r) { return '<tr><td>' + escapeHtml(r.product_name) + '</td><td>' + bkMoney(r.amount_cents) + '</td><td>' + escapeHtml(r.status) + '</td></tr>'; }).join('') +
+      // ── A SALE CAN BE CORRECTED (2026-12-06) ───────────────────────────────────────────────────
+      // The ledger used to be append-only: refunds and mistyped amounts were permanent, so the
+      // lifetime figure above could never be made right. Each row now carries the two corrections a
+      // record actually needs — flip paid↔refunded, or remove a sale filed against the wrong person.
+      (rows.length ? '<table class="table"><thead><tr><th>Product</th><th>Amount</th><th>State</th><th></th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          const cid = escapeHtmlAttr(hit.id), rid = escapeHtmlAttr(r.id);
+          const flip = r.status === 'refunded'
+            ? '<button class="btn btn-secondary btn-sm" onclick="pvSetPurchase(\'' + cid + '\',\'' + rid + '\',\'paid\')">Mark paid</button>'
+            : '<button class="btn btn-secondary btn-sm" onclick="pvSetPurchase(\'' + cid + '\',\'' + rid + '\',\'refunded\')">Refund</button>';
+          return '<tr><td>' + escapeHtml(r.product_name) + '</td><td>' + bkMoney(r.amount_cents) + '</td><td>' + escapeHtml(r.status) + '</td>' +
+            '<td style="text-align:right;white-space:nowrap">' + flip + ' ' +
+            '<button class="btn btn-secondary btn-sm" onclick="pvDeletePurchase(\'' + cid + '\',\'' + rid + '\')">Remove</button></td></tr>';
+        }).join('') +
         '</tbody></table>' : '<p class="muted">No purchases recorded for this contact yet.</p>') +
       '<div class="bk-form" style="margin-top:10px">' +
         '<label>Amount ($)<input id="pvAmt" type="number" min="0" step="0.01" value="0.00"></label>' +
@@ -180,6 +192,24 @@ async function pvAddPurchase(contactId) {
     await API.post('/contacts/' + encodeURIComponent(contactId) + '/purchases', { product_name: name || 'One-off sale', amount_cents: amount, status: status });
     pvLoadContact();
   } catch (e) { window.alert('Could not record it: ' + (e.message || e)); }
+}
+
+// Flip one recorded sale between paid and refunded. The lifetime figure excludes refunds, so this is
+// what makes the number above correctable after money goes back to the customer.
+async function pvSetPurchase(contactId, purchaseId, status) {
+  try {
+    await API.patch('/contacts/' + encodeURIComponent(contactId) + '/purchases/' + encodeURIComponent(purchaseId), { status: status });
+    pvLoadContact();
+  } catch (e) { window.alert('Could not change it: ' + (e.message || e)); }
+}
+
+// Remove a sale filed against the wrong person or by mistake. The audit log keeps what was removed.
+async function pvDeletePurchase(contactId, purchaseId) {
+  if (!confirmThen('Remove this sale from the ledger? The lifetime figure will be recalculated without it, and the audit log keeps a record of what was removed.')) return;
+  try {
+    await API.del('/contacts/' + encodeURIComponent(contactId) + '/purchases/' + encodeURIComponent(purchaseId));
+    pvLoadContact();
+  } catch (e) { window.alert('Could not remove it: ' + (e.message || e)); }
 }
 
 TAB_RENDERERS['products'] = productsShell;
