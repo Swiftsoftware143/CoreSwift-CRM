@@ -24,7 +24,7 @@ let USERS_TOTAL = 0;       // the server's filtered total for the current query
   window.csDeleteUser = async function (id, email) {
     if (!id) return;
     const who = email || 'this person';
-    if (!confirm('Delete ' + who + ' permanently?\n\n'
+    if (!confirmThen('Delete ' + who + ' permanently?\n\n'
       + 'This removes their login and their place in this account for good.\n'
       + 'Their deals, notes and invoice history stay, and are no longer assigned to anyone.')) return;
     try {
@@ -238,7 +238,7 @@ async function createAppPassword() {
 async function revokeAppPassword(id) {
   const row = (APP_PW_ROWS || []).filter(function (r) { return r.id === id; })[0];
   const label = row ? row.label : 'this password';
-  if (!confirm('Revoke "' + label + '"? Any device using it stops syncing straight away.')) return;
+  if (!confirmThen('Revoke "' + label + '"? Any device using it stops syncing straight away.')) return;
   try {
     await API.del('/dav/app-passwords/' + encodeURIComponent(id));
     toast('App password revoked', 'success');
@@ -380,7 +380,7 @@ async function uploadAvatar(input) {
 // id in the request, so nothing here can remove anyone else's picture.
 async function removeAvatar() {
   if (!(STATE.user && STATE.user.avatar_url)) { toast('There is no picture to remove', 'error'); return; }
-  if (!window.confirm('Remove your profile picture?')) return;
+  if (!confirmThen('Remove your profile picture? Your initials show in place of it until you upload another.')) return;
   try {
     const res = await fetch('/api/profile/avatar', {
       method: 'DELETE',
@@ -739,7 +739,7 @@ function showTeamMsg(text, ok) {
 
 async function removeTeammate(id, email) {
   if (!canManageTeam()) { toast('Only the owner or an admin can remove a teammate', 'error'); return; }
-  if (!window.confirm('Remove ' + (email || 'this person') + ' from the account?\n\n' +
+  if (!confirmThen('Remove ' + (email || 'this person') + ' from the account?\n\n' +
     'They will not be able to sign in any more. Their conversations and inboxes come back to the ' +
     'account and nothing is deleted.')) return;
   try {
@@ -1047,34 +1047,65 @@ async function wsSwitch(idx) {
   } finally { WS.busy = false; }
 }
 
+// A new workspace is named in the console's own dialog, not a browser prompt() (t_9d56667e).
 async function wsAdd() {
   if (WS.busy) return;
-  const name = (prompt('Name for the new workspace') || '').trim();
-  if (!name) return;
+  showModal('New workspace',
+    '<p class="config-desc">A workspace keeps its own contacts, deals, bookings and mail. You switch between them from the header.</p>' +
+    '<div class="form-group"><label for="wsNewName">Name for the new workspace</label>' +
+    '<input type="text" id="wsNewName" maxlength="80" placeholder="e.g. Miami office"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="wsCreate()">Create workspace</button>');
+  const el = document.getElementById('wsNewName');
+  if (el) el.focus();
+}
+
+async function wsCreate() {
+  if (WS.busy) return;
+  const el = document.getElementById('wsNewName');
+  const name = ((el && el.value) || '').trim();
+  if (!name) { toast('Give the workspace a name first.', 'error'); if (el) el.focus(); return; }
   WS.busy = true;
   try {
     await API.post('/workspaces', { name: name });
+    closeModal();
     toast('Workspace added', 'success');
     await loadWorkspaces();
     renderWsMenu();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not add workspace', 'error');
+    toast((e && e.message) ? e.message : 'Could not add the workspace.', 'error');
   } finally { WS.busy = false; }
 }
 
-async function wsRename(idx) {
+// Renaming a workspace happens in the console's own dialog (t_9d56667e), prefilled with its name.
+function wsRename(idx) {
   const w = WS.items[idx];
   if (!w || WS.busy) return;
-  const name = (prompt('Rename workspace', w.name) || '').trim();
-  if (!name || name === w.name) return;
+  showModal('Rename workspace',
+    '<div class="form-group"><label for="wsRenameName">New name for this workspace</label>' +
+    '<input type="text" id="wsRenameName" maxlength="80" value="' + escapeHtmlAttr(String(w.name || '')) + '"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="wsRenameSave(' + Number(idx) + ')">Save name</button>');
+  const el = document.getElementById('wsRenameName');
+  if (el) { el.focus(); if (el.select) el.select(); }
+}
+
+async function wsRenameSave(idx) {
+  const w = WS.items[idx];
+  if (!w || WS.busy) return;
+  const el = document.getElementById('wsRenameName');
+  const name = ((el && el.value) || '').trim();
+  if (!name) { toast('Give the workspace a name first.', 'error'); if (el) el.focus(); return; }
+  if (name === w.name) { closeModal(); return; }
   WS.busy = true;
   try {
     await API.patch('/workspaces/' + w.id, { name: name });
+    closeModal();
     toast('Workspace renamed', 'success');
     await loadWorkspaces();
     renderWsMenu();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not rename workspace', 'error');
+    toast((e && e.message) ? e.message : 'Could not rename the workspace.', 'error');
   } finally { WS.busy = false; }
 }
 
@@ -1095,7 +1126,7 @@ async function wsMakeDefault(idx) {
 async function wsDelete(idx) {
   const w = WS.items[idx];
   if (!w || WS.busy) return;
-  if (!confirm('Delete "' + w.name + '"? An account must always keep at least one workspace.')) return;
+  if (!confirmThen('Delete "' + w.name + '"? An account must always keep at least one workspace.')) return;
   WS.busy = true;
   try {
     await API.del('/workspaces/' + w.id);

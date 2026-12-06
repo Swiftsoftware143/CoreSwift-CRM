@@ -170,7 +170,7 @@ async function tlCreateLink() {
 }
 
 function tlDeleteLink(id) {
-  if (!window.confirm('Delete this tracked link? Its tracking URL will stop redirecting.')) return;
+  if (!confirmThen('Delete this tracked link? Its tracking URL will stop redirecting.')) return;
   API.del('/tracked-links/' + id).then(function () {
     toast('Tracked link deleted', 'success');
     loadTrackedLinksTab();

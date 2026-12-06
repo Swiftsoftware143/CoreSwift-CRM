@@ -295,7 +295,7 @@ async function icConnect(slug, credentials, btn) {
 }
 
 async function icDisconnectApp(slug) {
-  if (!confirm('Disconnect ' + slug + '? Its stored credentials are deleted and its leads stop flowing in.')) return;
+  if (!confirmThen('Disconnect ' + slug + '? Its stored credentials are deleted and its leads stop flowing in.')) return;
   try {
     await API.post('/native/apps/' + encodeURIComponent(slug) + '/disconnect', {});
     toast(slug + ' disconnected', 'success');
@@ -601,7 +601,7 @@ async function icToggleProvider(pkey, on) {
 }
 
 async function icDeleteProvider(pkey) {
-  if (!confirm('Remove the ' + pkey + ' key from this account?')) return;
+  if (!confirmThen('Remove the ' + pkey + ' key? Any app or workflow already using it stops working straight away.')) return;
   try {
     await API.del('/provider-keys/' + encodeURIComponent(pkey));
     toast(pkey + ' key removed', 'success');
@@ -751,7 +751,7 @@ async function icRotateKey(id) {
   // The API keeps the key's ROLE across a rotation (src/personal_api_keys.rs::rotate_key mints with
   // the role the row already carries), so say it here instead of leaving the customer to guess
   // whether regenerating a read-only key hands back a credential that can suddenly write.
-  if (!confirm('Regenerate this key? It keeps its role, and the current key stops working immediately, so anything you have already wired up with it stops until you paste the new one in. You can copy the new key from this screen.')) return;
+  if (!confirmThen('Regenerate this key? It keeps its role, and the current key stops working immediately, so anything you have already wired up with it stops until you paste the new one in. You can copy the new key from this screen.')) return;
   try {
     const d = await API.post('/personal-api-keys/' + encodeURIComponent(id) + '/rotate', {});
     await icShowKeyOnce(d, 'Key regenerated');
@@ -761,7 +761,7 @@ async function icRotateKey(id) {
 }
 
 async function icRevokeKey(id) {
-  if (!confirm('Revoke this key? Any app still using it stops delivering leads.')) return;
+  if (!confirmThen('Revoke this key? Any app still using it stops delivering leads.')) return;
   try {
     await API.del('/personal-api-keys/' + encodeURIComponent(id));
     toast('Key revoked', 'success');
@@ -1056,7 +1056,7 @@ async function whToggle(id, currentlyActive) {
 }
 
 function whDelete(id) {
-  if (!window.confirm('Delete this webhook endpoint? CoreSwift stops delivering events to its URL.')) return;
+  if (!confirmThen('Delete this webhook endpoint? CoreSwift stops delivering events to its URL.')) return;
   whCall('DELETE', '/integrations/webhooks/' + id).then(function () {
     toast('Endpoint deleted', 'success');
     loadWebhooksTab();

@@ -79,7 +79,7 @@ window.bcSend = async function () {
   if (!subject.trim() || !body.trim()) { toast('Add a subject and a message first.', 'error'); return; }
   const who = await API.post('/broadcasts/preview', Object.assign(bcAudience(), { subject: subject, body: body })).catch(function () { return null; });
   if (!who) { toast('Could not check the audience.', 'error'); return; }
-  if (!confirm('Send this once to ' + who.would_send + ' ' + (who.would_send === 1 ? 'person' : 'people') + '?\n\n'
+  if (!confirmThen('Send this once to ' + who.would_send + ' ' + (who.would_send === 1 ? 'person' : 'people') + '?\n\n'
     + who.no_address + ' have no address, ' + who.suppressed + ' have opted out — they will not be mailed.')) return;
   try {
     const r = await API.post('/broadcasts', Object.assign(bcAudience(), { subject: subject, body: body, send: true }));
@@ -172,7 +172,7 @@ async function msgOpen(id){
 }
 async function msgDelete(id){
   if(!id){ toast('That message has no id','error'); return; }
-  if(!confirm('Delete this message from the inbox? The row is removed for good.')) return;
+  if(!confirmThen('Delete this message from the inbox? The row is removed for good.')) return;
   try {
     await API.del('/messages/'+encodeURIComponent(id));
     closeModal(); toast('Message deleted','success');
@@ -373,10 +373,24 @@ async function insertCanned(id, ticketId) {
 // ── Merge and split (David, 2026-11-14) ─────────────────────────────────────────────────────────
 // Two tickets that are really one conversation, and one ticket that is really two. The customer's words
 // exist once at every moment: both operations MOVE messages inside a transaction, they never copy them.
-async function mergeTicket(id) {
-  const entered = (prompt('Merge this ticket INTO which ticket number?\n\nThe other ticket keeps its number; this one closes and points at it.') || '').replace('#', '').trim();
-  if (!entered) return;
-  if (!/^[0-9]+$/.test(entered)) { toast('That is not a ticket number', 'error'); return; }
+// The merge target is named in the console's own dialog (t_9d56667e) — a labelled number field with
+// the consequence written beside it — instead of a prompt() box.
+function mergeTicket(id) {
+  showModal('Merge this ticket into another',
+    '<p class="config-desc">The other ticket keeps its number; this one closes and points at it. Its messages move across — they are never copied.</p>' +
+    '<div class="form-group"><label for="tkMergeInto">Ticket number to merge into</label>' +
+    '<input type="text" id="tkMergeInto" inputmode="numeric" autocomplete="off" placeholder="e.g. 1042"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="mergeTicketInto(\'' + escapeHtmlAttr(String(id)) + '\')">Merge ticket</button>');
+  const el = document.getElementById('tkMergeInto');
+  if (el) el.focus();
+}
+
+async function mergeTicketInto(id) {
+  const el = document.getElementById('tkMergeInto');
+  const entered = (((el && el.value) || '')).replace('#', '').trim();
+  if (!entered) { toast('Type the number of the ticket to merge into.', 'error'); if (el) el.focus(); return; }
+  if (!/^[0-9]+$/.test(entered)) { toast('That is not a ticket number — type digits only.', 'error'); if (el) el.focus(); return; }
   try {
     // the number is resolved against the account's own queue — never a free-typed id
     const d = await API.get('/tickets?view=all&limit=100');
@@ -385,14 +399,14 @@ async function mergeTicket(id) {
     if (!target) { toast('No ticket #' + entered + ' in this account', 'error'); return; }
     if (String(target.id) === String(id)) { toast('A ticket cannot be merged into itself', 'error'); return; }
     const res = await API.post('/tickets/' + id + '/merge', { into: target.id });
-    toast('Merged into #' + res.survivor_number + ' — ' + res.messages_moved + ' message(s) moved', 'success');
     closeModal();
+    toast('Merged into #' + res.survivor_number + ' — ' + res.messages_moved + ' message(s) moved', 'success');
     openTicket(target.id);
   } catch (e) { toast(e.message, 'error'); }
 }
 
 async function splitTicket(id, messageId) {
-  if (!confirm('Move this message into its own new ticket?')) return;
+  if (!confirmThen('Move this message into its own new ticket? It leaves this conversation and becomes a ticket of its own.')) return;
   try {
     const res = await API.post('/tickets/' + id + '/split', { message_id: messageId });
     toast('Split into #' + res.number, 'success');
@@ -625,7 +639,7 @@ document.addEventListener('click', async function (ev) {
   const del = t.closest('[data-ntr-del]');
   if (del) {
     ev.preventDefault();
-    if (!confirm('Remove this alert rule? Nothing already sent is affected.')) return;
+    if (!confirmThen('Remove this alert rule? Nothing already sent is affected.')) return;
     try { await API.del('/notifications/rules/' + encodeURIComponent(del.getAttribute('data-ntr-del'))); toast('Rule removed', 'success'); ntLoadRules(); }
     catch (e) { toast('Could not remove it: ' + (e.message || e), 'error'); }
   }

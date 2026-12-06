@@ -895,16 +895,33 @@ async function peShowDomainRecords(domainId) {
 // Deleting a domain also deletes the inboxes ON it (the database cascades), and a customer who
 // mistypes a domain or hits the plan's domain ceiling had no way to take it back. A typed
 // confirmation names that consequence; mail already received stays (the message rows keep their own
-// copy and only lose the mailbox link).
-async function peRemoveDomain(domainId) {
+// copy and only lose the mailbox link). Since t_9d56667e the typed confirmation is the console's own
+// dialog, with a labelled field, instead of a prompt() box.
+function peRemoveDomain(domainId) {
   const d = (PE.domains || []).filter(function (x) { return x.id === domainId; })[0] || {};
   const name = d.domain || '';
   const boxes = (PE.boxes || []).filter(function (b) { return b.domain_id === domainId; }).length;
-  const typed = window.prompt('Remove ' + name + '?\n\n'
-    + (boxes ? boxes + ' inbox' + (boxes === 1 ? '' : 'es') + ' on this domain will be removed too (mail already received stays).\n\n' : '')
-    + 'Type the domain name to confirm:');
-  if ((typed || '').trim().toLowerCase() !== name.toLowerCase()) {
-    toast('Nothing was removed \u2014 the name did not match', 'error');
+  showModal('Remove ' + (name || 'this domain'),
+    '<p class="config-desc">' +
+      (boxes ? boxes + ' inbox' + (boxes === 1 ? '' : 'es') + ' on this domain will be removed too' : 'Any inbox on this domain is removed with it') +
+      ' — mail already received stays.</p>' +
+    '<div class="form-group"><label for="peRemoveName">Type the domain name to confirm</label>' +
+    '<input type="text" id="peRemoveName" autocomplete="off" spellcheck="false"></div>' +
+    '<p class="config-desc" style="margin:0">The name to type is <strong>' + escapeHtml(name) + '</strong>.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="peRemoveDomainConfirmed(\'' + escapeHtmlAttr(String(domainId)) + '\')">Remove domain</button>');
+  const el = document.getElementById('peRemoveName');
+  if (el) el.focus();
+}
+
+async function peRemoveDomainConfirmed(domainId) {
+  const d = (PE.domains || []).filter(function (x) { return x.id === domainId; })[0] || {};
+  const name = d.domain || '';
+  const el = document.getElementById('peRemoveName');
+  const typed = ((el && el.value) || '').trim();
+  if (typed.toLowerCase() !== name.toLowerCase()) {
+    toast('Nothing was removed — the name did not match ' + (name || 'this domain') + '.', 'error');
+    if (el) el.focus();
     return;
   }
   try {

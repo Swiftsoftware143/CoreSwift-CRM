@@ -1013,7 +1013,7 @@
   };
 
   window.peDeleteBox = function (boxId, address) {
-    if (!window.confirm('Delete the inbox ' + address + '?\n\nMail that already arrived stays in your inbox — only the address goes away.')) return;
+    if (!confirmThen('Delete the inbox ' + address + '?\n\nMail that already arrived stays in your inbox — only the address goes away.')) return;
     api().del('/private-email/boxes/' + boxId)
       .then(function () { toastMsg('Inbox deleted', 'success'); load(); })
       .catch(function (e) { toastMsg(fail(e), 'error'); });
@@ -1068,7 +1068,7 @@
     var m = (S.sel && String(S.sel.id) === String(id)) ? S.sel : null;
     var addr = m && m.from_address ? String(m.from_address) : '';
     if (!addr) { toastMsg('This message carries no sender address to block.', 'error'); return; }
-    if (!window.confirm('Block ' + addr + '?\n\nEvery future message from this address goes straight to Spam — still stored, never deleted. Remove the rule under Spam rules.')) return;
+    if (!confirmThen('Block ' + addr + '?\n\nEvery future message from this address goes straight to Spam — still stored, never deleted. Remove the rule under Spam rules.')) return;
     try {
       var r = await api().post('/private-email/spam-rules', { kind: 'block_sender', value: addr });
       var saved = (r && r.rule && r.rule.value) || addr;
@@ -1092,7 +1092,7 @@
   };
 
   window.peDeleteSpamRule = async function (id, value) {
-    if (!window.confirm('Remove the rule for ' + value + '?\n\nMail from it goes back to the provider\'s own spam judgement from the next delivery.')) return;
+    if (!confirmThen('Remove the rule for ' + value + '?\n\nMail from it goes back to the provider\'s own spam judgement from the next delivery.')) return;
     try {
       await api().del('/private-email/spam-rules/' + id);
       toastMsg('Rule removed — ' + value + ' is judged by the provider again.', 'success');
@@ -1169,7 +1169,7 @@
       var f = allFolders().filter(function (x) { return x.id === folder; })[0] || {};
       var n = Number(f.count || 0);
       var where = (f.name || folder);
-      if (!window.confirm('Empty ' + where + '?\n\nThis destroys ' + n + ' message' + (n === 1 ? '' : 's')
+      if (!confirmThen('Empty ' + where + '?\n\nThis destroys ' + n + ' message' + (n === 1 ? '' : 's')
         + ' for good. It cannot be undone.\n\n' + (folder === 'spam'
           ? 'Spam mail is never moved to Trash — it is deleted on the spot.'
           : 'Trash mail is deleted on the spot.'))) return;
@@ -1335,7 +1335,7 @@
 
   window.peLabelDelete = async function (id) {
     var l = labelById(id) || {};
-    if (!window.confirm('Delete the label "' + (l.name || '') + '"?\n\n'
+    if (!confirmThen('Delete the label "' + (l.name || '') + '"?\n\n'
       + Number(l.used || 0) + ' message' + (Number(l.used || 0) === 1 ? '' : 's')
       + ' keep their mail — only the tag is removed.')) return;
     try {
@@ -1734,7 +1734,7 @@
     var msg = forever
       ? 'This message will be destroyed for good. Delete it?'
       : 'Move this message to Trash? It can be restored from there.';
-    if (!window.confirm(msg)) return;
+    if (!confirmThen(msg)) return;
     api().del('/private-email/messages/' + id)
       .then(function () {
         var d = document.getElementById('peDetail'); if (d) d.innerHTML = '';

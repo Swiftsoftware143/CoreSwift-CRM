@@ -173,7 +173,7 @@ async function reopenTask(id) {
 }
 
 async function deleteTask(id) {
-  if (!confirm('Delete this task? It is removed from the list; the lead and its score are untouched.')) return;
+  if (!confirmThen('Delete this task? It is removed from the list; the lead and its score are untouched.')) return;
   try {
     await API.del('/tasks/' + encodeURIComponent(id));
     toast('Task deleted', 'success');

@@ -568,7 +568,7 @@ async function loadSubscriptionState() {
 }
 
 async function cancelSubscription() {
-  if (!confirm('Cancel your subscription? This account drops to the Free plan immediately.')) return;
+  if (!confirmThen('Cancel your subscription? This account drops to the Free plan immediately.')) return;
   const btn = document.getElementById('cancelSubBtn');
   if (btn) { btn.disabled = true; btn.textContent = 'Cancelling…'; }
   try {

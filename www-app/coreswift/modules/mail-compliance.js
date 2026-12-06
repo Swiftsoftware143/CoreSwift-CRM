@@ -325,7 +325,7 @@ async function mcRemove(id) {
   }
   var label = row ? row.address : 'this address';
   if (typeof confirm === 'function' &&
-      !confirm('Remove ' + label + ' from the do-not-mail list? Mail to them may resume.')) return;
+      !confirmThen('Remove ' + label + ' from the do-not-mail list? Mail to them may resume.')) return;
   try {
     await API.del('/mail-compliance/suppressions/' + encodeURIComponent(id));
     toast('Removed ' + label + ' from the do-not-mail list', 'success');

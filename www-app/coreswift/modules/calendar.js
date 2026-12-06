@@ -281,7 +281,7 @@ async function gcSetSubdomain(slug) {
 }
 
 async function gcClearSubdomain(slug) {
-  if (!confirm('Remove this calendar\u2019s own address? It answers again as a page under your account address.')) return;
+  if (!confirmThen('Remove this calendar\u2019s own address? It answers again as a page under your account address.')) return;
   try {
     await API.del('/bookings/calendars/' + encodeURIComponent(slug) + '/subdomain');
     toast('Removed. The calendar answers under your account address again.', 'success');
@@ -1868,7 +1868,7 @@ async function bkSaveRedirect(i, host) {
 }
 
 async function bkRemoveRedirect(host) {
-  if (!confirm('Stop redirecting ' + host + '?')) return;
+  if (!confirmThen('Stop redirecting ' + host + ' to this booking page? That address stops working straight away.')) return;
   try {
     await API.delete('/domain-redirects/' + encodeURIComponent(host));
     await bkLoadRedirects();
@@ -1927,7 +1927,7 @@ async function bkLoadPayWire() {
 }
 
 async function bkRotatePayKey() {
-  if (!confirm('Make a new key? The old one stops working immediately, so paste the new one into your provider.')) return;
+  if (!confirmThen('Make a new key? The old one stops working immediately, so paste the new one into your provider.')) return;
   try {
     await API.post('/booking/calendars/' + encodeURIComponent(BK.current) + '/payment-wiring/rotate', {});
     await bkLoadPayWire();
@@ -2536,23 +2536,43 @@ async function bkLoadOrders() {
 }
 
 // Record money that arrived OUTSIDE the app. The acknowledgement is deliberate: this writes "paid" into
-// the account's records, so the operator states that the money was actually received.
+// the account's records, so the operator states that the money was actually received — and since
+// kanban t_9d56667e that statement is made in the console's own dialog, in one step, instead of a
+// confirm box followed by two prompt() boxes and two alerts (all of which a browser can block, which
+// left the operator pressing a button that did nothing).
 //
 // A SALE MUST NAME A PERSON (kanban t_939b2e68). A paid booking becomes a purchase, a purchase must
 // belong to a contact, and a sale with no contact is invisible in every lifetime figure. So when the
 // booking names nobody this ASKS who it was, in the same step, and only then records the payment. The
 // server refuses either way — this is the screen making the refusal preventable rather than surprising.
-async function bkMarkPaid(id, cents, hasContact) {
+function bkMarkPaid(id, cents, hasContact) {
   const amount = '$' + ((cents || 0) / 100).toFixed(2);
-  const ok = window.confirm('Record ' + amount + ' as PAID for this booking?\n\nOnly do this once the money has actually arrived (cash, bank transfer, cheque). This marks the booking paid and confirms it.');
-  if (!ok) return;
-  const ref = window.prompt('Payment reference (what you will recognise it by — transfer reference, cheque number). Leave empty if none:', '') || '';
+  const needContact = hasContact === false;
+  showModal('Record ' + amount + ' as paid',
+    '<p class="config-desc">Only do this once the money has actually arrived (cash, bank transfer, cheque). This marks the booking paid and confirms it.</p>' +
+    '<div class="form-group"><label for="bkPaidRef">Payment reference (optional)</label>' +
+    '<input type="text" id="bkPaidRef" placeholder="Transfer reference, cheque number"></div>' +
+    (needContact
+      ? '<div class="form-group"><label for="bkPaidEmail">Whose sale is it? The contact\'s email address</label>' +
+        '<input type="email" id="bkPaidEmail" placeholder="name@example.com">' +
+        '<p class="config-desc" style="margin:6px 0 0">This booking names nobody, so the money would count toward nobody\'s lifetime value. The address must already belong to a contact on this account.</p></div>'
+      : ''),
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="bkMarkPaidSave(\'' + escapeHtmlAttr(String(id)) + '\',' + (cents || 0) + ',' + (needContact ? 'true' : 'false') + ')">Record payment</button>');
+  const el = document.getElementById(needContact ? 'bkPaidEmail' : 'bkPaidRef');
+  if (el) el.focus();
+}
+
+async function bkMarkPaidSave(id, cents, needContact) {
+  const refEl = document.getElementById('bkPaidRef');
+  const ref = ((refEl && refEl.value) || '').trim();
   let contactId = null;
-  if (hasContact === false) {
-    const email = window.prompt('This booking names nobody, so the money would count toward nobody\'s lifetime value.\n\nWhose sale is it? Type the contact\'s email address, or press Cancel to leave the booking unpaid:');
-    const wanted = (email || '').trim();
+  if (needContact) {
+    const emailEl = document.getElementById('bkPaidEmail');
+    const wanted = ((emailEl && emailEl.value) || '').trim();
     if (!wanted) {
-      window.alert('Nothing was recorded. This booking names nobody, so it cannot be marked paid yet — attach the customer to the booking (or add them as a contact), then mark it paid.');
+      toast('Nothing was recorded. This booking names nobody, so it cannot be marked paid yet — attach the customer to the booking (or add them as a contact), then mark it paid.', 'error');
+      if (emailEl) emailEl.focus();
       return;
     }
     try {
@@ -2562,20 +2582,23 @@ async function bkMarkPaid(id, cents, hasContact) {
       // corrupt two customers' numbers at once. Anything else is left for the operator to add properly.
       const hit = list.find(function (c) { return (c.email || '').trim().toLowerCase() === wanted.toLowerCase(); });
       if (!hit) {
-        window.alert('No contact on this account has the address ' + wanted + '. Add them on the Contacts screen first, then mark this booking paid — the sale has to name the person it belongs to.');
+        toast('No contact on this account has the address ' + wanted + '. Add them on the Contacts screen first, then mark this booking paid — the sale has to name the person it belongs to.', 'error');
+        if (emailEl) emailEl.focus();
         return;
       }
       contactId = hit.id;
     } catch (e) {
-      window.alert('Could not look that contact up: ' + (e.message || e));
+      toast('Could not look that contact up: ' + ((e && e.message) || e), 'error');
       return;
     }
   }
   try {
-    await bkCall('POST', '/orders/' + id + '/mark-paid', { reference: ref.trim() || null, contact_id: contactId });
+    await bkCall('POST', '/orders/' + id + '/mark-paid', { reference: ref || null, contact_id: contactId });
+    closeModal();
     bkLoadOrders();
+    bkFlash('Payment recorded — the booking is paid and confirmed.');
   } catch (e) {
-    window.alert('Could not record the payment: ' + (e.message || e));
+    toast('Could not record the payment: ' + ((e && e.message) || e), 'error');
   }
 }
 
@@ -2595,7 +2618,7 @@ function bkCancelOrder(id) {
 // (a reserved address, no CRM contact); the server re-derives that from the row and answers 409 for a
 // real customer, so this confirmation is the operator's, not the guard.
 async function bkRemoveTestOrder(id, email) {
-  const ok = window.confirm('Remove the test order from ' + (email || 'this reserved address') + '?\n\n' +
+  const ok = confirmThen('Remove the test order from ' + (email || 'this reserved address') + '?\n\n' +
     'This deletes the order and its positions. It is only offered for a booking whose buyer address is a ' +
     'reserved test identity that never became a customer, and the removal is recorded in the audit log.');
   if (!ok) return;

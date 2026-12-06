@@ -451,14 +451,33 @@ async function cadenceToggle(id, currentlyActive) {
   } catch (e) { toast('Could not change the step: ' + ((e && e.message) || e), 'error'); }
 }
 
-async function cadenceRetime(id, step) {
+// The wait is a number the operator states. This used to be a browser prompt() box — unlabelled,
+// and silently doing nothing wherever a browser blocks prompts (kanban t_9d56667e).
+function cadenceRetime(id, step) {
   const label = step === 'quiet_30d' ? 'Days of silence before the win-back' : 'Days to wait before the nudge';
-  const raw = prompt(label, step === 'quiet_30d' ? '30' : '3');
-  if (raw === null) return;
+  const current = step === 'quiet_30d' ? '30' : '3';
+  showModal('Change the wait',
+    '<p class="config-desc">How long the step waits before it fires. Any whole number of days from 1 to 90.</p>' +
+    '<div class="form-group"><label for="cadenceDays">' + escapeHtml(label) + '</label>' +
+    '<input type="number" id="cadenceDays" min="1" max="90" step="1" value="' + current + '"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="cadenceRetimeSave(\'' + escapeHtmlAttr(String(id)) + '\')">Save wait</button>');
+  const el = document.getElementById('cadenceDays');
+  if (el) { el.focus(); if (el.select) el.select(); }
+}
+
+async function cadenceRetimeSave(id) {
+  const el = document.getElementById('cadenceDays');
+  const raw = ((el && el.value) || '').trim();
   const days = parseInt(raw, 10);
-  if (!days || days < 1 || days > 90) { toast('Choose a number of days between 1 and 90', 'error'); return; }
+  if (!/^[0-9]+$/.test(raw) || !days || days < 1 || days > 90) {
+    toast('Choose a whole number of days between 1 and 90.', 'error');
+    if (el) el.focus();
+    return;
+  }
   try {
     await API.patch('/cadence/steps/' + encodeURIComponent(id), { days: days });
+    closeModal();
     toast('Wait changed to ' + days + ' day' + (days === 1 ? '' : 's'), 'success');
     loadCadencePanel();
   } catch (e) { toast('Could not change the wait: ' + ((e && e.message) || e), 'error'); }

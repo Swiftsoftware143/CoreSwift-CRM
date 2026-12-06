@@ -162,7 +162,7 @@ function ctFieldRename(id, label) {
 }
 
 async function ctFieldRetire(id, label) {
-  if (!confirm('Retire the contact field "' + label + '"? It stops appearing on cards and in the editor; values already recorded are kept.')) return;
+  if (!confirmThen('Retire the contact field "' + label + '"? It stops appearing on cards and in the editor; values already recorded are kept.')) return;
   try { await API.del('/contacts/custom-fields/' + encodeURIComponent(id)); toast('Field retired', 'success'); ctLoadFields(); }
   catch (e) { toast('Could not retire it: ' + (e.message || e), 'error'); }
 }

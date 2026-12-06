@@ -323,7 +323,7 @@ async function cportalSend(email, send) {
 }
 
 async function cportalRevoke(email) {
-  const ok = window.confirm('Turn off portal access for ' + email + '?\n\nTheir link stops working and any session they have open ends. Files and projects they filed are kept.');
+  const ok = confirmThen('Turn off portal access for ' + email + '?\n\nTheir link stops working and any session they have open ends. Files and projects they filed are kept.');
   if (!ok) return;
   cportalSay('Turning off access for ' + email + '…', false);
   try {
@@ -381,7 +381,7 @@ async function cportalDeleteFile(id, name, email) {
   // The drawer is repainted from the server, not patched locally: a deleted row that lingers until
   // the next reload is the same lie as a file that was never deleted.
   if (!id) { toast('That file has no id', 'error'); return; }
-  if (!confirm('Delete "' + name + '" from the client portal? The file is removed for good.')) return;
+  if (!confirmThen('Delete "' + name + '" from the client portal? The file is removed for good.')) return;
   try {
     await API.del('/portal-admin/files/' + encodeURIComponent(id));
     toast('File deleted', 'success');
@@ -407,12 +407,25 @@ async function cportalDownload(id) {
 }
 
 // Clipboard first, then a selectable fallback: a link that cannot be copied is useless, and a
-// browser that refuses the clipboard API must not leave the operator with nothing.
+// browser that refuses the clipboard API must not leave the operator with nothing. The fallback is
+// the console's own dialog with the link in a labelled, pre-selected field (t_9d56667e) — it used
+// to be a prompt() box, which some browsers block outright.
 async function cportalCopyText(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;
   } catch (e) {
-    try { window.prompt('Copy this link:', text); return true; } catch (_) { return false; }
+    cportalShowLink(text);
+    return true;
   }
+}
+
+function cportalShowLink(text) {
+  showModal('Copy this link',
+    '<p class="config-desc">Your browser would not copy it automatically. The link is below — it is selected, so press Ctrl+C (or ⌘C) to copy it.</p>' +
+    '<div class="form-group"><label for="cportalCopyField">The link</label>' +
+    '<input type="text" id="cportalCopyField" readonly value="' + escapeHtmlAttr(String(text || '')) + '"></div>',
+    '<button class="btn btn-primary" onclick="closeModal()">Done</button>');
+  const el = document.getElementById('cportalCopyField');
+  if (el) { el.focus(); if (el.select) el.select(); }
 }

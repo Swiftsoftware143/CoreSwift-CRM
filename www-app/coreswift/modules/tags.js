@@ -313,7 +313,7 @@ function scBindOnce() {
     const del = t.closest('[data-scw-del]');
     if (del) {
       ev.preventDefault();
-      if (!confirm('Remove this destination? Scores stop being delivered there.')) return;
+      if (!confirmThen('Remove this destination? Scores stop being delivered there.')) return;
       try { await API.del('/scoring/webhooks/' + encodeURIComponent(del.getAttribute('data-scw-del'))); toast('Removed', 'success'); scLoadWebhooks(); }
       catch (e) { toast('Could not remove it: ' + (e.message || e), 'error'); }
     }

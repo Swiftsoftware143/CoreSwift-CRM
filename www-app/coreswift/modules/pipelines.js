@@ -1156,7 +1156,7 @@ function dlAddField() {
 }
 
 async function dlDeleteField(id, label) {
-  if (!confirm('Remove the deal field "' + label + '"? Values already recorded on deals are left alone; the field stops appearing.')) return;
+  if (!confirmThen('Remove the deal field "' + label + '"? Values already recorded on deals are left alone; the field stops appearing.')) return;
   try { await API.del('/deals/custom-fields/' + encodeURIComponent(id)); toast('Field removed', 'success'); dlLoadFields(); }
   catch (e) { toast('Could not remove it: ' + (e.message || e), 'error'); }
 }
@@ -1225,7 +1225,7 @@ function dlLostAdd() {
 }
 
 async function dlLostDelete(id, label) {
-  if (!confirm('Remove the lost reason "' + label + '"? Deals already marked lost keep the reason they recorded.')) return;
+  if (!confirmThen('Remove the lost reason "' + label + '"? Deals already marked lost keep the reason they recorded.')) return;
   try { await API.del('/deals/lost-reasons/' + encodeURIComponent(id)); toast('Reason removed', 'success'); dlLoadLostReasons(); }
   catch (e) { toast('Could not remove it: ' + (e.message || e), 'error'); }
 }

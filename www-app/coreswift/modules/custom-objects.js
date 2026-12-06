@@ -234,7 +234,7 @@ function coAddField() {
 }
 
 function coArchiveField(id) {
-  if (!confirm('Archive this field? Its values stay on the existing records but stop appearing.')) return;
+  if (!confirmThen('Archive this field? Its values stay on the existing records but stop appearing.')) return;
   API.del('/objects/' + encodeURIComponent(CO.slug) + '/fields/' + encodeURIComponent(id))
     .then(function () { toast('Field archived', 'success'); return coOpen(CO.slug); })
     .catch(function (e) { toast('Could not archive that field: ' + e.message, 'error'); });
@@ -263,14 +263,14 @@ function coAddRecord() {
 }
 
 function coDeleteRecord(id) {
-  if (!confirm('Delete this record? This removes it for good.')) return;
+  if (!confirmThen('Delete this record? This removes it for good.')) return;
   API.del('/objects/' + encodeURIComponent(CO.slug) + '/records/' + encodeURIComponent(id) + '?hard=true')
     .then(function () { toast('Record deleted', 'success'); return coOpen(CO.slug); })
     .catch(function (e) { toast('Could not delete that record: ' + e.message, 'error'); });
 }
 
 function coArchiveObject() {
-  if (!confirm('Archive "' + CO.slug + '"? It disappears from every door; its records are kept.')) return;
+  if (!confirmThen('Archive "' + CO.slug + '"? It disappears from every door; its records are kept.')) return;
   API.del('/objects/' + encodeURIComponent(CO.slug))
     .then(function () { toast('Object archived', 'success'); CO.slug = null; CO.schema = null; return coLoad(); })
     .catch(function (e) { toast('Could not archive that object: ' + e.message, 'error'); });

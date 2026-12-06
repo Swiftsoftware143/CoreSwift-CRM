@@ -1531,7 +1531,17 @@ function famErr(el, label, e) {
   }
   el.innerHTML = card(label, '<p style="color:var(--text-secondary)">' + escapeHtml(readFailed(String(label || 'this screen').toLowerCase())) + '</p>');
 }
-function confirmThen(msg, fn) { if (window.confirm(msg)) fn(); }
+// One funnel for every confirmation (kanban t_9d56667e). Two shapes are allowed and both live here:
+// a callback — `confirmThen(msg, fn)` — and a plain question — `if (!confirmThen(msg)) return;`.
+// Keeping both on ONE function is what lets a styled in-console dialog be swapped in here, once,
+// without touching the call sites; and it is why no console module may call window.confirm directly.
+function confirmThen(msg, fn) {
+  const ok = window.confirm(msg);
+  if (typeof fn === 'function') { if (ok) fn(); return; }
+  return ok;
+}
+// (The line above must keep calling window.confirm — it IS the funnel; a rewrite pass that turned it
+// into confirmThen() would recurse forever. Guarded in audits/t_9d56667e/10-confirm-funnel.py.)
 
 async function loadWorkspaces() {
   try {

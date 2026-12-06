@@ -202,7 +202,7 @@ function txOpenAddNumber() {
 }
 
 async function txRelease(id) {
-  if (!confirm('Release this number from your account? Inbound SMS to it will stop arriving as leads.')) return;
+  if (!confirmThen('Release this number from your account? Inbound SMS to it will stop arriving as leads.')) return;
   try {
     await API.del('/telnyx/numbers/' + encodeURIComponent(id));
     toast('Number released', 'success'); await loadTelnyxTab();
@@ -211,7 +211,7 @@ async function txRelease(id) {
 
 async function txClaim(number) {
   if (!number) return;
-  if (!confirm('Claim ' + number + '? If your Telnyx account does not own it, this PURCHASES it and can incur a charge.')) return;
+  if (!confirmThen('Claim ' + number + '? If your Telnyx account does not own it, this PURCHASES it and can incur a charge.')) return;
   try {
     await API.post('/telnyx/numbers', { number: number });
     toast(number + ' added to this account', 'success');

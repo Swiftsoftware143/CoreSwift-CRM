@@ -71,7 +71,7 @@ async function loadLearning() {
 }
 
 async function learnDiscard(id) {
-  if (!confirm('Throw this suggestion away? The draft is deleted; the ticket is unaffected.')) return;
+  if (!confirmThen('Throw this suggestion away? The draft is deleted; the ticket is unaffected.')) return;
   try {
     await API.post('/helpdesk/kb/learning/' + id + '/discard', {});
     toast('Discarded', 'success');
@@ -126,7 +126,7 @@ async function kbAddSection() {
 }
 
 async function kbDeleteSection(id) {
-  if (!confirm('Delete this section? Its articles stay, uncategorised.')) return;
+  if (!confirmThen('Delete this section? Its articles stay, uncategorised.')) return;
   try { await API.del('/helpdesk/kb/sections/' + id); toast('Deleted', 'success'); loadKb(); }
   catch (e) { toast(e.message, 'error'); }
 }
@@ -220,7 +220,7 @@ async function kbSave(id) {
 
 async function kbDelete(id) {
   const a = KB.articles.find(x => String(x.id) === String(id));
-  if (!confirm('Delete "' + ((a && a.title) || 'this article') + '"? This cannot be undone.')) return;
+  if (!confirmThen('Delete "' + ((a && a.title) || 'this article') + '"? This cannot be undone.')) return;
   try {
     await API.del('/helpdesk/kb/' + id);
     toast('Deleted', 'success');
@@ -287,7 +287,7 @@ async function crSave(id) {
 
 async function crDelete(id) {
   const r = CR.replies.find(x => String(x.id) === String(id));
-  if (!confirm('Delete "' + ((r && r.title) || 'this answer') + '"?')) return;
+  if (!confirmThen('Delete "' + ((r && r.title) || 'this answer') + '"? The saved answer is removed; tickets that already used it keep their replies.')) return;
   try { await API.del('/helpdesk/canned/' + id); toast('Deleted', 'success'); loadCanned(); }
   catch (e) { toast(e.message, 'error'); }
 }

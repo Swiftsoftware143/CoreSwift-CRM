@@ -385,11 +385,28 @@ window.growthRunTemplate = async function (id) {
 
 // Rename / pause a qualification form. The endpoint takes a partial body (COALESCE), so the two
 // controls never touch the questions an operator already wrote.
-window.growthRenamePrequal = async function (id, current) {
-  const title = prompt('New name for this form', current || '');
-  if (!title || !title.trim()) return;
-  try { await API.patch('/growth/prequal/' + id, { title: title.trim() }); toast('Form renamed', 'success'); growthLoadAll(true); }
-  catch (e) { toast(e.message, 'error'); }
+// Naming a form happens in the console's own dialog (t_9d56667e): a labelled field, and a refusal
+// in words rather than a silent no-op where a browser blocks prompt().
+window.growthRenamePrequal = function (id, current) {
+  showModal('Rename this qualification form',
+    '<p class="config-desc">The name is what this screen lists and what the form page is titled.</p>' +
+    '<div class="form-group"><label for="gPqName">Form name</label>' +
+    '<input type="text" id="gPqName" maxlength="120" value="' + escapeHtmlAttr(String(current || '')) + '"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="growthRenamePrequalSave(\'' + escapeHtmlAttr(String(id)) + '\')">Save name</button>');
+  var el = document.getElementById('gPqName');
+  if (el) { el.focus(); if (el.select) el.select(); }
+};
+window.growthRenamePrequalSave = async function (id) {
+  var el = document.getElementById('gPqName');
+  var title = ((el && el.value) || '').trim();
+  if (!title) { toast('Give the form a name first.', 'error'); if (el) el.focus(); return; }
+  try {
+    await API.patch('/growth/prequal/' + id, { title: title });
+    closeModal();
+    toast('Form renamed', 'success');
+    growthLoadAll(true);
+  } catch (e) { toast('Could not rename the form: ' + ((e && e.message) || e), 'error'); }
 };
 
 window.growthTogglePrequal = async function (id, isActive) {
@@ -400,15 +417,31 @@ window.growthTogglePrequal = async function (id, isActive) {
   } catch (e) { toast(e.message, 'error'); }
 };
 
-window.growthRenameTemplate = async function (id, current) {
-  const name = prompt('New name for this checklist', current || '');
-  if (!name || !name.trim()) return;
-  try { await API.patch('/growth/task-templates/' + id, { name: name.trim() }); toast('Checklist renamed', 'success'); growthLoadAll(true); }
-  catch (e) { toast(e.message, 'error'); }
+// Renaming a recurring checklist happens in the console's own dialog (t_9d56667e).
+window.growthRenameTemplate = function (id, current) {
+  showModal('Rename this recurring checklist',
+    '<p class="config-desc">The name is what this screen lists; the items and the cadence stay as they are.</p>' +
+    '<div class="form-group"><label for="gTplNewName">Checklist name</label>' +
+    '<input type="text" id="gTplNewName" maxlength="120" value="' + escapeHtmlAttr(String(current || '')) + '"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="growthRenameTemplateSave(\'' + escapeHtmlAttr(String(id)) + '\')">Save name</button>');
+  var el = document.getElementById('gTplNewName');
+  if (el) { el.focus(); if (el.select) el.select(); }
+};
+window.growthRenameTemplateSave = async function (id) {
+  var el = document.getElementById('gTplNewName');
+  var name = ((el && el.value) || '').trim();
+  if (!name) { toast('Give the checklist a name first.', 'error'); if (el) el.focus(); return; }
+  try {
+    await API.patch('/growth/task-templates/' + id, { name: name });
+    closeModal();
+    toast('Checklist renamed', 'success');
+    growthLoadAll(true);
+  } catch (e) { toast('Could not rename the checklist: ' + ((e && e.message) || e), 'error'); }
 };
 
 window.growthDeleteTemplate = async function (id, name) {
-  if (!confirm('Delete the recurring checklist "' + name + '"? Open tasks it already created are removed with it; completed ones stay.')) return;
+  if (!confirmThen('Delete the recurring checklist "' + name + '"? Open tasks it already created are removed with it; completed ones stay.')) return;
   try {
     const r = await API.del('/growth/task-templates/' + id);
     const n = (r && r.tasks_removed) || 0;
