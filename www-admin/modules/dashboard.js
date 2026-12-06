@@ -51,7 +51,22 @@ async function loadPaymentGap() {
   let r;
   try { r = await API.get('/billing/readiness'); } catch (_) { return; }   // failed read -> no card
   if (!r || typeof r.can_sell !== 'boolean') return;
+  // THE SECOND MONEY DOOR (2026-12-06): readiness already answers `visitor_can_pay` — true when a
+  // card till works OR the operator has published "how to pay" words on the public price list. A
+  // published block means a visitor IS told where to send the money, so this card must not shout
+  // "Buyers cannot pay" at an install that takes payment by hand: that was a false alarm the
+  // operator could never clear (it read only `can_sell`, the card arm). It becomes a quiet,
+  // accurate advisory instead, and the red card stays for the case where NEITHER door is open.
   if (r.can_sell === true) { box.innerHTML = ''; return; }
+  if (r.visitor_can_pay === true) {
+    box.innerHTML = '<div class="card" data-console="card-checkout-off" style="border-left:4px solid #f59e0b">'
+      + '<div style="font-size:13px;color:#475569">Card checkout is off &mdash; buyers are told how to pay from the instructions you published on the price list. '
+      + 'Set up a processor whenever you want cards taken automatically.</div>'
+      + '<div style="margin-top:8px"><button type="button" class="btn btn-secondary btn-sm" data-open-stripe="1">Set up card payments</button></div></div>';
+    const sb = box.querySelector('[data-open-stripe]');
+    if (sb) sb.onclick = () => switchTab('integrations');
+    return;
+  }
   const rows = Array.isArray(r.plans) ? r.plans : [];
   const paid = Number(r.paid_plans) || 0;
   const label = (slug) => {

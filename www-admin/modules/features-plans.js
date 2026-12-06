@@ -95,7 +95,7 @@ async function loadPlanPaymentLinks() {
       (paidPlans.length === 0
         ? 'No paid plan is on sale'
         : noneSellable
-          ? 'Buyers cannot pay: none of the ' + paidPlans.length + ' paid plans charges on a processor that passed its test'
+          ? 'Card checkout is off: none of the ' + paidPlans.length + ' paid plans charges on a processor that passed its test (buyers can still pay by the instructions on How Customers Pay)'
           : provable.length + ' of ' + paidPlans.length + ' paid plans charge on a processor that passed its test') +
       '</strong><div style="font-size:13px;color:var(--text-muted)">' +
       (offerable.length === 0
