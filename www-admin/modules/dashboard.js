@@ -150,7 +150,16 @@ async function loadPlanAsks() {
   try { r = await API.get('/v1/admin/plan-requests'); } catch (_) { return; }   // failed read -> no card
   const items = Array.isArray(r && r.items) ? r.items : null;
   if (!items) return;
-  const open = items.filter(it => it && String(it.queue_status || '').toLowerCase() === 'open');
+  // THE OPERATOR'S OWN WORKSPACE IS NOT A CUSTOMER (2026-12-06). The largest single source of plan
+  // requests on this fleet is the operator testing the buy door himself — the same self-noise that
+  // made every lead in his own workspace mail him. His ask is a real row (the demand record stays),
+  // but counting it here would tell him "1 customer asked to buy" about himself and send him looking
+  // for a buyer who does not exist. So an ask from THIS console's own workspace is left out of the
+  // count; if it is the only one, the card stays away.
+  const myWorkspace = String((STATE.user && STATE.user.account_id) || '');
+  const open = items.filter(it => it
+    && String(it.queue_status || '').toLowerCase() === 'open'
+    && (!myWorkspace || String(it.tenant_id || '') !== myWorkspace));
   if (!open.length) { box.innerHTML = ''; return; }
   const rows = open.slice(0, 3).map(it => {
     const plan = String(it.plan_name || it.plan_slug || 'a plan');
