@@ -68,6 +68,7 @@ function dashOpenTotals(report) {
 TAB_RENDERERS['dashboard'] = () => {
     return pageHeader('Dashboard', 'Overview of your CRM performance') +
     '<div id="firstSteps"></div>' +
+    '<div id="dashFollowups"></div>' +
     '<div class="stats-grid" id="statsGrid"><div class="loading-wrap"><div class="spinner"></div> Loading stats...</div></div>' +
     '<div id="dashboardExtra"></div>';
   };
@@ -206,4 +207,62 @@ TAB_LOADERS['dashboard'] = async () => {
     // moment the tenant leaves the Dashboard and comes back. Same GET the boot issues, so the number
     // is also current each time the tab opens.
     loadUsage();
+    // The follow-up card is a SECOND read, painted independently: a failure there must never take
+    // the stats grid (or the usage notices) down with it.
+    paintDashFollowups();
   };
+
+// ── FOLLOW-UPS — the behaviour the product runs by default, on the first screen ──────────────
+// A new workspace lands on a Dashboard whose tiles are all zero, while the default cadence
+// (src/automation/defaults.rs) is quietly creating one follow-up task per new lead — visible only
+// if the customer thinks to open the Tasks tab. This card reads the SAME list the Tasks tab reads
+// (GET /api/tasks?status=open&limit=5 answers open_count / overdue_count plus the rows) and paints
+// only from that answer: a failed or plan-gated read paints NOTHING rather than a fabricated zero
+// ("No follow-ups" is a claim about the account, not about the request).
+async function paintDashFollowups() {
+  const box = document.getElementById('dashFollowups');
+  if (!box) return;
+  let r = null;
+  try { r = await API.get('/tasks?status=open&limit=5'); }
+  catch (e) { box.innerHTML = ''; return; }
+  const still = document.getElementById('dashFollowups');
+  if (still !== box) return;                       // the tab was re-rendered while we waited
+  if (!r || typeof r.open_count !== 'number') { box.innerHTML = ''; return; }
+  const open = Number(r.open_count) || 0;
+  const over = Number(r.overdue_count) || 0;
+  const rows = Array.isArray(r.tasks) ? r.tasks : [];
+  let h = '<div class="card" style="margin-bottom:16px" data-dash-followups="' + (open > 0 ? 'open' : 'none') + '">' +
+          '<div class="card-body">';
+  h += '<div style="display:flex;align-items:flex-start;gap:12px">' +
+       '<div style="flex:1"><h3 style="margin:0 0 4px">Follow-ups</h3>' +
+       '<p style="color:var(--text-secondary);font-size:13px;margin:0">' +
+       (open > 0
+         ? 'CoreSwift files one when a lead arrives. These are the ones still waiting on a person' +
+           (over > 0 ? ' — <strong>' + over + ' past due</strong>.' : '.')
+         : 'Nothing is waiting on you. CoreSwift files a follow-up automatically when a new lead arrives.') +
+       '</p></div>' +
+       '<button type="button" class="btn btn-ghost btn-sm" data-ops="dash-followups-all" onclick="switchTab(\'tasks\')">All tasks</button>' +
+       '</div>';
+  if (open > 0) {
+    h += '<div style="display:flex;gap:8px;margin:10px 0 4px;font-size:12px">' +
+         '<span class="badge ' + (over > 0 ? 'badge-error' : 'badge-muted') + '">' + over + ' overdue</span>' +
+         '<span class="badge badge-muted">' + open + ' open</span></div>';
+    const today = new Date().toISOString().slice(0, 10);
+    h += '<table class="data-table"><tbody>';
+    rows.forEach(function (t) {
+      const late = t.status === 'open' && t.due_date && String(t.due_date) < today;
+      const who = t.contact_name || t.contact_email || '';
+      h += '<tr><td>' + escapeHtml(String(t.title || 'Follow-up')) + '</td>' +
+           '<td>' + (who ? escapeHtml(String(who)) : '&mdash;') + '</td>' +
+           '<td style="white-space:nowrap">' + (t.due_date ? escapeHtml(String(t.due_date)) : '&mdash;') +
+           (late ? ' <span class="badge badge-error">overdue</span>' : '') + '</td></tr>';
+    });
+    h += '</tbody></table>';
+    if (open > rows.length) {
+      h += '<p style="color:var(--text-secondary);font-size:12px;margin:8px 0 0">&hellip;and ' +
+           (open - rows.length) + ' more on the Tasks screen.</p>';
+    }
+  }
+  h += '</div></div>';
+  box.innerHTML = h;
+}
