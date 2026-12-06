@@ -293,6 +293,13 @@ fn body_carries_a_bulk_marker(body: &str) -> bool {
         "affiliate links",
         "thank you for being part of",
         "referral fee",
+        // Plain-text and SMS-era opt-outs (2026-12-06): a cold directory pitch carried
+        // "Reply STOP to opt out." and no `unsubscribe` word at all, so it opened a ticket.
+        "opt out",
+        "opt-out",
+        "reply stop",
+        "text stop",
+        "to stop receiving",
     ];
     MARKERS.iter().any(|m| s.contains(m))
 }
@@ -369,6 +376,62 @@ fn is_bulk_mailshot(subject: &str, body_plain: &str) -> bool {
         && !subject_is_a_person_asking(subject)
 }
 
+/// A message that claims OUR OWN mailbox or account has expired, been suspended or is about to be
+/// closed, and asks the reader to restore it through a link.
+///
+/// Measured 2026-12-06 (ticket #17): "Email Subscription Has Expired — your Private Email
+/// subscription for support@zaarhub.com expired on 01/12/2026 and has now entered a 30-Day Grace
+/// Period. To restore access …" arrived at a customer's own support mailbox and opened a NEW
+/// support ticket. No existing rule saw it: the sender was an ordinary address, the subject is not
+/// a machine report, and the body carries no unsubscribe or campaign plumbing. It is credential
+/// harvesting, and filing it as work for a person puts a live phishing link one click from the
+/// operator.
+///
+/// The three parts are required together so a customer asking for help is never swallowed: the
+/// expiry claim, a restore/verify action, and an actual link. A person writing "my subscription
+/// expired, can you renew it?" carries none of the link, and a subject that reads like a question
+/// is excluded outright.
+fn is_credential_phishing(subject: &str, body_plain: &str) -> bool {
+    let s = body_plain.trim().to_ascii_lowercase();
+    if s.is_empty() || subject_is_a_person_asking(subject) {
+        return false;
+    }
+    if !(s.contains("http://") || s.contains("https://")) {
+        return false;
+    }
+    const CLAIMS: &[&str] = &[
+        "has expired",
+        "expired on",
+        "is suspended",
+        "has been suspended",
+        "will be suspended",
+        "will be deactivated",
+        "has been deactivated",
+        "grace period",
+        "will be closed",
+        "about to expire",
+        "expires today",
+        "expires tomorrow",
+    ];
+    const ACTIONS: &[&str] = &[
+        "restore access",
+        "restore your",
+        "reactivate",
+        "re-activate",
+        "renew your",
+        "confirm your",
+        "verify your",
+        "update your payment",
+        "re-verify",
+        "log in to keep",
+        "sign in to keep",
+    ];
+    // The subject is read too: "Email Subscription Has Expired" is a claim on its own.
+    let subj = subject.trim().to_ascii_lowercase();
+    let claim = CLAIMS.iter().any(|m| s.contains(m) || subj.contains(m));
+    claim && ACTIONS.iter().any(|m| s.contains(m))
+}
+
 /// Would filing this message put noise in the queue?
 ///
 /// `body_plain` is only consulted for the advert rule, together with an impersonated desk address.
@@ -409,6 +472,11 @@ pub fn is_noise(
     // (`david@swiftsoftware.com` is a real person here), while this one requires the machine SHAPE
     // on the brand domain and matches a machine-minted local part on any domain.
     if crate::security::probe_addr::probe_contact_addr(&from_lower) {
+        return true;
+    }
+    // A credential-harvesting mail that claims our own mailbox expired and offers a link to
+    // "restore" it. Read from the body's own words, because it arrives from an ordinary address.
+    if is_credential_phishing(subject, body_plain) {
         return true;
     }
     // Bulk promotional mail wearing a desk address. Both halves are required: see the module note.
@@ -459,6 +527,43 @@ mod tests {
             "Where is my order?",
             "dana@acme.com",
             "It never arrived."
+        ));
+    }
+
+    #[test]
+    fn a_credential_phish_is_noise_and_a_customer_question_is_not() {
+        // Reproduced live 2026-12-06 on ticket #17: this exact body opened a support ticket.
+        let phish = "Hello,\n\nWe wanted to give you a clear heads-up: your Private Email \
+subscription for support@zaarhub.com expired on 01/12/2026, and it has now entered a 30-Day \
+Grace Period. To restore access and avoid further interruption, confirm your mailbox details \
+here: https://mailbox-alerts-secure.net/restore?mail=support@zaarhub.com";
+        assert!(is_credential_phishing(
+            "Email Subscription Has Expired",
+            phish
+        ));
+        assert!(noise(
+            "Email Subscription Has Expired",
+            "security@mailbox-alerts-secure.net",
+            phish
+        ));
+
+        // A real customer asking about a renewal carries no restore link and no expiry claim
+        // phrased at us, so it is still work for a person.
+        assert!(!noise(
+            "Can I renew my subscription?",
+            "jane.roe@bluewater-dental.com",
+            "My subscription expired last week. How do I renew it?"
+        ));
+        // A customer forwarding a phishing mail for advice must still reach a person.
+        assert!(!is_credential_phishing(
+            "Fwd: Email Subscription Has Expired",
+            "Is this real? It says my mailbox expired: https://mailbox-alerts-secure.net/x"
+        ));
+        // A plain directory solicitation with a text opt-out is a mailshot, not a customer.
+        assert!(noise(
+            "Free Hollywood listing for Scooter Repair",
+            "offers@directory-promo.net",
+            "Please add the shop as a free basic listing. Reply STOP to opt out."
         ));
     }
 
