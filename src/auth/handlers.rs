@@ -171,19 +171,18 @@ pub async fn register(
     };
 
     // `users.email` carries a GLOBAL unique constraint (`users_email_key`, migration 002) and
-    // `login` resolves a user by email alone — one address, one workspace, forever. This handler
-    // used to test only `(tenant_id, email)`, while a signup that carries no invite mints a FRESH
-    // tenant for a
-    // signup that carries no invite: the scoped check passed, the INSERT hit the global index, and
-    // AppError mapped the sqlx error to a 500 "Database error". A returning user learned nothing,
-    // and the request had already created a workspace row (an orphan tenant).
-    // Check the constraint the database actually enforces, and check it BEFORE `resolve_account`,
-    // which mints that tenant and consumes the invite token.
-    if sqlx::query_scalar::<_, String>("SELECT email FROM users WHERE email = $1 LIMIT 1")
-        .bind(&req.email)
-        .fetch_optional(&state.db)
-        .await?
-        .is_some()
+    // `login` resolves a user by email alone — one address, one workspace, forever. Since 2026-12-06
+    // (kanban t_3fc9a11a) the identity is the LOWER-CASE address (`idx_users_email_lower`, migration
+    // 264), so this pre-check compares `lower(email)`: without it, `MReed@x.com` slipped past the
+    // check, minted a workspace, and only then hit the index as a 500 "Database error" — the exact
+    // retry-then-two-accounts path this card closes.
+    if sqlx::query_scalar::<_, String>(
+        "SELECT email FROM users WHERE lower(email) = lower($1) LIMIT 1",
+    )
+    .bind(&req.email)
+    .fetch_optional(&state.db)
+    .await?
+    .is_some()
     {
         return Err(email_taken_error(&req.email));
     }
@@ -625,8 +624,11 @@ pub async fn logout(
 /// a user by email alone, so an address belongs to exactly one workspace: say that, and say what to
 /// do instead.
 pub(crate) fn email_taken_error(email: &str) -> AppError {
+    // ONE email = ONE account (David, 2026-12-06, kanban t_3fc9a11a): the sentence the person reads
+    // is the same on every door, and it says what to DO. The address is named so a typo is visible.
+    tracing::info!(email = %email, "signup refused: this address already holds an account");
     AppError::Duplicate(format!(
-        "Email '{}' is already registered — sign in instead",
+        "You already have an account with this email ({}). Sign in, or reset your password.",
         email
     ))
 }

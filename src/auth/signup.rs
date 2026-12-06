@@ -106,6 +106,35 @@ pub struct MintRequest<'a> {
     pub harness: Option<&'a str>,
 }
 
+/// THE ONE SENTENCE for a second account on one address (David, 2026-12-06, kanban t_3fc9a11a).
+///
+/// `users.email` has been UNIQUE since migration 002, and `login` resolves a person by address
+/// alone — one address, one account, forever. What was missing was the CASE-INSENSITIVE half (an
+/// index on `lower(email)`, migration 264) and a sentence a person can act on. Every door that mints
+/// a login — the public signup, the machine provisioning door, the team invite, the admin
+/// cross-app sync and the automation webhook — answers a taken address with THIS wording, so a
+/// customer is never handed a bare 409, a "Duplicate" or a "Database error": they are told to sign
+/// in, or to reset the password they may have lost.
+pub fn account_exists_refusal() -> String {
+    "You already have an account with this email. Sign in, or reset your password.".to_string()
+}
+
+/// Does this address already hold a login ANYWHERE on the install, whatever its capitals?
+///
+/// Case-insensitive because the identity is: the database's backstop is
+/// `idx_users_email_lower ON users (lower(email))` (migration 264), and a handler that compared
+/// `email = $1` would pass `MReed@…` and then be refused by that index as a 500 instead of a
+/// sentence. Run it on the caller's connection so it sees the caller's own transaction.
+pub async fn email_holds_account(conn: &mut PgConnection, email: &str) -> Result<bool, AppError> {
+    let found = sqlx::query_scalar::<_, String>(
+        "SELECT email FROM users WHERE lower(email) = lower($1) LIMIT 1",
+    )
+    .bind(email)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(found.is_some())
+}
+
 /// The owner's name, NUL-free and trimmed — or the ONE refusal every account door shares
 /// (kanban t_0ab34bd3).
 ///
@@ -160,6 +189,29 @@ pub async fn create_account(
     // lives HERE, at the ONE account writer, before ANY insert: both doors, and any future
     // caller, inherit it. The trimmed value is what every downstream use reads.
     let owner_name = validated_owner_name(req.name)?;
+
+    // ── 0b. ONE EMAIL = ONE ACCOUNT — the gate every door inherits (David 2026-12-06, t_3fc9a11a) ──
+    // The measured failure: a signup that LOOKED failed was retried and the same human ended up with
+    // two workspaces, two billing relationships and two empty logins. The database now refuses the
+    // second row (`idx_users_email_lower`, migration 264); this is the sentence in front of it, so the
+    // person is told how to get in instead of receiving a constraint error.
+    //
+    // It lives HERE, at the ONE account writer, BEFORE any INSERT — the public signup, the machine
+    // provisioning door, the invite join and every future caller answer identically. Case-insensitive
+    // on purpose: the address is the identity, and `MReed@…` is `mreed@…` to the person who owns it.
+    // The invite arm keeps the same sentence and ADDS why an existing account cannot join a second
+    // workspace — the one genuinely different outcome a person needs told.
+    if email_holds_account(&mut *conn, req.email).await? {
+        let mut refusal = account_exists_refusal();
+        if req.invite_token.is_some() {
+            refusal.push_str(
+                " A person signs in to one CoreSwift workspace at a time, so an existing account \
+                 cannot accept a second workspace's invite — sign in to the workspace you already \
+                 have, or ask the owner to close that account first.",
+            );
+        }
+        return Err(AppError::Duplicate(refusal));
+    }
 
     // ── 1. the workspace: join an invite, adopt a machine-minted one, or mint a new one ────────
     let (tenant_id, tenant_name, tenant_slug, tenant_is_active, invite_role) = if let Some(token) =
@@ -269,7 +321,7 @@ pub async fn create_account(
     // ── 2. the other unique index on `users`: (tenant_id, email) ───────────────────────────────
     // This is the message that tells a team member they already belong to THIS workspace.
     let existing = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM users WHERE tenant_id = $1 AND email = $2",
+        "SELECT COUNT(*) FROM users WHERE tenant_id = $1 AND lower(email) = lower($2)",
     )
     .bind(tenant_id)
     .bind(req.email)
@@ -329,11 +381,16 @@ pub async fn create_account(
     .await
     .map_err(|e| {
         // Two signups racing on the same address cannot both pass the pre-check: whichever loses
-        // hit the global index, and that violation has to read as the same 409 instead of a 500.
+        // hit a unique index, and that violation has to read as the same 409 instead of a 500.
+        // `idx_users_email_lower` is the case-insensitive backstop (migration 264); the two older
+        // identities are matched too, so a restored dump that carries only those still refuses in
+        // words rather than in a 500.
         if let sqlx::Error::Database(ref dbe) = e {
             if matches!(
                 dbe.constraint(),
-                Some("users_email_key") | Some("idx_users_tenant_email")
+                Some("users_email_key")
+                    | Some("idx_users_tenant_email")
+                    | Some("idx_users_email_lower")
             ) {
                 return super::handlers::email_taken_error(req.email);
             }

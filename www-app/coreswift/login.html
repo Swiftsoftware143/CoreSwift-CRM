@@ -113,6 +113,11 @@ button:disabled{opacity:.6;cursor:not-allowed}
       <p class="hint" id="rgWsAddr" style="margin:4px 0 10px">This becomes your address in CoreSwift — your team and your customers will see it. You can add more workspaces later if your plan allows.</p>
     </div>
     <label for="rgEmail">Work email</label><input id="rgEmail" type="email" autocomplete="email" required>
+    <!-- ONE EMAIL = ONE ACCOUNT (David, 2026-12-06, kanban t_3fc9a11a): said on the screen as well as
+         in the refusal. A signup that LOOKS like it failed used to be retried, and the same human ended
+         up with two workspaces — so the way forward (sign in, or reset the password) is offered BEFORE
+         the form is submitted, not only after it is refused. -->
+    <p class="hint" id="rgOneAccount" style="margin:4px 0 10px">One email address = one CoreSwift account. Already have one? <a href="#" id="rgSignInLink" style="color:#38bdf8;font-weight:600">Sign in</a>, or <a href="/forgot-password.html" style="color:#38bdf8">reset your password</a>.</p>
     <button type="submit" id="rgBtn">Create free account</button>
     <p class="foot" style="margin-top:12px" id="rgFoot">Starts on the Free plan — no credit card required.</p>
   </form>
@@ -161,6 +166,12 @@ button:disabled{opacity:.6;cursor:not-allowed}
 
   document.getElementById('tabLogin').addEventListener('click', function () { swap(true); });
   document.getElementById('tabRegister').addEventListener('click', function () { swap(false); });
+  // The register pane's own "Sign in" (kanban t_3fc9a11a): one email = one account, so the way back
+  // to an existing login is one click from the form that refuses a second one.
+  (function () {
+    var back = document.getElementById('rgSignInLink');
+    if (back) back.addEventListener('click', function (e) { e.preventDefault(); swap(true); });
+  })();
   function swap(isLogin) {
     hide();
     // The tab and the subtitle follow the pane. Measured live 2026-11-17: the $1 Inbox page's
@@ -523,10 +534,17 @@ button:disabled{opacity:.6;cursor:not-allowed}
     btn.disabled = true;
     btn.innerHTML = '<span class="spin"></span>' + (INVITE ? 'Joining…' : 'Creating account…');
     postSignup(body).then(function (first) {
-      // A TAKEN address is not a failed signup. Retry with a short suffix, and only then let the
-      // server derive its own, so the customer is never told their signup failed because someone
+      // A TAKEN WORKSPACE ADDRESS is not a failed signup. Retry with a short suffix, and only then let
+      // the server derive its own, so the customer is never told their signup failed because someone
       // else already had "acme-plumbing".
-      if (first.res.status === 409 && body.account_slug) {
+      //
+      // ONLY a workspace-address clash is retried (kanban t_3fc9a11a, David 2026-12-06): every 409 used
+      // to land here, including "you already have an account with this email", so a returning visitor's
+      // form was posted THREE times. That retry storm is how one human ended up with two workspaces.
+      // An email refusal is answered once, in words, and never re-sent.
+      var firstMsg = (first.data && (first.data.message || first.data.error)) || '';
+      var addressClash = /tenant slug|workspace address/i.test(String(firstMsg));
+      if (first.res.status === 409 && body.account_slug && addressClash) {
         var alt = {};
         for (var k1 in body) { alt[k1] = body[k1]; }
         alt.account_slug = body.account_slug + '-' + Math.random().toString(36).slice(2, 6);

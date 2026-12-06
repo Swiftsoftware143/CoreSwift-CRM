@@ -1477,17 +1477,21 @@ pub async fn cross_app_sync(
     }
 
     // From here this is a MINT — a new company, or an existing record that never had an account.
-    // A person belongs to one workspace at a time, so an address that already signs in is refused
-    // (the users INSERT would 500 on `users_email_key` otherwise).
-    let already_a_user: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE email = $1")
-        .bind(&email)
-        .fetch_one(&s.db)
-        .await
-        .unwrap_or(0);
+    // ONE EMAIL = ONE ACCOUNT (David 2026-12-06, kanban t_3fc9a11a): the comparison is
+    // case-insensitive because the identity is (`idx_users_email_lower`, migration 264). A scoped
+    // `email = $1` test let `MReed@…` through and the INSERT then 500'd on the index; the sentence
+    // below is the same one every other door answers with, so the operator knows how to get in.
+    let already_a_user: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE lower(email) = lower($1)")
+            .bind(&email)
+            .fetch_one(&s.db)
+            .await
+            .unwrap_or(0);
     if already_a_user > 0 {
         return Err(AppError::Duplicate(format!(
-            "{email} already signs in to a workspace on CoreSwift. A person can belong to one \
-             workspace at a time, so use a different contact address for this company's owner."
+            "{} A person can belong to one workspace at a time, so use a different contact address \
+             for this company's owner.",
+            crate::auth::signup::account_exists_refusal()
         )));
     }
 
@@ -1587,7 +1591,23 @@ pub async fn cross_app_sync(
     .bind(now)
     .bind(now)
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(|e| {
+        // The pre-check above cannot be atomic with this INSERT, so a racing push that mints the same
+        // address twice loses HERE — and must still read as the one-email-one-account sentence, not a
+        // 500 "Database error" (kanban t_3fc9a11a).
+        if let sqlx::Error::Database(ref dbe) = e {
+            if matches!(
+                dbe.constraint(),
+                Some("users_email_key")
+                    | Some("idx_users_tenant_email")
+                    | Some("idx_users_email_lower")
+            ) {
+                return AppError::Duplicate(crate::auth::signup::account_exists_refusal());
+            }
+        }
+        AppError::Database(e)
+    })?;
 
     // The row: a NEW company lands under the operator's tenant (the portfolio listing); a CONVERTED
     // record keeps its own `tenant_id` and `slug` — the conflict arm deliberately does not touch them

@@ -271,6 +271,25 @@ pub async fn mint_member(
         )));
     }
 
+    // ── 2b. ONE EMAIL = ONE ACCOUNT, on every door that mints a login (kanban t_3fc9a11a) ───────
+    // The database's backstop is `idx_users_email_lower` (migration 264). This is the sentence in
+    // front of it: an address that already holds a login cannot become a SECOND workspace's teammate,
+    // and the inviter is told what to do about it rather than shown a 500 "Database error".
+    let holds_account_elsewhere: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM users WHERE lower(email) = $1 LIMIT 1")
+            .bind(&email)
+            .fetch_optional(db)
+            .await
+            .map_err(AppError::Database)?;
+    if holds_account_elsewhere.is_some() {
+        return Err(AppError::Duplicate(format!(
+            "{} A person signs in to one CoreSwift workspace at a time, so this address cannot be \
+             added to a second workspace — invite a different address, or close the existing account \
+             first.",
+            super::signup::account_exists_refusal()
+        )));
+    }
+
     // ── 3. the plan's seat ceiling — the SAME usage expression the conflict check above reads ────
     let used = crate::features::count_active_users(db, tenant_id).await;
     if let Some(limit) = crate::features::usage_ceiling(db, tenant_id, SEAT_KEY).await? {
@@ -311,12 +330,14 @@ pub async fn mint_member(
         if let sqlx::Error::Database(ref dbe) = e {
             if matches!(
                 dbe.constraint(),
-                Some("users_email_key") | Some("idx_users_tenant_email")
+                Some("users_email_key")
+                    | Some("idx_users_tenant_email")
+                    | Some("idx_users_email_lower")
             ) {
                 return AppError::Duplicate(format!(
-                    "{email} already signs in to another workspace on CoreSwift. A person can belong \
-                     to one workspace at a time, so invite a different address or have that account \
-                     closed first."
+                    "{} A person can belong to one workspace at a time, so invite a different \
+                     address or have that account closed first.",
+                    super::signup::account_exists_refusal()
                 ));
             }
         }

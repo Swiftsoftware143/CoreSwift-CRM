@@ -1161,6 +1161,25 @@ pub async fn route_action(
                 .ok_or("email required")?;
             let email = crate::security::email_addr::normalize(email)?;
 
+            // ── ONE EMAIL = ONE ACCOUNT (David 2026-12-06, kanban t_3fc9a11a) ────────────────
+            // This arm mints a login from an automation call, so it is a real signup door. An
+            // address that already holds an account is refused with the same sentence every other
+            // door answers with, BEFORE the tenant row is written — otherwise the INSERT below hits
+            // `idx_users_email_lower` and the caller gets "Failed to create user: …".
+            if sqlx::query_scalar::<_, String>(
+                "SELECT email FROM users WHERE lower(email) = lower($1) LIMIT 1",
+            )
+            .bind(&email)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| format!("DB error: {}", e))?
+            .is_some()
+            {
+                return Err(ActionError::BadRequest(
+                    crate::auth::signup::account_exists_refusal(),
+                ));
+            }
+
             // Create tenant
             let slug = format!(
                 "{}-{}",
@@ -1195,7 +1214,21 @@ pub async fn route_action(
             )
             .bind(uid).bind(new_tid).bind(&email).bind(&pw_hash).bind(name)
             .execute(&mut *tx).await
-            .map_err(|e| format!("Failed to create user: {}", e))?;
+            .map_err(|e| {
+                // A racing call cannot be stopped by the pre-check; the index is the backstop and it
+                // must still answer in the one-email-one-account words (kanban t_3fc9a11a).
+                if let sqlx::Error::Database(ref dbe) = e {
+                    if matches!(
+                        dbe.constraint(),
+                        Some("users_email_key")
+                            | Some("idx_users_tenant_email")
+                            | Some("idx_users_email_lower")
+                    ) {
+                        return crate::auth::signup::account_exists_refusal();
+                    }
+                }
+                format!("Failed to create user: {}", e)
+            })?;
 
             // Assign free plan
             let plan =
