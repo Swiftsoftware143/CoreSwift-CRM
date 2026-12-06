@@ -284,6 +284,25 @@ pub async fn create(
         ));
     }
     let outcome = writer::upsert(&state, tenant, req, &actor).await?;
+    // The Audit Log page states "Every change recorded for this account", but a created deal left no
+    // row: only `delete` logged. A money-relevant record (name, value, stage) that nobody can account
+    // for afterwards is the exact gap the trail exists to close, so log the create here.
+    audit::logger::log_event(
+        &state.db,
+        tenant,
+        actor_id,
+        "opportunity.created",
+        "opportunity",
+        Some(outcome.deal.id),
+        Some(json!({
+            "name": outcome.deal.name,
+            "value": outcome.deal.value,
+            "currency": outcome.deal.currency,
+            "probability": outcome.deal.probability,
+        })),
+        None,
+    )
+    .await;
     Ok((StatusCode::CREATED, Json(json!(outcome.deal))))
 }
 
@@ -452,9 +471,41 @@ pub async fn update(
     if let Some(reference) = existing.external_ref.clone() {
         req.external_ref = Some(reference);
         let outcome = writer::upsert(&state, tenant, req, &actor).await?;
+        audit::logger::log_event(
+            &state.db,
+            tenant,
+            actor_id,
+            "opportunity.updated",
+            "opportunity",
+            Some(outcome.deal.id),
+            Some(json!({
+                "name": outcome.deal.name,
+                "value": outcome.deal.value,
+                "currency": outcome.deal.currency,
+                "probability": outcome.deal.probability,
+            })),
+            None,
+        )
+        .await;
         return Ok(Json(json!(outcome.deal)));
     }
     let outcome = console_update(&state, tenant, &existing, req, &actor).await?;
+    audit::logger::log_event(
+        &state.db,
+        tenant,
+        actor_id,
+        "opportunity.updated",
+        "opportunity",
+        Some(outcome.id),
+        Some(json!({
+            "name": outcome.name,
+            "value": outcome.value,
+            "currency": outcome.currency,
+            "probability": outcome.probability,
+        })),
+        None,
+    )
+    .await;
     Ok(Json(json!(outcome)))
 }
 
