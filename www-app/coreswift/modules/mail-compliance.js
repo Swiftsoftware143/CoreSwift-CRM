@@ -244,7 +244,10 @@ function mcRender(ov, list, wrap) {
     '<p class="form-hint" style="margin-top:10px">Campaigns appear on that page automatically from this account\u2019s own list \u2014 ' +
     nCamp + ' campaign' + (nCamp === 1 ? '' : 's') + ' today, each with its own checkbox, plus a stop-everything choice.</p>' +
     '</div></div>';
-var downloads = '<div class="card"><div class="card-header">Downloads</div><div class="card-body">' +
+
+
+  wrap.innerHTML = '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px">' + tiles + '</div>' +
+    lanesCard + copyCard + form + table + '<div class="card"><div class="card-header">Downloads</div><div class="card-body">' +
     '<p class="form-hint">The file is this account\u2019s own.</p>' +
     '<div style="display:flex;gap:10px;flex-wrap:wrap">' +
     '<button class="btn btn-secondary btn-sm" data-ops="mc-csv-addresses" ' +
@@ -256,9 +259,6 @@ var downloads = '<div class="card"><div class="card-header">Downloads</div><div 
     // download that file (410)". The card says what is true instead.
     '<p class="form-hint" style="margin-top:10px">The do-not-mail list stays on this screen: every entry is shown masked with its reason and when it arrived, and the list cannot be downloaded. The contact-address file above is the one to take to an address checker.</p>' +
     '</div></div></div>';
-
-  wrap.innerHTML = '<div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px">' + tiles + '</div>' +
-    lanesCard + copyCard + form + table + downloads;
 }
 
 async function mcSaveLanes() {
