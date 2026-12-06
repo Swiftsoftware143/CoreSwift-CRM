@@ -401,7 +401,7 @@ async function loadMyPlanRequests() {
   const words = {
     open: 'with our team \u2014 nothing has been charged',
     contacted: 'we have been in touch about it',
-    closed: 'closed'
+    closed: 'finished; ask again if you still want it'
   };
   const when = function (iso) {
     try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
@@ -815,7 +815,11 @@ TAB_LOADERS['billing'] = async () => {
       // plans defined" for every caller. Behind it sat a SECOND defect the envelope hid: a plan's
       // `features` is a JSONB OBJECT, so (p.features || []).slice(0, 6) threw "slice is not a
       // function" and not one card could paint. Both are fixed here, in the console's Billing tab shape.
-      const plans = famList(await API.get('/billing/plans'), 'plans');
+      const plansRes = await API.get('/billing/plans');
+      const plans = famList(plansRes, 'plans');
+      // Whether a card rail exists at all. When it does not (this install's state today), the money
+      // is arranged by a person, so the tier a workspace is ALREADY on must offer that ask too.
+      const cardCheckout = !!(plansRes && plansRes.card_checkout === true);
       // THE PLAN LIST IS A BUY SCREEN, NOT A REFERENCE CHART (2026-12-03). It printed five tier cards
       // with their feature bullets and NO action at all: the only door was the "Upgrade Now" banner,
       // while the guide told every customer that "each tier that is not yours carries Request this
@@ -824,10 +828,18 @@ TAB_LOADERS['billing'] = async () => {
       // no tier carried an ask, and no card showed the yearly price the catalogue sells. Each card now
       // says which tier is CURRENT, shows its annual price, and a non-current tier files the same
       // `POST /api/v1/plan-requests` the comparison modal files — one press, no modal.
+      // THE TIER YOU ARE ON NEEDS A DOOR TOO (2026-12-06). Every NON-current card files an ask, but
+      // the tier the workspace is already on rendered no action at all — so a customer whose paid
+      // period had ended, on an install with no card rail, had no way to say "keep me on this plan";
+      // the only route was the contact form. One subscription read now answers both facts: which plan
+      // is current, and when its paid period ends. A failed read paints no renew ask (nothing claimed).
+      const subState = await API.get('/billing/subscription').catch(() => null);
       let currentId = STATE.planId ? String(STATE.planId) : '';
-      if (!currentId) {
-        try { const sub = await API.get('/billing/subscription'); if (sub && sub.plan_id) currentId = String(sub.plan_id); } catch (e) { /* the grid still renders */ }
-      }
+      if (!currentId && subState && subState.plan_id) currentId = String(subState.plan_id);
+      const periodEnd = subState && subState.current_period_ends_at;
+      // A person arranges the money whenever no card rail exists, and always once the paid period
+      // has run out with no renewal recorded - the customer must be able to ask for either.
+      const renewNeeded = !cardCheckout || periodEndInPast(periodEnd);
       // Tiers this workspace has ALREADY asked for, so a repeat press says "already with our team"
       // instead of filing a second identical ask. Same read the modal's "Your plan requests" box uses.
       const asked = {};
@@ -860,7 +872,13 @@ TAB_LOADERS['billing'] = async () => {
             <ul class="plan-features">
               ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
             </ul>
-            ${isCurrent ? ''
+            ${isCurrent
+              ? (priced && renewNeeded
+                ? (already
+                  ? `<div class="form-hint" data-plan-asked="1" style="margin-top:10px">Asked — ${already === 'contacted' ? 'our team has been in touch' : 'it is with our team'}.</div>`
+                  : `<button class="btn btn-primary btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" data-renew-current="1" style="margin-top:10px">Ask our team to arrange payment</button>`
+                    + `<div class="form-hint" data-renew-note="1" style="margin-top:8px">You are on this plan. ${periodEndInPast(periodEnd) ? 'Its paid period has ended and no renewal is recorded, so nothing has been charged since.' : 'Card billing is not switched on, so our team arranges payment with you directly.'} Press the button and they will set it up — nothing is charged from here.</div>`)
+                : '')
               : (already
                 ? `<div class="form-hint" data-plan-asked="1" style="margin-top:10px">Asked — ${already === 'contacted' ? 'our team has been in touch' : 'it is with our team'}.</div>`
                 : (!priced
