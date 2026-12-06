@@ -1101,6 +1101,29 @@ pub async fn cancel_subscription(
         return Err(AppError::Forbidden);
     }
 
+    // ── A PROTECTED WORKSPACE CANNOT CANCEL ITSELF (2026-12-06) ──────────────────────────────
+    // The platform's own workspace holds the selling catalogue and the fleet's sending mailboxes;
+    // the portfolio workspaces are the owner's own seats. A self-service cancel on either drops the
+    // row to Free and — on the platform workspace — reconciles every mailbox to `receive_only` in the
+    // SAME request: measured live 2026-12-06, one empty POST cut outbound sending on 61 mailboxes.
+    // Those rows stay on their plan and are moved deliberately from the platform console, never by a
+    // button on the workspace's own Billing screen. A normal customer cancels exactly as before.
+    if let Some((slug, is_portfolio)) = sqlx::query_as::<_, (String, bool)>(
+        "SELECT slug, COALESCE(is_portfolio, false) FROM tenants WHERE id = $1",
+    )
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?
+    {
+        if is_portfolio || slug == crate::billing::revenue::PLATFORM_TENANT_SLUG {
+            return Err(AppError::Conflict(
+                "This workspace is the platform's own (or a portfolio workspace): its plan cannot be \
+                 cancelled from self-service. Change it deliberately from the platform console."
+                    .to_string(),
+            ));
+        }
+    }
+
     let existing = sqlx::query_as::<_, TenantPlan>(
         "SELECT * FROM tenant_plans WHERE tenant_id = $1 AND (status = 'active' OR status = 'trialing')"
     )
