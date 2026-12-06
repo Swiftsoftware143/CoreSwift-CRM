@@ -1566,13 +1566,13 @@ pub async fn close_account(
 
     let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
 
-    let row: Option<(String, bool, Option<chrono::DateTime<Utc>>)> = sqlx::query_as(
-        "SELECT password_hash, is_platform_admin, closed_at FROM users WHERE id = $1",
+    let row: Option<(String, bool, Option<chrono::DateTime<Utc>>, Uuid)> = sqlx::query_as(
+        "SELECT password_hash, is_platform_admin, closed_at, tenant_id FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_optional(&state.db)
     .await?;
-    let (password_hash, is_platform_admin, closed_at) =
+    let (password_hash, is_platform_admin, closed_at, tenant_id) =
         row.ok_or_else(|| AppError::Unauthorized)?;
 
     if let Some(closed_at) = closed_at {
@@ -1589,6 +1589,36 @@ pub async fn close_account(
         return Err(AppError::ForbiddenReason(
             "A platform operator account cannot be closed from this screen.".into(),
         ));
+    }
+
+    // ── A PROTECTED WORKSPACE'S SEAT CANNOT CLOSE ITSELF (2026-12-06) ─────────────────────────
+    // The same rule the plan screen now applies (`cancel_subscription`): the platform's own
+    // workspace and the portfolio companies are the owner's own businesses, not a customer's seat.
+    // This door does more than change a plan row — it moves `sessions_valid_from` forward, which
+    // ends EVERY session and API key on the account in one press (measured live 2026-12-06: a
+    // workspace flagged `is_portfolio` closed its own login and was answered 200). A portfolio
+    // business's owner login is not the customer's to end; those seats are managed deliberately
+    // from the platform console. A normal customer still closes exactly as before.
+    let protected: Option<(String, String, Option<bool>)> =
+        sqlx::query_as("SELECT name, slug, is_portfolio FROM tenants WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&state.db)
+            .await?;
+    if let Some((name, slug, is_portfolio)) = protected {
+        // The hub's portfolio registry is the AUTHORITY (the same source `tenant_purge` trusts,
+        // because `is_portfolio` covers only some companies); the flag and the platform slug are
+        // the fallback for a company the registry has not mirrored yet.
+        let registry_hit =
+            crate::tenant_purge::portfolio_registry_hit(&state.db, tenant_id, &name, &slug).await?;
+        if is_portfolio.unwrap_or(false)
+            || slug == crate::billing::revenue::PLATFORM_TENANT_SLUG
+            || registry_hit.is_some()
+        {
+            return Err(AppError::Conflict(format!(
+                "The workspace '{name}' is the platform's own or a portfolio company, so its sign-in \
+                 cannot be closed from this screen. Those seats are managed from the platform console."
+            )));
+        }
     }
 
     // A stored hash that is not a usable PHC string can verify no password at all: that is the
