@@ -849,3 +849,31 @@ function csShrinkImage(file, maxBytes, maxSide) {
   });
 }
 window.csShrinkImage = csShrinkImage;
+
+// ===== DEEP LINKS =====
+// A support notification's "View ticket" points at https://admin.<host>/#ticket=<uuid>, so the
+// reader lands on the request itself instead of on the console's front screen. The console has no
+// router: this reads the fragment once the console is actually rendered, opens the Support Tickets
+// screen, and opens the ticket through the same openTicket() the row's View button calls. Signed
+// out, it waits (the fragment survives sign-in), and it is bounded so a bad id cannot spin.
+function csApplyDeepLink(attempt) {
+  const m = (location.hash || '').match(/^#ticket=([0-9a-fA-F-]{36})$/);
+  if (!m) return;
+  if (!STATE.token) {
+    if ((attempt || 0) < 120) setTimeout(function () { csApplyDeepLink((attempt || 0) + 1); }, 500);
+    return;
+  }
+  const panels = document.getElementById('tabPanels');
+  const rendered = panels && panels.innerHTML.trim() !== '';
+  const ready = rendered && typeof switchTab === 'function' && typeof window.openTicket === 'function';
+  if (!ready) {
+    if ((attempt || 0) < 40) setTimeout(function () { csApplyDeepLink((attempt || 0) + 1); }, 250);
+    return;
+  }
+  switchTab('tickets');
+  setTimeout(function () {
+    try { window.openTicket(m[1]); } catch (e) { console.warn('deep link: ticket not opened', e); }
+  }, 300);
+}
+document.addEventListener('DOMContentLoaded', function () { setTimeout(function () { csApplyDeepLink(0); }, 200); });
+window.addEventListener('hashchange', function () { csApplyDeepLink(0); });

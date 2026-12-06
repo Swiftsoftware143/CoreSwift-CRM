@@ -295,7 +295,9 @@ async fn escalate(pool: &PgPool) -> u64 {
         } else {
             "ticket_due_soon"
         };
-        let link = format!("https://app.coreswiftcrm.com/tickets/{}", r.id);
+        // The link is the CONSOLE deep link, not a path on the app host: app.coreswiftcrm.com has no
+        // /tickets route at all, so every escalation mail used to land on "Page not found".
+        let link = format!("https://admin.coreswiftcrm.com/#ticket={}", r.id);
         let vars = serde_json::json!({
             "number": format!("CS-{}", r.number),
             "subject": r.subject,
