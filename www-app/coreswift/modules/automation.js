@@ -311,6 +311,20 @@ async function loadRulesTab(){
     });
     el.innerHTML=rows.length?('<div class="config-list">'+rows.join('')+'</div>'):'<p style="color:var(--text-secondary)">No rules yet. Use &ldquo;+ New Rule&rdquo;.</p>';
   } catch(e){
+    if (e && e.planGate) {
+      // THE BUILDER'S OWN GATE, STATED IN PLACE (measured 2026-12-06 on a Free workspace: the screen
+      // offered "+ New Rule" and the full How-It-Works explainer, and a rule authored there was
+      // refused 402 ONLY at save — so the form looked usable and could never work). The cadence panel
+      // ABOVE is not plan-gated and keeps running on every plan, so the two builder controls are
+      // removed and the gate is said where the list would have been, with the server's own sentence.
+      const wrap = document.getElementById('newRuleWrap'); if (wrap) wrap.remove();
+      const bb = document.getElementById('ruleBuilderBlock'); if (bb) bb.remove();
+      el.innerHTML = card('Build your own rules — not on this plan',
+        '<p style="color:var(--text-secondary);margin-bottom:10px">' + escapeHtml(planGateText(e)) + '</p>' +
+        '<p style="color:var(--text-secondary);margin-bottom:12px">Your follow-up cadence above is included on every plan and keeps running — pause it or change a wait there any time. Writing rules of your own is a paid capability.</p>' +
+        '<button class="btn btn-primary btn-sm" onclick="openUpgradeModal()">See plans</button>', '');
+      return;
+    }
     el.innerHTML = (e && e.planGate)
       ? '<p style="color:var(--text-secondary)">🔒 '+escapeHtml(planGateText(e))+'</p>'
       : '<p style="color:var(--text-secondary)">Rules unavailable: '+escapeHtml(planGateText(e))+'</p>';
@@ -493,15 +507,17 @@ async function cadenceRestore() {
 
 TAB_RENDERERS['rules'] = () => {
     return pageHeader('Automation Rules', 'IF-THIS-THEN-THAT automation engine',
-      '<button class="btn btn-primary btn-sm" onclick="showAddRuleModal()">+ New Rule</button>') +
+      '<span id="newRuleWrap"><button class="btn btn-primary btn-sm" onclick="showAddRuleModal()">+ New Rule</button></span>') +
     '<div id="rulesContent">' +
       '<div id="cadencePanel"><div class="loading-wrap"><div class="spinner"></div> Loading your cadence...</div></div>' +
       '<br>' +
+      '<div id="ruleBuilderBlock">' +
       card('How It Works', '<p style="color:var(--text-secondary);margin-bottom:12px">Create powerful automations with a simple trigger → action model.</p>' +
         '<div class="grid-2" style="margin-top:12px">' +
           '<div style="background:var(--bg-secondary);padding:14px;border-radius:var(--radius);border:1px solid var(--border)"><strong>📥 Triggers</strong><br><small style="color:var(--text-secondary)">Tag added or removed, added to or removed from a list, deal stage changed, lead score changed, contact created, email opened, a date coming up (renewal), no activity for N days</small></div>' +
           '<div style="background:var(--bg-secondary);padding:14px;border-radius:var(--radius);border:1px solid var(--border)"><strong>📤 Actions</strong><br><small style="color:var(--text-secondary)">Send an email or SMS template, add or remove a tag, add to or remove from a list, notify a user, call a webhook — optionally after a wait, and only if the contact has not replied</small></div>' +
         '</div>', '') +
+      '</div>' +
       '<br>' +
       card('Rules', '<div id="rulesList"><div class="loading-wrap"><div class="spinner"></div> Loading rules...</div></div>', '') +
     '</div>';
