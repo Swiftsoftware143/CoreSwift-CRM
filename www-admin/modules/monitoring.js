@@ -15,6 +15,16 @@ function monitoringShell() {
   // because the row says dead: it has to be visible to the person who can do something about it. This panel
   // is the console half of /api/outbox — without it the outbox would be a table nobody ever looks at.
   '<div id="dlvWrap" class="card" style="margin-top:16px"><h3 style="margin-top:0">Delivery failures</h3>' +
+  '<div class="config-desc" style="margin:0 0 10px">Every message this account sends leaves a job. A job that ' +
+  'runs out of retries stops here instead of disappearing — the retry ladder is 1 minute, 5 minutes, 30 minutes, ' +
+  '2 hours, then 6 hours. <strong>Retry now</strong> puts a failed delivery back at the start of that ladder. ' +
+  'Nothing to set up: this panel is empty when nothing has failed. ' +
+  '<a href="#" onclick="showModal(\'Delivery failures\', \'<p class=&quot;config-desc&quot;>A delivery job is recorded the moment a message ' +
+  'is queued, so a provider outage, a wrong credential or a crash cannot lose it. Each attempt moves the job along ' +
+  'the ladder; after the fifth failure it is marked dead and listed here with the provider\'s own error. If the ' +
+  'cause was a bad address or a provider problem, fix it and press Retry now — the job re-queues from the first ' +
+  'step, not from where it stopped. A job that already succeeded cannot be retried.</p>\'); return false;">How this works</a>' +
+  '</div>' +
   '<div id="dlvBody"><div class="loading-wrap"><div class="spinner"></div> Checking deliveries...</div></div></div>' +
   '<div id="monContent"><div class="loading-wrap"><div class="spinner"></div> Loading monitoring...</div></div>';
 }

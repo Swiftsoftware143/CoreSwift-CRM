@@ -9,6 +9,7 @@
 //! at a time; nothing here changes an existing sender's behaviour until that sender is moved over.
 
 pub mod handlers;
+pub mod mcp;
 
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
