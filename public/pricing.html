@@ -311,6 +311,27 @@
             yr.className = 'per';
             yr.textContent = 'or ' + y + ' a year';
             el.appendChild(yr);
+            /* THE ANNUAL DOOR (2026-12-06). The yearly price was printed but unclickable: a buyer who
+               wanted it had to sign up first and press again inside the app, and the request the team
+               received from sign-up named no interval at all — so a yearly buyer could be seated on the
+               monthly price. This link carries the pick through the sign-up form (`cycle=yearly`), so
+               the plan request the operator seats is the one the buyer actually pressed. Built from the
+               plan record, never a hardcoded price. */
+            if (!card.querySelector('a[data-cycle="yearly"]')) {
+              var annual = document.createElement('a');
+              annual.className = 'tier-cta';
+              annual.setAttribute('data-cycle', 'yearly');
+              annual.style.marginTop = '8px';
+              annual.href = 'https://app.coreswiftcrm.com/register/?plan=' +
+                encodeURIComponent(plan.slug) + '&cycle=yearly';
+              annual.textContent = 'Get started yearly — ' + y + '/yr';
+              var monthlyCta = card.querySelector('.tier-cta');
+              if (monthlyCta && monthlyCta.parentNode === card) {
+                card.insertBefore(annual, monthlyCta.nextSibling);
+              } else {
+                card.appendChild(annual);
+              }
+            }
           }
         }
       });
