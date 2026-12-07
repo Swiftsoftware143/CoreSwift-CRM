@@ -2090,12 +2090,25 @@ function bkResourceBody(name) {
     var n = parseInt(raw, 10);
     return isNaN(n) ? dflt : n;
   };
-  var cmpEl = document.getElementById('bkResCompare');
-  var cmpRaw = cmpEl ? String(cmpEl.value || '').trim() : '';
+  // MONEY IS NOT AN INTEGER (measured live 2026-12-07). `num` parses with parseInt, which is right
+  // for counts (duration, capacity, buffer, interval) and wrong for a price. Two defects came out of
+  // reusing it here: `price_cents` read 135.50 as 135 (fifty cents dropped on every edit), and the
+  // compare-at field — labelled "Compare-at price ($)" and pre-filled with cents/100 — was sent to
+  // the API as DOLLARS-IN-CENTS, so a $149.99 "was" price reached the public booking page as $1.49.
+  // Both money fields now go through one helper that reads dollars and answers cents, exactly like
+  // the ADD path below does.
+  var money = function (id) {
+    var el = document.getElementById(id);
+    var raw = el ? String(el.value || '').trim() : '';
+    if (raw === '') return null;
+    var n = parseFloat(raw);
+    return isNaN(n) ? null : Math.round(n * 100);
+  };
+  var priceCents = money('bkResPrice');
   return {
     name: name,
-    price_cents: Math.round(num('bkResPrice', 0) * 100),
-    compare_at_price_cents: cmpRaw === '' ? null : parseInt(cmpRaw, 10),
+    price_cents: priceCents === null ? 0 : priceCents,
+    compare_at_price_cents: money('bkResCompare'),
     duration_min: num('bkResDur', 30),
     capacity: num('bkResCap', 1),
     buffer_min: num('bkResBuf', 0),
