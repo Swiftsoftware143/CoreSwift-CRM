@@ -27,6 +27,29 @@ function showAddContactModal() {
 
 function ctModalValue(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
 
+// POST /api/contacts, then (if the email is already in this workspace) ASK. Measured 2026-12-07:
+// the create door merged by email on every call, so pasting a new name against an address that
+// already existed RENAMED that contact (request names win the COALESCE) and the form said
+// "Contact created". The server now answers 409 + the existing contact unless the caller opts in
+// with ?merge=true; this turns that answer into the two things a person actually means.
+let CT_PENDING_MERGE = null;
+
+async function ctPostContact(body, merge) {
+  const tok = (typeof STATE !== 'undefined' && STATE.token) || localStorage.getItem('crm_token') || '';
+  const headers = { 'Content-Type': 'application/json' };
+  if (tok) headers['Authorization'] = 'Bearer ' + tok;
+  const res = await fetch('/api/contacts' + (merge ? '?merge=true' : ''), {
+    method: 'POST', headers: headers, body: JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  return { status: res.status, data: data };
+}
+
+function ctRefreshContacts() {
+  if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+}
+
 async function saveNewContact() {
   const first = ctModalValue('ctAddFirst'), last = ctModalValue('ctAddLast');
   if (!first || !last) { toast('First and last name are required', 'error'); return; }
@@ -38,14 +61,57 @@ async function saveNewContact() {
   const city = ctModalValue('ctAddCity'), state = ctModalValue('ctAddState');
   if (city) body.city = city;
   if (state) body.state = state;
+  let out;
   try {
-    await API.post('/contacts', body);
+    out = await ctPostContact(body, false);
+  } catch (e) {
+    toast('Create failed: ' + e.message, 'error'); return;
+  }
+  if (out.status === 409 && out.data && out.data.existing) {
+    const ex = out.data.existing;
+    const who = (((ex.first_name || '') + ' ' + (ex.last_name || '')).trim()) || ex.email || 'another contact';
+    CT_PENDING_MERGE = body;
+    showModal('That email already has a contact',
+      '<p style="color:var(--text-secondary);font-size:13px;margin-top:0">' +
+        escapeHtml(ex.email || '') + ' belongs to <strong>' + escapeHtml(who) + '</strong> in this workspace.</p>' +
+      '<p style="color:var(--text-secondary);font-size:13px">Open that contact to edit them, or update it with ' +
+        'what you typed here (their name becomes ' + escapeHtml(first + ' ' + last) + ').</p>',
+      '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+      '<button class="btn btn-secondary" onclick="ctOpenExisting(\'' + ex.id + '\')">Open that contact</button>' +
+      '<button class="btn btn-primary" onclick="ctMergeExisting()">Update that contact</button>');
+    return;
+  }
+  if (out.status === 201 || out.status === 200) {
     closeModal();
     toast('Contact created', 'success');
-    if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
-  } catch (e) {
-    toast('Create failed: ' + e.message, 'error');
+    ctRefreshContacts();
+    return;
   }
+  toast('Create failed: ' + ((out.data && (out.data.message || (typeof out.data.error === 'string' ? out.data.error : ''))) || ('HTTP ' + out.status)), 'error');
+}
+
+function ctOpenExisting(id) {
+  closeModal();
+  CT_PENDING_MERGE = null;
+  if (typeof editContact === 'function') editContact(id);
+}
+
+async function ctMergeExisting() {
+  if (!CT_PENDING_MERGE) { closeModal(); return; }
+  const body = CT_PENDING_MERGE;
+  try {
+    const out = await ctPostContact(body, true);
+    if (out.status !== 200 && out.status !== 201) {
+      toast('Could not update that contact: ' + ((out.data && out.data.message) || ('HTTP ' + out.status)), 'error');
+      return;
+    }
+  } catch (e) {
+    toast('Could not update that contact: ' + e.message, 'error'); return;
+  }
+  CT_PENDING_MERGE = null;
+  closeModal();
+  toast('Existing contact updated', 'success');
+  ctRefreshContacts();
 }
 let CT_EDIT_ID = null;
 

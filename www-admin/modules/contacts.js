@@ -46,13 +46,74 @@ async function saveNewContact() {
   if (city) body.city = city;
   if (state) body.state = state;
   try {
-    await API.post('/contacts', body);
-    closeModal();
-    toast('Contact created', 'success');
-    if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+    await ctCreateContact(body);
   } catch (e) {
     toast('Create failed: ' + e.message, 'error');
   }
+}
+// POST /api/contacts, then ASK when the address is already in the workspace. The server merges by
+// email only for an explicit ?merge=true; without it the create door answers 409 with the existing
+// contact, so the form offers "open that contact" or "update them" instead of silently renaming a
+// lead and saying "Contact created" (measured 2026-12-07 on a real inbound lead).
+let CT_PENDING_MERGE = null;
+async function ctPostContact(body, merge) {
+  const tok = (typeof STATE !== 'undefined' && STATE.token) || localStorage.getItem('crm_token') || '';
+  const headers = { 'Content-Type': 'application/json' };
+  if (tok) headers['Authorization'] = 'Bearer ' + tok;
+  const res = await fetch('/api/contacts' + (merge ? '?merge=true' : ''), {
+    method: 'POST', headers: headers, body: JSON.stringify(body),
+  });
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  return { status: res.status, data: data };
+}
+function ctRefreshContacts() {
+  if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['contacts']) TAB_LOADERS['contacts']();
+}
+async function ctCreateContact(body) {
+  const out = await ctPostContact(body, false);
+  if (out.status === 409 && out.data && out.data.existing) {
+    const ex = out.data.existing;
+    const who = (((ex.first_name || '') + ' ' + (ex.last_name || '')).trim()) || ex.email || 'another contact';
+    CT_PENDING_MERGE = body;
+    showModal('That email already has a contact',
+      '<p style="color:var(--text-secondary);font-size:13px;margin-top:0">' +
+        escapeHtml(ex.email || '') + ' belongs to <strong>' + escapeHtml(who) + '</strong> in this workspace.</p>' +
+      '<p style="color:var(--text-secondary);font-size:13px">Open that contact to edit them, or update it with ' +
+        'what you typed here.</p>',
+      '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+      '<button class="btn btn-secondary" onclick="ctOpenExisting(\'' + ex.id + '\')">Open that contact</button>' +
+      '<button class="btn btn-primary" onclick="ctMergeExisting()">Update that contact</button>');
+    return;
+  }
+  if (out.status === 201 || out.status === 200) {
+    closeModal();
+    toast('Contact created', 'success');
+    ctRefreshContacts();
+    return;
+  }
+  throw new Error((out.data && (out.data.message || (typeof out.data.error === 'string' ? out.data.error : ''))) || ('HTTP ' + out.status));
+}
+function ctOpenExisting(id) {
+  closeModal();
+  CT_PENDING_MERGE = null;
+  if (typeof editContact === 'function') editContact(id);
+}
+async function ctMergeExisting() {
+  if (!CT_PENDING_MERGE) { closeModal(); return; }
+  try {
+    const out = await ctPostContact(CT_PENDING_MERGE, true);
+    if (out.status !== 200 && out.status !== 201) {
+      toast('Could not update that contact: ' + ((out.data && out.data.message) || ('HTTP ' + out.status)), 'error');
+      return;
+    }
+  } catch (e) {
+    toast('Could not update that contact: ' + e.message, 'error'); return;
+  }
+  CT_PENDING_MERGE = null;
+  closeModal();
+  toast('Existing contact updated', 'success');
+  ctRefreshContacts();
 }
 let CT_EDIT_ID = null;
 

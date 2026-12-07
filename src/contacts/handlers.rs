@@ -117,10 +117,27 @@ pub async fn search(
     ))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct CreateContactQuery {
+    /// `?merge=true` opts an ADD into the old merge-by-email behaviour: when the address already
+    /// belongs to a contact in this workspace, update that contact instead of creating a second
+    /// row. Without it, the create door answers 409 with the existing contact and the console asks
+    /// the person which they meant.
+    ///
+    /// Before this, the merge ran for EVERY caller, so pasting a new name against an address that
+    /// already existed silently RENAMED the existing contact (their first and last name are
+    /// COALESCE'd from the request) while the form said "Contact created" (measured 2026-12-07 on
+    /// a real inbound lead: POST /api/contacts with an existing address rewrote that lead's name and
+    /// answered 200). Merge is still right for a deliberate "update them", so it stays — as a choice.
+    #[serde(default)]
+    pub merge: bool,
+}
+
 /// POST /api/contacts — Create a new contact (dedup by email).
 pub async fn create(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
+    Query(create_query): Query<CreateContactQuery>,
     Json(mut req): Json<CreateContactRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
@@ -179,6 +196,33 @@ pub async fn create(
             .await?;
 
             if let Some(existing_contact) = existing {
+                // A CHOICE, NOT A SURPRISE. Unless the caller asked to merge, an ADD against an
+                // address the workspace already holds must not rewrite that contact: the request's
+                // first/last name win the COALESCE below, so the old name would be gone and the
+                // console would still toast "Contact created". Answer 409 with enough of the
+                // existing row for the form to offer the two things a person actually means —
+                // "open that contact" or "yes, update them" (`?merge=true`).
+                if !create_query.merge {
+                    return Ok((
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "code": 409,
+                            "error": true,
+                            "message": format!(
+                                "That email already belongs to a contact in this workspace: {} {}",
+                                existing_contact.first_name,
+                                existing_contact.last_name
+                            ),
+                            "existing": {
+                                "id": existing_contact.id,
+                                "first_name": existing_contact.first_name,
+                                "last_name": existing_contact.last_name,
+                                "email": existing_contact.email,
+                            },
+                        })),
+                    ));
+                }
+
                 // Merge: UPDATE existing with any NEW non-null fields from the request
                 let merged = sqlx::query_as::<_, Contact>(
                     r#"UPDATE contacts SET
