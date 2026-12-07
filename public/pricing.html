@@ -4,13 +4,13 @@
  <meta charset="UTF-8">
  <meta name="viewport" content="width=device-width, initial-scale=1.0">
  <title>CoreSwift CRM Plans | Start Free, Upgrade Inside the App</title>
- <meta name="description" content="CoreSwift CRM plans: start free, then move up for more seats, contacts, pipelines and AI. Each tier shows the allowances and the price the app actually enforces, and upgrades happen inside the app.">
+ <meta name="description" content="CoreSwift CRM plans: start free, then move up for more seats, contacts, pipelines and AI. Every tier shows the allowances the app actually enforces; the plan prices are shown inside the app.">
  <meta name="robots" content="index, follow">
  <link rel="canonical" href="https://coreswiftcrm.com/pricing">
  <meta property="og:type" content="website">
  <meta property="og:url" content="https://coreswiftcrm.com/pricing">
  <meta property="og:title" content="CoreSwift CRM Plans | Start Free, Upgrade Inside the App">
- <meta property="og:description" content="CoreSwift CRM plans: start free with the full CRM core, then upgrade inside the app for more seats, contacts, pipelines, AI and email tools. Every tier shows the price and allowances the app actually enforces.">
+ <meta property="og:description" content="CoreSwift CRM plans: start free with the full CRM core, then upgrade inside the app for more seats, contacts, pipelines, AI and email tools. Every tier shows the allowances the app actually enforces; the plan prices are shown inside the app.">
  <meta property="og:image" content="https://coreswiftcrm.com/assets/og-coreswift.png">
  <meta name="twitter:card" content="summary_large_image">
  <meta name="twitter:title" content="CoreSwift CRM Plans | Start Free, Upgrade Inside the App">
@@ -56,10 +56,7 @@
  .tier { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 14px;
          padding: 24px 20px; display: flex; flex-direction: column; gap: 10px; }
  .tier h2 { font-size: 1.05rem; font-weight: 700; letter-spacing: .01em; }
- .price { font-size: 2rem; font-weight: 800; }
- .per { font-size: .9rem; font-weight: 600; color: var(--text-muted); margin-left: 6px; }
- .annual { font-size: .8rem; color: var(--accent-teal); }
- .descr { font-size: .85rem; color: var(--text-muted); }
+    .descr { font-size: .85rem; color: var(--text-muted); }
  .tier ul { list-style: none; display: grid; gap: 6px; font-size: .85rem; margin: 4px 0 8px; }
  .tier li { padding-left: 18px; position: relative; }
  .tier li:before { content: "\2713"; position: absolute; left: 0; color: var(--accent-teal); font-weight: 700; }
@@ -68,9 +65,7 @@
    font-weight: 700; font-size: .875rem; }
  .tier-cta:hover { border-color: var(--accent-blue); }
  .tier-note { font-size: .75rem; color: var(--text-muted); text-align: center; }
- .tier-price { font-size: 1.35rem; font-weight: 800; color: var(--text-main); margin: 2px 0 4px; }
- .tier-price .per { font-size: .76rem; font-weight: 600; color: var(--text-muted); }
- .foot-note { color: var(--text-muted); font-size: .8rem; text-align: center; padding-bottom: 40px; }
+   .foot-note { color: var(--text-muted); font-size: .8rem; text-align: center; padding-bottom: 40px; }
  footer { border-top: 1px solid var(--border-color); padding: 28px 0; }
  footer .container { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px;
                      align-items: center; font-size: .8rem; color: var(--text-muted); }
@@ -106,7 +101,6 @@
   <section class="grid">
       <article class="tier" data-plan="free">
         <h2>Free</h2>
-        <p class="tier-price" data-price></p>
         
         <p class="descr">For testing and small-scale lead management — CRM Swift Trial</p>
         <ul><li data-limit="max_users">1 seat</li><li data-limit="max_contacts">100 contacts</li><li data-limit="pipelines">1 pipeline</li><li data-limit="storage_gb">0.1 GB storage</li><li data-limit="api_calls_per_day">100 API calls a day</li></ul>
@@ -115,7 +109,6 @@
       </article>
       <article class="tier" data-plan="inbox">
         <h2>Inbox</h2>
-        <p class="tier-price" data-price></p>
         <p class="descr">Private inbox only — one mailbox on a domain you own, no CRM bundle</p>
         <ul><li data-limit="email_mailboxes">1 mailbox</li><li data-limit="email_domains">1 email domain</li><li data-limit="private_email">Send and receive from your own address</li><li data-limit="email_storage_mb">5 GB of mail storage</li><li>No seats, no pipelines, nothing else to pay for</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=inbox">Start free for 30 days</a>
@@ -123,7 +116,6 @@
       </article>
       <article class="tier" data-plan="starter">
         <h2>Starter</h2>
-        <p class="tier-price" data-price></p>
         <p class="descr">For small agencies getting started with lead management</p>
         <ul><li data-limit="max_users">3 seats</li><li data-limit="max_contacts">500 contacts</li><li data-limit="pipelines">2 pipelines</li><li data-limit="integrations">Connect 1 integration</li><li data-limit="storage_gb">1 GB storage</li><li data-limit="api_calls_per_day">1,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=starter">Get started</a>
@@ -131,7 +123,6 @@
       </article>
       <article class="tier" data-plan="professional">
         <h2>Professional</h2>
-        <p class="tier-price" data-price></p>
         <p class="descr">For growing agencies that need automation and AI</p>
         <ul><li data-limit="max_users">15 seats</li><li data-limit="max_contacts">5,000 contacts</li><li data-limit="pipelines">5 pipelines</li><li data-limit="integrations">Connect 5 integrations</li><li data-limit="ai_enabled">AI assistance</li><li>Automation and follow-up sequences</li><li data-limit="storage_gb">10 GB storage</li><li data-limit="api_calls_per_day">10,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=professional">Get started</a>
@@ -139,7 +130,6 @@
       </article>
       <article class="tier" data-plan="enterprise">
         <h2>Enterprise</h2>
-        <p class="tier-price" data-price></p>
         <p class="descr">Full CRM suite — 7 support widgets</p>
         <ul><li data-limit="max_users">20 seats</li><li data-limit="max_contacts">10,000 contacts</li><li data-limit="pipelines">20 pipelines</li><li data-limit="integrations">Connect 10 integrations</li><li>7 support widgets</li><li data-limit="ai_enabled">AI assistance</li><li>Email campaigns</li><li>Branded email templates</li><li>Support ticket inbox</li><li>Automation and follow-up sequences</li><li data-limit="storage_gb">10 GB storage</li><li data-limit="api_calls_per_day">10,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=enterprise">Get started</a>
@@ -147,7 +137,6 @@
       </article>
       <article class="tier" data-plan="agency">
         <h2>Agency</h2>
-        <p class="tier-price" data-price></p>
         <p class="descr">Multi-workspace agency — unlimited widgets</p>
         <ul><li data-limit="max_users">100 seats</li><li data-limit="max_contacts">50,000 contacts</li><li data-limit="pipelines">100 pipelines</li><li data-limit="integrations">Connect 50 integrations</li><li>Unlimited support widgets</li><li data-limit="ai_enabled">AI assistance</li><li>Email campaigns</li><li>Branded email templates</li><li>Support ticket inbox</li><li>Automation and follow-up sequences</li><li data-limit="storage_gb">50 GB storage</li><li data-limit="api_calls_per_day">100,000 API calls a day</li></ul>
         <a class="tier-cta" href="https://app.coreswiftcrm.com/register/?plan=agency">Get started</a>
@@ -225,7 +214,7 @@
 /* HOW TO PAY (2026-11-18). This installation has no card checkout: a paid plan is bought by asking,
    and a person switches the workspace on. Nothing on the old page told a visitor where the money
    goes. The operator writes that once in the console (How Customers Pay) and it is published on the
-   anonymous price list below — the same words then appear here and on the plan screen inside the
+   public plans list below — the same words then appear here and on the plan screen inside the
    app. Empty or absent leaves the block hidden, so the page is exactly what it was before. */
 (function () {
   'use strict';
@@ -239,102 +228,10 @@
         text.textContent = pay;
         box.hidden = false;
       }
-      /* PRICES (2026-11-30): the price a tier card shows is the price the app charges, read from the
-         same record the plan screen and checkout use, so the two can never drift. No JS = no price
-         line; nothing is invented and nothing is hardcoded. */
-      function money(v) {
-        var n = parseFloat(v);
-        if (!isFinite(n)) return null;
-        var whole = Math.round(n * 100) % 100 === 0;
-        var str = whole ? n.toFixed(0) : n.toFixed(2);
-        var parts = str.split('.');
-        parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-        return '$' + parts.join('.');
-      }
-      var byslug = {};
-      ((d && d.plans) || []).forEach(function (p) { if (p && p.slug) byslug[p.slug] = p; });
-      /* LIMITS (2026-12-03): a tier's seat/contact/pipeline/integration/storage/API ceiling and its
-         AI flag are read from the SAME plan record the app enforces, so this page can never advertise
-         a number the software does not grant. The static bullet text stays as the no-JS fallback; a
-         bound bullet whose live value is null/0 is hidden rather than printed as "0". */
-      function count(v) {
-        var n = Number(v);
-        if (!isFinite(n)) return null;
-        return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      }
-      function bulletText(kind, lim) {
-        var n = count(lim);
-        switch (kind) {
-          case 'max_users': return n === null || Number(lim) <= 0 ? null : n + (Number(lim) === 1 ? ' seat' : ' seats');
-          case 'max_contacts': return n === null ? null : n + ' contacts';
-          case 'pipelines': return n === null ? null : n + (Number(lim) === 1 ? ' pipeline' : ' pipelines');
-          case 'integrations': return n === null || Number(lim) <= 0 ? null : 'Connect ' + n + (Number(lim) === 1 ? ' integration' : ' integrations');
-          case 'storage_gb': { var g = Number(lim); if (!isFinite(g) || g <= 0) return null; return String(g) + ' GB storage'; }
-          case 'api_calls_per_day': return n === null ? null : n + ' API calls a day';
-          case 'ai_enabled': return lim === true ? 'AI assistance' : null;
-          case 'email_mailboxes': return n === null || Number(lim) <= 0 ? null : n + (Number(lim) === 1 ? ' mailbox' : ' mailboxes');
-          case 'email_domains': return n === null || Number(lim) <= 0 ? null : n + (Number(lim) === 1 ? ' email domain' : ' email domains');
-          case 'email_storage_mb': {
-            var mb = Number(lim);
-            if (!isFinite(mb) || mb <= 0) return null;
-            return (mb >= 1024 ? (mb / 1024) + ' GB' : mb + ' MB') + ' of mail storage';
-          }
-          case 'private_email': return lim === true ? 'Send and receive from your own address' : null;
-        }
-        return null;
-      }
-      Array.prototype.forEach.call(document.querySelectorAll('.tier[data-plan]'), function (card) {
-        var plan = byslug[card.getAttribute('data-plan')];
-        if (!plan || !plan.limits) return;
-        Array.prototype.forEach.call(card.querySelectorAll('[data-limit]'), function (el) {
-          var text = bulletText(el.getAttribute('data-limit'), plan.limits[el.getAttribute('data-limit')]);
-          if (text === null) { el.hidden = true; }
-          else { el.textContent = text; }
-        });
-      });
-      Array.prototype.forEach.call(document.querySelectorAll('.tier[data-plan]'), function (card) {
-        var plan = byslug[card.getAttribute('data-plan')];
-        var el = card.querySelector('[data-price]');
-        if (!plan || !el) return;
-        var m = money(plan.price_monthly), y = money(plan.price_yearly);
-        if (m === null) return;
-        if (parseFloat(plan.price_monthly) === 0) {
-          el.textContent = 'Free';
-        } else {
-          el.textContent = m;
-          var per = document.createElement('span');
-          per.className = 'per';
-          per.textContent = ' / month';
-          el.appendChild(per);
-          if (y !== null && parseFloat(plan.price_yearly) > 0) {
-            var yr = document.createElement('div');
-            yr.className = 'per';
-            yr.textContent = 'or ' + y + ' a year';
-            el.appendChild(yr);
-            /* THE ANNUAL DOOR (2026-12-06). The yearly price was printed but unclickable: a buyer who
-               wanted it had to sign up first and press again inside the app, and the request the team
-               received from sign-up named no interval at all — so a yearly buyer could be seated on the
-               monthly price. This link carries the pick through the sign-up form (`cycle=yearly`), so
-               the plan request the operator seats is the one the buyer actually pressed. Built from the
-               plan record, never a hardcoded price. */
-            if (!card.querySelector('a[data-cycle="yearly"]')) {
-              var annual = document.createElement('a');
-              annual.className = 'tier-cta';
-              annual.setAttribute('data-cycle', 'yearly');
-              annual.style.marginTop = '8px';
-              annual.href = 'https://app.coreswiftcrm.com/register/?plan=' +
-                encodeURIComponent(plan.slug) + '&cycle=yearly';
-              annual.textContent = 'Get started yearly — ' + y + '/yr';
-              var monthlyCta = card.querySelector('.tier-cta');
-              if (monthlyCta && monthlyCta.parentNode === card) {
-                card.insertBefore(annual, monthlyCta.nextSibling);
-              } else {
-                card.appendChild(annual);
-              }
-            }
-          }
-        }
-      });
+      /* NO PRICES ON A MARKETING PAGE (2026-12-07). David's standing rule, restated 2026-12-07: prices
+         live inside the app only. This page prints each tier's allowances and carries the pick into
+         signup; it prints no monthly or yearly amount and offers no annual checkout door, so the plan
+         record's price fields are deliberately not read here. Do not add a price line back. */
     })
     .catch(function () { /* the tiers above are unaffected */ });
 })();
