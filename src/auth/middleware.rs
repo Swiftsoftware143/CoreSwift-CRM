@@ -12,6 +12,7 @@ use axum::{
 use super::models::Claims;
 use crate::errors::AppError;
 use crate::AppState;
+use uuid::Uuid;
 
 /// Auth middleware that extracts team member context from JWT bearer token.
 /// For routes that require authentication, attach via
@@ -42,8 +43,11 @@ pub async fn auth_middleware(
 
     let claims = authenticate_bearer(&state, token).await?;
 
+    // M7: the request carries its workspace from here on, fail-closed (no claims => no context).
+    // Nothing enforces it yet; a later RLS wave reads it, and it must already be set by then.
+    let tenant = Uuid::parse_str(&claims.aid).ok();
     req.extensions_mut().insert(claims);
-    Ok(next.run(req).await)
+    Ok(crate::tenant_context::scope(tenant, next.run(req)).await)
 }
 
 /// Does THIS bearer token name a live session? Every check the boundary makes, in ONE place, so the
@@ -175,9 +179,11 @@ pub async fn session_claims_if_present(
         .get("Authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer "));
+    let mut tenant = None;
     if let Some(token) = token {
         match authenticate_bearer(&state, token).await {
             Ok(claims) => {
+                tenant = Uuid::parse_str(&claims.aid).ok();
                 req.extensions_mut().insert(claims);
             }
             Err(e) => {
@@ -185,7 +191,8 @@ pub async fn session_claims_if_present(
             }
         }
     }
-    next.run(req).await
+    // M7: a session binds its workspace; an anonymous caller binds NOTHING (fail-closed).
+    crate::tenant_context::scope(tenant, next.run(req)).await
 }
 
 /// Is the workspace named by a token's `aid` claim still in `tenants`?

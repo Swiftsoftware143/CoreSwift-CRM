@@ -98,6 +98,7 @@ pub mod tag_provision_handler;
 pub mod tags;
 pub mod tasks;
 pub mod telnyx;
+pub mod tenant_context;
 pub mod tenant_purge;
 pub mod tenants_internal;
 pub mod test_rows;
