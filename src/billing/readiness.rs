@@ -11,10 +11,12 @@
 //!   * has that processor's Test connection PASSED on the platform's own workspace;
 //!   * is that processor's key actually stored and enabled?
 //!
-//! `can_sell` is true only when EVERY active paid plan can answer yes to all three — one working plan
-//! beside one that cannot be bought is not a sellable till (the same rule as before, applied to the new
-//! door). Nothing here makes an outbound request, so a slow payment host can never be reported as a shut
-//! till, and the read is cheap enough to answer on every dashboard open.
+//! `can_sell` answers for the BUYER, not for the till: true when every active paid plan can be paid
+//! through one of the two doors — a proved card processor, or the operator's own published "how to
+//! pay" instructions. `card_checkout` keeps the narrower card-only fact, `payment_path` names the open
+//! door, and `plans[]` still carries each plan's processor verdict. Nothing here makes an outbound
+//! request, so a slow payment host can never be reported as a shut till, and the read is cheap enough
+//! to answer on every dashboard open.
 //!
 //! Route: `GET /api/billing/readiness` (platform-admin only, because it is a statement about the
 //! platform's own catalogue). `?fresh=1` is still accepted by callers and no longer matters.
@@ -157,20 +159,46 @@ pub async fn payment_readiness(
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
 
+    // ONE ANSWER FOR BOTH DOORS (2026-12-06). `can_sell` used to read the card arm alone, so an
+    // install that takes payment by hand from instructions it published still reported "cannot
+    // sell" — the console already refused to shout it (dashboard.js reads `visitor_can_pay`), but
+    // this field and the plan list below kept contradicting it. A buyer who is told where to send
+    // the money CAN pay, so that is what `can_sell` answers; `card_checkout` keeps the narrower
+    // "a card till is wired" fact, and `payment_path` names which door is open.
+    let card_all_ok = !paid.is_empty() && ok_count == paid.len();
+    let visitor_can_pay = card_all_ok || how_to_pay_written;
+    let payment_path = if card_all_ok {
+        "card"
+    } else if how_to_pay_written {
+        "instructions"
+    } else {
+        "none"
+    };
+    // Per-plan processor truth stays in `plans[]`; this list names the plans a visitor cannot pay
+    // for AT ALL — empty once the operator has published a way to send the money.
+    let unpayable_now: Vec<String> = if visitor_can_pay {
+        Vec::new()
+    } else {
+        unpayable.clone()
+    };
+
     Ok(Json(json!({
-        "can_sell": !paid.is_empty() && ok_count == paid.len(),
+        "can_sell": visitor_can_pay,
         // "the card till is wired at all" — one working processor beside the plans that use it.
         "card_checkout": ok_count > 0,
+        "all_plans_have_card": card_all_ok,
         // Can a VISITOR on the public price list be told how to send the money, by either door?
         "how_to_pay": {
             "written": how_to_pay_written,
             // The pricing page renders the block only when the words exist; same fact, named for a reader.
             "shown_on_pricing_page": how_to_pay_written,
         },
-        "visitor_can_pay": ok_count > 0 || how_to_pay_written,
+        "visitor_can_pay": visitor_can_pay,
+        "payment_path": payment_path,
         "paid_plans": paid.len(),
         "plans_ok": ok_count,
-        "unpayable_plans": unpayable,
+        "unpayable_plans": unpayable_now,
+        "plans_without_card_processor": unpayable,
         "plans": plans,
         "platform_active_processor": platform_active,
         "tested_processors": tested,
