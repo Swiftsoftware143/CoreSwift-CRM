@@ -180,6 +180,15 @@ TAB_LOADERS['users'] = async () => {
                 : ''),
               `<span class="badge ${u.role==='agency_admin'?'badge-primary':'badge-muted'}">${escapeHtml(roleLabel(u.role))}</span>` +
                 (u.tenant_name ? ` <span style="font-size:12px;color:var(--text-secondary)">${escapeHtml(u.tenant_name)}</span>` : ''),
+              // THE PLAN THE WORKSPACE PAYS FOR (2026-12-07). The server has resolved each row's
+              // active tier since the list was rewritten (plan_slug / plan_name), but this table
+              // never painted it — so the operator had to open Billing & Plans and pick a workspace
+              // one at a time to answer "what plan is this customer on?". The cell reads the row's
+              // own values; a workspace with no active plan row says so instead of printing a
+              // guessed "Free".
+              (u.plan_name || u.plan_slug)
+                ? `<span class="badge badge-muted" title="The plan this workspace is on">${escapeHtml(u.plan_name || u.plan_slug)}</span>`
+                : '<span style="color:var(--text-muted)" title="No active plan row: every registered module is granted until a plan is assigned">no plan row</span>',
               escapeHtml(u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'),
               (u.email && !u.is_probe && !isProbeOwner(u.email)
                 ? `<button class="btn btn-ghost btn-xs" data-ops="user-send-reset" data-email="${escapeHtmlAttr(u.email)}" onclick="adminSendReset(this)">Send reset</button>`
@@ -197,7 +206,7 @@ TAB_LOADERS['users'] = async () => {
           </div></div></div>`;
         } else {
           usersTableEl.innerHTML = dataTable(
-            ['Name','Email','Role / workspace','Created','',''], rows,
+            ['Name','Email','Role / workspace','Plan','Created','',''], rows,
             'No users yet.'
           );
         }
