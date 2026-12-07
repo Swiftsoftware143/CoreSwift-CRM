@@ -18,12 +18,53 @@ pub async fn list_pipelines(
     Extension(claims): Extension<Claims>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
-    let pipelines = sqlx::query_as::<_, Pipeline>(
+    let mut pipelines = sqlx::query_as::<_, Pipeline>(
         "SELECT * FROM pipelines WHERE tenant_id = $1 AND is_active = true ORDER BY name",
     )
     .bind(tenant_id)
     .fetch_all(&state.db)
     .await?;
+
+    // ── THE BOARD MUST NEVER OPEN EMPTY (2026-12-07) ────────────────────────────────────────────
+    // Measured live: a 2026-10-13 signup (marcusjreed-…) still held ZERO pipelines, because the
+    // 019 seed migration runs once per install and the signup door only began seeding a workspace
+    // on 2026-12-04. The write paths self-heal (`deals::writer::ensure_pipeline`, also used by the
+    // external push), but a customer who only READS the Deals board was left with an empty screen
+    // and a "+ New Pipeline" button — a workspace that cannot show a single column until somebody
+    // invents a sales process. Reading is where a workspace is first seen, so the heal belongs
+    // here too, and it is the same function the signup door calls (one writer, no second recipe).
+    //
+    // Portfolio workspaces (SwiftImpact, ZaarHub, Giraudy — David's own demos) are deliberately
+    // EXCLUDED: they are never modified automatically. They can still be seeded by a deal write.
+    if pipelines.is_empty() {
+        let is_portfolio: bool =
+            sqlx::query_scalar("SELECT COALESCE(is_portfolio, false) FROM tenants WHERE id = $1")
+                .bind(tenant_id)
+                .fetch_optional(&state.db)
+                .await?
+                .unwrap_or(false);
+        if !is_portfolio {
+            match crate::deals::writer::ensure_pipeline(&state, tenant_id, None, None).await {
+                Ok((pid, created)) => {
+                    tracing::info!(
+                        "pipelines: workspace {} had no pipeline — default seeded (created={created}, id={pid})",
+                        tenant_id
+                    );
+                    pipelines = sqlx::query_as::<_, Pipeline>(
+                        "SELECT * FROM pipelines WHERE tenant_id = $1 AND is_active = true ORDER BY name",
+                    )
+                    .bind(tenant_id)
+                    .fetch_all(&state.db)
+                    .await?;
+                }
+                Err(e) => {
+                    // A failed heal must not turn a readable board into a 500: report the empty
+                    // list and leave the alarm in the log.
+                    tracing::warn!("pipelines: default seed refused for {}: {:?}", tenant_id, e);
+                }
+            }
+        }
+    }
 
     let mut result = Vec::new();
     for pipeline in pipelines {
@@ -167,6 +208,27 @@ pub async fn delete_pipeline(
             .bind(tenant_id)
             .fetch_optional(&state.db)
             .await?;
+    let Some(name) = gone else {
+        return Err(AppError::NotFound(format!("Pipeline {} not found", id)));
+    };
+    // ── THE LAST PIPELINE IS NOT DELETABLE (2026-12-07) ────────────────────────────────────────
+    // Deals live in a pipeline's stages, so deleting the only one strands every deal behind a
+    // screen with no columns. Measured live: two workspaces (one a real 2026-10-13 customer) held
+    // zero pipelines and zero stages, and the delete door has never refused anything. The read
+    // path now seeds a default for a workspace that has none, and this guard keeps the two doors
+    // from fighting: you can start over only by creating the replacement FIRST.
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pipelines WHERE tenant_id = $1 AND is_active = true",
+    )
+    .bind(tenant_id)
+    .fetch_one(&state.db)
+    .await?;
+    if remaining <= 1 {
+        return Err(AppError::Validation(
+            "This is your only pipeline, and your deals sit in its stages. Create another pipeline first, then delete this one."
+                .into(),
+        ));
+    }
     let r = sqlx::query("DELETE FROM pipelines WHERE id = $1 AND tenant_id = $2")
         .bind(id)
         .bind(tenant_id)
@@ -175,7 +237,7 @@ pub async fn delete_pipeline(
     if r.rows_affected() == 0 {
         return Err(AppError::NotFound(format!("Pipeline {} not found", id)));
     }
-    if let Some(name) = gone {
+    {
         audit::logger::log_event(
             &state.db,
             tenant_id,
