@@ -29,6 +29,12 @@
 //!     GET  /api/external/lists     → { items, total, has_more, returned, lists }  (paginated)
 //!     GET  /api/external/contacts  → { items, total, has_more, returned, contacts } (paginated, tags inline)
 //!     POST /api/external/contacts  → 201 { id, source_app, list_assigned, tags_applied, auto_created_fields }
+//!     GET  /api/external/contact-fields → { fields:[{key,label,type,custom}], total } — the field
+//!          mapper's right-hand column: the five standard contact keys plus this workspace's ACTIVE
+//!          `contact_custom_fields`. Read-only; the tenant comes from the key, so no workspace is ever
+//!          shown another's custom fields. (kanban t_8a337e7b, the IncentiveSwift quiz mapper.)
+//!     GET  /api/external/tags      → { tags:[{name,color}], total } — this workspace's tag names, for
+//!          the same mapper's tag pills. Read-only, key-scoped, archived tags excluded.
 //!
 //! ## Paging contract (kanban t_56f9f06e, measured by giraudy-ceo 2026-12-03)
 //!   Every collection on this surface takes `limit` (1..=500, default 100) and `offset`
@@ -910,6 +916,100 @@ pub async fn external_list_lists(
     })))
 }
 
+/// The standard contact keys a capture app may map to, in the order the mapper shows them.
+///
+/// This is the five every workspace has as real columns on `contacts` (verified against the table,
+/// not assumed): a mapper must never offer a field the writer cannot store. `type` is the mapper's
+/// input vocabulary, not the Postgres column type — every one of these arrives as text over the
+/// external API and the writer accepts it as such.
+const STANDARD_CONTACT_FIELDS: &[(&str, &str, &str)] = &[
+    ("email", "Email", "string"),
+    ("first_name", "First name", "string"),
+    ("last_name", "Last name", "string"),
+    ("phone", "Phone", "string"),
+    ("company", "Company", "string"),
+];
+
+/// The `contact_custom_fields.field_type` vocabulary, folded onto the mapper's own. Everything a
+/// push auto-provisions is inferred as `text` (see [`infer_type`]); a mapper client reads `string`
+/// for free text, so the two names never disagree on screen.
+fn mapper_field_type(field_type: &str) -> &str {
+    match field_type {
+        "text" | "" => "string",
+        other => other,
+    }
+}
+
+/// GET /api/external/contact-fields — the workspace's contact field catalogue.
+///
+/// This is the right-hand column of a capture app's field mapper: the standard contact keys plus
+/// every ACTIVE custom field this workspace owns. It reads, it never writes, and the tenant comes
+/// from the key — a key can only ever be shown its own workspace's catalogue, so one workspace's
+/// custom field names are not visible to another.
+///
+/// Shape: `{"fields":[{"key","label","type","custom"}],"total":N}`.
+pub async fn external_contact_fields(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+
+    // Tuple-decode, never `Row::get`: the three columns are NOT NULL, but a decode that panics on a
+    // shape surprise kills a panic=abort API process, so the read is typed end to end.
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT key, label, field_type FROM contact_custom_fields WHERE tenant_id = $1 AND is_active = true ORDER BY position, label, key",
+    )
+    .bind(tenant_id)
+    .fetch_all(&s.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    let mut fields: Vec<Value> = STANDARD_CONTACT_FIELDS
+        .iter()
+        .map(|(key, label, ty)| json!({"key": key, "label": label, "type": ty, "custom": false}))
+        .collect();
+
+    for (key, label, field_type) in rows {
+        fields.push(json!({
+            "key": key,
+            "label": label,
+            "type": mapper_field_type(&field_type),
+            "custom": true,
+        }));
+    }
+
+    let total = fields.len();
+    Ok(Json(json!({ "fields": fields, "total": total })))
+}
+
+/// GET /api/external/tags — the workspace's tag names, for a capture app's tag pills.
+///
+/// Read-only and key-scoped like every other arm here. Returns tag name + colour (the console's own
+/// colour, so a pill looks the same wherever it is rendered); archived tags are left out.
+pub async fn external_list_tags(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+
+    // `color` IS nullable, so it decodes into `Option` and a NULL can never panic the process.
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, color FROM tags WHERE tenant_id = $1 AND is_active = true ORDER BY name",
+    )
+    .bind(tenant_id)
+    .fetch_all(&s.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    let tags: Vec<Value> = rows
+        .into_iter()
+        .map(|(name, color)| json!({ "name": name, "color": color }))
+        .collect();
+
+    let total = tags.len();
+    Ok(Json(json!({ "tags": tags, "total": total })))
+}
+
 /// POST /api/external/contacts — upsert contact + list + tags + field mapping.
 ///
 /// Body:
@@ -1259,6 +1359,12 @@ pub fn router() -> axum::Router<AppState> {
             "/contacts",
             get(external_list_contacts).post(external_push_contact),
         )
+        // THE FIELD CATALOGUE (kanban t_8a337e7b): a capture app's field mapper needs to know what
+        // this workspace's contact writer accepts before it can offer a right-hand column. Five
+        // standard keys plus this workspace's own active custom fields; read-only, key-scoped.
+        .route("/contact-fields", get(external_contact_fields))
+        // Tag pills for the same mapper — this workspace's tag names, never another's.
+        .route("/tags", get(external_list_tags))
         .route(
             "/deals",
             get(external_list_deals).post(external_upsert_deal),

@@ -722,6 +722,11 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/mail-compliance/overview",
     "/api/external/lists",
     "/api/external/contacts",
+    // THE FIELD CATALOGUE (kanban t_8a337e7b): a capture app's field mapper reads what this
+    // workspace's contact writer accepts (standard keys + this workspace's active custom fields)
+    // and its tag names. Both are GET, tenant-scoped by the key, and write nothing.
+    "/api/external/contact-fields",
+    "/api/external/tags",
     // The DEAL WRITER (kanban t_2df68850): an outside system creates/updates a deal by its
     // external reference, moves its stage, and sets won/lost. The key resolves the workspace and
     // `external_ref` is unique per workspace, so a re-send updates rather than duplicating.
@@ -2158,6 +2163,13 @@ mod tests {
     /// `/api**` — `GET /api/billing/revenue`, the operator's MRR/ARR read. It is platform-admin
     /// only inside the handler (the same gate as `/api/billing/readiness`), joins no allowlist, and
     /// the 22 root-level mounts are unchanged.
+    /// 707 mounted / 685 on `/api**` / 22 root-level (2026-12-07, FIELD CATALOGUE): +2 on `/api**` —
+    /// `GET /api/external/contact-fields` and `GET /api/external/tags`, the catalogue and tag names a
+    /// capture app's field mapper reads (kanban t_8a337e7b). Both read-only, key-scoped, no new
+    /// permission. NOTE, measured with `git stash` this same day: HEAD BEFORE this change walked
+    /// 705/683 while the pin still said 704/682 — the census test was already one `/api**` route red
+    /// at HEAD (a route mounted between the 2026-12-06 monitoring commit and now without a pin
+    /// move). The numbers below are the TRUE walk: 705 + 2 = 707 and 683 + 2 = 685.
     /// 704 mounted / 682 on `/api**` / 22 root-level (2026-12-06, MONITORING PROFILES): +1 on
     /// `/api**` — the account-health profile list the Monitoring screen now reads instead of asking
     /// the operator to paste a profile id (kanban t_d075e1d8, commit a26bbb4). It shipped without
@@ -2169,14 +2181,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            704,
+            707,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 682,
+            api, 685,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

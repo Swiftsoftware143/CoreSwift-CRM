@@ -1124,6 +1124,14 @@ GET /api/pipelines/:pipeline_id/opportunities</pre>
 PATCH /api/external/deals/:external_ref/stage   { "stage": "Proposal" }
 POST  /api/external/deals/:external_ref/status  { "status": "won" }</pre>
     <p><strong>One external reference is one deal.</strong> The first push creates the deal; every later push with the same reference updates that deal and answers <code>"created": false</code> instead of making a second one. <strong>Custom fields</strong> are how an industry adds what it needs — a courier account adds service level, pickup and drop-off city, job date and quote reference; nothing industry-specific is in the core.</p>
+    <p><strong>Field mapper API.</strong> A capture app that maps its own questions onto this account's contact fields (left column: what it asks, right column: what the CRM stores) reads the catalogue with the same issued key:</p>
+    <pre>GET /api/external/contact-fields
+&rarr; { "fields": [ { "key": "email", "label": "Email", "type": "string", "custom": false },
+                { "key": "fitness_goal", "label": "Fitness goal", "type": "string", "custom": true } ], "total": 2 }
+
+GET /api/external/tags
+&rarr; { "tags": [ { "name": "kinetic", "color": "#6B7280" } ], "total": 1 }</pre>
+    <p><strong>Only what the writer can store.</strong> The five standard keys (email, first name, last name, phone, company) come first, then every active custom field the account has created, each marked <code>"custom": true</code>. A field never appears that <code>POST /api/external/contacts</code> would refuse. The read is scoped by the key, so one account never sees another account's custom field names, and it writes nothing.</p>
   </div>
 </section>
 
