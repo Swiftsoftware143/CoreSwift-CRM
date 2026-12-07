@@ -187,6 +187,110 @@ impl OptionalI32 for Result<Option<i32>, sqlx::Error> {
     }
 }
 
+// ── The worker (M4): one tick claims due work and hands each job to its own handler ─────────────
+//
+// The queue is useless without a consumer, and a consumer that retries in-process would reproduce
+// the defect this table was built to remove. So: claim with SKIP LOCKED, attempt ONCE, and let the
+// SQL ladder decide when the next attempt is due. After `max_attempts` the row is `dead` and stays
+// visible — the failure is recorded instead of being swallowed by whoever tried last.
+
+/// What one tick did. Printed at info when anything moved, so an operator can see the worker working.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TickSummary {
+    pub reaped: i32,
+    pub claimed: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+}
+
+/// How many jobs one tick takes. Small on purpose: a slow destination must not hold the worker in a
+/// long batch, and the ladder tolerates a job waiting for the next tick.
+const BATCH: i64 = 10;
+
+/// Claim and deliver due jobs once.
+pub async fn run_tick(state: &crate::AppState) -> TickSummary {
+    let db = &state.db;
+    let mut summary = TickSummary::default();
+
+    // A worker that died mid-attempt leaves `in_flight`; put it back before claiming.
+    match reap(db).await {
+        Ok(n) => summary.reaped = n,
+        Err(e) => tracing::warn!(error = %e, "outbox: could not reap stale in-flight jobs"),
+    }
+
+    let jobs = match claim(db, "outbox-worker", BATCH).await {
+        Ok(jobs) => jobs,
+        Err(e) => {
+            tracing::warn!(error = %e, "outbox: could not claim due jobs");
+            return summary;
+        }
+    };
+    summary.claimed = jobs.len();
+
+    for job in jobs {
+        let attempt = job.attempt_count + 1;
+        // M7: a background delivery carries the tenant of its own row, so the context a later RLS
+        // policy would read is correct here too — and a job with no tenant is a bug, not a default.
+        let outcome =
+            crate::tenant_context::scope(Some(job.tenant_id), deliver(state, &job, attempt)).await;
+        match outcome {
+            Ok(status) => {
+                summary.succeeded += 1;
+                if let Err(e) = succeed(db, job.id, Some(status)).await {
+                    tracing::warn!(error = %e, job = %job.id, "outbox: delivered but could not record it");
+                }
+            }
+            Err((reason, code)) => {
+                summary.failed += 1;
+                tracing::warn!(
+                    job = %job.id,
+                    job_type = %job.job_type,
+                    attempt,
+                    max_attempts = job.max_attempts,
+                    error = %reason,
+                    "outbox: delivery attempt failed"
+                );
+                if let Err(e) = fail(db, job.id, &reason, code).await {
+                    tracing::warn!(error = %e, job = %job.id, "outbox: could not record the failure");
+                }
+            }
+        }
+    }
+
+    if summary.reaped > 0 || summary.claimed > 0 {
+        tracing::info!(
+            reaped = summary.reaped,
+            claimed = summary.claimed,
+            succeeded = summary.succeeded,
+            failed = summary.failed,
+            "outbox tick"
+        );
+    }
+    summary
+}
+
+/// One job, one attempt. A `job_type` with no handler FAILS the job rather than silently succeeding:
+/// a queued row nobody can deliver is a bug, and it must be visible as one.
+async fn deliver(
+    state: &crate::AppState,
+    job: &ClaimedJob,
+    attempt: i32,
+) -> Result<i32, (String, Option<i32>)> {
+    match job.job_type.as_str() {
+        "webhook" => {
+            crate::integrations::webhook::deliver_job(
+                &state.db,
+                job.tenant_id,
+                job.id,
+                attempt,
+                &job.payload,
+            )
+            .await
+        }
+        other => Err((format!("no handler for job_type '{other}'"), None)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // The ladder is the standard's and lives in SQL; these tests pin the arithmetic the app relies on so a

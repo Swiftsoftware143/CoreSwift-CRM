@@ -307,8 +307,20 @@ pub async fn start_worker(
         });
     }
 
+    // Job 10: every 30 seconds — drain the delivery-job outbox (ARCHITECTURE.md §2(b), M4).
+    // This replaces the per-sender in-process retries: a webhook queued by an ingest is delivered
+    // here, on the SQL ladder, and a crash mid-delivery leaves a reaped row instead of a lost event.
+    let state_outbox = state.clone();
+    let job_outbox = Job::new_async("5/30 * * * * *", move |_uuid, _lock| {
+        let state = state_outbox.clone();
+        Box::pin(async move {
+            crate::outbox::run_tick(&state).await;
+        })
+    })?;
+    sched.add(job_outbox).await?;
+
     sched.start().await?;
-    tracing::info!("Flawless Follow-up background worker started (9 cron jobs)");
+    tracing::info!("Flawless Follow-up background worker started (10 cron jobs)");
 
     Ok(())
 }

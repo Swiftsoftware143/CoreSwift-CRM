@@ -3,11 +3,12 @@
 //! Registration/CRUD lives in `src/integrations/handlers.rs` (`/api/integrations/webhooks`, its own
 //! `webhooks` plan module — Enterprise/Agency). This module is the SENDER.
 //!
-//! Until 2026-10-06 this file was a `tracing::debug!` stub with ZERO callers while `public/guide.html`
-//! promised that "CoreSwift will POST events to" a registered endpoint — a served promise with no
-//! implementation behind it (kanban t_ee3c086f). `dispatch_webhook` is now called from the one place an
-//! event enters the app (`src/events/handlers.rs`, the `POST /api/events/ingest/:source` ingress, next
-//! to `dispatch_automation`).
+//! DELIVERY IS A QUEUE, NOT A SPAWN (ARCHITECTURE.md §2(b), card t_2d83618d M4). Until this change
+//! every dispatch spawned a task that retried inside the process: a restart mid-send lost the event,
+//! and nothing recorded a failure a human could see. Now `dispatch_webhook` writes one
+//! `delivery_job` row per endpoint and returns; the outbox worker delivers it on the standard's
+//! retry ladder (1m, 5m, 30m, 2h, 6h) and a job that exhausts its attempts becomes `dead` where a
+//! human can see it.
 //!
 //! Delivery contract (mirrored for integrators in `public/guide.html`):
 //!   * POST, `content-type: application/json`, body
@@ -17,35 +18,22 @@
 //!   * `X-CoreSwift-Signature: t=<unix seconds>,v1=<hex hmac_sha256(secret, "<t>.<raw body>")>`
 //!     only when the endpoint has a signing secret (unsealed from `webhook_endpoints.secret`).
 //!   * `events` filter: an endpoint with an EMPTY `events` array subscribes to EVERY event; a
-//!     non-empty array subscribes to exactly the listed event types. (The column's default is `'{}'`,
-//!     so "empty means all" is what makes a default-created endpoint deliver anything at all.)
+//!     non-empty array subscribes to exactly the listed event types.
 //!   * `is_active = false` endpoints receive nothing.
-//!   * `retry_count` retries (exponential backoff, capped) after the first attempt, each attempt bounded
-//!     by `timeout_ms`. A 2xx is success; anything else (3xx included — redirects are NOT followed) is a
-//!     failed attempt. Success stamps `last_triggered_at` and clears `failure_count`; failure increments
-//!     it. Fire-and-forget: delivery never blocks or fails the caller's own request.
+//!   * A 2xx is success; anything else (3xx included — redirects are NOT followed) is a failed
+//!     attempt. Success stamps `last_triggered_at` and clears `failure_count`; failure increments it.
+//!
+//! The endpoint's SECRET never enters the queue: the job row carries the endpoint id, and the worker
+//! resolves and unseals the secret at send time.
 
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::time::Duration;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
-
-/// The subset of a `webhook_endpoints` row the sender needs. Selected with COALESCE so a legacy row
-/// whose NULLable `retry_count`/`timeout_ms`/`secret` are still NULL can never fail the decode and
-/// silence delivery (the columns are `DEFAULT 3`/`5000` but NULL is legal in the live schema).
-#[derive(Debug, sqlx::FromRow)]
-struct Endpoint {
-    id: Uuid,
-    tenant_id: Uuid,
-    url: String,
-    secret: Option<String>,
-    retry_count: i32,
-    timeout_ms: i32,
-}
 
 /// `hmac_sha256(secret, "{t}.{raw body}")`, rendered as the header value documented above.
 fn sign(secret: &str, timestamp: i64, body: &[u8]) -> Option<String> {
@@ -60,13 +48,14 @@ fn sign(secret: &str, timestamp: i64, body: &[u8]) -> Option<String> {
     ))
 }
 
-/// Deliver `event`/`payload` to every ACTIVE endpoint this tenant has registered for that event.
-/// Fire-and-forget — logs failures, never blocks or fails its caller.
+/// Queue `event`/`payload` for every ACTIVE endpoint this tenant has registered for that event.
+///
+/// One `delivery_job` row per endpoint, written BEFORE anything is attempted, so a crash between the
+/// event and the delivery leaves durable work instead of a lost message. A queue failure is logged
+/// and never fails the caller's own request.
 pub async fn dispatch_webhook(db: &PgPool, tenant_id: Uuid, event: &str, payload: &Value) {
-    let endpoints = match sqlx::query_as::<_, Endpoint>(
-        r#"SELECT id, tenant_id, url, secret,
-                  COALESCE(retry_count, 3) AS retry_count,
-                  COALESCE(timeout_ms, 5000) AS timeout_ms
+    let endpoints = match sqlx::query(
+        r#"SELECT id, url
              FROM webhook_endpoints
             WHERE tenant_id = $1
               AND is_active = true
@@ -88,119 +77,164 @@ pub async fn dispatch_webhook(db: &PgPool, tenant_id: Uuid, event: &str, payload
     if endpoints.is_empty() {
         return;
     }
-    tracing::debug!(
-        tenant = %tenant_id,
-        event = %event,
-        endpoints = endpoints.len(),
-        "dispatching outbound webhooks"
-    );
 
-    for endpoint in endpoints {
-        let db = db.clone();
-        let event = event.to_string();
-        let payload = payload.clone();
-        tokio::spawn(async move {
-            deliver(&db, &endpoint, &event, &payload).await;
+    for row in endpoints {
+        let endpoint_id: Uuid = row.get("id");
+        let url: String = row.get("url");
+        // The envelope id is per (endpoint, dispatch): a second identical event is a NEW delivery,
+        // while a retried dispatch of the same envelope collapses onto the same job.
+        let envelope = Uuid::new_v4();
+        let queued = json!({
+            "event": event,
+            "webhook_id": endpoint_id,
+            "data": payload,
         });
+        match crate::outbox::enqueue(db, tenant_id, envelope, "webhook", &url, queued).await {
+            Ok(e) => tracing::info!(
+                job = %e.id,
+                inserted = e.inserted,
+                endpoint = %endpoint_id,
+                event = %event,
+                "outbound webhook queued"
+            ),
+            Err(e) => tracing::warn!(
+                error = %e,
+                endpoint = %endpoint_id,
+                event = %event,
+                "could not queue outbound webhook"
+            ),
+        }
     }
 }
 
-async fn deliver(db: &PgPool, endpoint: &Endpoint, event: &str, payload: &Value) {
+/// Deliver ONE claimed `webhook` job. Returns the HTTP status on success and a
+/// `(reason, status_code)` pair on failure — the outbox records both and decides the retry.
+pub async fn deliver_job(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    attempt: i32,
+    payload: &Value,
+) -> Result<i32, (String, Option<i32>)> {
+    let endpoint_id: Uuid = payload
+        .get("webhook_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| ("job payload has no webhook_id".to_string(), None))?;
+    let event = payload
+        .get("event")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let data = payload.get("data").cloned().unwrap_or(Value::Null);
+
+    // The ROW is authoritative for the URL, the secret and the timeout: an endpoint edited after the
+    // event was queued must deliver to its CURRENT destination, and a deleted endpoint must not be
+    // dialled at all.
+    let row = sqlx::query(
+        r#"SELECT url, secret, COALESCE(timeout_ms, 5000) AS timeout_ms, is_active, tenant_id
+             FROM webhook_endpoints WHERE id = $1"#,
+    )
+    .bind(endpoint_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| (format!("could not load the endpoint: {e}"), None))?
+    .ok_or_else(|| {
+        (
+            "the endpoint no longer exists; nothing to deliver to".to_string(),
+            None,
+        )
+    })?;
+
+    let row_tenant: Uuid = row.get("tenant_id");
+    if row_tenant != tenant_id {
+        return Err((
+            "endpoint belongs to a different workspace than the queued job".to_string(),
+            None,
+        ));
+    }
+    if !row.get::<bool, _>("is_active") {
+        return Err((
+            "the endpoint was deactivated after the event was queued".to_string(),
+            None,
+        ));
+    }
+
+    let url: String = row.get("url");
+    let secret = row
+        .get::<Option<String>, _>("secret")
+        .as_deref()
+        .map(|stored| crate::secret_box::open(tenant_id, stored))
+        .unwrap_or_default();
+    let timeout = Duration::from_millis(row.get::<i32, _>("timeout_ms").clamp(1, 120_000) as u64);
+
     let body = json!({
         "event": event,
-        "tenant_id": endpoint.tenant_id,
-        "webhook_id": endpoint.id,
+        "tenant_id": tenant_id,
+        "webhook_id": endpoint_id,
         "delivered_at": chrono::Utc::now().to_rfc3339(),
-        "data": payload,
+        "data": data,
     });
-    let body_bytes = match serde_json::to_vec(&body) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(error = %e, endpoint = %endpoint.id, "could not serialise webhook body");
-            return;
-        }
-    };
+    let body_bytes = serde_json::to_vec(&body)
+        .map_err(|e| (format!("could not serialise the webhook body: {e}"), None))?;
 
-    let secret = endpoint
-        .secret
-        .as_deref()
-        .map(|stored| crate::secret_box::open(endpoint.tenant_id, stored))
-        .unwrap_or_default();
     let timestamp = chrono::Utc::now().timestamp();
     let signature = (!secret.trim().is_empty())
         .then(|| sign(&secret, timestamp, &body_bytes))
         .flatten();
 
-    let timeout = Duration::from_millis(endpoint.timeout_ms.clamp(1, 120_000) as u64);
+    // S7: validated + resolved here, the validated address pinned, redirects off.
+    let (url, client) = crate::security::ssrf::pinned_client(url.trim(), timeout)
+        .await
+        .map_err(|e| {
+            (
+                format!("destination refused by the outbound guard: {e}"),
+                None,
+            )
+        })?;
 
-    // S7: the destination is validated and its host RESOLVED here, every answer checked, and the
-    // client pinned to the inspected address with redirects off. A row written before the save-time
-    // rule existed (plain http, loopback, a canary value) is refused here — before any socket opens.
-    let (url, client) =
-        match crate::security::ssrf::pinned_client(endpoint.url.trim(), timeout).await {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(
-                    endpoint = %endpoint.id,
-                    error = %e,
-                    "webhook destination refused by the outbound guard; nothing was dialled"
-                );
-                return;
-            }
-        };
-    let attempts = endpoint.retry_count.clamp(0, 10) + 1;
-
-    let mut delivered = false;
-    let mut last_error = String::from("not attempted");
-    for attempt in 1..=attempts {
-        if attempt > 1 {
-            let backoff = (250u64 << (attempt - 2).min(5)).min(5_000);
-            tokio::time::sleep(Duration::from_millis(backoff)).await;
-        }
-        let mut request = client
-            .post(url.clone())
-            .header("content-type", "application/json")
-            .header("x-coreswift-event", event)
-            .header("x-coreswift-delivery", endpoint.id.to_string())
-            .header("x-coreswift-delivery-attempt", attempt.to_string())
-            .timeout(timeout)
-            .body(body_bytes.clone());
-        if let Some(sig) = signature.as_deref() {
-            request = request.header("x-coreswift-signature", sig);
-        }
-        match request.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                delivered = true;
-                break;
-            }
-            Ok(resp) => last_error = format!("HTTP {}", resp.status()),
-            Err(e) => last_error = e.to_string(),
-        }
-        tracing::debug!(endpoint = %endpoint.id, attempt, error = %last_error, "webhook delivery attempt failed");
+    let mut request = client
+        .post(url)
+        .header("content-type", "application/json")
+        .header("x-coreswift-event", event.clone())
+        .header("x-coreswift-delivery", endpoint_id.to_string())
+        .header("x-coreswift-delivery-attempt", attempt.to_string())
+        .timeout(timeout)
+        .body(body_bytes);
+    if let Some(sig) = signature.as_deref() {
+        request = request.header("x-coreswift-signature", sig);
     }
 
-    let outcome = if delivered {
-        sqlx::query(
+    let status = match request.send().await {
+        Ok(resp) => resp.status(),
+        Err(e) => return Err((format!("outbound request failed: {e}"), None)),
+    };
+
+    if status.is_success() {
+        if let Err(e) = sqlx::query(
             "UPDATE webhook_endpoints SET last_triggered_at = NOW(), failure_count = 0 WHERE id = $1",
         )
-        .bind(endpoint.id)
+        .bind(endpoint_id)
         .execute(db)
         .await
+        {
+            tracing::warn!(error = %e, endpoint = %endpoint_id, "could not record webhook success");
+        }
+        tracing::info!(job = %job_id, endpoint = %endpoint_id, event = %event, "outbound webhook delivered");
+        Ok(status.as_u16() as i32)
     } else {
-        sqlx::query(
+        if let Err(e) = sqlx::query(
             "UPDATE webhook_endpoints SET failure_count = COALESCE(failure_count, 0) + 1 WHERE id = $1",
         )
-        .bind(endpoint.id)
+        .bind(endpoint_id)
         .execute(db)
         .await
-    };
-    if let Err(e) = outcome {
-        tracing::warn!(error = %e, endpoint = %endpoint.id, "could not record webhook delivery outcome");
-    }
-
-    if delivered {
-        tracing::info!(endpoint = %endpoint.id, event = %event, "outbound webhook delivered");
-    } else {
-        tracing::warn!(endpoint = %endpoint.id, event = %event, error = %last_error, "outbound webhook failed after retries");
+        {
+            tracing::warn!(error = %e, endpoint = %endpoint_id, "could not record webhook failure");
+        }
+        Err((
+            format!("endpoint answered HTTP {}", status.as_u16()),
+            Some(status.as_u16() as i32),
+        ))
     }
 }
