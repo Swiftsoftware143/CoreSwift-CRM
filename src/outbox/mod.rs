@@ -8,6 +8,8 @@
 //! This module is the chassis only: enqueue / claim / finish / reap. Send paths are migrated onto it one
 //! at a time; nothing here changes an existing sender's behaviour until that sender is moved over.
 
+pub mod handlers;
+
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 

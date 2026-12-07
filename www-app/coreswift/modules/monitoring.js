@@ -11,6 +11,11 @@ function monitoringShell() {
     '<button class="btn btn-primary btn-sm" onclick="monNewThreshold()">+ New Threshold</button> ' +
     '<button class="btn btn-secondary btn-sm" onclick="loadMonitoringTab()">↻ Refresh</button>') +
   '<div id="monHealthWrap"></div>' +
+  // DELIVERY FAILURES (ARCHITECTURE.md v1 decision 3). A message that ran out of attempts is not "handled"
+  // because the row says dead: it has to be visible to the person who can do something about it. This panel
+  // is the console half of /api/outbox — without it the outbox would be a table nobody ever looks at.
+  '<div id="dlvWrap" class="card" style="margin-top:16px"><h3 style="margin-top:0">Delivery failures</h3>' +
+  '<div id="dlvBody"><div class="loading-wrap"><div class="spinner"></div> Checking deliveries...</div></div></div>' +
   '<div id="monContent"><div class="loading-wrap"><div class="spinner"></div> Loading monitoring...</div></div>';
 }
 async function loadMonitoringTab() {
@@ -226,7 +231,7 @@ async function monShowHealth() {
 
 TAB_RENDERERS['monitoring'] = monitoringShell;
 TAB_RENDERERS['widgets'] = widgetsShell;
-TAB_LOADERS['monitoring'] = function () { loadMonitoringTab(); monShowHealth(); };
+TAB_LOADERS['monitoring'] = function () { loadMonitoringTab(); monShowHealth(); dlvLoad(); };
 TAB_LOADERS['widgets'] = loadWidgetsTab;
 
 function monCancelDelayed(id) {
@@ -234,5 +239,40 @@ function monCancelDelayed(id) {
     API.del('/events/delayed/' + encodeURIComponent(id))
       .then(function () { toast('Scheduled action cancelled', 'success'); ruleLoadScheduled(); })
       .catch(function (e) { toast('Could not cancel: ' + e.message, 'error'); });
+  });
+}
+
+// ── Delivery failures panel (outbox console door) ─────────────────────────────────────────────────
+// Reads GET /api/outbox (default status=dead, account-admin only) and offers a re-queue. Every empty
+// state carries the server's own reason, so a green zero cannot be read as "nothing was ever sent".
+async function dlvLoad() {
+  const el = document.getElementById('dlvBody');
+  if (!el) return;
+  try {
+    const d = await API.get('/outbox?status=dead&limit=25');
+    const jobs = d.jobs || [];
+    if (!jobs.length) {
+      el.innerHTML = '<p class="muted">' + esc(d.empty_reason || 'Nothing has failed to deliver.') + '</p>';
+      return;
+    }
+    el.innerHTML = '<p class="muted">' + jobs.length + ' delivery attempt(s) ran out of retries. ' +
+      'Nothing was dropped silently — each one is here with its last error.</p>' +
+      '<table class="table"><thead><tr><th>When</th><th>Type</th><th>To</th><th>Tries</th><th>Last error</th><th></th></tr></thead><tbody>' +
+      jobs.map(function (j) {
+        return '<tr><td>' + esc(fmtDate(j.created_at)) + '</td><td>' + esc(j.job_type) + '</td><td>' +
+          esc(j.destination) + '</td><td>' + esc(j.attempt_count + '/' + j.max_attempts) + '</td><td>' +
+          esc(j.last_error || '—') + '</td><td><button class="btn btn-secondary btn-sm" onclick="dlvRetry(\'' +
+          j.id + '\')">Retry now</button></td></tr>';
+      }).join('') + '</tbody></table>';
+  } catch (e) {
+    el.innerHTML = '<p class="muted">Could not read deliveries: ' + esc(e.message) + '</p>';
+  }
+}
+
+function dlvRetry(id) {
+  confirmThen('Queue this delivery again from the start?', function () {
+    API.post('/outbox/' + encodeURIComponent(id) + '/retry', {})
+      .then(function () { toast('Queued again', 'success'); dlvLoad(); })
+      .catch(function (e) { toast('Could not retry: ' + e.message, 'error'); });
   });
 }
