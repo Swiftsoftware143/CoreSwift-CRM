@@ -2246,6 +2246,22 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
     </ol>
   </div>
   <div class="card">
+    <h3>What every form and import checks</h3>
+    <p>Every place a person types their own details &mdash; the public enquiry form, the booking page,
+       the contact form, an imported file, and the API your other apps push leads through &mdash; applies
+       the same rules, and the server is the one that enforces them:</p>
+    <ul>
+      <li><strong>Email</strong> must look like <em>name@example.com</em>: one @, and a domain with a dot.</li>
+      <li><strong>Phone</strong> is digits with an optional leading +; spaces, dashes, dots and brackets are
+          allowed as formatting, and there must be at least seven digits. It is stored normalised, so
+          <em>+1 (813) 555-0197</em> is kept as <em>+18135550197</em>.</li>
+      <li><strong>Name</strong> is up to 100 characters, and a <strong>business name</strong> up to 200.</li>
+    </ul>
+    <p>A value that breaks a rule is refused with a sentence naming the field, and nothing is saved &mdash;
+       never a half-created contact. A column or question the five standard fields do not recognise is
+       kept on the contact under its own label, so nothing a person typed is dropped.</p>
+  </div>
+  <div class="card">
     <h3>Export to CSV</h3>
     <p>Two tables export to CSV: your <strong>contacts</strong> and your <strong>deals</strong>. For a copy of
        the whole account in one file, use <strong>Settings &gt; Profile &rarr; Download my data</strong>
