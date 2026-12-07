@@ -356,7 +356,7 @@ pub async fn register(
             refresh_token,
             token_type: "Bearer".to_string(),
             expires_in,
-            team_member: team_member_payload(user, platform_admin),
+            team_member: team_member_payload(user, platform_admin, Some(tenant_name.as_str())),
             platform_admin,
             // Truthful answer to "did the login mail leave?" (kanban t_d841df4f).
             credentials_emailed,
@@ -469,12 +469,15 @@ pub async fn login(
 
     let (access_token, refresh_token, expires_in) = generate_tokens(&user, &state)?;
 
+    // The ACCOUNT's own name, so the console can say which account asked instead of "(unnamed)".
+    let account_name = account_display_name(&state.db, user.tenant_id).await;
+
     Ok(Json(json!(TokenResponse {
         access_token,
         refresh_token,
         token_type: "Bearer".to_string(),
         expires_in,
-        team_member: team_member_payload(user, platform_admin),
+        team_member: team_member_payload(user, platform_admin, account_name.as_deref()),
         platform_admin,
     })))
 }
@@ -518,6 +521,19 @@ pub async fn refresh(
     })))
 }
 
+/// The ACCOUNT's display name (`tenants.name`) for a session — the label the operator's plan
+/// queue and alert mail quote back ("Workspace: <name>"). Best-effort: a tenant row that has gone
+/// (or a database hiccup) answers `None` and the payload simply omits the field, because a missing
+/// label must never refuse a sign-in.
+async fn account_display_name(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, String>("SELECT name FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+}
+
 /// GET /api/auth/me — Get current user profile.
 pub async fn me(State(state): State<AppState>, request: Request) -> ApiResult<impl IntoResponse> {
     let auth_header = request
@@ -552,9 +568,12 @@ pub async fn me(State(state): State<AppState>, request: Request) -> ApiResult<im
     let platform_admin =
         crate::auth::platform_admin::is_platform_admin(&state.db, &user.id.to_string()).await?;
 
+    let account_name = account_display_name(&state.db, user.tenant_id).await;
+
     Ok(Json(json!({
-        "team_member": team_member_payload(user, platform_admin),
+        "team_member": team_member_payload(user, platform_admin, account_name.as_deref()),
         "platform_admin": platform_admin,
+        "account_name": account_name,
     })))
 }
 

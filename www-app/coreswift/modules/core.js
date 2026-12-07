@@ -1190,7 +1190,7 @@ async function requestPlanChange(idx, btn) {
           ? ' IMPORTANT: this upgrade must cancel the $1 Inbox subscription in the same step — the '
             + 'workspace must never be billed $1 on top of the new plan.'
           : '')
-        + ' Workspace: ' + (user.company || user.account_name || '(unnamed)') + '.'
+        + ' Workspace: ' + (user.account_name || user.company || '(unnamed)') + '.'
     });
     btn.textContent = '✓ Request sent';
     btn.disabled = true;

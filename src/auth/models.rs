@@ -97,11 +97,25 @@ impl From<TeamMember> for TeamMemberResponse {
 /// every request (`crate::auth::platform_admin`) — not of the row, so it is merged into the
 /// serialized object, which is exactly where the SPA reads it (`STATE.user`, taken from
 /// `data.team_member`).
-pub fn team_member_payload(user: TeamMember, platform_admin: bool) -> Value {
+pub fn team_member_payload(
+    user: TeamMember,
+    platform_admin: bool,
+    account_name: Option<&str>,
+) -> Value {
     let mut body = serde_json::to_value(TeamMemberResponse::from(user))
         .unwrap_or_else(|_| Value::Object(Map::new()));
     if let Some(obj) = body.as_object_mut() {
         obj.insert("platform_admin".to_string(), Value::Bool(platform_admin));
+        // THE ACCOUNT'S OWN NAME (kanban cron 2026-12-07). The console has always read
+        // `user.account_name` (core.js/billing.js build the operator-facing plan-request note from
+        // `user.company || user.account_name`), but no auth payload ever carried the field — so a
+        // request filed by a customer who left the optional Company blank reached the operator's
+        // queue and alert mail as "Workspace: (unnamed)" while the account had a perfectly good
+        // name. Resolved from `tenants.name` by the caller (the tenant is the ACCOUNT in this app);
+        // omitted entirely when the row is gone, so a stale session keeps its old shape.
+        if let Some(name) = account_name {
+            obj.insert("account_name".to_string(), Value::String(name.to_string()));
+        }
     }
     body
 }
