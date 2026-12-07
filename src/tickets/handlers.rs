@@ -776,8 +776,7 @@ pub async fn public_support_request(
     State(s): State<AppState>,
     Json(body): Json<super::models::PublicSupportRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let email = crate::security::email_addr::normalize(&body.email)
-        .map_err(|e| AppError::BadRequest(format!("{e} — we need an address we can reply to")))?;
+    let email = crate::lead_capture::email("Email", &body.email)?;
     // A message pasted out of an email, a spreadsheet or another desk can carry an INVISIBLE NUL
     // byte, which Postgres cannot store in a text column: THIS public door answered
     // `500 {"code":500,"error":true,"message":"Database error"}` with nothing written and no field
@@ -1144,8 +1143,7 @@ pub async fn public_plan_request(
     State(s): State<AppState>,
     Json(body): Json<super::models::PublicPlanRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let email = crate::security::email_addr::normalize(&body.email)
-        .map_err(|e| AppError::BadRequest(format!("{e} — we need an address we can reply to")))?;
+    let email = crate::lead_capture::email("Email", &body.email)?;
     let name = cap_chars(
         &crate::security::free_text::strip_nul(body.name.as_deref().unwrap_or("")),
         120,
@@ -1383,6 +1381,16 @@ pub async fn public_contact_form(
     let priority = body.priority.unwrap_or_else(|| "medium".to_string());
     let name = body.name.unwrap_or_else(|| "Website Visitor".to_string());
     let email = body.email.unwrap_or_default();
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
+    // A visitor typed their own details into a public form: the email must be an address and the
+    // name must be a name, refused with the contract's own sentence as a 422. An empty email stays
+    // allowed here (the form treats it as optional) but a PRESENT one is never stored unchecked.
+    let email = if email.trim().is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::email("Email", &email)?
+    };
+    let name = crate::lead_capture::person_name("Name", &name)?;
     // An unauthenticated door: a message pasted out of a spreadsheet, an email or another desk can
     // carry an INVISIBLE NUL byte, which Postgres cannot store — the INSERT then answered
     // `500 {"code":500,"error":true,"message":"Database error"}` and the visitor's message was lost
@@ -1420,6 +1428,16 @@ pub async fn public_submit_ticket(
     let priority = body.priority.unwrap_or_else(|| "medium".to_string());
     let name = body.name.unwrap_or_else(|| "Website Visitor".to_string());
     let email = body.email.unwrap_or_default();
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
+    // A visitor typed their own details into a public form: the email must be an address and the
+    // name must be a name, refused with the contract's own sentence as a 422. An empty email stays
+    // allowed here (the form treats it as optional) but a PRESENT one is never stored unchecked.
+    let email = if email.trim().is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::email("Email", &email)?
+    };
+    let name = crate::lead_capture::person_name("Name", &name)?;
     // The embedded widget's own submit arm — also unauthenticated, also a text column: the same
     // invisible NUL byte 500'd it (`Database error`, nothing written). Stripped here; visible
     // characters and line breaks are kept as the visitor typed them.

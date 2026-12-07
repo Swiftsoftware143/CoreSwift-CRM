@@ -186,34 +186,92 @@ pub async fn prequal_submit(
     Path(slug): Path<String>,
     Json(req): Json<SubmitRequest>,
 ) -> Result<Response, AppError> {
-    let email = req.email.trim().to_lowercase();
-    if !email.contains('@') || email.len() < 5 {
-        return Err(AppError::Validation("A valid email is required".into()));
-    }
-    let form: Option<(Uuid, Uuid, String, Value, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, tenant_id, title, answer_map, pipeline_id, stage_id FROM prequal_forms
-         WHERE lower(slug) = lower($1) AND is_active = true",
-    )
-    .bind(slug.trim())
-    .fetch_optional(&state.db)
-    .await?;
-    let (form_id, tenant, title, answer_map, pipeline_id, stage_id) =
+    let form: Option<(Uuid, Uuid, String, Value, Option<Uuid>, Option<Uuid>, Value)> =
+        sqlx::query_as(
+            "SELECT id, tenant_id, title, answer_map, pipeline_id, stage_id, questions
+               FROM prequal_forms
+              WHERE lower(slug) = lower($1) AND is_active = true",
+        )
+        .bind(slug.trim())
+        .fetch_optional(&state.db)
+        .await?;
+    let (form_id, tenant, title, answer_map, pipeline_id, stage_id, questions) =
         form.ok_or_else(|| AppError::NotFound("This form does not exist".to_string()))?;
 
     let answers = req.answers.unwrap_or_else(|| json!({}));
-    let (first_name, last_name) = match req.name.as_deref().map(str::trim).filter(|v| !v.is_empty())
-    {
-        Some(name) => {
-            let mut parts = name.splitn(2, ' ');
-            (
-                parts.next().unwrap_or("Lead").to_string(),
-                parts.next().unwrap_or("").trim().to_string(),
-            )
-        }
-        None => {
-            let local = email.split('@').next().unwrap_or("lead").to_string();
-            (local, String::new())
-        }
+
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
+    // `/opt/swift/docs/lead-capture-contract.md` is a constant, not a per-app choice. The five
+    // standard fields are recognised from the question LABELS alone — a form that asks "Mobile"
+    // writes the phone and one that asks "Company" writes the business — and a question that is none
+    // of the five is preserved under its own label in `custom_fields`, never dropped. Every value is
+    // validated HERE, server-side, and refused with the contract's own sentence: this public door
+    // used to accept any string containing `@` and stored it verbatim.
+    let labelled: Vec<(String, String)> = questions
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|q| {
+                    let key = q.get("key").and_then(Value::as_str)?;
+                    let label = q
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .filter(|l| !l.trim().is_empty())
+                        .unwrap_or(key);
+                    let text = answers
+                        .get(key)
+                        .map(crate::lead_capture::answer_text)
+                        .unwrap_or_default();
+                    if text.is_empty() {
+                        None
+                    } else {
+                        Some((label.trim().to_string(), text))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mapped = crate::lead_capture::map_labelled(labelled);
+
+    // Email: the request's own field wins; a question labelled "Work email" answers when it is blank.
+    let raw_email = if req.email.trim().is_empty() {
+        mapped.email.clone().unwrap_or_default()
+    } else {
+        req.email.clone()
+    };
+    let email = crate::lead_capture::email("Email", &raw_email)?;
+
+    let submitted = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|n| crate::lead_capture::person_name("Name", n))
+        .transpose()?;
+    let (first_name, last_name) = match submitted.as_deref() {
+        Some(name) => crate::lead_capture::split_name(name),
+        None => match mapped.first_name.as_deref() {
+            Some(name) => {
+                let first = crate::lead_capture::person_name("First name", name)?;
+                match mapped.last_name.as_deref() {
+                    Some(last) => (first, crate::lead_capture::person_name("Last name", last)?),
+                    None => crate::lead_capture::split_name(&first),
+                }
+            }
+            None => (
+                email.split('@').next().unwrap_or("lead").to_string(),
+                String::new(),
+            ),
+        },
+    };
+    let phone = match mapped.phone.as_deref() {
+        Some(p) => crate::lead_capture::phone("Phone", p)?,
+        None => None,
+    };
+    let company = match mapped.business_name.as_deref() {
+        Some(b) => crate::lead_capture::business_name(b)?,
+        None => None,
     };
 
     let mut tx = state.db.begin().await?;
@@ -231,6 +289,9 @@ pub async fn prequal_submit(
                 "UPDATE contacts SET
                     first_name = CASE WHEN btrim(first_name) = '' THEN $2 ELSE first_name END,
                     last_name = CASE WHEN btrim(last_name) = '' THEN $3 ELSE last_name END,
+                    -- A valid stored value is never overwritten by an empty one (contract §2).
+                    phone = COALESCE($6, phone),
+                    company = COALESCE($7, company),
                     metadata = COALESCE(metadata, '{}'::jsonb) || $4::jsonb,
                     updated_at = NOW()
                  WHERE id = $1 AND tenant_id = $5",
@@ -240,6 +301,8 @@ pub async fn prequal_submit(
             .bind(&last_name)
             .bind(json!({"prequal_form": slug.trim(), "prequal_answers": answers.clone()}))
             .bind(tenant)
+            .bind(&phone)
+            .bind(&company)
             .execute(&mut *tx)
             .await?;
             id
@@ -247,20 +310,56 @@ pub async fn prequal_submit(
         None => {
             sqlx::query_scalar(
                 "INSERT INTO contacts
-                (id, tenant_id, email, first_name, last_name, source, metadata)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
+                (id, tenant_id, email, first_name, last_name, phone, company, source, metadata)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
             )
             .bind(Uuid::new_v4())
             .bind(tenant)
             .bind(&email)
             .bind(&first_name)
             .bind(&last_name)
+            .bind(&phone)
+            .bind(&company)
             .bind(format!("prequal:{}", slug.trim()))
             .bind(json!({"prequal_form": slug.trim(), "prequal_answers": answers.clone()}))
             .fetch_one(&mut *tx)
             .await?
         }
     };
+
+    // ── A CUSTOM ANSWER IS KEPT, NOT DROPPED (contract §4 check 5) ──────────────────────────────
+    // "What's your goal?" is not one of the five standard fields, so it becomes a custom field on the
+    // contact under the label the form printed, and its value is written beside it. Before this the
+    // answer lived only in `prequal_submissions.answers`, so it never appeared on the contact card.
+    for (label, value) in &mapped.custom {
+        let key = crate::external_api::normalize_key(label);
+        if key.is_empty() {
+            continue;
+        }
+        let field_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO contact_custom_fields (id, tenant_id, key, label, field_type, source_app)
+             VALUES ($1, $2, $3, $4, 'text', 'growth-prequal')
+             ON CONFLICT (tenant_id, key) DO UPDATE SET updated_at = NOW()
+             RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(tenant)
+        .bind(&key)
+        .bind(label)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO contact_field_values (id, contact_id, field_id, value)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (contact_id, field_id) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+        )
+        .bind(Uuid::new_v4())
+        .bind(contact_id)
+        .bind(field_id)
+        .bind(value)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     // Answer → tag map. Each entry is {question, equals, tag_id?, stage_id?}; a tag that does not
     // belong to this workspace is skipped rather than attached.

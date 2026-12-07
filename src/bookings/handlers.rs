@@ -856,6 +856,39 @@ async fn insert_booking(
     cal: BookingCalendar,
     body: CreateBookingRequest,
 ) -> Result<(SlotBooking, i32, Option<String>), AppError> {
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ───────────────────────────────────────
+    // ONE booking writer serves both public doors (the legacy slug arm and the Host-scoped hosted
+    // page), so the rule lives HERE and every caller answers the same 422 sentence:
+    // `/opt/swift/docs/lead-capture-contract.md`. Before this, a hosted booking accepted
+    // `contains('@')` and five characters, and no phone was ever looked at.
+    let mut body = body;
+    body.contact_email = crate::lead_capture::email("Email", &body.contact_email)?;
+    if let Some(p) = body
+        .contact_phone
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        body.contact_phone = crate::lead_capture::phone("Phone", p)?;
+    } else {
+        body.contact_phone = None;
+    }
+    if let Some(n) = body
+        .contact_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        body.contact_name = Some(crate::lead_capture::person_name("Name", n)?);
+    }
+    // This door's own form asks for the business name and marks it required (a directory enquiry
+    // needs to name the business). A blank one is refused in the same voice; a present one obeys the
+    // contract's length and control-character rule.
+    body.business_name =
+        crate::lead_capture::business_name(&body.business_name)?.ok_or_else(|| {
+            AppError::Validation("Business name: Please enter your business name.".into())
+        })?;
+
     // Look up slot — by ID if provided, otherwise use slot_name or default to listed
     let slot = if let Some(slot_id) = body.slot_id {
         sqlx::query_as::<_, CalendarSlot>(

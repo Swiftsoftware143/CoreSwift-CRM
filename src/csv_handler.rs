@@ -49,24 +49,11 @@ const PREVIEW_ROWS: usize = 5;
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-/// Simple email format check. Returns true if the string looks like an email.
-fn is_valid_email(email: &str) -> bool {
-    let email = email.trim();
-    if email.is_empty() || !email.contains('@') || !email.contains('.') {
-        return false;
-    }
-    let parts: Vec<&str> = email.split('@').collect();
-    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() {
-        return false;
-    }
-    let domain_parts: Vec<&str> = parts[1].split('.').collect();
-    if domain_parts.len() < 2 || domain_parts.iter().any(|p| p.is_empty()) {
-        return false;
-    }
-    true
-}
-
-/// Validate a single mapped CSV row. Returns Ok(()) or an error message.
+/// The contract's own validation, applied to one mapped row.
+///
+/// Email, phone, name and business follow `/opt/swift/docs/lead-capture-contract.md` exactly, so an
+/// import refuses the same value with the same sentence as a public form — and the reason names the
+/// row and the field ("Row 7: Email: Please enter an email address like name@example.com.").
 fn validate_row(mapped: &std::collections::HashMap<String, String>) -> Result<(), String> {
     // First name is required
     if mapped.get("first_name").is_none_or(|v| v.trim().is_empty())
@@ -75,12 +62,35 @@ fn validate_row(mapped: &std::collections::HashMap<String, String>) -> Result<()
         return Err("At least one of first_name or last_name is required".into());
     }
 
-    // Email format check (if provided)
-    if let Some(email) = mapped.get("email") {
-        let email = email.trim();
-        if !email.is_empty() && !is_valid_email(email) {
-            return Err(format!("Invalid email format: {}", email));
+    for field in ["first_name", "last_name"] {
+        if let Some(value) = mapped
+            .get(field)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            crate::lead_capture::person_name(field, value).map_err(|r| r.to_string())?;
         }
+    }
+    if let Some(email) = mapped
+        .get("email")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        crate::lead_capture::email("Email", email).map_err(|r| r.to_string())?;
+    }
+    if let Some(phone) = mapped
+        .get("phone")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        crate::lead_capture::phone("Phone", phone).map_err(|r| r.to_string())?;
+    }
+    if let Some(company) = mapped
+        .get("company")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
+    {
+        crate::lead_capture::business_name(company).map_err(|r| r.to_string())?;
     }
 
     Ok(())
@@ -253,7 +263,7 @@ pub async fn import_contacts(
     }
 
     // Build a map from csv_header -> contact_field
-    let mapping_map: std::collections::HashMap<String, String> = mappings
+    let mut mapping_map: std::collections::HashMap<String, String> = mappings
         .iter()
         .map(|m| (m.csv_header.to_lowercase(), m.contact_field.to_lowercase()))
         .collect();
@@ -313,6 +323,35 @@ pub async fn import_contacts(
         .iter()
         .enumerate()
         .map(|(i, h)| (h.clone(), i))
+        .collect();
+
+    // ── THE FIVE STANDARD FIELDS AUTO-MAP FROM THEIR LABELS (contract §1) ───────────────────────
+    // A column the caller did not map is still recognised by its own name: "Work email", "Cell",
+    // "Company name" land in the standard columns instead of being invented as custom fields. An
+    // explicit mapping always wins.
+    for header in &headers {
+        if mapping_map.contains_key(header) {
+            continue;
+        }
+        if let Some(field) = crate::lead_capture::builtin_key(header) {
+            mapping_map.insert(header.clone(), field.to_string());
+        }
+    }
+
+    // Every column the mapping does NOT name is preserved under its own header (contract §4 check
+    // 5: "a custom question with no mapping ends up in custom_fields"). Empty cells are skipped.
+    let custom_columns: Vec<(String, usize)> = headers
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| !mapping_map.contains_key(*h))
+        .map(|(i, _)| {
+            let label = raw_headers
+                .get(i)
+                .map(|h| h.trim().to_string())
+                .unwrap_or_default();
+            (label, i)
+        })
+        .filter(|(label, _)| !label.is_empty())
         .collect();
 
     // Usage ceiling (`limit_max_contacts`): a bulk import is still an ADD, so it is gated the same
@@ -431,11 +470,12 @@ pub async fn import_contacts(
             .map(|v| v.trim())
             .filter(|v| !v.is_empty());
 
-        let result = sqlx::query(
+        let result: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
             r#"INSERT INTO contacts
                (id, tenant_id, email, phone, first_name, last_name, company, title, notes,
                 address_line1, address_line2, city, state, postal_code, country, gender, is_active)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,true)"#,
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,true)
+               RETURNING id"#,
         )
         .bind(Uuid::new_v4())
         .bind(account_id)
@@ -453,14 +493,51 @@ pub async fn import_contacts(
         .bind(postal_code)
         .bind(country)
         .bind(gender)
-        .execute(&app_state.db)
+        .fetch_one(&app_state.db)
         .await;
 
         match result {
-            Ok(_) => {
+            Ok(contact_id) => {
                 imported += 1;
                 // one more row now exists, so the ceiling is re-checked against the real count
                 contact_usage += 1;
+                // ── A COLUMN THE MAPPING DID NOT NAME IS KEPT, NOT DROPPED (contract §4 check 5) ──
+                // The cell becomes a custom field on the contact under the column's own header.
+                // Before this, an unmapped column was simply never read.
+                for (header, idx) in &custom_columns {
+                    let value = record.get(*idx).map(str::trim).unwrap_or("");
+                    if value.is_empty() {
+                        continue;
+                    }
+                    let key = crate::external_api::normalize_key(header);
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let field_id = match crate::external_api::ensure_field(
+                        &app_state, account_id, &key, header, "text", "import",
+                    )
+                    .await
+                    {
+                        Ok(id) => id,
+                        Err(e) => {
+                            errors.push(format!(
+                                "Row {}: custom field '{}' could not be stored: {}",
+                                row_num, header, e
+                            ));
+                            continue;
+                        }
+                    };
+                    if let Err(e) = crate::external_api::set_field_value(
+                        &app_state, contact_id, field_id, value,
+                    )
+                    .await
+                    {
+                        errors.push(format!(
+                            "Row {}: custom field '{}' value could not be stored: {}",
+                            row_num, header, e
+                        ));
+                    }
+                }
             }
             Err(e) => {
                 errors.push(format!("Row {}: DB error: {}", row_num, e));

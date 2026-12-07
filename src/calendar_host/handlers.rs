@@ -888,16 +888,9 @@ pub async fn public_book(
     if body.calendar_slug.is_empty() {
         return Err(AppError::Validation("Choose a calendar".into()));
     }
-    if body.business_name.trim().is_empty() {
-        return Err(AppError::Validation(
-            "Your business name is required".into(),
-        ));
-    }
-    if !body.contact_email.contains('@') || body.contact_email.len() < 5 {
-        return Err(AppError::Validation(
-            "A valid email address is required".into(),
-        ));
-    }
+    // The email, phone, name and business rules are NOT re-implemented here: the one booking writer
+    // (`bookings::handlers::insert_booking`) enforces the fleet lead-capture contract, so this door
+    // and the legacy slug door answer the identical 422 sentence and can never drift apart.
     let (booking, slot_position, _tag) =
         crate::bookings::handlers::create_booking_for_tenant(&s.db, host.tenant_id, body).await?;
     Ok((

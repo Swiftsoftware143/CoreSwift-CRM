@@ -62,6 +62,7 @@ pub mod inbound;
 pub mod industries;
 pub mod integration_center;
 pub mod integrations;
+pub mod lead_capture;
 pub mod lists;
 pub mod lists_internal;
 pub mod mail_compliance;

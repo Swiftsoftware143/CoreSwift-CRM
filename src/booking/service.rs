@@ -1549,13 +1549,24 @@ pub async fn create_order(
     input: NewOrder,
 ) -> Result<OrderWithBookings> {
     validate_items(&input.items)?;
-    let name = input.customer_name.trim();
-    let email = input.customer_email.trim().to_lowercase();
-    if name.is_empty() || !email.contains('@') {
-        return Err(BookingError::invalid(
-            "customer_name and a valid customer_email are required",
-        ));
-    }
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
+    // `/opt/swift/docs/lead-capture-contract.md`: the public booking page is a lead door, so it
+    // enforces the SAME email/phone/name/business rules and the SAME sentences as every other app.
+    // Before this the check was `email.contains('@')` — `name@example` was captured as a real buyer.
+    let name = crate::lead_capture::person_name("Name", &input.customer_name)
+        .map_err(|r| BookingError::invalid(r.to_string()))?;
+    let email = crate::lead_capture::email("Email", &input.customer_email)
+        .map_err(|r| BookingError::invalid(r.to_string()))?;
+    let phone = match input.phone.as_deref() {
+        Some(p) => crate::lead_capture::phone("Phone", p)
+            .map_err(|r| BookingError::invalid(r.to_string()))?,
+        None => None,
+    };
+    let company = match input.company.as_deref() {
+        Some(c) => crate::lead_capture::business_name(c)
+            .map_err(|r| BookingError::invalid(r.to_string()))?,
+        None => None,
+    };
     // MANDATORY ANSWERS ARE ENFORCED HERE (2026-11-23). The form may ask for a company name and mark
     // it required; an order without it is refused with the field's own label, not a generic 400 — and
     // refused on the SERVER, because a browser check is advice, not a rule.
@@ -1607,7 +1618,7 @@ pub async fn create_order(
     // route serves real customers). A real sponsor is captured exactly as before; a synthetic one still
     // gets the order it asked for and nothing else. `contact_id` stays whatever the caller passed, so
     // the order still names its buyer.
-    let probe_reason = crate::security::probe_addr::synthetic_requester(&email, name);
+    let probe_reason = crate::security::probe_addr::synthetic_requester(&email, &name);
     // Whether THIS booking brought the contact into existence. The `contact.created` event is
     // dispatched after the commit for a genuinely new contact only (kanban t_d4396db5): a rebooking by
     // an existing sponsor must never re-run lead automations ("New lead — warm" would re-tag them).
@@ -1626,17 +1637,9 @@ pub async fn create_order(
             let last = parts.next().unwrap_or("").trim().to_string();
             (first, last)
         };
-        let (first_name, last_name) = split(name);
-        let phone = input
-            .phone
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty());
-        let company = input
-            .company
-            .as_deref()
-            .map(str::trim)
-            .filter(|c| !c.is_empty());
+        let (first_name, last_name) = split(&name);
+        let phone = phone.as_deref();
+        let company = company.as_deref();
 
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
             .bind(format!("{}:{}", cal.tenant_id, email))
@@ -1754,7 +1757,7 @@ pub async fn create_order(
     .bind(q.bundle_id)
     .bind(hold_until)
     .bind(input.notes.clone().unwrap_or_default())
-    .bind(input.phone.as_deref().map(str::trim).filter(|p| !p.is_empty()))
+    .bind(&phone)
     .bind(input.sms_opt_in.unwrap_or(false))
     // The answers, stored beside the order they belong to (validated above, never trusted from the
     // browser alone).
@@ -1835,14 +1838,22 @@ pub async fn create_order(
     // A calendar with no tag, or a tag this account no longer has, changes nothing and fails nothing.
     // ── A CAPTURE'S ANSWERS BECOME CONTACT FIELDS ───────────────────────────────────────────────────
     // David, 2026-11-25: "anywhere that there is a capture the user should be able to create a field".
-    // The booking form already stores free-form answers; when a custom field exists whose key matches an
-    // answer, the answer is stored on the CONTACT too, so it shows on their card without anybody copying it.
-    // An answer with no matching field is left where it is: the order keeps it, nothing is invented.
+    // The booking form already stores free-form answers; an answer that is one of the five standard
+    // fields has already been written to the contact's own columns above. Every OTHER answer is
+    // preserved under the label the form printed (contract §4 check 5) — before this, an answer with
+    // no pre-existing field stayed on the order and never reached the contact card, which is the
+    // "custom field dropped" the fleet contract forbids.
     if let Some(cid) = contact_id {
         let answers = input
             .answers
             .clone()
             .unwrap_or_else(|| serde_json::json!({}));
+        let labels: Vec<(String, String)> =
+            sqlx::query_as("SELECT key, label FROM booking_form_fields WHERE calendar_id = $1")
+                .bind(cal.id)
+                .fetch_all(pool)
+                .await
+                .unwrap_or_default();
         if let Some(map) = answers.as_object() {
             for (key, value) in map {
                 let text = match value {
@@ -1853,6 +1864,12 @@ pub async fn create_order(
                 if text.is_empty() {
                     continue;
                 }
+                let label = labels
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                    .map(|(_, l)| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| key.clone());
                 let matched: Option<Uuid> = sqlx::query_scalar(
                     "SELECT id FROM contact_custom_fields
                       WHERE tenant_id = $1 AND key = $2 AND is_active",
@@ -1862,7 +1879,30 @@ pub async fn create_order(
                 .fetch_optional(pool)
                 .await
                 .unwrap_or(None);
-                if let Some(field_id) = matched {
+                let field_id = match matched {
+                    Some(id) => Some(id),
+                    None => {
+                        let field_key = crate::external_api::normalize_key(&label);
+                        if field_key.is_empty() {
+                            continue;
+                        }
+                        sqlx::query_scalar(
+                            "INSERT INTO contact_custom_fields
+                                 (id, tenant_id, key, label, field_type, source_app)
+                             VALUES ($1, $2, $3, $4, 'text', 'booking')
+                             ON CONFLICT (tenant_id, key) DO UPDATE SET updated_at = now()
+                             RETURNING id",
+                        )
+                        .bind(Uuid::new_v4())
+                        .bind(cal.tenant_id)
+                        .bind(&field_key)
+                        .bind(&label)
+                        .fetch_optional(pool)
+                        .await
+                        .unwrap_or(None)
+                    }
+                };
+                if let Some(field_id) = field_id {
                     let _ = sqlx::query(
                         "INSERT INTO contact_field_values (contact_id, field_id, value)
                          VALUES ($1,$2,$3)

@@ -256,7 +256,7 @@ fn infer_type(v: &Value) -> &'static str {
     }
 }
 
-fn normalize_key(label: &str) -> String {
+pub(crate) fn normalize_key(label: &str) -> String {
     let mut out = String::new();
     for ch in label.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -358,6 +358,34 @@ pub(crate) async fn upsert_contact(
     let country = builtin.get("country").cloned();
     let notes = builtin.get("notes").cloned();
     let source = builtin.get("source").cloned();
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
+    // This is the HUB'S INGEST: every sibling app's captured lead arrives through this one writer.
+    // The contract therefore lives here, so every spoke door — present and future — is refused with
+    // the identical 422 sentence for a malformed address, a phone with letters, an over-long name or
+    // a business name past its bound. Before this, a push stored whatever it was handed: a lead with
+    // `name@example` became a contact nothing could ever mail.
+    let email = match email.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(e) => Some(crate::lead_capture::email("Email", e)?),
+        None => None,
+    };
+    let phone = match phone.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(p) => crate::lead_capture::phone("Phone", p)?,
+        None => None,
+    };
+    let first_name = if first_name.trim().is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::person_name("First name", &first_name)?
+    };
+    let last_name = if last_name.trim().is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::person_name("Last name", &last_name)?
+    };
+    let company = match company.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(c) => crate::lead_capture::business_name(c)?,
+        None => None,
+    };
     // A harness probe is labelled at the HUB (kanban t_538195c3): the ADASwift operator tenant is
     // the SAME tenant every real ADASwift signup arrives through, so excluding it would drop real
     // leads, and blocking the push at the spoke would remove the end-to-end proof of the push
@@ -1045,6 +1073,8 @@ pub async fn external_push_contact(
     // Split into built-in vs custom
     let mut builtin = std::collections::HashMap::new();
     let mut custom = std::collections::HashMap::new();
+    let mut custom_labels: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for (k, v) in obj.iter() {
         // `tenant_id` / `aid` are explicitly IGNORED: the key resolves the tenant, and a
         // body field must never be able to steer a lead into another account. Ignoring it
@@ -1055,12 +1085,19 @@ pub async fn external_push_contact(
         if k.eq_ignore_ascii_case("tenant_id") || k.eq_ignore_ascii_case("aid") {
             continue;
         }
-        let norm = k.to_lowercase();
+        // A LABEL IS A FIELD NAME (contract §1): "Work email" is the email, "Cell phone" is the
+        // phone — the five standard fields auto-map from their synonyms, so a spoke that labels its
+        // own form does not create a parallel custom field for a field the hub already has.
+        let norm = match crate::lead_capture::builtin_key(k) {
+            Some(canonical) => canonical.to_string(),
+            None => k.to_lowercase(),
+        };
         if is_builtin(&norm) {
             if let Some(s) = value_to_string(v) {
                 builtin.insert(norm.clone(), s);
             }
         } else if let Some(s) = value_to_string(v) {
+            custom_labels.insert(norm.clone(), k.trim().to_string());
             custom.insert(norm.clone(), s);
         }
     }
@@ -1136,12 +1173,17 @@ pub async fn external_push_contact(
 
     // Custom data points -> auto-provision fields + store values
     let mut created_fields: Vec<Value> = vec![];
-    for (label, val) in custom.iter() {
-        let key = normalize_key(label);
+    for (key, val) in custom.iter() {
+        let label = custom_labels
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| key.clone());
+        let field_key = normalize_key(&label);
         let field_type = infer_type(&Value::String(val.clone()));
-        let field_id = ensure_field(&s, tenant_id, &key, label, field_type, &source_app).await?;
+        let field_id =
+            ensure_field(&s, tenant_id, &field_key, &label, field_type, &source_app).await?;
         set_field_value(&s, contact_id, field_id, val).await?;
-        created_fields.push(json!({ "key": key, "label": label, "type": field_type }));
+        created_fields.push(json!({ "key": field_key, "label": label, "type": field_type }));
     }
 
     Ok((
