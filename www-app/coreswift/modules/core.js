@@ -1235,6 +1235,43 @@ async function requestPlanChange(idx, btn) {
 // plan carried such a link, so it counted as a payable plan and a buyer who pressed "Open payment
 // page" landed on a host that does not resolve. Server-verified `dead` verdicts are the other half
 // (`/billing/readiness` on the admin console); this helper refuses what a link obviously is not.
+// THE CARD DOOR (kanban t_da0e10b9, completed 2026-12-07). The modal has offered a "Pay by card"
+// / "Pay yearly" button since the till was built, bound to `payByCard` — and that function was
+// never written, so the press threw `ReferenceError: payByCard is not defined` and NOTHING happened:
+// no request, no sentence, a dead money button on every install that configures a processor. This is
+// the missing half. It mints a real provider session for THIS plan (`POST /billing/checkout/session`
+// prices the plan row itself — never this page) and sends the buyer to the processor's own page; the
+// plan is seated by the processor's SIGNED WEBHOOK, not by the return URL. Every refusal (no
+// processor, plan off sale, $0 plan) is painted in the CARD'S OWN note, verbatim, and the button is
+// left usable beside it so the buyer can fall back to "Request this plan". Nothing is charged here.
+async function payByCard(idx, btn) {
+  const plans = window.__csUpgradePlans || [];
+  const p = plans[idx];
+  if (!p) return;
+  const note = document.querySelector('[data-pay-note="' + idx + '"]');
+  const wantYearly = !!(btn && btn.getAttribute('data-pay-interval') === 'year');
+  const interval = wantYearly ? 'yearly' : 'monthly';
+  const original = btn ? btn.textContent : '';
+  const say = (msg) => {
+    if (note) { note.textContent = msg; note.style.display = 'block'; }
+    if (btn) { btn.disabled = false; btn.textContent = original; }
+  };
+  if (btn) { btn.disabled = true; btn.textContent = 'Opening secure checkout…'; }
+  if (note) { note.style.display = 'none'; note.textContent = ''; }
+  try {
+    const d = await API.call('POST', '/billing/checkout/session',
+      { plan_slug: p.slug || '', interval: interval });
+    const url = d && typeof d.url === 'string' ? d.url.trim() : '';
+    if (!url) { say('The checkout did not return a payment page, so nothing was charged. Press "Request this plan" and our team will take it from here.'); return; }
+    // The provider's own page. A redirect that the browser refuses (a bad URL) must never leave the
+    // buyer staring at a disabled button, so the failure arm says what happened and re-arms it.
+    try { window.location.href = url; }
+    catch (_) { say('Could not open the secure checkout page. Press "Request this plan" and our team will take it from here.'); }
+  } catch (e) {
+    say(e && e.message ? e.message : 'The secure checkout could not be started, so nothing was charged.');
+  }
+}
+
 async function openUpgradeModal() {
   let plansHtml = '<div class="loading-wrap"><div class="spinner"></div> Loading plans...</div>';
   showModal('Compare Plans', plansHtml, '', true);
