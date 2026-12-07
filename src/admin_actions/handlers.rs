@@ -834,13 +834,23 @@ pub async fn list_all_portfolio_companies(
         description: Option<String>,
         is_active: bool,
         created_at: chrono::DateTime<chrono::Utc>,
+        /// The plan the company's OWN account is seated on (`tenant_plans` active row), by NAME.
+        /// `None` when the company has no account yet or holds no seated plan — the console prints
+        /// a dash rather than inventing a tier. Measured 2026-12-07: every portfolio company's
+        /// account is seated on Agency, but the operator's list showed no plan at all, so "what is
+        /// this company on?" needed a click into its own billing screen.
+        plan: Option<String>,
     }
 
     let companies = sqlx::query_as::<_, PortfolioRow>(
         r#"SELECT p.id, p.tenant_id, p.account_tenant_id,
                   t.name AS account_name,
                   (SELECT COUNT(*) FROM users u WHERE u.tenant_id = p.account_tenant_id) AS user_count,
-                  p.name, p.slug, p.email, p.description, p.is_active, p.created_at
+                  p.name, p.slug, p.email, p.description, p.is_active, p.created_at,
+                  (SELECT pl.name FROM tenant_plans tp
+                     JOIN plans pl ON pl.id = tp.plan_id
+                    WHERE tp.tenant_id = p.account_tenant_id AND tp.status = 'active'
+                    ORDER BY tp.created_at DESC LIMIT 1) AS plan
              FROM portfolio_companies p
              LEFT JOIN tenants t ON t.id = p.account_tenant_id
             ORDER BY p.name ASC"#,

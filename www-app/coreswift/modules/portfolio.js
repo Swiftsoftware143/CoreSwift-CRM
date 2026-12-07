@@ -251,6 +251,9 @@ TAB_LOADERS['portfolio'] = async () => {
         escapeHtml(c.name || '—'),
         escapeHtml(c.slug || '—'),
         escapeHtml(c.email || '—'),
+        c.plan
+          ? '<span class="badge badge-primary" title="The plan this company&#39;s own account is on">' + escapeHtml(c.plan) + '</span>'
+          : '<span style="color:var(--text-muted)">—</span>',
         c.is_active ? '<span class="badge badge-success">active</span>' : '<span class="badge badge-muted">inactive</span>',
         escapeHtml(c.created_at ? new Date(c.created_at).toLocaleDateString() : '—'),
         (openable
@@ -259,7 +262,7 @@ TAB_LOADERS['portfolio'] = async () => {
         `<button class="btn btn-ghost btn-xs" data-ops="portfolio-targets-open" onclick="showTargetsModal('${c.id}','${escapeHtmlAttr(c.name || '')}')">Targets</button>`
         ];
       });
-      el.innerHTML = dataTable(['Company','Slug','Email','Status','Created',''], rows,
+      el.innerHTML = dataTable(['Company','Slug','Email','Plan','Status','Created',''], rows,
         'No portfolio companies yet — add one, or run a cross-app sync.');
     } catch(e) {
       el.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('the portfolio'))}</p></div></div>`;
