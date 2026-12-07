@@ -428,60 +428,89 @@ button:disabled{opacity:.6;cursor:not-allowed}
   // Did the account's plan request actually reach the team? The API answers `plan_request` only when
   // it FILED one (or found the same tier already open on the queue), so this sentence can never claim
   // an ask that was not made (kanban t_71a3a39f).
-  // A tier the price list prints but the app does not sell yet files NOTHING in the register POST:
-  // measured 2026-11-15, `plan_slug=starter` answers `plan_request {status: filed}` while
-  // `plan_slug=inbox` (the $1 plan, page live at /inbox) answers `plan_request: null`. The visitor
-  // was then told to send the request themselves — an ask that depends on a second click most people
-  // never make. This files it for them through the PUBLIC support door
-  // (POST /api/public/support-request, which dedupes one email+subject per hour), and only claims it
-  // once that door has answered 2xx.
+  // A tier the price list prints but this app does not sell files NOTHING in the register POST, so
+  // the request has to be filed from here. It goes through the DEDICATED public plan door
+  // (POST /api/public/plan-request), the same one the served $1 Inbox page posts to, because that
+  // door writes `source = 'plan_request'` AND `plan_slug` — the pair the operator's plan-request
+  // queue reads. It used to post to /api/public/support-request, which writes `source = 'form'` with
+  // the tier named only in prose (kanban t_42872c18): demand for that tier then never appeared as
+  // demand, which is the one number that decides when a plan goes on sale.
   var PLAN_ASK = false;
   function askTeamForPlan(who) {
     if (PLAN_ASK || !PLAN) return;
     PLAN_ASK = true;
-    fetch('/api/public/support-request', {
+    var pill = document.getElementById('rgPlanNote');
+    // Say what is happening BEFORE the call, so a slow network leaves the visitor holding a true
+    // sentence rather than an empty box.
+    if (pill) {
+      pill.textContent = 'Sending your ' + planLabel() + ' plan request to the CoreSwift team…';
+      pill.style.display = 'block';
+    }
+    fetch('/api/public/plan-request', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify({
         name: (who && who.name) || '',
         email: (who && who.email) || '',
-        subject: planLabel() + ' plan request',
-        body: 'I started a free account from the ' + planLabel() + ' page and would like the '
-          + planLabel() + ' plan switched on when it is available. My workspace is '
-          + ((who && who.ws) || 'the one I just created') + '.'
+        plan_slug: PLAN,
+        note: 'I started a free account from the ' + planLabel() + ' page and would like the '
+          + planLabel() + ' plan switched on'
+          + (CYCLE === 'yearly' ? ' on the yearly price' : '')
+          + '. My workspace is ' + ((who && who.ws) || 'the one I just created') + '.'
       })
     }).then(function (r) {
-      if (!r.ok) return null;
-      return r.json().catch(function () { return null; });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
     }).then(function (d) {
-      if (!d) return;
-      var pill = document.getElementById('rgPlanNote');
+      if (!pill) return;
+      var filed = !!(d && (d.status === 'open' || d.status === 'existing'));
+      pill.textContent = '';
+      if (filed) {
+        // `notified:false` means the operator alert was withheld (a test identity); the ROW is the
+        // record either way, so the sentence is the same for a real visitor.
+        pill.appendChild(document.createTextNode(
+          'Your ' + planLabel() + ' plan request is with the CoreSwift team — they will switch it on '
+          + 'and email you. Nothing was charged.'));
+      } else {
+        pill.appendChild(document.createTextNode(
+          'We could not file that automatically. Ask the team to set it up: '));
+        var link = document.createElement('a');
+        link.href = '/contact.html';
+        link.style.fontWeight = '600';
+        link.textContent = 'send the request';
+        pill.appendChild(link);
+        pill.appendChild(document.createTextNode('.'));
+      }
+      pill.style.display = 'block';
+    }).catch(function () {
+      // A network failure is NOT a filed request. Say so and give the manual door.
       if (!pill) return;
       pill.textContent = '';
       pill.appendChild(document.createTextNode(
-        'Your ' + planLabel() + ' plan is not on self-serve checkout yet, so we passed your request '
-        + 'to the CoreSwift team — they will switch it on and email you.'));
+        'We could not reach the team from this page. Ask them here: '));
+      var link = document.createElement('a');
+      link.href = '/contact.html';
+      link.style.fontWeight = '600';
+      link.textContent = 'send the request';
+      pill.appendChild(link);
+      pill.appendChild(document.createTextNode('.'));
       pill.style.display = 'block';
-    }).catch(function () {});
+    });
   }
 
   function notePlanRequest(data, who) {
     if (!data || !data.plan_request || !data.plan_request.plan_name) {
       // The pick was NOT filed (a tier the price list does not sell: no request row, no alert).
-      // Replace the neutral note with what happened and the door that DOES file a request.
+      // Say what is true — the account starts free and the ask is being sent now — and file it.
+      // (This branch used to tell the visitor to "send the request" via /contact.html and then file
+      // it anyway, so a real buyer was invited to submit a second, duplicate ask.)
       if (PLAN) {
         var pill = document.getElementById('rgPlanNote');
         if (pill) {
           pill.textContent = '';
           pill.appendChild(document.createTextNode(
-            'Your ' + planLabel() + ' plan is not on self-serve checkout yet, so it was not passed '
-            + 'automatically. Ask the team to set it up for you: '));
-          var link = document.createElement('a');
-          link.href = '/contact.html';
-          link.style.fontWeight = '600';
-          link.textContent = 'send the request';
-          pill.appendChild(link);
-          pill.appendChild(document.createTextNode('.'));
+            'Your ' + planLabel() + ' plan is not on self-serve checkout yet, so your account '
+            + 'starts free — we are sending your request to the team now.'));
           pill.style.display = 'block';
         }
         // File the ask instead of waiting for the visitor to make a second trip to /contact.html.
