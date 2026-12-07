@@ -142,6 +142,38 @@ pub fn protected_identity(email: &str) -> Option<&'static str> {
     None
 }
 
+/// A RELAY/ROBOT mailbox, by the address's own local part — the narrow set that can never be a
+/// person: a mail daemon, a bounce agent or a DMARC aggregate report address.
+///
+/// Deliberately NOT `helpdesk::junk::sender_is_a_robot`, which also flags `marketing@`, `promo@`
+/// and `digest@` — real mailboxes a business owns, and deleting one of those would remove a
+/// customer. This list is only the arms a human never reads mail from.
+fn robot_relay_address(email: &str) -> Option<&'static str> {
+    let local = email
+        .rsplit_once('@')
+        .map(|(l, _)| l)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let bare = local.split('+').next().unwrap_or(&local);
+    const ROBOT: &[(&str, &str)] = &[
+        ("mailer-daemon", "mail delivery daemon"),
+        ("postmaster", "postmaster mailbox"),
+        ("hostmaster", "hostmaster mailbox"),
+        ("noreply", "no-reply robot"),
+        ("no-reply", "no-reply robot"),
+        ("do-not-reply", "no-reply robot"),
+        ("donotreply", "no-reply robot"),
+        ("dmarc", "DMARC report agent"),
+        ("bounce", "bounce agent"),
+    ];
+    for (prefix, what) in ROBOT {
+        if bare.starts_with(prefix) {
+            return Some(what);
+        }
+    }
+    None
+}
+
 /// Why `email`/`name`/workspace-marker belongs to `tier`, in words an operator can act on.
 pub fn classify(email: Option<&str>, name: &str, probe_harness: Option<&str>) -> (Tier, String) {
     let addr = email.unwrap_or("").trim();
@@ -158,6 +190,13 @@ pub fn classify(email: Option<&str>, name: &str, probe_harness: Option<&str>) ->
                 Tier::B,
                 "machine identity (harness token or harness domain)".to_string(),
             );
+        }
+        // 1b. A RELAY ROBOT proves itself by its OWN local part: `noreply-dmarc-support@…`,
+        //     `mailer-daemon@…`, `postmaster@…`. The mail pipeline already refuses to mint a
+        //     contact from these today; rows that predate that gate are robots too, and counting
+        //     one as a contact is what makes an owner's stored count read high.
+        if let Some(what) = robot_relay_address(addr) {
+            return (Tier::B, format!("machine sender address ({what})"));
         }
     }
 
@@ -340,6 +379,7 @@ const CANDIDATE_FILTER: &str = r#"
     OR lower(c.email) LIKE 'zz%'
     OR lower(c.email) LIKE 'verify%'
     OR lower(c.email) LIKE 'bounce+%'
+    OR lower(c.email) ~ '^(noreply|no-reply|do-not-reply|donotreply|mailer-daemon|postmaster|hostmaster|dmarc|bounce)'
     OR lower(c.email) ~ '@([a-z0-9-]+\.)*(invalid|test|local|localhost)$'
     OR lower(c.email) ~ '@([a-z0-9-]+\.)*example\.(com|net|org)$'
     OR lower(c.email) ~ '@([a-z0-9-]+\.)*(swiftsoftware\.(dev|net|local)|local\.coreswift)$'
