@@ -208,6 +208,10 @@ pub async fn create_webhook(
     if r.name.is_empty() || r.url.is_empty() {
         return Err(AppError::Validation("Name and url required".into()));
     }
+    // S7: a destination is refused at the CONSOLE, with a 400 naming the rule, instead of being
+    // stored and failing on the first delivery. https only, no credentials in the URL, and no
+    // loopback/link-local/metadata host — the sender re-checks at connect time.
+    let url = crate::security::ssrf::check_url(&r.url)?.to_string();
     // Seal the signing secret at rest (t_6718dc86). An empty/absent secret stays NULL.
     let stored_secret = match r.secret.as_deref().filter(|v| !v.is_empty()) {
         Some(plain) => Some(crate::secret_box::seal(t, plain)?),
@@ -216,7 +220,7 @@ pub async fn create_webhook(
     // `events` is NOT NULL DEFAULT '{}' in the schema, so binding the request's Option directly
     // stored SQL NULL and answered 500 on any create that omitted the array (t_6718dc86).
     let row = sqlx::query_as::<_, Webhook>("INSERT INTO webhook_endpoints(id,tenant_id,name,url,secret,events,retry_count,timeout_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *")
-        .bind(Uuid::new_v4()).bind(t).bind(&r.name).bind(&r.url).bind(&stored_secret).bind(r.events.unwrap_or_default()).bind(r.retry_count.unwrap_or(3)).bind(r.timeout_ms.unwrap_or(30_000)).fetch_one(&s.db).await?;
+        .bind(Uuid::new_v4()).bind(t).bind(&r.name).bind(&url).bind(&stored_secret).bind(r.events.unwrap_or_default()).bind(r.retry_count.unwrap_or(3)).bind(r.timeout_ms.unwrap_or(30_000)).fetch_one(&s.db).await?;
     Ok((StatusCode::CREATED, Json(webhook_json(&row))))
 }
 
@@ -227,6 +231,11 @@ pub async fn update_webhook(
     Json(r): Json<UpdateWebhookRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    // S7 at update time too: an edit can otherwise bypass the create-time rule.
+    let url = match r.url.as_deref() {
+        Some(raw) => Some(crate::security::ssrf::check_url(raw)?.to_string()),
+        None => None,
+    };
     // A client that round-trips the value it was shown would otherwise overwrite the real secret
     // with the MASK (the same guard the provider-key upsert uses).
     let stored_secret = match r.secret.as_deref().filter(|v| !v.is_empty()) {
@@ -255,7 +264,7 @@ pub async fn update_webhook(
         }
     };
     let row = sqlx::query_as::<_, Webhook>("UPDATE webhook_endpoints SET name=COALESCE($1,name), url=COALESCE($2,url), secret=COALESCE($3,secret), events=COALESCE($4,events), retry_count=COALESCE($5,retry_count), timeout_ms=COALESCE($6,timeout_ms), is_active=COALESCE($7,is_active), updated_at=NOW() WHERE id=$8 AND tenant_id=$9 RETURNING *")
-        .bind(&r.name).bind(&r.url).bind(&stored_secret).bind(&r.events).bind(r.retry_count).bind(r.timeout_ms).bind(r.is_active).bind(id).bind(t).fetch_optional(&s.db).await?.ok_or(AppError::NotFound(format!("Webhook {id} not found")))?;
+        .bind(&r.name).bind(&url).bind(&stored_secret).bind(&r.events).bind(r.retry_count).bind(r.timeout_ms).bind(r.is_active).bind(id).bind(t).fetch_optional(&s.db).await?.ok_or(AppError::NotFound(format!("Webhook {id} not found")))?;
     Ok(Json(webhook_json(&row)))
 }
 

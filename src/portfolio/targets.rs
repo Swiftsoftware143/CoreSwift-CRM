@@ -108,17 +108,6 @@ async fn deliver_rows(
         return report;
     }
 
-    let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(target: "portfolio_targets", error = %e, "could not build the HTTP client");
-            return report;
-        }
-    };
-
     for (company_id, id, tenant_id, name, url, sealed_key, events) in rows {
         if !wants(&events, event) {
             report.skipped += 1;
@@ -139,8 +128,26 @@ async fn deliver_rows(
             "data": payload,
         });
 
+        // S7: a portfolio target is a tenant-supplied destination. Validated and resolved here,
+        // every answer checked, and the client pinned to the inspected address with redirects off.
+        let (url, client) =
+            match crate::security::ssrf::pinned_client(&url, std::time::Duration::from_secs(15))
+                .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    report.failed += 1;
+                    tracing::warn!(
+                        target: "portfolio_targets",
+                        target_id = %id, target_name = %name, %event, error = %e,
+                        "portfolio target refused by the outbound guard; nothing was dialled"
+                    );
+                    continue;
+                }
+            };
+
         let mut req = client
-            .post(&url)
+            .post(url.clone())
             .header("content-type", "application/json")
             .header("user-agent", "CoreSwift-PortfolioTargets/1.0")
             .header("x-coreswift-event", event)

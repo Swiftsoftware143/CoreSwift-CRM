@@ -360,6 +360,8 @@ pub async fn create_target(
             "Name and webhook_url are required".into(),
         ));
     }
+    // S7: refuse a non-https / internal destination at the console (400), not on the first send.
+    let webhook_url = crate::security::ssrf::check_url(&req.webhook_url)?.to_string();
     // `integration_targets.provider` is NOT NULL — a request without it used to reach the INSERT and
     // come back as a bare 500 "Database error". Validate it where the caller can act on it.
     let provider = req.provider.as_deref().unwrap_or("").trim().to_string();
@@ -384,7 +386,7 @@ pub async fn create_target(
     .bind(id)
     .bind(&req.name)
     .bind(&provider)
-    .bind(&req.webhook_url)
+    .bind(&webhook_url)
     .bind(&stored_api_key)
     .bind(&req.events)
     .fetch_one(&s.db)

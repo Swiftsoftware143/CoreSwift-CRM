@@ -3,4 +3,5 @@
 pub mod email_addr;
 pub mod free_text;
 pub mod probe_addr;
+pub mod ssrf;
 pub mod tag_name;

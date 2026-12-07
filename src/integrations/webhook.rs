@@ -106,15 +106,6 @@ pub async fn dispatch_webhook(db: &PgPool, tenant_id: Uuid, event: &str, payload
 }
 
 async fn deliver(db: &PgPool, endpoint: &Endpoint, event: &str, payload: &Value) {
-    // A row whose url is not an http(s) URL (a canary/placeholder value) must never be dialled.
-    let url = match reqwest::Url::parse(endpoint.url.trim()) {
-        Ok(u) if u.scheme() == "http" || u.scheme() == "https" => u,
-        _ => {
-            tracing::warn!(endpoint = %endpoint.id, "webhook endpoint url is not an http(s) URL; skipping");
-            return;
-        }
-    };
-
     let body = json!({
         "event": event,
         "tenant_id": endpoint.tenant_id,
@@ -140,20 +131,23 @@ async fn deliver(db: &PgPool, endpoint: &Endpoint, event: &str, payload: &Value)
         .then(|| sign(&secret, timestamp, &body_bytes))
         .flatten();
 
-    // Redirects are NOT followed: a registered public host that 30x-es to loopback must not become a
-    // free hop past the endpoint's own destination.
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!(error = %e, "could not build webhook delivery client");
-            return;
-        }
-    };
-
     let timeout = Duration::from_millis(endpoint.timeout_ms.clamp(1, 120_000) as u64);
+
+    // S7: the destination is validated and its host RESOLVED here, every answer checked, and the
+    // client pinned to the inspected address with redirects off. A row written before the save-time
+    // rule existed (plain http, loopback, a canary value) is refused here — before any socket opens.
+    let (url, client) =
+        match crate::security::ssrf::pinned_client(endpoint.url.trim(), timeout).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    endpoint = %endpoint.id,
+                    error = %e,
+                    "webhook destination refused by the outbound guard; nothing was dialled"
+                );
+                return;
+            }
+        };
     let attempts = endpoint.retry_count.clamp(0, 10) + 1;
 
     let mut delivered = false;

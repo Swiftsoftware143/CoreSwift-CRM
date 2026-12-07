@@ -116,6 +116,13 @@ pub async fn test_connection(
 ) -> (bool, String, Option<i64>) {
     let start = std::time::Instant::now();
 
+    // S7 internal door: the fleet's own apps are dialled on the fleet network, but the base URL is
+    // still tenant-supplied, so it must be OURS (loopback/private/docker name, or a SwiftSoftware
+    // domain) before any connector builds a request from it.
+    if let Err(e) = crate::security::ssrf::check_internal_credentials(credentials) {
+        return (false, e, Some(start.elapsed().as_millis() as i64));
+    }
+
     let result = match slug {
         "funnelswift" => funnelswift::test(credentials).await,
         "incentiveswift" => incentiveswift::test(credentials).await,
@@ -136,6 +143,7 @@ pub async fn push_data(
     entity_type: &str,
     data: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    crate::security::ssrf::check_internal_credentials(credentials)?;
     match slug {
         "funnelswift" => funnelswift::push_entity(credentials, entity_type, data).await,
         "incentiveswift" => incentiveswift::push_entity(credentials, entity_type, data).await,
@@ -155,6 +163,7 @@ pub async fn pull_data(
     entity_type: &str,
     filters: &HashMap<String, String>,
 ) -> Result<serde_json::Value, String> {
+    crate::security::ssrf::check_internal_credentials(credentials)?;
     match slug {
         "funnelswift" => funnelswift::pull_entity(credentials, entity_type, filters).await,
         "incentiveswift" => incentiveswift::pull_entity(credentials, entity_type, filters).await,
