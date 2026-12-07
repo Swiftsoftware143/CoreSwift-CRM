@@ -5,6 +5,16 @@
  */
 
 
+// Every value this module puts into innerHTML goes through esc(): the delivery list carries the
+// provider's own error text and the destination address, both free text from the API. The console's
+// other escapers live in a sibling file's scope, so this module carries its own. Without it the whole
+// Monitoring tab threw `esc is not defined` on render (measured 2026-12-07 on the admin console).
+function esc(s) {
+  var d = document.createElement('div');
+  d.textContent = String(s == null ? '' : s);
+  return d.innerHTML;
+}
+
 // ---------------------------------------------------------------- MONITORING
 function monitoringShell() {
   return pageHeader('Monitoring', 'Account health signals and thresholds',
