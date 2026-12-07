@@ -476,9 +476,10 @@ const ADMIN_MENU = [
     { id:'how-customers-pay', icon:'💳', label:'How Customers Pay' },
     { id:'configuration', icon:'⚙️', label:'Configuration' }
   ]},
-  // Customer feedback queue (kanban B209, t_2b4e36f9): idea / bug / complaint from any signed-in
-  // user, read here by the platform operator. Platform-only — tenants never see it.
-  { id:'feedback', icon:'💬', label:'Feedback' }
+  // The feedback queue is ONE entry, near the top of this menu ("THE CUSTOMER'S OWN WORDS",
+  // kanban B209 / t_2b4e36f9). A second { id:'feedback' } used to close this array as well, so the
+  // sidebar painted TWO identical "Feedback" buttons — measured live 2026-12-07 (53 nav items,
+  // 52 unique ids). Do not re-add it here; switchTab('feedback') already has its entry.
 ];
 
 function renderSidebar() {
