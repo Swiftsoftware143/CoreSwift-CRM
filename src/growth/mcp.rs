@@ -10,11 +10,12 @@ use serde_json::{json, Map, Value};
 use crate::mcp_door::forward;
 use crate::AppState;
 
-pub const GROWTH_TOOL_NAMES: [&str; 19] = [
+pub const GROWTH_TOOL_NAMES: [&str; 20] = [
     "coreswift_create_task",
     "coreswift_deal_next_action",
     "coreswift_list_keyword_triggers",
     "coreswift_create_keyword_trigger",
+    "coreswift_update_keyword_trigger",
     "coreswift_enrich_contact",
     "coreswift_fit_contact",
     "coreswift_draft_outreach",
@@ -47,6 +48,7 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
     let reg = add_tool!(reg, state, next_action_spec(), next_action);
     let reg = add_tool!(reg, state, list_triggers_spec(), list_triggers);
     let reg = add_tool!(reg, state, create_trigger_spec(), create_trigger);
+    let reg = add_tool!(reg, state, update_trigger_spec(), update_trigger);
     let reg = add_tool!(reg, state, enrich_spec(), enrich);
     let reg = add_tool!(reg, state, fit_spec(), fit);
     let reg = add_tool!(reg, state, draft_spec(), draft);
@@ -221,6 +223,51 @@ async fn create_trigger(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value,
         ctx,
         "POST",
         "growth/keyword-triggers",
+        Value::Object(body(args, &fields)),
+    )
+    .await
+}
+
+fn update_trigger_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_keyword_trigger",
+        "WRITE. Change one existing reply trigger: its keyword, the canned subject/body, or whether \
+         it fires at all. The tag and the stage move it already carries are kept unless you pass new \
+         ids, so pausing a rule never forces you to retype it. Same handler the console's Edit and \
+         Pause buttons call.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": {"type": "string", "description": "The trigger id from coreswift_list_keyword_triggers."},
+            "keyword": {"type": "string"},
+            "tag_id": {"type": "string"},
+            "stage_id": {"type": "string"},
+            "reply_subject": {"type": "string"},
+            "reply_body": {"type": "string"},
+            "is_active": {"type": "boolean"}
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_trigger(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let trigger = id(args, "id")?;
+    let fields = [
+        "keyword",
+        "tag_id",
+        "stage_id",
+        "reply_subject",
+        "reply_body",
+        "is_active",
+    ];
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("growth/keyword-triggers/{trigger}"),
         Value::Object(body(args, &fields)),
     )
     .await

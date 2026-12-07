@@ -1118,7 +1118,7 @@ async function dlLoadFields() {
     return;
   }
   DLF.rows = rows;
-  const body = '<p style="color:var(--text-secondary);margin:0 0 10px">The extra details this account records on a deal, beyond amount and stage — a drop-off city, a reference number, a date. Ask an AI agent for them by these keys.</p>' +
+  const body = '<p style="color:var(--text-secondary);margin:0 0 10px">The extra details this account records on a deal, beyond amount and stage — a drop-off city, a reference number, a date. Edit one to rename it, change its type or switch it off: values already recorded on deals are kept. Ask an AI agent for them by these keys.</p>' +
     '<div style="margin-bottom:10px"><button type="button" class="btn btn-primary btn-sm" data-dlf-add="1">+ Add a field</button></div>' +
     (rows.length
       ? dataTable(['Name', 'Key', 'Type', 'State', ''], rows.map(function (f) {
@@ -1127,6 +1127,7 @@ async function dlLoadFields() {
             '<code>' + escapeHtml(f.key) + '</code>',
             escapeHtml(f.field_type || 'text'),
             f.is_active === false ? '<span class="badge badge-muted">off</span>' : '<span class="badge badge-success">on</span>',
+            '<button type="button" class="btn btn-ghost btn-xs" data-dlf-edit="' + escapeHtmlAttr(String(f.id)) + '" data-dlf-label="' + escapeHtmlAttr(f.label) + '" data-dlf-type="' + escapeHtmlAttr(f.field_type || 'text') + '" data-dlf-active="' + (f.is_active === false ? '0' : '1') + '">Edit</button>' +
             '<button type="button" class="btn btn-ghost btn-xs" data-dlf-del="' + escapeHtmlAttr(String(f.id)) + '" data-dlf-label="' + escapeHtmlAttr(f.label) + '">Remove</button>'
           ];
         }), '')
@@ -1152,6 +1153,35 @@ function dlAddField() {
       await API.post('/deals/custom-fields', { label: label, field_type: field_type });
       closeModal(); toast('Field added', 'success'); dlLoadFields();
     } catch (e) { toast('Could not add it: ' + (e.message || e), 'error'); }
+  };
+}
+
+async function dlEditField(id, label, fieldType, isActive) {
+  // PATCH /api/deals/custom-fields/:id had no caller: a field could be added and removed but never
+  // renamed, re-typed or switched off, so a typo was permanent and a retired field could only be
+  // deleted (losing the values recorded against it). Same modal shape as "Add", one call different.
+  const types = ['text', 'number', 'money', 'date', 'select', 'checkbox'];
+  const opts = types.map(function (v) {
+    return '<option value="' + v + '"' + (v === (fieldType || 'text') ? ' selected' : '') + '>' + v.charAt(0).toUpperCase() + v.slice(1) + '</option>';
+  }).join('');
+  showModal('Edit the deal field "' + label + '"',
+    '<div class="form-group"><label>Name it</label><input type="text" id="dlfEditLabel" value="' + escapeHtmlAttr(label) + '"></div>' +
+    '<div class="form-group"><label>Type</label><select id="dlfEditType">' + opts + '</select></div>' +
+    '<div class="form-group"><label><input type="checkbox" id="dlfEditOn" style="width:auto"' + (isActive === '0' ? '' : ' checked') + '> Offered when someone edits a deal</label></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">The key agents use stays the same, so a rename never splits the recorded values. Switching a field off hides it from the deal form and keeps what was already recorded.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="dlfEditSave">Save changes</button>');
+  document.getElementById('dlfEditSave').onclick = async function () {
+    const newLabel = (document.getElementById('dlfEditLabel').value || '').trim();
+    if (!newLabel) { toast('Give the field a name first', 'error'); return; }
+    try {
+      await API.patch('/deals/custom-fields/' + encodeURIComponent(id), {
+        label: newLabel,
+        field_type: document.getElementById('dlfEditType').value,
+        is_active: document.getElementById('dlfEditOn').checked
+      });
+      closeModal(); toast('Field updated', 'success'); dlLoadFields();
+    } catch (e) { toast('Could not save it: ' + (e.message || e), 'error'); }
   };
 }
 
@@ -1242,6 +1272,8 @@ document.addEventListener('click', function (ev) {
 document.addEventListener('click', function (ev) {
   const t = ev.target; if (!t || !t.closest) return;
   if (t.closest('[data-dlf-add]')) { ev.preventDefault(); dlAddField(); return; }
+  const ed = t.closest('[data-dlf-edit]');
+  if (ed) { ev.preventDefault(); dlEditField(ed.getAttribute('data-dlf-edit'), ed.getAttribute('data-dlf-label') || 'this field', ed.getAttribute('data-dlf-type') || 'text', ed.getAttribute('data-dlf-active') || '1'); return; }
   const del = t.closest('[data-dlf-del]');
   if (del) { ev.preventDefault(); dlDeleteField(del.getAttribute('data-dlf-del'), del.getAttribute('data-dlf-label') || 'this field'); }
 });

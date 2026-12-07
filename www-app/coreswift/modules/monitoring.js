@@ -152,22 +152,83 @@ async function loadWidgetsTab() {
   try {
     const widgets = famList(await API.get('/widgets'), 'widgets');
     const inboxes = famList(await API.get('/widgets/inboxes'), 'inboxes');
+    WGW.widgets = widgets; WGW.inboxes = inboxes;
     let h = card('Inboxes',
+      '<p style="color:var(--text-secondary);margin:0 0 8px">A widget sends its tickets to one of these. Edit an inbox to rename it or change where it forwards.</p>' +
       dataTable(['Name', 'Forward address', 'Created', 'Actions'],
         inboxes.map(function (i) {
           return [fh(i.name), fh(i.email_fwd), i.created_at ? new Date(i.created_at).toLocaleDateString() : '—',
+            '<button class="btn btn-ghost btn-xs" onclick="wgEditInbox(\'' + i.id + '\')">Edit</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="wgDeleteInbox(\'' + i.id + '\')">Delete</button>'];
         }), 'No inboxes yet — create one before adding a widget.'), '');
     h += '<br>' + card('Widgets',
+      '<p style="color:var(--text-secondary);margin:0 0 8px">Edit a widget to rename it, change its greeting or colour, or switch it off without removing it from your site.</p>' +
       dataTable(['Name', 'Slug', 'Inbox', 'Position', 'Active', 'Actions'],
         widgets.map(function (w) {
           const inb = inboxes.find(function (i) { return i.id === w.inbox_id; });
           return [fh(w.name), fh(w.slug), inb ? fh(inb.name) : '—', fh(w.position),
             w.is_active ? '<span class="badge badge-success">yes</span>' : '<span class="badge badge-muted">no</span>',
+            '<button class="btn btn-ghost btn-xs" onclick="wgEditWidget(\'' + w.id + '\')">Edit</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="wgDeleteWidget(\'' + w.id + '\')">Delete</button>'];
         }), 'No widgets yet.'), '');
     el.innerHTML = h;
   } catch (e) { famErr(el, 'Widgets', e); }
+}
+// PATCH /api/widgets/:id and /api/widgets/inboxes/:id had no console caller in either twin: a widget
+// could be created and deleted but never renamed, recoloured or switched off, and an inbox's forward
+// address was fixed at creation. Both are reachable from the rows above.
+var WGW = { widgets: [], inboxes: [] };
+function wgAttr(v) { return fh(v).replace(/"/g, '&quot;'); }
+
+function wgEditInbox(id) {
+  const i = (WGW.inboxes || []).find(function (x) { return String(x.id) === String(id); });
+  if (!i) { toast('That inbox is not on this screen any more — reload the tab', 'error'); return; }
+  showModal('Edit the inbox "' + fh(i.name) + '"',
+    '<div class="form-group"><label>Name</label><input type="text" id="wgEditInboxName" value="' + wgAttr(i.name) + '"></div>' +
+    '<div class="form-group"><label>Forward address</label><input type="email" id="wgEditInboxFwd" value="' + wgAttr(i.email_fwd) + '" placeholder="support@yourdomain.com"></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">Tickets that land in this inbox are forwarded to this address, and its name is what the widget table shows.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="wgSaveInbox(\'' + i.id + '\')">Save changes</button>');
+}
+async function wgSaveInbox(id) {
+  const name = (document.getElementById('wgEditInboxName').value || '').trim();
+  if (!name) { toast('Inbox name is required', 'error'); return; }
+  try {
+    await API.patch('/widgets/inboxes/' + encodeURIComponent(id), {
+      name: name, email_fwd: (document.getElementById('wgEditInboxFwd').value || '').trim() || null
+    });
+    closeModal(); toast('Inbox updated', 'success'); loadWidgetsTab();
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+function wgEditWidget(id) {
+  const w = (WGW.widgets || []).find(function (x) { return String(x.id) === String(id); });
+  if (!w) { toast('That widget is not on this screen any more — reload the tab', 'error'); return; }
+  const pos = ['bottom-right', 'bottom-left'];
+  showModal('Edit the widget "' + fh(w.name) + '"',
+    '<div class="form-group"><label>Name</label><input type="text" id="wgEditName" value="' + wgAttr(w.name) + '"></div>' +
+    '<div class="form-group"><label>Theme colour</label><input type="text" id="wgEditColor" value="' + wgAttr(w.theme_color) + '"></div>' +
+    '<div class="form-group"><label>Greeting</label><input type="text" id="wgEditGreeting" value="' + wgAttr(w.greeting) + '" placeholder="Hi! How can we help?"></div>' +
+    '<div class="form-group"><label>Position</label><select id="wgEditPos">' +
+      pos.map(function (p) { return '<option value="' + p + '"' + (p === w.position ? ' selected' : '') + '>' + p + '</option>'; }).join('') +
+      '</select></div>' +
+    '<div class="form-group"><label><input type="checkbox" id="wgEditOn" style="width:auto"' + (w.is_active ? ' checked' : '') + '> Shown on the sites where the embed snippet is pasted</label></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">Switching a widget off hides the bubble everywhere its snippet is pasted; the snippet and this row are kept, so switching it back on needs no re-install.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="wgSaveWidget(\'' + w.id + '\')">Save changes</button>');
+}
+async function wgSaveWidget(id) {
+  const name = (document.getElementById('wgEditName').value || '').trim();
+  if (!name) { toast('Widget name is required', 'error'); return; }
+  try {
+    await API.patch('/widgets/' + encodeURIComponent(id), {
+      name: name,
+      theme_color: (document.getElementById('wgEditColor').value || '').trim() || null,
+      greeting: (document.getElementById('wgEditGreeting').value || '').trim() || null,
+      position: document.getElementById('wgEditPos').value,
+      is_active: document.getElementById('wgEditOn').checked
+    });
+    closeModal(); toast('Widget updated', 'success'); loadWidgetsTab();
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }
 function wgNewInbox() {
   showModal('New Ticket Inbox',

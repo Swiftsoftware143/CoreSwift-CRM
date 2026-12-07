@@ -11,7 +11,7 @@
    feature's MCP tool and API key reach, so the console is the first door and never a separate
    implementation. Nothing here is a mock: a button that cannot reach its route paints the app's own
    refusal. The per-screen help text lives in window.appGuidePages['growth'] below. */
-const GROWTH = { deals: [], tags: [], stages: [], contacts: [], companies: [], pipelines: [], drafts: [] };
+const GROWTH = { deals: [], tags: [], stages: [], contacts: [], companies: [], pipelines: [], drafts: [], triggers: [] };
 
 TAB_RENDERERS['growth'] = function growthRenderer() {
   const sec = (id, title, help, body) =>
@@ -35,7 +35,7 @@ TAB_RENDERERS['growth'] = function growthRenderer() {
       'Reads the deal\u2019s own state \u2014 days since the last touch, days in the stage, opens, clicks, lead score, open tasks \u2014 and names the next action with the numbers behind it.',
       dealSel + ' <button class="btn btn-primary btn-sm" onclick="growthNext()">What next?</button>') +
     sec('gTriggers', 'Keyword reply triggers',
-      'A word in a customer\u2019s reply can apply a tag, move their open deal and return canned copy (for example: reply SAMPLE). Matching is case-insensitive and runs on every new inbound message.',
+      'A word in a customer\u2019s reply can apply a tag, move their open deal and return canned copy (for example: reply SAMPLE). Matching is case-insensitive and runs on every new inbound message. Edit a trigger to fix its word or copy, or pause it without losing the rule.',
       '<div id="gTriggerList"></div><hr style="border:0;border-top:1px solid var(--border);margin:10px 0">' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
       '<input id="gTrigWord" placeholder="keyword, e.g. SAMPLE" style="width:180px">' +
@@ -154,14 +154,19 @@ async function growthLoadAll(force) {
 
 function growthRenderTriggers(rows) {
   const el = document.getElementById('gTriggerList');
+  GROWTH.triggers = rows || [];
   if (!el) return;
   if (!rows.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No reply trigger yet.</span>'; return; }
-  el.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Keyword</th><th align="left">Tag</th><th align="left">Stage</th><th align="left">Reply</th><th align="left">Fired</th><th></th></tr>' +
+  el.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Keyword</th><th align="left">Tag</th><th align="left">Stage</th><th align="left">Reply</th><th align="left">Fired</th><th align="left">State</th><th></th></tr>' +
     rows.map(t => {
       const tag = (GROWTH.tags.find(x => x.id === t.tag_id) || {}).name || '—';
       const stage = (GROWTH.stages.find(x => x.id === t.stage_id) || {}).name || '—';
       return '<tr><td><strong>' + escapeHtml(t.keyword) + '</strong></td><td>' + escapeHtml(tag) + '</td><td>' + escapeHtml(stage) + '</td><td>' + (t.reply_body ? 'yes' : '—') + '</td><td>' + (t.times_fired || 0) + '</td>' +
-        '<td><button class="btn btn-ghost btn-xs" onclick="growthDeleteTrigger(\'' + t.id + '\')">Remove</button></td></tr>';
+        '<td>' + (t.is_active === false ? '<span class="badge badge-muted">paused</span>' : '<span class="badge badge-success">on</span>') + '</td>' +
+        '<td>' +
+        '<button class="btn btn-ghost btn-xs" onclick="growthEditTrigger(\'' + t.id + '\')">Edit</button>' +
+        '<button class="btn btn-ghost btn-xs" onclick="growthToggleTrigger(\'' + t.id + '\',' + (t.is_active === false ? 'true' : 'false') + ')">' + (t.is_active === false ? 'Activate' : 'Pause') + '</button>' +
+        '<button class="btn btn-ghost btn-xs" onclick="growthDeleteTrigger(\'' + t.id + '\')">Remove</button></td></tr>';
     }).join('') + '</table>';
 }
 
@@ -261,6 +266,44 @@ window.growthAddTrigger = async function () {
 window.growthDeleteTrigger = async function (id) {
   try { await API.del('/growth/keyword-triggers/' + id); growthLoadAll(true); }
   catch (e) { toast(e.message, 'error'); }
+};
+
+window.growthToggleTrigger = async function (id, makeActive) {
+  // PATCH /api/growth/keyword-triggers/:id had no console caller: a live rule could be created and
+  // removed but never paused, so the only way to stop a rule firing was to delete it and lose its
+  // copy. Reachable from the State column.
+  try {
+    await API.patch('/growth/keyword-triggers/' + encodeURIComponent(id), { is_active: !!makeActive });
+    toast(makeActive ? 'Trigger active' : 'Trigger paused', 'success');
+    growthLoadAll(true);
+  } catch (e) { toast(e.message || String(e), 'error'); }
+};
+
+window.growthEditTrigger = function (id) {
+  const t = (GROWTH.triggers || []).find(x => String(x.id) === String(id));
+  if (!t) { toast('That trigger is no longer on this screen — reload the tab', 'error'); return; }
+  const esc = v => escapeHtml(v == null ? '' : String(v)).replace(/"/g, '&quot;');
+  showModal('Edit the trigger "' + t.keyword + '"',
+    '<div class="form-group"><label>Keyword</label><input type="text" id="gTrigEditWord" value="' + esc(t.keyword) + '"></div>' +
+    '<div class="form-group"><label>Reply subject (optional)</label><input type="text" id="gTrigEditSubject" value="' + esc(t.reply_subject) + '"></div>' +
+    '<div class="form-group"><label>Reply body (optional)</label><textarea id="gTrigEditBody" style="height:70px">' + esc(t.reply_body) + '</textarea></div>' +
+    '<div class="form-group"><label><input type="checkbox" id="gTrigEditOn" style="width:auto"' + (t.is_active === false ? '' : ' checked') + '> Fires on new inbound replies</label></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">Changing the word or the copy keeps the tag and the stage move attached to this trigger. Save with the box unticked to stop it firing without losing the rule.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="gTrigEditSave">Save changes</button>');
+  document.getElementById('gTrigEditSave').onclick = async function () {
+    const word = (document.getElementById('gTrigEditWord').value || '').trim();
+    if (!word) { toast('A keyword is required', 'error'); return; }
+    try {
+      await API.patch('/growth/keyword-triggers/' + encodeURIComponent(id), {
+        keyword: word,
+        reply_subject: (document.getElementById('gTrigEditSubject').value || '').trim() || null,
+        reply_body: (document.getElementById('gTrigEditBody').value || '').trim() || null,
+        is_active: document.getElementById('gTrigEditOn').checked
+      });
+      closeModal(); toast('Trigger updated', 'success'); growthLoadAll(true);
+    } catch (e) { toast(e.message || String(e), 'error'); }
+  };
 };
 
 window.growthTestTrigger = async function () {
