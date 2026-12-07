@@ -11,10 +11,15 @@
 # measures ONE deploy, which is how a change to the redactor is judged before 72h have passed.
 set -uo pipefail
 
-CONTAINER="${1:-coreswiftcrm}"
-case "${1:-}" in --from-start) CONTAINER="${2:-coreswiftcrm}" ; shift ;; esac
-WINDOW="${2:-72h}"
-if [ "${1:-}" = "--from-start" ]; then WINDOW="container-start"; fi
+CONTAINER="coreswiftcrm"
+WINDOW="72h"
+for arg in "$@"; do
+  case "$arg" in
+    --from-start) WINDOW="container-start" ;;
+    *h|*m) WINDOW="$arg" ;;
+    *) CONTAINER="$arg" ;;
+  esac
+done
 
 command -v docker >/dev/null 2>&1 || { echo "log-grep: docker not available" >&2; exit 2; }
 docker inspect "$CONTAINER" >/dev/null 2>&1 || { echo "log-grep: no container named $CONTAINER" >&2; exit 2; }
