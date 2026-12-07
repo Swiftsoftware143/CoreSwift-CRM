@@ -323,20 +323,20 @@ async function dlvLoad() {
     const d = await API.get('/outbox?status=dead&limit=25');
     const jobs = d.jobs || [];
     if (!jobs.length) {
-      el.innerHTML = '<p class="muted">' + esc(d.empty_reason || 'Nothing has failed to deliver.') + '</p>';
+      el.innerHTML = '<p class="muted">' + fh(d.empty_reason || 'Nothing has failed to deliver.') + '</p>';
       return;
     }
     el.innerHTML = '<p class="muted">' + jobs.length + ' delivery attempt(s) ran out of retries. ' +
       'Nothing was dropped silently — each one is here with its last error.</p>' +
       '<table class="table"><thead><tr><th>When</th><th>Type</th><th>To</th><th>Tries</th><th>Last error</th><th></th></tr></thead><tbody>' +
       jobs.map(function (j) {
-        return '<tr><td>' + esc(fmtDate(j.created_at)) + '</td><td>' + esc(j.job_type) + '</td><td>' +
-          esc(j.destination) + '</td><td>' + esc(j.attempt_count + '/' + j.max_attempts) + '</td><td>' +
-          esc(j.last_error || '—') + '</td><td><button class="btn btn-secondary btn-sm" onclick="dlvRetry(\'' +
+        return '<tr><td>' + fh(fmtDate(j.created_at)) + '</td><td>' + fh(j.job_type) + '</td><td>' +
+          fh(j.destination) + '</td><td>' + fh(j.attempt_count + '/' + j.max_attempts) + '</td><td>' +
+          fh(j.last_error || '—') + '</td><td><button class="btn btn-secondary btn-sm" onclick="dlvRetry(\'' +
           j.id + '\')">Retry now</button></td></tr>';
       }).join('') + '</tbody></table>';
   } catch (e) {
-    el.innerHTML = '<p class="muted">Could not read deliveries: ' + esc(e.message) + '</p>';
+    el.innerHTML = '<p class="muted">Could not read deliveries: ' + fh(e.message) + '</p>';
   }
 }
 
