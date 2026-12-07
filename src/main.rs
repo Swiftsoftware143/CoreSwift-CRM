@@ -72,6 +72,7 @@ pub mod module_registry;
 pub mod monitoring;
 pub mod native_apps;
 pub mod notifications;
+pub mod observability;
 pub mod outbox;
 /// THREE selectable payment processors + ONE active per workspace (kanban t_4241f51d).
 pub mod payment_processors;
@@ -154,10 +155,14 @@ async fn main() -> anyhow::Result<()> {
     .ok();
 
     // Initialize tracing with structured logging
+    // S6: every formatted record passes the redactor before it reaches stderr. The rules are in
+    // observability::redact (email, Bearer, provider keys, JWTs, secret query parameters, phones)
+    // and they are proven by tests, because a redactor nobody tests is a comment.
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_target(true)
         .with_thread_ids(true)
+        .with_writer(observability::RedactingStderr)
         .init();
 
     // ── Host-side utility mode ────────────────────────────────────────────────────────────────
@@ -1270,7 +1275,17 @@ async fn main() -> anyhow::Result<()> {
         .layer(CompressionLayer::new())
         .layer(axum::middleware::from_fn(security_headers_middleware))
         .layer(request_id_middleware)
-        .layer(TraceLayer::new_for_http())
+        // S6: a token in a URL (?invite_token=…, ?token=…) must not be copied into the app log.
+        // The span records the PATH only; the query string is where short-lived secrets ride.
+        .layer(TraceLayer::new_for_http().make_span_with(
+            |request: &axum::http::Request<axum::body::Body>| {
+                tracing::debug_span!(
+                    "request",
+                    method = %request.method(),
+                    path = %request.uri().path(),
+                )
+            },
+        ))
         // General API rate limit (kanban t_3130f105). INSIDE Cors so a 429 still carries the CORS
         // headers a browser needs in order to read it, and outside the routing/nest layers so it
         // covers every API route. The middleware itself skips static paths, the health probes and
