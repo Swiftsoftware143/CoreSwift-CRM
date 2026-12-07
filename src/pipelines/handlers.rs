@@ -229,6 +229,27 @@ pub async fn delete_pipeline(
                 .into(),
         ));
     }
+    // ── A PIPELINE THAT HOLDS DEALS IS NOT DELETABLE (2026-12-07) ──────────────────────────────
+    // `opportunities.pipeline_id` is ON DELETE CASCADE and `opportunities.stage_id` is RESTRICT, so
+    // deleting a pipeline used to remove every deal it held with no warning and no recovery. The
+    // console's Remove button now says so, but a refusal here is the only thing that holds for every
+    // caller of the route (the tenant board's own delete, the API, a future client). The count is
+    // tenant-scoped so a cross-tenant id can never name somebody else's rows.
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM opportunities WHERE pipeline_id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_one(&state.db)
+    .await?;
+    if held > 0 {
+        return Err(AppError::Validation(format!(
+            "This pipeline still holds {} deal{}. Move or delete {} before removing the pipeline, so nothing is lost.",
+            held,
+            if held == 1 { "" } else { "s" },
+            if held == 1 { "it" } else { "them" }
+        )));
+    }
     let r = sqlx::query("DELETE FROM pipelines WHERE id = $1 AND tenant_id = $2")
         .bind(id)
         .bind(tenant_id)
