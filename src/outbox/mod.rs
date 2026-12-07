@@ -11,6 +11,29 @@
 pub mod handlers;
 pub mod mcp;
 
+/// The console door for the delivery-failure surface, as its own router so it carries the SAME
+/// authentication every sibling `/api` nest carries.
+///
+/// Why (kanban t_8713d0fc): the first ship mounted these two routes directly on the top-level router,
+/// which has no `auth_middleware` — every request died in the handler extractor with
+/// "Missing request extension: Extension<Claims>", so `GET /api/outbox` answered 500 for every caller
+/// (measured live: probe workspace, owner, `?status=dead` -> 500). A panel that reads a 500 shows
+/// nothing, which is the exact defect the panel exists to prevent.
+pub fn router(state: crate::AppState) -> axum::Router<crate::AppState> {
+    use axum::routing::{get, post};
+    axum::Router::new()
+        .route("/", get(handlers::list_jobs))
+        .route("/:id/retry", post(handlers::retry_job))
+        .layer(axum::middleware::from_fn_with_state(
+            crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
+            crate::body_deadline::body_read_deadline_middleware,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::middleware::auth_middleware,
+        ))
+}
+
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 

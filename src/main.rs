@@ -745,11 +745,9 @@ async fn main() -> anyhow::Result<()> {
         // The outbox console door (ARCHITECTURE.md v1 decision 3): a delivery that ran out of attempts
         // must be VISIBLE to a human, not merely recorded. Account-admin only - last_error can name a
         // customer address.
-        .route("/api/outbox", get(outbox::handlers::list_jobs))
-        .route(
-            "/api/outbox/:id/retry",
-            axum::routing::post(outbox::handlers::retry_job),
-        )
+        // Mounted as a ROUTER, not two bare routes: the top-level router carries no auth layer, so the
+        // first ship answered "Missing request extension: Extension<Claims>" (500) for every caller.
+        .nest("/api/outbox", outbox::router(state.clone()))
         .nest("/api/products", products::router(state.clone()))
         .nest("/api/messages", messages::router(state.clone()))
         .nest(
