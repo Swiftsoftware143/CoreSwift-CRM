@@ -35,6 +35,10 @@
 //!          shown another's custom fields. (kanban t_8a337e7b, the IncentiveSwift quiz mapper.)
 //!     GET  /api/external/tags      → { tags:[{name,color}], total } — this workspace's tag names, for
 //!          the same mapper's tag pills. Read-only, key-scoped, archived tags excluded.
+//!     GET  /api/external/whoami    → { tenant_id, name, slug, key_id } — WHICH workspace this key
+//!          belongs to (kanban t_7006ae48). A spoke holds the workspace's own key but not its
+//!          CoreSwift tenant uuid, and must not use the shared-key lookup to translate it; this
+//!          answers from the key itself and can only name the caller's own workspace. Read-only.
 //!
 //! ## Paging contract (kanban t_56f9f06e, measured by giraudy-ceo 2026-12-03)
 //!   Every collection on this surface takes `limit` (1..=500, default 100) and `offset`
@@ -1038,6 +1042,43 @@ pub async fn external_list_tags(
     Ok(Json(json!({ "tags": tags, "total": total })))
 }
 
+/// GET /api/external/whoami — which workspace does this key belong to?
+///
+/// The BYOK translation a spoke needs (kanban t_7006ae48): a FunnelSwift workspace holds its own
+/// CoreSwift key, has no CoreSwift tenant uuid in its own database (a uuid names a DIFFERENT
+/// company in each app), and must not call the shared-key tenant lookup to find one. The key IS the
+/// answer: this reads the workspace from [`resolve_key`] — the same resolution every other arm uses
+/// — and returns its id, name and slug. Read-only, meters one API call like every keyed request,
+/// and can only ever describe the caller's own workspace.
+pub async fn external_whoami(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, key_id) = resolve_key(&s, &headers).await?;
+
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT name, slug FROM tenants WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await
+            .map_err(AppError::Database)?;
+    // `resolve_key` already proved a live key owned by a live user; a tenant row it names can only
+    // be missing if the workspace was deleted mid-request, and then there is nothing to name.
+    let Some((name, slug)) = row else {
+        return Err(AppError::NotFound(
+            "workspace: the key's workspace no longer exists".into(),
+        ));
+    };
+
+    Ok(Json(json!({
+        "tenant_id": tenant_id.to_string(),
+        "name": name,
+        "slug": slug,
+        "key_id": key_id.to_string(),
+        "source_app": "coreswift",
+    })))
+}
+
 /// POST /api/external/contacts — upsert contact + list + tags + field mapping.
 ///
 /// Body:
@@ -1407,6 +1448,11 @@ pub fn router() -> axum::Router<AppState> {
         .route("/contact-fields", get(external_contact_fields))
         // Tag pills for the same mapper — this workspace's tag names, never another's.
         .route("/tags", get(external_list_tags))
+        // WHICH WORKSPACE IS THIS KEY? (kanban t_7006ae48 — the fleet BYOK rule, contract §7.) A
+        // spoke holds the workspace's own key but not its CoreSwift tenant uuid (a uuid names a
+        // different company in each app), so it asks this instead of the shared-key lookup. Reads
+        // the workspace from the key; metered once like every keyed call.
+        .route("/whoami", get(external_whoami))
         .route(
             "/deals",
             get(external_list_deals).post(external_upsert_deal),

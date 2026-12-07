@@ -287,8 +287,10 @@
 //!        receivers, portals and opt-out arms below were counted in full — plus 6 on 2026-11-26
 //!        for the fleet-standard `/api/v1/auth/*` prefix (the SAME six anonymous doors the
 //!        `/api/auth/*` tree already had, mounted a second time) = 50
-//!    17 service-to-service entries    -> INTERNAL_ROUTES (all /api, reached with the shared key)
-//!    14 issued-API-key entries        -> API_KEY_ROUTES  (/api/external/**, /api/data-mapping/events,
+//!    service-to-service entries      -> INTERNAL_ROUTES (all /api, reached with the shared key)
+//!    dual-credential entries         -> DUAL_CREDENTIAL_ROUTES (`/api/v1/webhooks/purchase`: the
+//!        shared key OR the workspace's own issued key — kanban t_7006ae48)
+//!    issued-API-key entries          -> API_KEY_ROUTES  (/api/external/**, /api/data-mapping/events,
 //!        and the custom-object REST + MCP surface — the one class that also accepts a console JWT,
 //!        decided in `custom_objects::authenticate`)
 //!    11 served surfaces outside the boundary: the SPA mount, /track/:slug, the eight
@@ -380,6 +382,10 @@
 //!   [`READ_ONLY_KEY_ROUTES`]. That is the REST half of a role the MCP door already enforced, and
 //!   it is an explicit allowlist: a route added later is refused until it is listed (kanban
 //!   t_ce51cf34).
+//! * **Either of the two, on a DUAL door** — [`DUAL_CREDENTIAL_ROUTES`] accepts the shared
+//!   `x-internal-key` OR an issued API key (kanban t_7006ae48). A peer that has not migrated keeps
+//!   the shared arm byte-for-byte; a BYOK workspace presents its own key, and the handler resolves
+//!   the workspace FROM THE KEY and refuses a body that names another one.
 //!
 //! Otherwise the boundary never *widens* a caller's reach: it decides nothing about tenancy or
 //! which tenant a request may touch. It can refuse a caller that presents no credential at all, and
@@ -695,9 +701,10 @@ pub const INTERNAL_ROUTES: &[&str] = &[
     "/api/v1/webhooks/cross-app/tag-sync",
     // PURCHASE → CRM (kanban t_2e9c4d0e, David's design via Muse seq 3057): a selling app posts the
     // moment its payment succeeded, and the receiver writes a contact, a product tag and an audit
-    // line into the tenant named in the body. The shared key is its credential (fail-closed when
-    // this server has none), and the handler verifies it again itself.
-    "/api/v1/webhooks/purchase",
+    // line into the workspace the credential names. It MOVED to [`DUAL_CREDENTIAL_ROUTES`] (kanban
+    // t_7006ae48): the shared key stays its original arm, and a workspace's own issued key is now
+    // the alternative. Listed here only for the history of the move; it is NOT internal-only.
+    // "/api/v1/webhooks/purchase",
     // The ACCOUNT door beside them (kanban t_e968e9ad): FunnelSwift asks this app to mint the
     // free account for a tagged lead. Same shared key; the handler verifies it itself as well.
     "/api/v1/internal/provision-free-account",
@@ -708,7 +715,29 @@ pub const INTERNAL_ROUTES: &[&str] = &[
     "/api/messages/webhook",
 ];
 
-/// Routes authenticated by an ISSUED PERSONAL API KEY (`Authorization: Bearer <key>`), not a JWT.
+/// Routes that answer BOTH credential classes: the app's shared key OR a workspace's own issued key.
+///
+/// A dual door exists where a spoke must move to BYOK (fleet outbound contract §7) while peers that
+/// have not migrated must not change behaviour for one second. The boundary accepts either
+/// credential and the handler decides which one it was:
+///
+/// * `x-internal-key` — the shared arm, byte-for-byte the old behaviour (fail-closed when this
+///   server has no key configured). The body names the target workspace, as it always has.
+/// * `Authorization: Bearer csk_…` — an issued personal API key. The key resolves the workspace
+///   (`external_api::resolve_key`) and the handler refuses a body `tenant_id` that disagrees, so a
+///   key for workspace A can never write into workspace B.
+///
+/// `read_only` keys are still refused on a write method by the boundary's role check (the whole
+/// point of the role), because every entry here is also checked against `refused_for_role`.
+pub const DUAL_CREDENTIAL_ROUTES: &[&str] = &[
+    // PURCHASE → CRM (kanban t_2e9c4d0e, the door; t_7006ae48, the BYOK arm). FunnelSwift's plan
+    // purchase is the caller that needed it: it holds a workspace's own key and must stop using
+    // the shared INTERNAL_SYNC_KEY for this leg.
+    "/api/v1/webhooks/purchase",
+];
+
+/// Routes authenticated by an ISSUED PERSONAL API KEY (`Authorization: Bearer` + an opaque `csk_`
+/// token), not a JWT.
 ///
 /// The key is opaque; `external_api::resolve_key` hashes it and looks it up in `personal_api_keys`.
 /// The boundary therefore only requires that a non-empty bearer be presented — the decision stays
@@ -727,6 +756,9 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // and its tag names. Both are GET, tenant-scoped by the key, and write nothing.
     "/api/external/contact-fields",
     "/api/external/tags",
+    // WHICH WORKSPACE IS THIS KEY? (kanban t_7006ae48.) A spoke's BYOK translation: the workspace
+    // its own key belongs to, answered from the key. GET, key-scoped, writes nothing.
+    "/api/external/whoami",
     // The DEAL WRITER (kanban t_2df68850): an outside system creates/updates a deal by its
     // external reference, moves its stage, and sets won/lost. The key resolves the workspace and
     // `external_ref` is unique per workspace, so a re-send updates rather than duplicating.
@@ -836,6 +868,13 @@ pub fn is_api_key_route(path: &str) -> bool {
     API_KEY_ROUTES.iter().any(|t| matches_template(t, path))
 }
 
+/// Is `path` a door that accepts the shared key OR a workspace's own issued key?
+pub fn is_dual_credential_route(path: &str) -> bool {
+    DUAL_CREDENTIAL_ROUTES
+        .iter()
+        .any(|t| matches_template(t, path))
+}
+
 /// Routes whose HANDLER is the credential boundary, so the global middleware must not answer first.
 ///
 /// The MCP door (`POST /api/mcp`, `src/mcp_door`) resolves the credential itself on EVERY request —
@@ -913,9 +952,10 @@ fn matches_template(template: &str, path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_api_key_route, is_guarded_path, is_internal_route, is_public_route,
-        is_read_only_allowed, is_self_authenticating, matches_template, API_KEY_ROUTES,
-        INTERNAL_ROUTES, PUBLIC_ROUTES, READ_ONLY_KEY_ROUTES, SELF_AUTHENTICATING_ROUTES,
+        is_api_key_route, is_dual_credential_route, is_guarded_path, is_internal_route,
+        is_public_route, is_read_only_allowed, is_self_authenticating, matches_template,
+        API_KEY_ROUTES, DUAL_CREDENTIAL_ROUTES, INTERNAL_ROUTES, PUBLIC_ROUTES,
+        READ_ONLY_KEY_ROUTES, SELF_AUTHENTICATING_ROUTES,
     };
 
     /// A `read_only` key is read-only on BOTH doors (kanban t_ce51cf34). Pin the REST half: the
@@ -1601,7 +1641,11 @@ mod tests {
     /// the code read as if they were open. This pins the CLASS.
     #[test]
     fn anonymous_surfaces_are_never_filed_as_key_or_internal_routes() {
-        for entry in API_KEY_ROUTES.iter().chain(INTERNAL_ROUTES.iter()) {
+        for entry in API_KEY_ROUTES
+            .iter()
+            .chain(INTERNAL_ROUTES.iter())
+            .chain(DUAL_CREDENTIAL_ROUTES.iter())
+        {
             // `/public/` and `/unsubscribe` are customer-facing by definition: the person has no
             // session. (`/webhooks/` alone is NOT the signal — `/api/v1/webhooks/cross-app/tag-sync`
             // is a sibling-app push that legitimately carries an issued API key, so the provider
@@ -1657,6 +1701,7 @@ mod tests {
             .iter()
             .chain(INTERNAL_ROUTES.iter())
             .chain(API_KEY_ROUTES.iter())
+            .chain(DUAL_CREDENTIAL_ROUTES.iter())
         {
             assert!(
                 mounted.iter().any(|m| m == entry),
@@ -1685,6 +1730,7 @@ mod tests {
             ("PUBLIC_ROUTES", PUBLIC_ROUTES),
             ("INTERNAL_ROUTES", INTERNAL_ROUTES),
             ("API_KEY_ROUTES", API_KEY_ROUTES),
+            ("DUAL_CREDENTIAL_ROUTES", DUAL_CREDENTIAL_ROUTES),
         ] {
             let mut sorted: Vec<&str> = list.to_vec();
             sorted.sort_unstable();
@@ -1703,6 +1749,10 @@ mod tests {
             );
             assert!(!is_internal_route(p), "{p} is public AND internal");
             assert!(!is_api_key_route(p), "{p} is public AND an API-key route");
+            assert!(
+                !is_dual_credential_route(p),
+                "{p} is public AND a dual-credential route"
+            );
         }
         for p in INTERNAL_ROUTES {
             assert!(
@@ -1714,11 +1764,26 @@ mod tests {
                 "{p} is internal but answers a public template"
             );
             assert!(!is_api_key_route(p), "{p} is internal AND an API-key route");
+            assert!(
+                !is_dual_credential_route(p),
+                "{p} is internal AND a dual-credential route (it belongs on ONE list)"
+            );
         }
         for p in API_KEY_ROUTES {
             assert!(is_guarded_path(p));
             assert!(!is_public_route(p));
             assert!(!is_internal_route(p));
+            assert!(
+                !is_dual_credential_route(p),
+                "{p} is an API-key route AND a dual-credential route"
+            );
+        }
+        // A dual door is private either way: it is inside the boundary and never anonymous.
+        for p in DUAL_CREDENTIAL_ROUTES {
+            assert!(is_guarded_path(p), "{p} is dual but outside the boundary");
+            assert!(!is_public_route(p), "{p} is dual AND public");
+            assert!(!is_internal_route(p), "{p} is dual AND internal");
+            assert!(!is_api_key_route(p), "{p} is dual AND an API-key route");
         }
     }
 
@@ -2175,20 +2240,26 @@ mod tests {
     /// the operator to paste a profile id (kanban t_d075e1d8, commit a26bbb4). It shipped without
     /// moving this pin — the deploy gate does not run `cargo test`, which is how a stale census
     /// survives a green deploy. No allowlist entry: the handler scopes on the caller's own workspace.
+    /// 708 mounted / 686 on `/api**` / 22 root-level (2026-12-07, BYOK PURCHASE DOOR): +1 on
+    /// `/api**` — `GET /api/external/whoami` (kanban t_7006ae48), the workspace-identity read a spoke
+    /// uses to translate its own key into a CoreSwift tenant id instead of calling the shared-key
+    /// lookup. Read-only, key-scoped, on `API_KEY_ROUTES`. The purchase door moved from
+    /// `INTERNAL_ROUTES` to the new `DUAL_CREDENTIAL_ROUTES` — no mount added or removed there, and
+    /// the 22 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            707,
+            708,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 685,
+            api, 686,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus
@@ -2225,7 +2296,11 @@ mod tests {
             assert!(is_guarded_path(path), "{path} must sit inside the boundary");
             // No allowlist ENTRY (as a template) may match the door either: a `/api/auth/:x`
             // style entry would swallow it without the literal path ever appearing in the list.
-            for entry in API_KEY_ROUTES.iter().chain(INTERNAL_ROUTES.iter()) {
+            for entry in API_KEY_ROUTES
+                .iter()
+                .chain(INTERNAL_ROUTES.iter())
+                .chain(DUAL_CREDENTIAL_ROUTES.iter())
+            {
                 assert!(
                     !matches_template(entry, path),
                     "allowlist entry '{entry}' swallows the exit door {path}"

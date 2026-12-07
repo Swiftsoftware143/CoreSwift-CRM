@@ -16,9 +16,15 @@
 //!     which checkout produced a contact write.
 //!
 //! Load-bearing decisions:
-//!   * Auth is the app's own shared secret (`x-internal-key`), fail-closed when the server has no
-//!     key configured — the tag-sync shape. NOT `/inbound/v3` (that family is satellite-keyed) and
-//!     NOT a public token: this route writes into a tenant.
+//!   * Auth is TWO credentials (kanban t_7006ae48, the fleet BYOK rule, contract §7):
+//!       - the app's own shared secret (`x-internal-key`), fail-closed when the server has no key
+//!         configured — the tag-sync shape, BYTE-FOR-BYTE unchanged for every peer that has not
+//!         migrated; and
+//!       - a workspace's own issued API key (`Authorization: Bearer csk_…`). The key resolves the
+//!         tenant, and a body `tenant_id` that disagrees is refused with 403 — a key for workspace
+//!         A can never write into workspace B. This is what lets a spoke drop the shared key.
+//!     NOT `/inbound/v3` (that family is satellite-keyed) and NOT a public token: this route
+//!     writes into a tenant.
 //!   * A purchase NEVER mints a tenant. Unknown `tenant_id` answers 404: a purchase belongs to a
 //!     workspace that sold something. (Deliberately different from tag-sync's auto-create arm.)
 //!   * `buyer.email` is required and is the ONLY identity used. No name-only match: the unique
@@ -44,7 +50,8 @@ use uuid::Uuid;
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
 
-/// The one path this module serves. Named in `auth::route_policy::INTERNAL_ROUTES`.
+/// The one path this module serves. Named in `auth::route_policy::DUAL_CREDENTIAL_ROUTES`: the
+/// shared key OR a workspace's own issued key.
 pub const ROUTE: &str = "/api/v1/webhooks/purchase";
 
 /// What a selling app posts. Field names are PUBLIC the moment another app is told to send them —
@@ -116,31 +123,81 @@ impl PurchaseSync {
     }
 }
 
+/// Which credential authorised this delivery.
+enum Door {
+    /// The app's shared secret. The body names the target workspace, as it always has.
+    Shared,
+    /// A workspace's own issued key. It names the target workspace, and the body must agree.
+    Workspace(Uuid),
+}
+
+/// Resolve the credential this delivery presents (kanban t_7006ae48).
+///
+/// Order is deliberate: a valid `x-internal-key` takes the SHARED arm exactly as before, so no
+/// existing peer changes behaviour. Otherwise a bearer is resolved as an issued personal API key
+/// ([`crate::external_api::resolve_key`], which meters the call and refuses a revoked key or an
+/// inactive user). A request carrying neither — or a bearer that resolves to nothing — is 401.
+async fn resolve_door(s: &AppState, headers: &HeaderMap) -> ApiResult<Door> {
+    let expected = s.config.internal_sync_key.as_str();
+    let presented = headers
+        .get("x-internal-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !expected.is_empty() && ct_eq(presented.as_bytes(), expected.as_bytes()) {
+        return Ok(Door::Shared);
+    }
+
+    let bearer_present = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    if bearer_present {
+        let (tenant_id, _key_id) = crate::external_api::resolve_key(s, headers).await?;
+        return Ok(Door::Workspace(tenant_id));
+    }
+
+    tracing::warn!(
+        "PurchaseSync refused: no credential (internal key configured={}, bearer={})",
+        !expected.is_empty(),
+        bearer_present
+    );
+    Err(AppError::Unauthorized)
+}
+
 /// `POST /api/v1/webhooks/purchase`
 pub async fn handle_purchase(
     State(s): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<PurchaseRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    // The shared internal secret is REQUIRED, and the server fails CLOSED when it has none
-    // configured: `config.rs` defaults `INTERNAL_SYNC_KEY` to "", and an unset key would otherwise
-    // authenticate a request whose header is empty. Same comparison shape as the tag-sync door.
-    let expected = s.config.internal_sync_key.as_str();
-    let presented = headers
-        .get("x-internal-key")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if expected.is_empty() || !ct_eq(presented.as_bytes(), expected.as_bytes()) {
-        tracing::warn!(
-            "PurchaseSync refused: invalid internal key (presented_len={}, configured_len={})",
-            presented.len(),
-            expected.len()
-        );
-        return Err(AppError::Unauthorized);
-    }
+    let door = resolve_door(&s, &headers).await?;
 
     let tenant_id = Uuid::parse_str(req.tenant_id.trim())
         .map_err(|_| AppError::BadRequest("tenant_id: must be a workspace id (uuid)".into()))?;
+
+    // A workspace key is scoped to its OWN workspace: the tenant comes from the credential, and a
+    // body that names a different one is refused rather than silently redirected. 403 (the caller
+    // holds a real credential of the right kind, it just points at somebody else) and no row is
+    // touched — the probe for workspace B answers 0 rows written.
+    if let Door::Workspace(key_tenant) = door {
+        if key_tenant != tenant_id {
+            tracing::warn!(
+                key_tenant = %key_tenant,
+                body_tenant = %tenant_id,
+                "PurchaseSync refused: key does not belong to the tenant_id in the body"
+            );
+            return Err(AppError::ForbiddenReason(
+                "tenant_id: this API key belongs to a different workspace — a purchase can only be \
+                 written into the key's own workspace"
+                    .into(),
+            ));
+        }
+    }
 
     let outcome = sync_purchase(&s.db, tenant_id, &req).await?;
     tracing::info!(

@@ -159,6 +159,30 @@ pub async fn require_credential(
         return next.run(req).await;
     }
 
+    // ── the dual-credential surface ─────────────────────────────────────────────────────────────
+    // Named in `route_policy::DUAL_CREDENTIAL_ROUTES` (kanban t_7006ae48): the shared key OR a
+    // workspace's own issued key. Either credential gets through; the handler resolves the tenant
+    // from the key and refuses a body that names another workspace. The role check below is the
+    // same ONE decision the issued-key arm uses, so a `read_only` key cannot write here.
+    if route_policy::is_dual_credential_route(&path) {
+        if presents_internal_key(&state, &req) {
+            return next.run(req).await;
+        }
+        let token = bearer(&req).filter(|t| !t.is_empty()).map(str::to_owned);
+        let method = req.method().as_str().to_string();
+        let Some(token) = token else {
+            return reject(StatusCode::UNAUTHORIZED, BOUNDARY_REFUSAL);
+        };
+        if token.starts_with("csk_") {
+            if let Some(role) = crate::external_api::issued_key_role(&state, &token).await {
+                if let Some(refusal) = refused_for_role(&role, &method, &path) {
+                    return reject(StatusCode::FORBIDDEN, refusal);
+                }
+            }
+        }
+        return next.run(req).await;
+    }
+
     // ── the internal surface ────────────────────────────────────────────────────────────────────
     // Named in `route_policy::INTERNAL_ROUTES`. Before this the only thing standing between an
     // anonymous caller and these handlers was `auth_middleware`'s blanket `/internal/` bypass plus

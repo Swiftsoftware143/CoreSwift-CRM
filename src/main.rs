@@ -944,12 +944,13 @@ async fn main() -> anyhow::Result<()> {
             )),
         )
         // PURCHASE → CRM (kanban t_2e9c4d0e, David's design via Muse seq 3057). A selling app posts
-        // the moment money moved; the handler matches the buyer by email inside the tenant, creates
+        // the moment money moved; the handler matches the buyer by email inside the workspace, creates
         // or updates the card, attaches `<Product> Customer` and writes ONE audit line naming the
         // redirect. Mounted as its own top-level route (the tag-provision / messages-webhook shape)
-        // rather than merged into the nest above, so the route census sees it and `INTERNAL_ROUTES`
-        // can demand the shared key at the credential boundary; the handler re-checks it and fails
-        // closed when this server has no key configured.
+        // rather than merged into the nest above, so the route census sees it and its allowlist entry
+        // demands a credential at the boundary. The entry is `DUAL_CREDENTIAL_ROUTES` (kanban
+        // t_7006ae48): the shared `x-internal-key` OR the workspace's own issued key, the latter
+        // resolving the workspace from the key and refusing a body `tenant_id` that disagrees.
         .route(
             "/api/v1/webhooks/purchase",
             axum::routing::post(crate::inbound::purchase_sync::handle_purchase).layer(
