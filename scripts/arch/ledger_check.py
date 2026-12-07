@@ -71,8 +71,10 @@ def main() -> int:
     for v, names in files.items():
         if len(names) > 1:
             problems.append(f"DUPLICATE_VERSION {v}: {','.join(names)}")
-    for v in sorted(set(files) - set(ledger)):
-        problems.append(f"NEVER_APPLIED {files[v][0]}")
+    # A committed file the running binary has not applied yet is PENDING, not drift: sqlx applies
+    # it at the next boot. Real drift is a row with no file, a checksum mismatch, a failed row or a
+    # duplicate version — those can never be cured by deploying.
+    pending = [files[v][0] for v in sorted(set(files) - set(ledger))]
     for v in sorted(set(ledger) - set(files)):
         problems.append(f"NO_FILE {v}")
     for v in sorted(set(files) & set(ledger)):
@@ -83,8 +85,11 @@ def main() -> int:
             problems.append(f"CHECKSUM_MISMATCH {files[v][0]}")
 
     print(
-        f"ledger: files={len(files)} ledger_rows={len(ledger)} problems={len(problems)}"
+        f"ledger: files={len(files)} ledger_rows={len(ledger)} "
+        f"pending={len(pending)} problems={len(problems)}"
     )
+    for name in pending[:10]:
+        print(f"  PENDING (applies at the next boot) {name}")
     for p in problems[:25]:
         print("  " + p)
     return 1 if problems else 0
