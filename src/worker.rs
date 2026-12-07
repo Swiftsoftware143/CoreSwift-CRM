@@ -61,6 +61,25 @@ pub async fn start_worker(
     })?;
     sched.add(job_imap).await?;
 
+    // Job 1d: every 60 seconds — the delivery-job outbox reaper (ARCHITECTURE.md v1 section 2(b)). An
+    // `in_flight` job whose worker died must come back to `pending`, or the job is parked forever and the
+    // retry ladder never advances. Four seconds past the IMAP pass so the two never collide on a tick.
+    let db_outbox = state.clone();
+    let job_outbox = Job::new_async("14/60 * * * * *", move |_uuid, _lock| {
+        let state = db_outbox.clone();
+        Box::pin(async move {
+            match crate::outbox::reap(&state.db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::warn!(
+                    reaped = n,
+                    "outbox: re-queued jobs whose worker died mid-attempt"
+                ),
+                Err(e) => tracing::error!(error = %e, "outbox: reap failed"),
+            }
+        })
+    })?;
+    sched.add(job_outbox).await?;
+
     // Job 2: Every 5 minutes — check for inactive trials and mark health
     let db2 = db.clone();
     // ── EXPIRED HOLDS ARE RELEASED (ZaarHub CEO, 2026-11-25) ─────────────────────────────────────

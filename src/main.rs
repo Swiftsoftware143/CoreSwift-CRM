@@ -71,6 +71,7 @@ pub mod module_registry;
 pub mod monitoring;
 pub mod native_apps;
 pub mod notifications;
+pub mod outbox;
 /// THREE selectable payment processors + ONE active per workspace (kanban t_4241f51d).
 pub mod payment_processors;
 pub mod personal_api_keys;
