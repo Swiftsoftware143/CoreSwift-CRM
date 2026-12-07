@@ -433,6 +433,15 @@ async function loadBillState() {
       try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
     };
     const prev = b && b.previous_line;
+    // THE SAME PLAN ENDED AND CARRIED ON (measured 2026-12-06 on the platform's own workspace):
+    // re-seating a request for the plan a workspace ALREADY has closes the current ledger line and
+    // opens a fresh one for the same plan, so `previous_line` arrives with move='canceled' while
+    // `plan` is that very same plan and still active. The card then said "Your $149.00 Agency
+    // subscription ended on 12/6/2026" directly above "Status active — current period ends
+    // 12/6/2026": one screen telling a paying customer their plan ended and did not. A line that
+    // closed and was immediately replaced by the SAME plan is a continuation; say so, because the
+    // only thing the customer needs to know is that nothing lapsed and nothing was charged twice.
+    const samePlanAsPrevious = !!(prev && p && prev.plan_slug === p.slug);
     let prevHtml = '';
     if (prev && amount > 0) {
       const line = money(prev.price_monthly) + ' ' + planLabel(prev.plan_slug);
@@ -447,6 +456,10 @@ async function loadBillState() {
           + escapeHtml(line) + ' on ' + escapeHtml(when(prev.ended_at)) + '.</strong> You pay '
           + escapeHtml(money(amount)) + ' a ' + escapeHtml(period)
           + ', and your mailbox and every message stay exactly where they are.</p>';
+      } else if (prev.move === 'canceled' && samePlanAsPrevious) {
+        prevHtml = '<p class="config-desc" data-bill-previous="same-plan"><strong>Same plan, carried on.</strong> '
+          + 'The ' + escapeHtml(line) + ' entry that ended on ' + escapeHtml(when(prev.ended_at))
+          + ' was replaced by the same plan, so nothing lapsed and you are not paying twice.</p>';
       } else if (prev.move === 'canceled') {
         prevHtml = '<p class="config-desc" data-bill-previous="canceled">Your ' + escapeHtml(line)
           + ' subscription ended on ' + escapeHtml(when(prev.ended_at)) + '.</p>';
