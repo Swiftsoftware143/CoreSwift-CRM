@@ -19,11 +19,7 @@
 //! The record is per WORKSPACE (`tenant_id` primary key), so a second workspace of the same owner has
 //! its own name and number — the same rule the rest of the tenant-scoped app follows.
 
-use axum::{
-    extract::State,
-    routing::get,
-    Extension, Json, Router,
-};
+use axum::{extract::State, routing::get, Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};

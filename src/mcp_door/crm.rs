@@ -859,14 +859,7 @@ fn delete_tag_spec() -> ToolSpec {
 
 async fn delete_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     let tag_id = id_arg(args, "tag_id")?;
-    forward_destructive(
-        st,
-        ctx,
-        "DELETE",
-        &format!("tags/{tag_id}"),
-        Value::Null,
-    )
-    .await
+    forward_destructive(st, ctx, "DELETE", &format!("tags/{tag_id}"), Value::Null).await
 }
 
 fn remove_tag_spec() -> ToolSpec {
@@ -953,7 +946,11 @@ fn automation_performance_spec() -> ToolSpec {
     .min_role(Role::ReadOnly)
 }
 
-async fn automation_performance(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+async fn automation_performance(
+    st: &AppState,
+    ctx: &Ctx,
+    _args: &Value,
+) -> Result<Value, ToolError> {
     forward_get(st, ctx, "v1/analytics/automations").await
 }
 
