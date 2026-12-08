@@ -167,8 +167,9 @@ async function editContact(id) {
     '<div class="form-group"><label>Email</label><input type="email" id="ctEditEmail" value="' + escapeHtmlAttr(c.email || '') + '"></div>' +
     '<div class="form-group"><label>Company</label><input type="text" id="ctEditCompany" value="' + escapeHtmlAttr(c.company || '') + '"></div>' +
     // The source is FIRST-TOUCH (source.rs): it records who found the person and a later edit does
-    // not rewrite it, so the card shows it and offers no way to change it.
-    (c.source ? '<div class="form-group"><label>Source</label><div style="font-size:13px;color:var(--text-secondary)">' + escapeHtml(c.source) + ' <span style="opacity:.7">\u00b7 recorded when the contact was captured</span></div></div>' : '') +
+    // not rewrite it, so the card shows it and offers no way to change it. The stored column is the
+    // canonical tag name ("Source: Facebook"), so the page-facing label prints the tail only.
+    (c.source ? '<div class="form-group"><label>Came from</label><div style="font-size:13px;color:var(--text-secondary)">' + escapeHtml(String(c.source).replace(/^Source:\s*/i, '')) + ' <span style="opacity:.7">\u00b7 recorded when the contact was captured</span></div></div>' : '') +
     '<div class="form-group"><label>City</label><input type="text" id="ctEditCity" value="' + escapeHtmlAttr(c.city || '') + '"></div>' +
     '<div class="form-group"><label>State</label><input type="text" id="ctEditState" value="' + escapeHtmlAttr(c.state || '') + '"></div>' +
     (customRows ? '<hr style="margin:12px 0;border:0;border-top:1px solid rgba(128,128,128,.25)">' + customRows : '') +
