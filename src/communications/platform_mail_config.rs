@@ -282,6 +282,60 @@ pub async fn stored(pool: &PgPool) -> Option<Value> {
     Some(row)
 }
 
+/// The platform webhook token, CREATED if this install has none.
+///
+/// WHY (measured 2026-12-08): the provider's own webhook signing key is account-wide and visible
+/// only in its dashboard, so a domain that never had it pasted can only be authenticated by the
+/// token carried in the forward URL. That arm reads `webhook_token` from THIS row — and this row
+/// had no such field at all, so `url_token_ok` compared against nothing and every delivery to a
+/// keyless domain was refused (five fleet domains, including five `support@` inboxes that turn
+/// mail into tickets, received nothing while the Mailgun route in front of them carried a token
+/// the app would never accept). Worse, a panel save REBUILT the row from a fixed field list, so
+/// a token that did exist was deleted by the next save.
+///
+/// A token is therefore minted here, once, and never regenerated: changing it would silently
+/// break every forward URL already pointing at this install, so an existing value is returned
+/// untouched. Callers only ever READ the result.
+pub async fn ensure_webhook_token(pool: &PgPool) -> Option<String> {
+    if let Some(existing) = stored(pool)
+        .await
+        .as_ref()
+        .and_then(|row| field(row, "webhook_token"))
+        .filter(|t| t.len() >= 24)
+    {
+        return Some(existing);
+    }
+    // 64 lowercase hex characters from two v4 UUIDs — no extra dependency, and long enough that
+    // `url_token_ok_for_inbound`'s 24-character floor can never mistake it for "not configured".
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let written = sqlx::query(
+        "INSERT INTO admin_settings (key, value, description, updated_at)
+         VALUES ($1, jsonb_build_object('webhook_token', $2::text), $3, NOW())
+         ON CONFLICT (key) DO UPDATE
+            SET value = jsonb_set(admin_settings.value, '{webhook_token}', to_jsonb($2::text), true),
+                updated_at = NOW()",
+    )
+    .bind(CONFIG_KEY)
+    .bind(&token)
+    .bind(DESCRIPTION)
+    .execute(pool)
+    .await;
+    match written {
+        Ok(_) => {
+            tracing::info!(
+                "platform webhook token generated: the inbound receiver and the mail-events \
+                 receiver can now authenticate a URL token (forward the provider's inbound route \
+                 to <app>/api/v1/webhooks/mailgun/inbound?t=<token>)"
+            );
+            Some(token)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "could not store a platform webhook token");
+            None
+        }
+    }
+}
+
 /// The operator's own alert address, stored beside the transport in the SAME `admin_settings.email`
 /// row (`operator_alert_email`, set from the console's Email Provider card).
 ///

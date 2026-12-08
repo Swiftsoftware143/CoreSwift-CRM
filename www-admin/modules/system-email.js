@@ -72,6 +72,17 @@ function renderSystemEmail(d) {
         : '<strong>Connected, waiting for its first report.</strong> When a message hard-bounces, is marked as spam or unsubscribes, the mail service tells this install and the address is withheld by itself. ') +
       'The address beside this line is for support only — there is nothing to set up.');
   }
+  // THE ADDRESS MAIL IS FORWARDED TO (2026-12-08). A Mailgun route is what turns arrived mail into
+  // messages in this install, and the token in the address is the only credential a domain without
+  // the dashboard's signing key has. The setup page used to print the address WITHOUT the token, so
+  // a route built from it delivered nothing on those domains (five support inboxes received silence).
+  const inbound = d.inbound_webhook || null;
+  if (inbound && inbound.url) {
+    html += row('Incoming mail',
+      '<code data-provider-inbound-address="' + escapeHtmlAttr(inbound.url) + '" style="word-break:break-all">' + escapeHtml(inbound.url) + '</code> ' +
+      '<button class="btn btn-secondary btn-sm" aria-label="Copy the incoming-mail address" onclick="copyProviderInboundAddress(this)">Copy</button>',
+      'Point the mail service&rsquo;s inbound route for each receiving domain at this exact address &mdash; Mailgun &rarr; Receiving &rarr; Routes. The token at the end is what proves a delivery came from the mail service when the domain has no signing key of its own.');
+  }
   html += '</div></div></div>';
 
   html += '<div class="card"><div class="card-header">🔐 Provider + credential</div><div class="card-body">';
@@ -99,6 +110,18 @@ function renderSystemEmail(d) {
     '</div></div></div>';
 
   wrap.innerHTML = html;
+}
+
+function copyProviderInboundAddress(btn) {
+  const code = document.querySelector('[data-provider-inbound-address]');
+  const url = code ? code.getAttribute('data-provider-inbound-address') : '';
+  if (!url) return;
+  try {
+    navigator.clipboard.writeText(url);
+    if (btn) { const t = btn.textContent; btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = t; }, 1500); }
+  } catch (e) {
+    toast('Select the address and copy it from the field.', 'warning');
+  }
 }
 
 function copyProviderEventsAddress(btn) {

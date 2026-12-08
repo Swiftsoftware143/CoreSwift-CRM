@@ -67,10 +67,27 @@ async fn view(state: &AppState) -> Value {
     .await
     .ok()
     .flatten();
-    let events_webhook = platform::field(&opened, "webhook_token").map(|t| {
+    // THE TOKEN IS CREATED HERE WHEN THE ROW HAS NONE (2026-12-08). Without it BOTH receivers are
+    // unauthenticated — the inbound one refuses every delivery to a domain with no signing key, and
+    // this panel had no events address to show at all. Reading the panel is therefore the one action
+    // that arms the install, and the address it prints is the one the receiver actually compares.
+    let webhook_token = platform::ensure_webhook_token(&state.db).await;
+    let events_webhook = webhook_token.as_ref().map(|t| {
         json!({
             "url": format!("https://app.coreswiftcrm.com/api/webhooks/mailgun/events?t={t}"),
             "events": ["permanent_fail", "complained", "unsubscribed"],
+            "last_event_at": last_event_at.clone(),
+        })
+    });
+    // The INBOUND address, for the same reason: a Mailgun route is the only way a domain without the
+    // dashboard's signing key can authenticate, and the operator needs the exact URL — token included
+    // — to paste there. Composed from the same stored token, never a second source.
+    let inbound_webhook = webhook_token.as_ref().map(|t| {
+        json!({
+            "url": format!(
+                "{}/api/v1/webhooks/mailgun/inbound?t={t}",
+                crate::email::APP_URL.trim_end_matches('/')
+            ),
             "last_event_at": last_event_at,
         })
     });
@@ -78,6 +95,7 @@ async fn view(state: &AppState) -> Value {
     json!({
         "config": masked,
         "events_webhook": events_webhook,
+        "inbound_webhook": inbound_webhook,
         "stored": raw.is_some(),
         // At-rest posture of the stored credential (kanban t_d1fcda7e). `config.api_key_set` says a
         // credential the SEND path can use; this says whether it is encrypted in the database. The
@@ -221,15 +239,32 @@ pub async fn update_config(
         Some(_) => return Err(AppError::BadRequest("api_key must be a string".to_string())),
     };
 
-    let mut doc = json!({
-        "provider": provider,
-        "api_url": api_url,
-        "api_key": api_key,
-        "from_address": from_address,
-        "from_name": from_name,
-        "operator_alert_email": operator_alert_email,
-        "updated_at": chrono::Utc::now().to_rfc3339(),
-    });
+    // START FROM THE STORED ROW, not from a fixed field list (measured 2026-12-08). This route used
+    // to rebuild the document from scratch, which silently DELETED every field it did not know —
+    // including `webhook_token`, the credential the inbound receiver authenticates a keyless domain
+    // with and the value the mail-events URL is composed from. One panel save therefore un-armed
+    // five support inboxes and hid the events address, with no error anywhere. A save now owns only
+    // the fields named below; anything else in the row survives untouched.
+    let mut doc = if existing.is_object() {
+        existing.clone()
+    } else {
+        json!({})
+    };
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("provider".to_string(), json!(provider));
+        obj.insert("api_url".to_string(), json!(api_url));
+        obj.insert("api_key".to_string(), json!(api_key));
+        obj.insert("from_address".to_string(), json!(from_address));
+        obj.insert("from_name".to_string(), json!(from_name));
+        obj.insert(
+            "operator_alert_email".to_string(),
+            json!(operator_alert_email),
+        );
+        obj.insert(
+            "updated_at".to_string(),
+            json!(chrono::Utc::now().to_rfc3339()),
+        );
+    }
     let updated_by = admin_email(&state.db, &claims.sub).await;
     if let Some(obj) = doc.as_object_mut() {
         // An empty field is "not configured here", not an empty string in the row: leave it out so

@@ -1701,14 +1701,22 @@ async fn sendgrid_records(
 /// whole app, and it works out the account from the recipient address — so the SAME URL is correct for
 /// every domain and every workspace. It is served from the app rather than hardcoded in a screen so a
 /// deployment on another host answers with its own address.
-pub fn inbound_webhook_url() -> String {
+fn inbound_webhook_url(token: Option<&str>) -> String {
     let base = std::env::var("APP_PUBLIC_URL")
         .or_else(|_| std::env::var("PUBLIC_APP_URL"))
         .unwrap_or_else(|_| "https://app.coreswiftcrm.com".to_string());
-    format!(
+    let base = format!(
         "{}/api/v1/webhooks/mailgun/inbound",
         base.trim_end_matches('/')
-    )
+    );
+    // THE TOKEN IS PART OF THE ADDRESS (2026-12-08). The provider's signing key is account-wide and
+    // dashboard-only, so a domain without it authenticates by THIS token; printing the bare URL told
+    // the customer to paste an address that could never accept a message on such a domain, and the
+    // receiver refused every delivery while the setup page claimed the job was done.
+    match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) => format!("{base}?t={t}"),
+        None => base,
+    }
 }
 
 pub async fn domain_records(
@@ -1911,6 +1919,11 @@ pub async fn domain_records(
         .unwrap_or("unknown");
     let verified_live = verified || provider_state.eq_ignore_ascii_case("active");
 
+    // The forward-URL token, created once for this install if it has none: the address this page
+    // prints must be one the receiver can authenticate.
+    let inbound_token =
+        crate::communications::platform_mail_config::ensure_webhook_token(&state.db).await;
+
     Ok(Json(json!({
         "domain": domain,
         "domain_id": domain_id,
@@ -1929,7 +1942,7 @@ pub async fn domain_records(
         // The records above make mail ARRIVE at Mailgun; this URL is what turns the arrived mail into
         // messages inside this account. Without it the domain looks perfect and receives nothing. Shown on
         // every domain's setup page because every account has to paste it into its own Mailgun.
-        "inbound_webhook_url": inbound_webhook_url(),
+        "inbound_webhook_url": inbound_webhook_url(inbound_token.as_deref()),
         // The one thing the URL alone cannot do: prove the delivery came from Mailgun. The domain's own
         // webhook signing key does that, and the page states whether it has one rather than letting the
         // customer believe the URL was the whole job.

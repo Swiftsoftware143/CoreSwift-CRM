@@ -131,7 +131,7 @@ pub async fn provision_mailbox(
         // A refusal is answered 422 with MAILGUN'S OWN SENTENCE: the operator learns what the
         // provider said instead of reading "Internal server error", which named no cause and no fix
         // (kanban t_0adbad21, same rule as t_93214280).
-        ensure_mailgun_route(base_url, &api_key, &domain.domain)
+        ensure_mailgun_route(&state, base_url, &api_key, &domain.domain)
             .await
             .map_err(AppError::Validation)?;
     }
@@ -587,8 +587,20 @@ pub async fn test_imap(
 /// public origin is [`crate::email::APP_URL`], and this path is listed in
 /// [`crate::auth::route_policy`]'s public routes — Mailgun arrives with no session, so the
 /// receiver has to be reachable anonymously.
-fn inbound_webhook_url() -> String {
-    format!("{}/api/v1/webhooks/mailgun/inbound", crate::email::APP_URL)
+///
+/// THE TOKEN IS PART OF THE ADDRESS (2026-12-08). A route built from the bare URL forwards to a
+/// receiver that cannot authenticate a domain with no signing key, so it would create a route that
+/// silently delivers nothing (measured on five fleet domains). The token comes from the same row
+/// the receiver compares against.
+async fn inbound_webhook_url(state: &AppState) -> String {
+    let base = format!(
+        "{}/api/v1/webhooks/mailgun/inbound",
+        crate::email::APP_URL.trim_end_matches('/')
+    );
+    match crate::communications::platform_mail_config::ensure_webhook_token(&state.db).await {
+        Some(token) => format!("{base}?t={token}"),
+        None => base,
+    }
 }
 
 /// Mailgun's own words about a refused call.
@@ -644,12 +656,13 @@ fn expression_selects_domain(expression: &str, domain: &str) -> bool {
 ///
 /// Every error carries Mailgun's own sentence; the caller answers it as a 4xx.
 async fn ensure_mailgun_route(
+    state: &AppState,
     base_url: &str,
     api_key: &str,
     domain: &str,
 ) -> Result<String, String> {
     let client = reqwest::Client::new();
-    let webhook_url = inbound_webhook_url();
+    let webhook_url = inbound_webhook_url(state).await;
     // Escaped dots: `match_recipient` takes a REGEX, so an unescaped `.` also matches
     // `you@zaarhubXcom`.
     let expression = format!(r#"match_recipient(".*@{}")"#, domain.replace('.', r"\."));
