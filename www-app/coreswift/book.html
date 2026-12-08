@@ -75,6 +75,9 @@
 
   /* ---- tile grid ------------------------------------------------------------------- */
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}
+  /* A 60-day calendar is 1,395 positions; painted at once it was a 221,810-pixel page on a phone
+     (measured live 2026-12-08). The grid shows the first DAYS_SHOWN days and this bar offers the rest. */
+  .morebar{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:10px;padding:14px 0 2px;font-size:13px;color:#64748b}
   .tile{position:relative;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:var(--r);
         padding:16px;cursor:pointer;font:inherit;color:inherit;display:flex;flex-direction:column;gap:8px;
         box-shadow:var(--shadow-sm);
@@ -254,7 +257,12 @@
   // the workspace travels as ?w= when the address could be ambiguous, and nowhere else
   var WSQ = ADDR.ws ? ('w=' + encodeURIComponent(ADDR.ws)) : '';
   var STATE = {
-    form: [], cal: null, avail: [], picked: {}, quote: null, filter: 'all', busy: false, limits: null };
+    form: [], cal: null, avail: [], picked: {}, quote: null, filter: 'all', busy: false, limits: null,
+    // HOW MANY DAYS OF POSITIONS ARE PAINTED AT ONCE (measured live 2026-12-08: a 60-day window
+    // published 1,395 positions and the page painted every one — 221,810 px tall on a phone before
+    // the visitor had picked a date). Three days is ~78 tiles, the first screenful of times; the
+    // "show the next days" bar extends it, so nothing is unreachable, only deferred.
+    daysShown: 3 };
   var EMBEDDED = /[?&]embed=1/.test(location.search);
   // WHERE THIS VISITOR CAME FROM (2026-11-25). A tracking link lands here with ?t= or ?tracking=, and
   // that value rides on the order so the sponsor's issue can be traced back to the source that sold it.
@@ -754,7 +762,25 @@
       return STATE.filter === 'all' || a.resource_id === STATE.filter;
     });
 
-    var tiles = shown.length ? shown.map(function (a) {
+    // ONE DAY'S POSITIONS AT A TIME (see STATE.daysShown). The grouping key is `dayLabel`'s own DATE
+    // half — the tile's `when` text is "Tue, Dec 8 · 9:15 AM", so splitting on the separator groups by
+    // the day a visitor reads, never per position (a per-slot key made every tile its own "day").
+    var dayOrder = [], byDay = {};
+    shown.forEach(function (a) {
+      var d = String(dayLabel(a.starts_at)).split(' · ')[0];
+      if (!byDay[d]) { byDay[d] = []; dayOrder.push(d); }
+      byDay[d].push(a);
+    });
+    var keepDays = dayOrder.slice(0, STATE.daysShown);
+    var visible = [];
+    keepDays.forEach(function (d) { visible = visible.concat(byDay[d]); });
+    var moreBar = dayOrder.length > keepDays.length
+      ? '<div class="morebar"><span>Showing ' + keepDays.length + ' of ' + dayOrder.length + ' days</span>' +
+        '<button type="button" class="pill" onclick="BKUI.moreDays()">Show the next ' +
+        Math.min(3, dayOrder.length - keepDays.length) + ' days</button></div>'
+      : '';
+
+    var tiles = visible.length ? visible.map(function (a) {
       var sold = !(a.remaining > 0);
       var on = !!STATE.picked[keyOf(a)];
       var placement = a.resource_name || res[a.resource_id] || 'Slot';
@@ -821,8 +847,8 @@
         (picked.length ? ((q.total_cents || 0) > 0 ? 'Reserve & pay' : 'Reserve') : 'Pick a slot to continue') + '</button>' +
       '</div>';
 
-    el('body').innerHTML = '<div class="cols"><div><div id="bookNote"></div><div class="grid">' + tiles +
-      '</div></div>' + summary + '</div>' +
+    el('body').innerHTML = '<div class="cols"><div><div id="bookNote"></div>' + moreBar + '<div class="grid">' + tiles +
+      '</div>' + moreBar + '</div>' + summary + '</div>' +
       '<div class="mbar"><span><span class="m-total">' + (picked.length ? moneyOrFree(q.total_cents) : '') + '</span>' +
       '<div class="m-count">' + picked.length + ' selected</div></span>' +
       '<button class="cta" id="payBtnM"' + (picked.length ? '' : ' disabled') + ' onclick="BKUI.reserve()">' +
@@ -882,8 +908,9 @@
       render();
       refreshQuote().then(render);
     },
-    filter: function (id) { STATE.filter = id; render(); refreshQuote().then(render); },
-    reload: function () { loadAvailability(); },
+    filter: function (id) { STATE.filter = id; STATE.daysShown = 3; render(); refreshQuote().then(render); },
+    moreDays: function () { STATE.daysShown = (STATE.daysShown || 3) + 3; render(); },
+    reload: function () { STATE.daysShown = 3; loadAvailability(); },
     openPayFor: function () {
       if (STATE.paySteps && STATE.paySteps.length) { openPay(STATE.payOrder || {}, STATE.paySteps); }
     },
