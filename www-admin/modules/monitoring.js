@@ -15,6 +15,18 @@ function esc(s) {
   return d.innerHTML;
 }
 
+// Same reason as esc(): the delivery-failures table prints a timestamp and this module owns
+// the formatters it calls, because a sibling file's scope is not shared. Without this the
+// panel caught ReferenceError: fmtDate is not defined and showed that sentence instead of
+// the failed delivery (measured live on the admin console, 2026-12-07).
+function fmtDate(v) {
+  if (!v) return '\u2014';
+  var d = new Date(v);
+  if (isNaN(d.getTime())) return String(v);
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) +
+         ' ' + d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+}
+
 // ---------------------------------------------------------------- MONITORING
 function monitoringShell() {
   return pageHeader('Monitoring', 'Account health signals and thresholds',
