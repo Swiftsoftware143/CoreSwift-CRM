@@ -264,19 +264,20 @@ pub async fn attribution(
     let rows = sqlx::query(
         "SELECT coalesce(nullif(a.utm_campaign, ''), '(direct)') AS sequence,
                 coalesce(o.currency, '') AS currency,
+                c.id AS campaign_id,
                 count(DISTINCT o.id)::bigint AS deals,
                 count(DISTINCT o.id) FILTER (WHERE o.is_won)::bigint AS won_deals,
                 coalesce(sum(o.value), 0)::float8 AS value_total,
-                coalesce(sum(o.value) FILTER (WHERE o.is_won), 0)::float8 AS value_won,
-                (SELECT c2.id FROM email_campaigns c2
-                  WHERE c2.tenant_id = $1 AND c2.name = coalesce(nullif(a.utm_campaign, ''), '')
-                  LIMIT 1) AS campaign_id
+                coalesce(sum(o.value) FILTER (WHERE o.is_won), 0)::float8 AS value_won
            FROM contact_attribution a
            JOIN opportunities o
              ON o.contact_id = a.contact_id AND o.tenant_id = a.tenant_id
             AND o.value IS NOT NULL AND o.value >= 0
+           LEFT JOIN email_campaigns c
+             ON c.tenant_id = a.tenant_id
+            AND c.name = coalesce(nullif(a.utm_campaign, ''), '')
           WHERE a.tenant_id = $1
-          GROUP BY 1, 2
+          GROUP BY 1, 2, 3
           ORDER BY value_won DESC, value_total DESC",
     )
     .bind(t)
