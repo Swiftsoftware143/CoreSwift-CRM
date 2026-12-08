@@ -259,6 +259,74 @@ pub async fn get_tag(
     .await?
     .ok_or(AppError::NotFound(format!("Tag {id} not found")))?)))
 }
+/// What hangs off one tag (kanban t_5d521221).
+///
+/// The Tags screen lists categories and badges, so "what happens when this tag lands?" used to
+/// need two other screens: the Automations screen filtered by trigger and tag, then every campaign
+/// opened to find the ones whose trigger names the tag. This route answers it in one read.
+///
+/// Scope is the CALLER'S tenant, on both halves: the tag itself is fetched with `tenant_id = $2`
+/// (a foreign id is a 404, never a peek), the rules are filtered on `tenant_id`, and the sequences
+/// join `email_campaigns` and test its `tenant_id` — the trigger row alone carries no tenant.
+///
+/// Which rules count is deliberately the engine's own test (see `automation::engine`): the
+/// `TagAdded`/`TagRemoved` trigger types plus their dotted aliases, and a `trigger_config` that
+/// names the tag as `tag_id` or inside `tag_ids`. A rule that the engine would NOT fire for this
+/// tag is wrong to show here — this screen must not promise an automation that can never run.
+pub async fn get_tag_attached(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let tag = sqlx::query_as::<_, Tag>("SELECT * FROM tags WHERE id=$1 AND tenant_id=$2")
+        .bind(id)
+        .bind(t)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or(AppError::NotFound(format!("Tag {id} not found")))?;
+
+    // The tag id is compared as TEXT because `trigger_config` is JSON: the values the console and
+    // the API wrote there are strings, and a cast on the column would defeat any index.
+    let tag_key = id.to_string();
+    let rules = sqlx::query_as::<_, TagAttachedRule>(
+        "SELECT id, name, trigger_type, action_type, is_active, execution_count, last_executed_at
+           FROM automation_rules
+          WHERE tenant_id = $1
+            AND trigger_type IN ('TagAdded','tag.assigned','TagRemoved','tag.unassigned')
+            AND (trigger_config->>'tag_id' = $2
+                 OR COALESCE(trigger_config->'tag_ids', '[]'::jsonb) @> jsonb_build_array($2::text))
+          ORDER BY is_active DESC, name",
+    )
+    .bind(t)
+    .bind(&tag_key)
+    .fetch_all(&s.db)
+    .await?;
+
+    let sequences = sqlx::query_as::<_, TagAttachedSequence>(
+        "SELECT c.id, c.name, c.status, (c.status = 'active') AS is_active, tr.trigger_type,
+                (SELECT count(*) FROM email_campaign_enrollments e
+                  WHERE e.campaign_id = c.id AND e.status = 'active') AS active_enrolments,
+                (SELECT min(e.next_send_at) FROM email_campaign_enrollments e
+                  WHERE e.campaign_id = c.id AND e.status = 'active'
+                    AND e.next_send_at IS NOT NULL) AS next_send_at
+           FROM email_campaign_triggers tr
+           JOIN email_campaigns c ON c.id = tr.campaign_id
+          WHERE tr.tag_id = $1 AND tr.trigger_type = 'tag_assigned' AND c.tenant_id = $2
+          ORDER BY c.name",
+    )
+    .bind(id)
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+
+    Ok(Json(json!({
+        "tag": tag,
+        "rules": rules,
+        "sequences": sequences,
+    })))
+}
+
 pub async fn update_tag(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,

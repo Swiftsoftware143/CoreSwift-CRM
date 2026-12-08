@@ -24,6 +24,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/", axum::routing::get(handlers::list_tags))
         .route("/", axum::routing::post(handlers::create_tag))
         .route("/:id", axum::routing::get(handlers::get_tag))
+        .route(
+            "/:id/attached",
+            axum::routing::get(handlers::get_tag_attached),
+        )
         .route("/:id", axum::routing::patch(handlers::update_tag))
         .route("/:id", axum::routing::delete(handlers::delete_tag))
         .route("/assign", axum::routing::post(handlers::assign_tag))

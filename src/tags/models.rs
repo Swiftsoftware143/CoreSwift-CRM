@@ -51,6 +51,33 @@ pub struct TagAssignment {
     pub assigned_at: DateTime<Utc>,
 }
 
+/// One automation rule that listens for a tag (kanban t_5d521221). Only the fields the Tags
+/// screen shows: what the rule is called, what it does, whether it is live, and its own counters.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TagAttachedRule {
+    pub id: Uuid,
+    pub name: String,
+    pub trigger_type: String,
+    pub action_type: String,
+    pub is_active: bool,
+    pub execution_count: i32,
+    pub last_executed_at: Option<DateTime<Utc>>,
+}
+
+/// One email sequence whose trigger names a tag, with the numbers an operator asks for: is the
+/// campaign live, how many people are mid-sequence, and when the soonest of them is due to send.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct TagAttachedSequence {
+    pub id: Uuid,
+    pub name: String,
+    pub status: String,
+    /// The campaign is live (`status = 'active'`), the same test the enrolment writer applies.
+    pub is_active: bool,
+    pub trigger_type: String,
+    pub active_enrolments: i64,
+    pub next_send_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateCategoryRequest {
     pub name: String,

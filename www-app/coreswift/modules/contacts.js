@@ -525,6 +525,10 @@ function filterCompanies(query) {
     row.style.display = row.textContent.toLowerCase().includes(q) ? '' : 'none';
   });
 }
+// Which tag's "what hangs off it" panel is open, and the tags this screen last read (so the
+// panel can name a tag without putting its name into an inline onclick string).
+let TG_USAGE = null;
+let TG_TAGS = {};
 async function loadTagsTab() {
   const el = document.getElementById('tagsTable');
   if (!el) return;
@@ -544,15 +548,72 @@ async function loadTagsTab() {
           ];
         }), 'No categories yet — create one to group your tags.'), '');
     h += '<br>' + card('Tags (' + tags.length + ')',
+      '<p style="color:var(--text-secondary);margin:0 0 10px;font-size:13px">Press a tag to see everything that starts when it is applied: the automation rules that listen for it and the email sequences it triggers, with what is live and when the next message is due.</p>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
         (tags.length ? tags.map(function (t) {
+          TG_TAGS[t.id] = t;
           const cat = cats.find(function (c) { return c.id === t.category_id; });
-          return '<span class="badge" style="background:' + (t.color || '#6366f1') + ';color:' + csBadgeInk(t.color) + ';padding:6px 12px">' +
+          return '<span class="badge" role="button" tabindex="0" title="What starts when this tag is applied" style="cursor:pointer;background:' + (t.color || '#6366f1') + ';color:' + csBadgeInk(t.color) + ';padding:6px 12px" onclick="tgShowUsage(\'' + t.id + '\')">' +
             escapeHtml(t.name) + (cat ? ' · ' + escapeHtml(cat.name) : '') +
-            ' <a href="#" style="color:inherit" onclick="tgDeleteTag(\'' + t.id + '\');return false" title="Delete tag">✕</a></span>';
-        }).join('') : '<span class="config-desc">No tags yet.</span>') + '</div>', '');
+            ' <a href="#" style="color:inherit" onclick="event.stopPropagation();tgDeleteTag(\'' + t.id + '\');return false" title="Delete tag">✕</a></span>';
+        }).join('') : '<span class="config-desc">No tags yet.</span>') + '</div>' +
+      '<div id="tagUsagePanel"></div>', '');
     el.innerHTML = h;
+    // A refresh (after a delete, an assign, or pressing the tab again) keeps the open panel.
+    if (TG_USAGE) tgShowUsage(TG_USAGE);
   } catch (e) { famErr(el, 'Tags', e); }
+}
+/// One tag's answer to "what happens when this tag lands?" (kanban t_5d521221): the rules the
+/// automation engine would actually fire for it, and the sequences whose trigger names it.
+function tgUsageHtml(d) {
+  const name = (d.tag && d.tag.name) || 'this tag';
+  const rules = Array.isArray(d.rules) ? d.rules : [];
+  const seqs = Array.isArray(d.sequences) ? d.sequences : [];
+  let h = '<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:12px">' +
+    '<div class="config-label" style="font-size:14px">When &ldquo;' + escapeHtml(name) + '&rdquo; is applied</div>' +
+    '<p style="color:var(--text-secondary);font-size:13px;margin:4px 0 10px">The tag is written first, then everything below starts. A rule can add a second tag, and that tag&rsquo;s own rules then run &mdash; that is how chains are built.</p>' +
+    '<h4 style="margin:8px 0 6px">Automation rules (' + rules.length + ')</h4>';
+  h += rules.length
+    ? dataTable(['Rule', 'When', 'Then', 'State', 'Times run', 'Last run'], rules.map(function (r) {
+        const active = r.is_active !== false;
+        return [
+          '<strong>' + escapeHtml(r.name || '—') + '</strong>',
+          escapeHtml(String(r.trigger_type || '—')),
+          escapeHtml(String(r.action_type || '—')),
+          active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-muted">Not active</span>',
+          String(r.execution_count || 0),
+          r.last_executed_at ? new Date(r.last_executed_at).toLocaleString() : 'never'
+        ];
+      }), '')
+    : '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 10px">No automation rule listens for this tag.</p>';
+  h += '<h4 style="margin:14px 0 6px">Email sequences (' + seqs.length + ')</h4>';
+  h += seqs.length
+    ? dataTable(['Sequence', 'State', 'People mid-sequence', 'Next message'], seqs.map(function (s) {
+        return [
+          '<strong>' + escapeHtml(s.name || '—') + '</strong>',
+          s.is_active ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-muted">' + escapeHtml(String(s.status || 'draft')) + '</span>',
+          String(s.active_enrolments || 0),
+          s.next_send_at ? new Date(s.next_send_at).toLocaleString() : 'nothing due'
+        ];
+      }), '')
+    : '<p style="color:var(--text-secondary);font-size:13px;margin:0">No email sequence starts from this tag.</p>';
+  if (!rules.length && !seqs.length) {
+    h += '<p style="color:var(--text-secondary);font-size:13px;margin:10px 0 0">Applying this tag only labels the contact &mdash; nothing else runs.</p>';
+  }
+  return h + '</div>';
+}
+async function tgShowUsage(id) {
+  const el = document.getElementById('tagUsagePanel');
+  if (!el) return;
+  const t = TG_TAGS[id] || {};
+  TG_USAGE = id;
+  el.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Reading what &ldquo;' + escapeHtml(t.name || 'this tag') + '&rdquo; starts...</div>';
+  try {
+    el.innerHTML = tgUsageHtml(await API.get('/tags/' + encodeURIComponent(id) + '/attached'));
+  } catch (e) {
+    TG_USAGE = null;
+    el.innerHTML = icErr('Could not read what this tag starts', e.message);
+  }
 }
 function tgToggleExclusive(id, on) {
   API.patch('/tags/categories/' + id, { is_exclusive: on })
