@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>Console modules · CoreSwift CRM</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="alternate icon" href="/favicon.ico">
+<link rel="stylesheet" href="/assets/console.css?v=8ea46240c4d6">
+<style>
+html,body{margin:0;background:var(--bg-primary);color:var(--text-primary);
+  font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+.wrap{max-width:1100px;margin:0 auto;padding:32px 20px 64px}
+h1{font-size:1.35rem;margin:0 0 6px}
+p.lead{margin:0 0 24px;color:var(--text-secondary);font-size:.9rem;line-height:1.5}
+h2{font-size:1rem;margin:28px 0 10px;color:var(--accent)}
+p.sec{margin:0 0 10px;color:var(--text-secondary);font-size:.8rem}
+table{width:100%;border-collapse:collapse;font-size:.82rem}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border)}
+th{color:var(--text-muted);font-weight:600;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em}
+td.t{color:var(--text-primary)}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--text-muted)}
+td a{color:var(--accent);text-decoration:none}
+td a:hover{text-decoration:underline}
+.none{color:var(--text-muted)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<h1>Console modules</h1>
+<p class="lead">Every screen in this console is its own page and its own script module, reached through the
+shell. 56 module pages, generated from the shell's own module registry — the same list the sidebar paints.</p>
+<h2>Workspace</h2>
+<p class="sec">The everyday screens: contacts, sales, marketing, automation.</p>
+    <table>
+      <thead><tr><th>Screen</th><th>Console module</th><th>Entry page</th><th>Backend module</th></tr></thead>
+      <tbody>
+      <tr>
+        <td class="t">Dashboard</td>
+        <td class="mono">dashboard</td>
+        <td><a href="/modules/dashboard.html">/modules/dashboard.html</a></td>
+        <td class="mono">dashboard</td>
+      </tr>
+      <tr>
+        <td class="t">Contacts</td>
+        <td class="mono">contacts</td>
+        <td><a href="/modules/contacts.html">/modules/contacts.html</a></td>
+        <td class="mono">contacts</td>
+      </tr>
+      <tr>
+        <td class="t">Clients & portal</td>
+        <td class="mono">client-portal</td>
+        <td><a href="/modules/client-portal.html">/modules/client-portal.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Duplicates</td>
+        <td class="mono">duplicates</td>
+        <td><a href="/modules/duplicates.html">/modules/duplicates.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Industries</td>
+        <td class="mono">industries</td>
+        <td><a href="/modules/industries.html">/modules/industries.html</a></td>
+        <td class="mono">industries</td>
+      </tr>
+      <tr>
+        <td class="t">Pipelines & Deals</td>
+        <td class="mono">pipelines</td>
+        <td><a href="/modules/pipelines.html">/modules/pipelines.html</a></td>
+        <td class="mono">pipelines</td>
+      </tr>
+      <tr>
+        <td class="t">Companies</td>
+        <td class="mono">companies</td>
+        <td><a href="/modules/companies.html">/modules/companies.html</a></td>
+        <td class="mono">companies</td>
+      </tr>
+      <tr>
+        <td class="t">Campaigns</td>
+        <td class="mono">campaigns</td>
+        <td><a href="/modules/campaigns.html">/modules/campaigns.html</a></td>
+        <td class="mono">campaigns</td>
+      </tr>
+      <tr>
+        <td class="t">Broadcast</td>
+        <td class="mono">broadcast</td>
+        <td><a href="/modules/broadcast.html">/modules/broadcast.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Lists</td>
+        <td class="mono">lists</td>
+        <td><a href="/modules/lists.html">/modules/lists.html</a></td>
+        <td class="mono">lists</td>
+      </tr>
+      <tr>
+        <td class="t">Analytics</td>
+        <td class="mono">analytics</td>
+        <td><a href="/modules/analytics.html">/modules/analytics.html</a></td>
+        <td class="mono">analytics</td>
+      </tr>
+      <tr>
+        <td class="t">Rules</td>
+        <td class="mono">rules</td>
+        <td><a href="/modules/rules.html">/modules/rules.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Tags</td>
+        <td class="mono">tags</td>
+        <td><a href="/modules/tags.html">/modules/tags.html</a></td>
+        <td class="mono">tags</td>
+      </tr>
+      <tr>
+        <td class="t">Lead Scoring</td>
+        <td class="mono">lead-scoring</td>
+        <td><a href="/modules/lead-scoring.html">/modules/lead-scoring.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Email Templates</td>
+        <td class="mono">email-templates</td>
+        <td><a href="/modules/email-templates.html">/modules/email-templates.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Messages</td>
+        <td class="mono">messages</td>
+        <td><a href="/modules/messages.html">/modules/messages.html</a></td>
+        <td class="mono">messages</td>
+      </tr>
+      <tr>
+        <td class="t">Notifications</td>
+        <td class="mono">notifications</td>
+        <td><a href="/modules/notifications.html">/modules/notifications.html</a></td>
+        <td class="mono">notifications</td>
+      </tr>
+      <tr>
+        <td class="t">Telnyx SMS/Voice</td>
+        <td class="mono">telnyx</td>
+        <td><a href="/modules/telnyx.html">/modules/telnyx.html</a></td>
+        <td class="mono">telnyx</td>
+      </tr>
+      <tr>
+        <td class="t">Deals</td>
+        <td class="mono">deals</td>
+        <td><a href="/modules/deals.html">/modules/deals.html</a></td>
+        <td class="mono">deals</td>
+      </tr>
+      <tr>
+        <td class="t">Growth</td>
+        <td class="mono">growth</td>
+        <td><a href="/modules/growth.html">/modules/growth.html</a></td>
+        <td class="mono">growth</td>
+      </tr>
+      <tr>
+        <td class="t">Tasks</td>
+        <td class="mono">tasks</td>
+        <td><a href="/modules/tasks.html">/modules/tasks.html</a></td>
+        <td class="mono">tasks</td>
+      </tr>
+      <tr>
+        <td class="t">Support Tickets</td>
+        <td class="mono">tickets</td>
+        <td><a href="/modules/tickets.html">/modules/tickets.html</a></td>
+        <td class="mono">tickets</td>
+      </tr>
+      <tr>
+        <td class="t">Agent</td>
+        <td class="mono">agent</td>
+        <td><a href="/modules/agent.html">/modules/agent.html</a></td>
+        <td class="mono">agent</td>
+      </tr>
+      <tr>
+        <td class="t">Knowledge Base</td>
+        <td class="mono">knowledge</td>
+        <td><a href="/modules/knowledge.html">/modules/knowledge.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Training</td>
+        <td class="mono">training</td>
+        <td><a href="/modules/training.html">/modules/training.html</a></td>
+        <td class="mono">training</td>
+      </tr>
+      <tr>
+        <td class="t">Shared Inbox</td>
+        <td class="mono">inbox</td>
+        <td><a href="/modules/inbox.html">/modules/inbox.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Email Domains & Sending</td>
+        <td class="mono">email-settings</td>
+        <td><a href="/modules/email-settings.html">/modules/email-settings.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">AI Assistant</td>
+        <td class="mono">ai-assistant</td>
+        <td><a href="/modules/ai-assistant.html">/modules/ai-assistant.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Tracked Links</td>
+        <td class="mono">tracked-links</td>
+        <td><a href="/modules/tracked-links.html">/modules/tracked-links.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Products & Lifetime Value</td>
+        <td class="mono">products</td>
+        <td><a href="/modules/products.html">/modules/products.html</a></td>
+        <td class="mono">products</td>
+      </tr>
+      <tr>
+        <td class="t">Custom Objects</td>
+        <td class="mono">custom-objects</td>
+        <td><a href="/modules/custom-objects.html">/modules/custom-objects.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Checklists</td>
+        <td class="mono">checklists</td>
+        <td><a href="/modules/checklists.html">/modules/checklists.html</a></td>
+        <td class="mono">checklists</td>
+      </tr>
+      <tr>
+        <td class="t">Round Robin</td>
+        <td class="mono">round-robin</td>
+        <td><a href="/modules/round-robin.html">/modules/round-robin.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      </tbody>
+    </table>
+<h2>Settings</h2>
+<p class="sec">The workspace's own configuration.</p>
+    <table>
+      <thead><tr><th>Screen</th><th>Console module</th><th>Entry page</th><th>Backend module</th></tr></thead>
+      <tbody>
+      <tr>
+        <td class="t">Profile</td>
+        <td class="mono">profile</td>
+        <td><a href="/modules/profile.html">/modules/profile.html</a></td>
+        <td class="mono">profile</td>
+      </tr>
+      <tr>
+        <td class="t">Billing & Plans</td>
+        <td class="mono">billing</td>
+        <td><a href="/modules/billing.html">/modules/billing.html</a></td>
+        <td class="mono">billing</td>
+      </tr>
+      <tr>
+        <td class="t">Integration Center</td>
+        <td class="mono">integrations</td>
+        <td><a href="/modules/integrations.html">/modules/integrations.html</a></td>
+        <td class="mono">integrations</td>
+      </tr>
+      <tr>
+        <td class="t">Data mapping</td>
+        <td class="mono">data-mapping</td>
+        <td><a href="/modules/data-mapping.html">/modules/data-mapping.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Booking</td>
+        <td class="mono">booking</td>
+        <td><a href="/modules/booking.html">/modules/booking.html</a></td>
+        <td class="mono">booking</td>
+      </tr>
+      <tr>
+        <td class="t">Bookings taken</td>
+        <td class="mono">bookings</td>
+        <td><a href="/modules/bookings.html">/modules/bookings.html</a></td>
+        <td class="mono">bookings</td>
+      </tr>
+      <tr>
+        <td class="t">Team & Invites</td>
+        <td class="mono">team</td>
+        <td><a href="/modules/team.html">/modules/team.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Webhooks</td>
+        <td class="mono">webhooks</td>
+        <td><a href="/modules/webhooks.html">/modules/webhooks.html</a></td>
+        <td class="mono">webhooks</td>
+      </tr>
+      <tr>
+        <td class="t">Branding</td>
+        <td class="mono">branding</td>
+        <td><a href="/modules/branding.html">/modules/branding.html</a></td>
+        <td class="mono">branding</td>
+      </tr>
+      <tr>
+        <td class="t">Mail compliance</td>
+        <td class="mono">mail-compliance</td>
+        <td><a href="/modules/mail-compliance.html">/modules/mail-compliance.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      </tbody>
+    </table>
+<h2>Platform (operator)</h2>
+<p class="sec">Operator-only screens.</p>
+    <table>
+      <thead><tr><th>Screen</th><th>Console module</th><th>Entry page</th><th>Backend module</th></tr></thead>
+      <tbody>
+      <tr>
+        <td class="t">Portfolio Companies</td>
+        <td class="mono">portfolio</td>
+        <td><a href="/modules/portfolio.html">/modules/portfolio.html</a></td>
+        <td class="mono">portfolio</td>
+      </tr>
+      <tr>
+        <td class="t">Users</td>
+        <td class="mono">users</td>
+        <td><a href="/modules/users.html">/modules/users.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Operator Actions</td>
+        <td class="mono">operator-actions</td>
+        <td><a href="/modules/operator-actions.html">/modules/operator-actions.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Tag Provisioning</td>
+        <td class="mono">provisioning</td>
+        <td><a href="/modules/provisioning.html">/modules/provisioning.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Widgets</td>
+        <td class="mono">widgets</td>
+        <td><a href="/modules/widgets.html">/modules/widgets.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Native Apps</td>
+        <td class="mono">native-apps</td>
+        <td><a href="/modules/native-apps.html">/modules/native-apps.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Audit Log</td>
+        <td class="mono">audit-log</td>
+        <td><a href="/modules/audit-log.html">/modules/audit-log.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Monitoring</td>
+        <td class="mono">monitoring</td>
+        <td><a href="/modules/monitoring.html">/modules/monitoring.html</a></td>
+        <td class="mono">monitoring</td>
+      </tr>
+      <tr>
+        <td class="t">Telnyx Admin</td>
+        <td class="mono">telnyx-admin</td>
+        <td><a href="/modules/telnyx-admin.html">/modules/telnyx-admin.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Private Email Admin</td>
+        <td class="mono">email-admin</td>
+        <td><a href="/modules/email-admin.html">/modules/email-admin.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Features & Plans</td>
+        <td class="mono">features-plans</td>
+        <td><a href="/modules/features-plans.html">/modules/features-plans.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      <tr>
+        <td class="t">Configuration</td>
+        <td class="mono">configuration</td>
+        <td><a href="/modules/configuration.html">/modules/configuration.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      </tbody>
+    </table>
+<h2>More</h2>
+<p class="sec">Screens that sit at the foot of the sidebar.</p>
+    <table>
+      <thead><tr><th>Screen</th><th>Console module</th><th>Entry page</th><th>Backend module</th></tr></thead>
+      <tbody>
+      <tr>
+        <td class="t">MCP</td>
+        <td class="mono">mcp</td>
+        <td><a href="/modules/mcp.html">/modules/mcp.html</a></td>
+        <td class="mono">—</td>
+      </tr>
+      </tbody>
+    </table>
+</div>
+</body>
+</html>
