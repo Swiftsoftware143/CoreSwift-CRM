@@ -92,8 +92,8 @@ async fn evidence(
     decision_step: i32,
     fallback_from: DateTime<Utc>,
 ) -> Result<Evidence, sqlx::Error> {
-    let sent_at: Option<DateTime<Utc>> = sqlx::query_scalar::<_, DateTime<Utc>>(
-        "SELECT coalesce(m.sent_at, m.created_at)
+    let sent: Option<(DateTime<Utc>, Uuid)> = sqlx::query_as(
+        "SELECT coalesce(m.sent_at, m.created_at), m.id
            FROM outbound_messages m
           WHERE m.tenant_id = $1
             AND m.contact_id = $2
@@ -110,7 +110,7 @@ async fn evidence(
     .fetch_optional(db)
     .await?;
 
-    let window_from = sent_at.unwrap_or(fallback_from);
+    let window_from = sent.as_ref().map(|(at, _)| *at).unwrap_or(fallback_from);
 
     let rows = sqlx::query_as::<_, (String, DateTime<Utc>)>(
         "SELECT ee.event, ee.occurred_at
@@ -149,6 +149,32 @@ async fn evidence(
             _ => {}
         }
         ev.last_event_at = Some(at);
+    }
+
+    // OUR OWN TRACKED LINK IS ALSO A CLICK (kanban t_8c8bdba2). Every link in the message is wrapped
+    // into a signed per-recipient redirect that writes `link_clicks` — that row is a click on THIS
+    // message, whether or not the provider's own click webhook ever fires. Counting it here is what
+    // makes the `clicked` branch work on a transport that does not rewrite links itself.
+    let clicks: Vec<DateTime<Utc>> = if let Some((_, message_id)) = sent {
+        sqlx::query_scalar(
+            "SELECT clicked_at FROM link_clicks
+              WHERE tenant_id = $1 AND contact_id = $2 AND outbound_message_id = $3
+                AND clicked_at >= $4
+              ORDER BY clicked_at",
+        )
+        .bind(tenant_id)
+        .bind(contact_id)
+        .bind(message_id)
+        .bind(window_from)
+        .fetch_all(db)
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    for at in clicks {
+        ev.clicked += 1;
+        ev.last_event_at = Some(ev.last_event_at.map_or(at, |cur| cur.max(at)));
     }
     Ok(ev)
 }

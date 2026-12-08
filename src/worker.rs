@@ -214,10 +214,12 @@ pub async fn start_worker(
 
     // Job 5: Every 30 seconds — process queued outbound messages (welcome emails etc.)
     let db5 = db.clone();
+    let link_secret5 = state.config.jwt_secret.clone();
     let _job5 = Job::new_async("0/30 * * * * *", move |_uuid, _lock| {
         let db = db5.clone();
+        let link_secret = link_secret5.clone();
         Box::pin(async move {
-            deliver_queued_messages(&db).await;
+            deliver_queued_messages(&db, &link_secret).await;
         })
     })?;
     sched.add(_job5).await?;
@@ -886,7 +888,7 @@ async fn check_abandoned_directory_signups(db: &PgPool) {
 /// row is claimed (a conditional UPDATE, so two overlapping ticks cannot both send it), then the
 /// attempt is recorded through the ONE policy in `providers::record_attempt`:
 /// sent with the provider's message id / permanent failure / requeued with backoff.
-async fn deliver_queued_messages(db: &PgPool) {
+async fn deliver_queued_messages(db: &PgPool, link_secret: &str) {
     // Same rule as process_notification_queue: tenant_id / to_address / body are NULLABLE and a row
     // missing any of them is deterministically undeliverable — retire it through the ONE attempt
     // policy (permanent failure) instead of aborting the whole tick with a decode error (t_d6eeea96).
@@ -899,9 +901,11 @@ async fn deliver_queued_messages(db: &PgPool) {
             Option<String>,
             Option<String>,
             Option<String>,
+            Option<Uuid>,
+            bool,
         ),
     >(
-        r#"SELECT id, tenant_id, to_address, body, subject, automation_domain
+        r#"SELECT id, tenant_id, to_address, body, subject, automation_domain, contact_id, is_html
            FROM outbound_messages
            WHERE status = 'queued' AND channel = 'email'
              AND (scheduled_at IS NULL OR scheduled_at <= NOW())
@@ -924,7 +928,9 @@ async fn deliver_queued_messages(db: &PgPool) {
 
     tracing::info!("Processing {} due queued messages", messages.len());
 
-    for (msg_id, tenant_id, to_address, body, subject, automation_domain) in &messages {
+    for (msg_id, tenant_id, to_address, body, subject, automation_domain, contact_id, is_html) in
+        &messages
+    {
         let (Some(tenant_id), Some(to_address), Some(body)) = (tenant_id, to_address, body) else {
             let missing = [
                 ("tenant_id", tenant_id.is_none()),
@@ -965,7 +971,7 @@ async fn deliver_queued_messages(db: &PgPool) {
         // the AUTOMATION lane (automation_domain set) resolves to the account's mg.<domain>
         // subdomain; an ordinary message keeps the workspace BYOK / platform resolution
         // (kanban t_044d5d62).
-        let cfg = match automation_domain.as_deref() {
+        let mut cfg = match automation_domain.as_deref() {
             Some(dom) => {
                 crate::communications::providers::load_automation_delivery_config(
                     db,
@@ -991,6 +997,28 @@ async fn deliver_queued_messages(db: &PgPool) {
                 .await
             }
         };
+
+        // Every link this message carries becomes a signed, per-recipient redirect (kanban
+        // t_8c8bdba2). The recipient + the exact message are in the token, never a raw contact id,
+        // and the configured tag(s) are snapshotted so a click can apply them in one write. A
+        // message with no contact still sends; it simply cannot be attributed.
+        if let Some(contact_id) = contact_id {
+            let (new_body, new_html) = crate::tracked_links::rewrite::wrap_for_recipient(
+                db,
+                link_secret,
+                *tenant_id,
+                *contact_id,
+                *msg_id,
+                &cfg.body,
+                *is_html,
+                cfg.html.as_deref(),
+            )
+            .await;
+            cfg.body = new_body;
+            if new_html.is_some() {
+                cfg.html = new_html;
+            }
+        }
 
         let outcome =
             crate::communications::providers::deliver(db, &cfg, crate::mail_compliance::CLASS_BULK)

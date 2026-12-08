@@ -1065,6 +1065,8 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/feedback", feedback::router(state.clone()))
         // Public redirect for tracked links (no auth)
         .nest("/track", tracked_links::public_router())
+        // Signed per-recipient redirect: every link in a sent message lands here (kanban t_8c8bdba2).
+        .nest("/t", tracked_links::signed_router())
         // Mailgun inbound webhook (no auth — called by Mailgun)
         //
         // THE 25 MB LIMIT SITS OUTSIDE THE DEADLINE ON PURPOSE (kanban t_237e3005): a delivery that
