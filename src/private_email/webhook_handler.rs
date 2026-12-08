@@ -997,7 +997,7 @@ pub(crate) async fn ingest_inbound(
                     sqlx::query_scalar::<_, Uuid>(
                 r#"
                 INSERT INTO contacts (id, tenant_id, email, first_name, last_name, source, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, 'inbound_email', NOW(), NOW())
+                VALUES ($1, $2, $3, $4, $5, NULL, NOW(), NOW())
                 ON CONFLICT (tenant_id, email) WHERE email IS NOT NULL
                 DO UPDATE SET updated_at = NOW()
                 RETURNING id
@@ -1015,6 +1015,17 @@ pub(crate) async fn ingest_inbound(
             },
         )
     };
+
+    // WHO WROTE TO US (kanban t_7da77ddf): a first-time sender becomes a contact with the one
+    // source spelling, so "came in by inbound email" is a list rule. No Prospect marker here — an
+    // inbound sender (including bulk senders) is a correspondent, not a lead.
+    if let Some(cid) = contact_id {
+        if let Err(e) =
+            crate::contacts::source::record(&state.db, tenant_id, cid, "Inbound Email").await
+        {
+            tracing::warn!(error = %e, "inbound sender source could not be recorded");
+        }
+    }
 
     // ── Step 5: Support Ticket Routing ─────────────────────────────────
     // Mail ALWAYS arrives in the inbox and is tagged with the address it came to (step 3).

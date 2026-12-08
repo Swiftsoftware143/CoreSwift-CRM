@@ -197,10 +197,7 @@ pub async fn receive_v3_contact_sync(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let us_state = payload.get("state").and_then(|v| v.as_str()).unwrap_or("");
-    let source = payload
-        .get("source")
-        .and_then(|v| v.as_str())
-        .unwrap_or("inbound");
+    let source = payload.get("source").and_then(|v| v.as_str()).unwrap_or("");
     let company = payload
         .get("company")
         .and_then(|v| v.as_str())
@@ -350,6 +347,21 @@ pub async fn receive_v3_contact_sync(
     if created_new {
         crate::automation::scan::contact_created(state.db.clone(), tenant_id, contact_id);
     }
+
+    // WHERE IT CAME FROM (kanban t_7da77ddf): one vocabulary — this door used to store whatever
+    // string the payload called a source, and `inbound` when it named none. A new card also gains
+    // the Prospect tag here, which is what puts an inbound lead on the prospects list by rule.
+    crate::contacts::source::record_lead_capture(
+        &state.db,
+        tenant_id,
+        contact_id,
+        if source.trim().is_empty() {
+            "Inbound Email"
+        } else {
+            source
+        },
+    )
+    .await?;
 
     // Process tags — auto-prefix with city prefix if provided
     let mut assigned_tags: Vec<Value> = Vec::new();

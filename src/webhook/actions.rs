@@ -104,6 +104,12 @@ pub async fn route_action(
             .bind(id).bind(tenant_id).bind(first).bind(last).bind(email).bind(phone)
             .execute(db).await
             .map_err(|e| format!("DB error: {}", e))?;
+            // An automation/webhook created this person (kanban t_7da77ddf): the channel is `API`
+            // unless the action's body names one in the source vocabulary.
+            let channel = body.get("source").and_then(|v| v.as_str()).unwrap_or("API");
+            if let Err(e) = crate::contacts::source::record(db, tenant_id, id, channel).await {
+                tracing::warn!(error = %e, "webhook action source could not be recorded");
+            }
             Ok((201, json!({"id": id, "created": true})))
         }
         "contacts.get" => {

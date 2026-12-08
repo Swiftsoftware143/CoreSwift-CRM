@@ -228,6 +228,9 @@ pub async fn create_tag(
     // route (101-char name, 8-char colour). Refuse before the write and bind the trimmed value
     // (kanban t_4be4ae4c).
     let name = crate::security::tag_name::normalize_or_validation(&r.name)?;
+    // `Churned` is an alias of `Dead` (kanban t_7da77ddf): a console that still offers the old word
+    // must not mint a second lifecycle spelling.
+    let name = crate::tags::canonical_name(&name);
     let color = match r.color.as_deref() {
         Some(raw) if !raw.trim().is_empty() => {
             Some(crate::security::tag_name::color_or_validation(raw)?)

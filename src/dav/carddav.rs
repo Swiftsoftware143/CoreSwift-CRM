@@ -727,16 +727,19 @@ async fn put_item(
             .await
         }
         None => {
-            sqlx::query_scalar::<_, String>(
+            // The row id is kept, so the source vocabulary can be recorded against it after the
+            // insert (kanban t_7da77ddf): a phone synced over CardDAV is an IMPORT.
+            let new_id = Uuid::new_v4();
+            let inserted = sqlx::query_scalar::<_, String>(
                 "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, \
                     company, title, notes, city, state, country, ical_uid, source, metadata) \
                  VALUES ($1, $2, $3, $4, NULLIF(btrim($5), ''), NULLIF(btrim($6), ''), \
                     NULLIF(btrim($7), ''), NULLIF(btrim($8), ''), NULLIF(btrim($9), ''), \
                     NULLIF(btrim($10), ''), NULLIF(btrim($11), ''), NULLIF(btrim($12), ''), \
-                    $13, 'carddav', jsonb_build_object('received_via', 'carddav')) \
+                    $13, NULL, jsonb_build_object('received_via', 'carddav')) \
                  RETURNING COALESCE(etag, md5(id::text)) AS etag",
             )
-            .bind(Uuid::new_v4())
+            .bind(new_id)
             .bind(user.tenant_id)
             .bind(&fields.first_name)
             .bind(&fields.last_name)
@@ -750,7 +753,16 @@ async fn put_item(
             .bind(&fields.country)
             .bind(uid)
             .fetch_one(&state.db)
-            .await
+            .await;
+            if inserted.is_ok() {
+                if let Err(e) =
+                    crate::contacts::source::record(&state.db, user.tenant_id, new_id, "Import")
+                        .await
+                {
+                    tracing::warn!(error = %e, "carddav source could not be recorded");
+                }
+            }
+            inserted
         }
     };
 
@@ -797,7 +809,7 @@ async fn post_item(state: &AppState, user: &DavUser, target: Target, body: &str)
          VALUES ($1, $2, $3, $4, NULLIF(btrim($5), ''), NULLIF(btrim($6), ''), \
             NULLIF(btrim($7), ''), NULLIF(btrim($8), ''), NULLIF(btrim($9), ''), \
             NULLIF(btrim($10), ''), NULLIF(btrim($11), ''), NULLIF(btrim($12), ''), \
-            $13, 'carddav', jsonb_build_object('received_via', 'carddav')) \
+            $13, NULL, jsonb_build_object('received_via', 'carddav')) \
          RETURNING COALESCE(etag, md5(id::text)) AS etag",
     )
     .bind(Uuid::new_v4())
@@ -816,7 +828,15 @@ async fn post_item(state: &AppState, user: &DavUser, target: Target, body: &str)
     .fetch_one(&state.db)
     .await
     {
-        Ok(etag) => created(user, uid, &etag),
+        Ok(etag) => {
+            // A contact a phone PUSHED over CardDAV is an IMPORT (kanban t_7da77ddf).
+            if let Err(e) =
+                crate::contacts::source::record(&state.db, user.tenant_id, uid, "Import").await
+            {
+                tracing::warn!(error = %e, "carddav source could not be recorded");
+            }
+            created(user, uid, &etag)
+        }
         Err(error) => write_failure(error),
     }
 }

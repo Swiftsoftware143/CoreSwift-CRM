@@ -533,6 +533,20 @@ pub async fn prequal_submit(
     // Enrichment and the city tag run AFTER the commit, exactly as they do for a console create.
     capture::after_contact_captured(&state.db, tenant, contact_id).await;
 
+    // WHERE THE LEAD CAME FROM (kanban t_7da77ddf): the form's own utm_source when the visitor
+    // brought one (a Facebook campaign lands as "Source: Facebook"), otherwise a web-to-lead capture.
+    let channel = req
+        .attribution
+        .as_ref()
+        .and_then(|a| a.utm_source.clone())
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "Web-to-Lead".to_string());
+    if let Err(e) =
+        crate::contacts::source::record_lead_capture(&state.db, tenant, contact_id, &channel).await
+    {
+        tracing::warn!(error = %e, "prequal source could not be recorded");
+    }
+
     // A FORM SUBMISSION MOVES THE LEAD'S SCORE (2026-12-04). A workspace can write a "Form submit"
     // scoring criterion in the Lead Scoring panel (+35 points here), and until now nothing ever fired
     // that event: `calculate_score` was called from bookings, tracked-link clicks, mail opens and

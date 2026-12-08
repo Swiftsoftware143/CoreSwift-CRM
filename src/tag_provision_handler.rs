@@ -322,7 +322,7 @@ pub async fn handle_tag_provision(
 
     sqlx::query(
         r#"INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company, source, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())"#
+           VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, NOW(), NOW())"#
     )
     .bind(contact_id)
     .bind(tenant_id)
@@ -331,9 +331,17 @@ pub async fn handle_tag_provision(
     .bind(&lookup_email)
     .bind(phone.as_deref())
     .bind(if company_name.is_empty() { None } else { Some(&company_name) })
-    .bind(format!("funnelswift:{}", req.source))
     .execute(&s.db)
     .await?;
+
+    // WHERE THIS NEW WORKSPACE'S FIRST LEAD CAME FROM (kanban t_7da77ddf): a provisioning capture
+    // is a web lead, tagged in the NEW tenant — the workspace that now owns the person.
+    if let Err(e) =
+        crate::contacts::source::record_lead_capture(&s.db, tenant_id, contact_id, "Web-to-Lead")
+            .await
+    {
+        tracing::warn!(error = %e, "tag_provision: source could not be recorded");
+    }
 
     // The caller's own custom questions are preserved under their labels (contract §1: never
     // silently dropped). The field is auto-provisioned per workspace exactly as the hub ingest does.

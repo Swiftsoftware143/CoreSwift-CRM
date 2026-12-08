@@ -198,7 +198,7 @@ pub async fn handle_tag_sync(
                 let candidate = Uuid::new_v4();
                 let inserted = sqlx::query(
                     r#"INSERT INTO contacts (id, tenant_id, first_name, last_name, email, company, source, created_at, updated_at)
-                       VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+                       VALUES ($1, $2, $3, $4, $5, $6, NULL, NOW(), NOW())
                        ON CONFLICT (tenant_id, email) WHERE email IS NOT NULL DO NOTHING"#
                 )
                 .bind(candidate)
@@ -207,7 +207,6 @@ pub async fn handle_tag_sync(
                 .bind(&last_name)
                 .bind(&email)
                 .bind(&company)
-                .bind(format!("funnelswift:{}", req.source_app))
                 .execute(&s.db)
                 .await?;
 
@@ -288,18 +287,27 @@ pub async fn handle_tag_sync(
             let (first_name, last_name) = split_name(&name);
             sqlx::query(
                 r#"INSERT INTO contacts (id, tenant_id, first_name, last_name, company, source, created_at, updated_at)
-                   VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())"#
+                   VALUES ($1, $2, $3, $4, $5, NULL, NOW(), NOW())"#
             )
             .bind(contact_id)
             .bind(tenant_id)
             .bind(&first_name)
             .bind(&last_name)
             .bind(&company)
-            .bind(format!("funnelswift:{}", req.source_app))
             .execute(&s.db)
             .await?;
             is_new = true;
         }
+    }
+
+    // A SIBLING APP CAPTURED THIS PERSON ON THE WEB (kanban t_7da77ddf): one source spelling in
+    // THIS tenant — the one the request named — and a Prospect marker on a card that is not a
+    // customer. `req.source_app` stays the app-attribution axis, not the channel.
+    if let Err(e) =
+        crate::contacts::source::record_lead_capture(&s.db, tenant_id, contact_id, "Web-to-Lead")
+            .await
+    {
+        tracing::warn!(error = %e, "TagSync: source could not be recorded");
     }
 
     // Sync tags: ensure each tag exists in CoreSwift, then assign.

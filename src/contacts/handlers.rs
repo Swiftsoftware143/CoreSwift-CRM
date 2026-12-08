@@ -405,6 +405,17 @@ pub async fn create(
     // and store the campaign/click that produced the lead when the capture carried it.
     crate::growth::capture::after_contact_captured(&state.db, account_id, contact.id).await;
 
+    // WHERE THIS PERSON CAME FROM (kanban t_7da77ddf): one vocabulary, `Source: <Label>` in the
+    // column and as a tag. A contact typed in here with no source named is `Manual` — the console is
+    // a capture door too, and "no source" was the hole the owner asked to close.
+    crate::contacts::source::record(
+        &state.db,
+        account_id,
+        contact.id,
+        req.source.as_deref().unwrap_or("Manual"),
+    )
+    .await?;
+
     Ok((StatusCode::CREATED, Json(json!(contact))))
 }
 

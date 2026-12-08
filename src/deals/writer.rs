@@ -401,7 +401,7 @@ async fn resolve_contact(
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company, company_id, source, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'deal',NOW(),NOW())
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL,NOW(),NOW())
          ON CONFLICT (tenant_id, email) WHERE email IS NOT NULL DO NOTHING",
     )
     .bind(id)
@@ -414,15 +414,18 @@ async fn resolve_contact(
     .bind(deal_company.as_ref().map(|(c, _)| *c))
     .execute(&state.db)
     .await?;
-    Ok(Some(
-        sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(email)
-        .fetch_one(&state.db)
-        .await?,
-    ))
+    let contact_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(email)
+    .fetch_one(&state.db)
+    .await?;
+    // The source vocabulary has ONE spelling (kanban t_7da77ddf): the column used to hold the
+    // free-text `deal`. A contact a deal brought into existence came from wherever the deal did,
+    // and with no channel named it is `Manual`.
+    crate::contacts::source::record(&state.db, tenant_id, contact_id, "Manual").await?;
+    Ok(Some(contact_id))
 }
 
 async fn resolve_company(

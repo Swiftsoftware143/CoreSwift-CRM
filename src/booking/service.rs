@@ -1682,7 +1682,7 @@ pub async fn create_order(
                 sqlx::query(
                     "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company, \
                                            source, is_active, created_at, updated_at) \
-                     VALUES ($1,$2,$3,$4,$5,$6,$7,'booking',true,now(),now())",
+                     VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,true,now(),now())",
                 )
                 .bind(id)
                 .bind(cal.tenant_id)
@@ -1831,6 +1831,13 @@ pub async fn create_order(
     // contact who is already hot.
     if let (Some(cid), true) = (contact_id, contact_is_new) {
         crate::automation::scan::contact_created(pool.clone(), cal.tenant_id, cid);
+        // A booking is a lead that came from the booking page, tagged in the vocabulary of
+        // kanban t_7da77ddf and put on the prospects list by rule.
+        if let Err(e) =
+            crate::contacts::source::record_lead_capture(pool, cal.tenant_id, cid, "Booking").await
+        {
+            tracing::warn!(error = %e, "booking source could not be recorded");
+        }
     }
     // ── THE SPONSOR TAG, after the order stands ─────────────────────────────────────────────────────
     // Applied through the tags module's own writer so the TagAdded automations fire and the dynamic

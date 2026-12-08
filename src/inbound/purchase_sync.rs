@@ -333,7 +333,6 @@ pub async fn sync_purchase(
                 &last_name,
                 &company,
                 phone.as_deref(),
-                &source_app,
             )
             .await?
         }
@@ -426,6 +425,33 @@ pub async fn sync_purchase(
         // presses Evaluate (`tags::apply_by_name` does the same for the booking path).
         crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
     }
+
+    // ── A BUYER STOPS BEING A PROSPECT OF WHAT THEY BOUGHT (kanban t_7da77ddf) ─────────────────
+    // '<Product> Prospect' and '<Product> Customer' are two lists of the same product, so the SAME
+    // write that adds the customer tag removes the prospect tag — the warm→hot rule. Unconditional
+    // on `tag_applied`: a re-delivered purchase of a NEW product on an already-customer card must
+    // still clear that product's prospect marker.
+    let prospect_tag =
+        crate::security::tag_name::normalize_or_validation(&format!("{product} Prospect"))?;
+    let unprospected = sqlx::query(
+        "DELETE FROM tag_assignments ta USING tags t \
+          WHERE ta.tag_id = t.id AND ta.tenant_id = $1 AND t.tenant_id = $1 \
+            AND ta.entity_type = 'contact' AND ta.entity_id = $2 \
+            AND lower(t.name) = lower($3)",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .bind(&prospect_tag)
+    .execute(db)
+    .await?;
+    if unprospected.rows_affected() > 0 {
+        crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+    }
+
+    // ── WHERE THE BUYER CAME FROM (kanban t_7da77ddf) ─────────────────────────────────────────
+    // A buyer this door creates carries the one source spelling, `Source: Purchase`; an existing
+    // card keeps its first touch (the column is COALESCE-filled by `source::record`).
+    crate::contacts::source::record(db, tenant_id, contact_id, "Purchase").await?;
 
     // 8 ── ONE audit line naming the redirect: which app sold, which product, which tag, which
     // payment. This is the question the card says nothing could answer.
@@ -564,7 +590,6 @@ async fn create_contact(
     last_name: &str,
     company: &str,
     phone: Option<&str>,
-    source_app: &str,
 ) -> Result<(Uuid, bool), AppError> {
     for _ in 0..2 {
         let candidate = Uuid::new_v4();
@@ -572,7 +597,7 @@ async fn create_contact(
             r#"INSERT INTO contacts
                    (id, tenant_id, first_name, last_name, email, phone, company, source,
                     metadata, created_at, updated_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '{}'::jsonb, NOW(), NOW())
+               VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, '{}'::jsonb, NOW(), NOW())
                ON CONFLICT (tenant_id, email) WHERE email IS NOT NULL DO NOTHING"#,
         )
         .bind(candidate)
@@ -582,7 +607,6 @@ async fn create_contact(
         .bind(email)
         .bind(phone)
         .bind(company)
-        .bind(format!("{source_app}:purchase"))
         .execute(db)
         .await?;
         if inserted.rows_affected() == 1 {

@@ -42,6 +42,21 @@ pub fn router(state: AppState) -> Router<AppState> {
         ))
 }
 
+/// The ONE spelling of a tag the product maintains a name for (kanban t_7da77ddf).
+///
+/// `Churned` is an accepted ALIAS of `Dead`, never a second lifecycle state: a dead lead has one
+/// tag and one list. Every write that applies a tag by name passes through here, so a caller that
+/// still says "Churned" (an old automation, a saved template, a hand-typed console value) lands on
+/// the `Dead` tag instead of minting a third spelling.
+pub fn canonical_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("churned") {
+        "Dead".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Apply a tag to one record BY NAME, idempotently, with the module's own fan-out.
 ///
 /// Written for the booking path (ZaarHub CEO, 2026-11-25): a booking creates a CRM contact and must land on
@@ -60,7 +75,7 @@ pub async fn apply_by_name(
     name: &str,
     actor: Option<uuid::Uuid>,
 ) -> Result<Option<uuid::Uuid>, crate::errors::AppError> {
-    let tag_name = name.trim();
+    let tag_name = canonical_name(name);
     if tag_name.is_empty() {
         return Ok(None);
     }
@@ -68,7 +83,7 @@ pub async fn apply_by_name(
         "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
     )
     .bind(tenant_id)
-    .bind(tag_name)
+    .bind(&tag_name)
     .fetch_optional(db)
     .await?;
     let Some(tag_id) = tag_id else {
@@ -124,7 +139,7 @@ pub async fn apply_or_create_by_name(
     name: &str,
     actor: Option<uuid::Uuid>,
 ) -> Result<Option<uuid::Uuid>, crate::errors::AppError> {
-    let tag_name = name.trim();
+    let tag_name = canonical_name(name);
     if tag_name.is_empty() {
         return Ok(None);
     }
@@ -132,7 +147,7 @@ pub async fn apply_or_create_by_name(
         "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
     )
     .bind(tenant_id)
-    .bind(tag_name)
+    .bind(&tag_name)
     .fetch_optional(db)
     .await?;
     if existing.is_none() {
@@ -141,9 +156,9 @@ pub async fn apply_or_create_by_name(
         )
         .bind(uuid::Uuid::new_v4())
         .bind(tenant_id)
-        .bind(tag_name)
+        .bind(&tag_name)
         .execute(db)
         .await?;
     }
-    apply_by_name(db, tenant_id, entity_type, entity_id, tag_name, actor).await
+    apply_by_name(db, tenant_id, entity_type, entity_id, &tag_name, actor).await
 }

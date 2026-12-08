@@ -776,7 +776,7 @@ async fn find_or_create_contact(pool: &PgPool, ctx: &Context) -> Option<Uuid> {
     let (first, last) = split_name(&ctx.customer_name);
     let created = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, source, metadata)
-         VALUES (gen_random_uuid(), $1, $2, $3, $4, 'booking', jsonb_build_object('source_app','coreswift','from_booking',true))
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, NULL, jsonb_build_object('source_app','coreswift','from_booking',true))
          ON CONFLICT DO NOTHING
          RETURNING id",
     )
@@ -795,6 +795,12 @@ async fn find_or_create_contact(pool: &PgPool, ctx: &Context) -> Option<Uuid> {
     // takes the SELECT arm and re-runs no lead automation.
     if let Some(id) = created {
         crate::automation::scan::contact_created(pool.clone(), ctx.tenant_id, id);
+        // A booking is a lead that came from the booking page (kanban t_7da77ddf).
+        if let Err(e) =
+            crate::contacts::source::record_lead_capture(pool, ctx.tenant_id, id, "Booking").await
+        {
+            tracing::warn!(error = %e, "booking source could not be recorded");
+        }
     }
     created
 }

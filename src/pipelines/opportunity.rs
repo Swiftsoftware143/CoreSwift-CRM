@@ -373,7 +373,7 @@ pub async fn create(
                         sqlx::query(
                             r#"INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company, company_id, source,
                                                      created_at, updated_at)
-                               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'deal',NOW(),NOW())
+                               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NULL,NOW(),NOW())
                                ON CONFLICT (tenant_id, email) WHERE email IS NOT NULL DO NOTHING"#,
                         )
                         .bind(id)
@@ -387,13 +387,18 @@ pub async fn create(
                         .execute(&state.db)
                         .await?;
 
-                        sqlx::query_scalar::<_, Uuid>(
+                        let contact_id = sqlx::query_scalar::<_, Uuid>(
                             "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
                         )
                         .bind(tenant_id)
                         .bind(email)
                         .fetch_one(&state.db)
-                        .await?
+                        .await?;
+                        // One source vocabulary (kanban t_7da77ddf): this contact came from the
+                        // deal's own capture, and with no channel named it is `Manual`.
+                        crate::contacts::source::record(&state.db, tenant_id, contact_id, "Manual")
+                            .await?;
+                        contact_id
                     }
                 })
             }

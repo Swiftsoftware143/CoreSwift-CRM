@@ -75,6 +75,12 @@ pub struct CreateContactRequest {
     pub country: Option<String>,
     pub notes: Option<String>,
     pub metadata: Option<serde_json::Value>,
+    /// WHERE this person came from (kanban t_7da77ddf). Any spelling is accepted and normalised to
+    /// the one source vocabulary (`contacts::source`); omitted means `Manual` — a contact typed into
+    /// the console by a person. The stored column is `Source: <Label>` and the contact carries the
+    /// matching `Source: <Label>` tag, so "who came from Facebook" is a list rule, not a report.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

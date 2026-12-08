@@ -372,6 +372,9 @@ pub async fn import_contacts(
     let mut imported = 0usize;
     let mut skipped = 0usize;
     let mut errors: Vec<String> = vec![];
+    // Ids this run created, so the source is recorded for the whole book in ONE write at the end
+    // (`Source: Import`, kanban t_7da77ddf) instead of a list refresh per row.
+    let mut imported_ids: Vec<Uuid> = Vec::new();
 
     let mut row_num = 0usize;
 
@@ -530,6 +533,7 @@ pub async fn import_contacts(
         match result {
             Ok(contact_id) => {
                 imported += 1;
+                imported_ids.push(contact_id);
                 // one more row now exists, so the ceiling is re-checked against the real count
                 contact_usage += 1;
                 // ── A COLUMN THE MAPPING DID NOT NAME IS KEPT, NOT DROPPED (contract §4 check 5) ──
@@ -574,6 +578,17 @@ pub async fn import_contacts(
                 errors.push(format!("Row {}: DB error: {}", row_num, e));
                 skipped += 1;
             }
+        }
+    }
+
+    // Every row this import created is a lead that came from a file: one normalised source
+    // (`Source: Import`) for the whole book, applied with a single list refresh (kanban t_7da77ddf).
+    if !imported_ids.is_empty() {
+        if let Err(e) =
+            crate::contacts::source::record_bulk(&app_state.db, account_id, &imported_ids, "Import")
+                .await
+        {
+            tracing::warn!(error = %e, "csv import could not record the source");
         }
     }
 

@@ -463,6 +463,17 @@ pub(crate) async fn upsert_contact(
             .execute(&s.db)
             .await
             .map_err(AppError::Database)?;
+            // THE CHANNEL, into the tenant the KEY resolved (kanban t_7da77ddf): a lead a sibling
+            // captured on a client's behalf lands, tagged `Source: <Label>` and a Prospect, in THAT
+            // workspace — never in the admin workspace. `source` is the body's own channel when it
+            // sent one; a spoke that names no channel captured the person on the web.
+            crate::contacts::source::record_lead_capture(
+                &s.db,
+                tenant_id,
+                id,
+                source.as_deref().unwrap_or("Web-to-Lead"),
+            )
+            .await?;
             return Ok(id);
         }
     }
@@ -530,6 +541,16 @@ pub(crate) async fn upsert_contact(
     // their leads through, so it is the capture that enrichment, city tagging and attribution must
     // run on. Only empty fields are filled; a value the spoke typed is left alone.
     crate::growth::capture::after_contact_captured(&s.db, tenant_id, id).await;
+
+    // THE CHANNEL (kanban t_7da77ddf): normalised `Source: <Label>` tag + `contacts.source`, and a
+    // Prospect marker on a card that is not a customer, in the workspace the key resolved to.
+    crate::contacts::source::record_lead_capture(
+        &s.db,
+        tenant_id,
+        id,
+        source.as_deref().unwrap_or("Web-to-Lead"),
+    )
+    .await?;
 
     Ok(id)
 }

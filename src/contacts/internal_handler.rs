@@ -91,6 +91,12 @@ pub async fn internal_create(
     .execute(&s.db)
     .await?;
 
+    // A sibling app created this person through the internal API (kanban t_7da77ddf): one source
+    // spelling in this tenant's own data.
+    if let Err(e) = crate::contacts::source::record(&s.db, tenant_id, id, "API").await {
+        tracing::warn!(error = %e, "internal contact source could not be recorded");
+    }
+
     Ok(Json(
         serde_json::json!({"id": id.to_string(), "first_name": first_name, "last_name": last_name}),
     ))
