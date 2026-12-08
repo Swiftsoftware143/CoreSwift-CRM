@@ -226,7 +226,7 @@ async function tgCreateCategory() {
   if (!name) { toast('Category name is required', 'error'); return; }
   try {
     const exclusiveEl = document.getElementById('tgCatExclusive');
-    await API.post('/tags/categories', { name: name,
+    await API.post('/v1/tags/categories', { name: name,
       color: (document.getElementById('tgCatColor').value || '').trim() || null,
       is_exclusive: !!(exclusiveEl && exclusiveEl.checked) });
     closeModal(); toast('Category created', 'success'); loadTagsTab();
@@ -243,7 +243,7 @@ async function tgCreateTag() {
   const name = (document.getElementById('tgName').value || '').trim();
   if (!name) { toast('Tag name is required', 'error'); return; }
   try {
-    await API.post('/tags', { name: name, color: (document.getElementById('tgColor').value || '').trim() || null });
+    await API.post('/v1/tags', { name: name, color: (document.getElementById('tgColor').value || '').trim() || null });
     closeModal(); toast('Tag created', 'success'); loadTagsTab();
   } catch (e) { toast('Create failed: ' + e.message, 'error'); }
 }

@@ -809,6 +809,30 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/objects/:slug/records",
     "/api/objects/:slug/records/:id",
     "/api/objects/:slug/audit",
+    // THE v1 PRODUCT SURFACE (kanban t_21b29b36, David 2026-12-08). *"they definitely got to be
+    // wired to the API and MCP so I can have the CEOs do it for the other accounts."* The tag
+    // vocabulary, assignment to a contact, and the analytics that say what they did — reachable with
+    // an issued key (a CEO's) as well as a console session (`api_v1::key_or_session`). Every path is
+    // tenant-scoped by the key alone: no route here takes a workspace argument, so a key for
+    // workspace A cannot name workspace B's rows. The role gate still applies — `read_only` is
+    // refused every write arm, `read_write_no_delete` every delete — from the one decision in
+    // `refused_for_role`, not from anything in this list.
+    "/api/v1/tags",
+    "/api/v1/tags/:id",
+    "/api/v1/tags/:id/attached",
+    "/api/v1/tags/categories",
+    "/api/v1/tags/categories/:id",
+    "/api/v1/tags/assign",
+    "/api/v1/tags/assign/:id",
+    "/api/v1/tags/entity/:entity_type/:entity_id",
+    "/api/v1/contacts/:id/tags",
+    "/api/v1/contacts/:id/tags/:tag_id",
+    "/api/v1/analytics/tags",
+    "/api/v1/analytics/automations",
+    "/api/v1/analytics/attribution",
+    "/api/v1/analytics/pipelines",
+    "/api/v1/analytics/scores",
+    "/api/v1/analytics/contacts",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -828,6 +852,22 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/objects/:slug/schema"),
     ("GET", "/api/objects/:slug/records"),
     ("GET", "/api/objects/:slug/audit"),
+    // The v1 product surface's READ arms (kanban t_21b29b36): a `read_only` key may see the
+    // vocabulary, the assignments on a contact, and every analytics view — and nothing else. The
+    // writes on the same paths stay refused by `refused_for_role` (the one decision), so a read-only
+    // CEO key cannot build vocabulary or move a tag.
+    ("GET", "/api/v1/tags"),
+    ("GET", "/api/v1/tags/:id"),
+    ("GET", "/api/v1/tags/:id/attached"),
+    ("GET", "/api/v1/tags/categories"),
+    ("GET", "/api/v1/tags/entity/:entity_type/:entity_id"),
+    ("GET", "/api/v1/contacts/:id/tags"),
+    ("GET", "/api/v1/analytics/tags"),
+    ("GET", "/api/v1/analytics/automations"),
+    ("GET", "/api/v1/analytics/attribution"),
+    ("GET", "/api/v1/analytics/pipelines"),
+    ("GET", "/api/v1/analytics/scores"),
+    ("GET", "/api/v1/analytics/contacts"),
 ];
 
 /// May a `read_only` issued key use this (method, path)?
@@ -1123,7 +1163,20 @@ mod tests {
         Nest {
             prefix: "/api/tags",
             src: include_str!("../tags/mod.rs"),
-            func: "router",
+            func: "routes",
+        },
+        // THE v1 PRODUCT SURFACE (kanban t_21b29b36): the same tag arms mounted a second time at
+        // the fleet-standard prefix, where an ISSUED KEY is a credential too. Two rows, one router —
+        // the census must count both mount points because the boundary sees a request to either.
+        Nest {
+            prefix: "/api/v1/tags",
+            src: include_str!("../tags/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/contacts",
+            src: include_str!("../api_v1/mod.rs"),
+            func: "contacts_router",
         },
         Nest {
             prefix: "/api/scoring",
@@ -1208,7 +1261,13 @@ mod tests {
         Nest {
             prefix: "/api/analytics",
             src: include_str!("../analytics/mod.rs"),
-            func: "router",
+            func: "routes",
+        },
+        // The same analytics arms, key-reachable (kanban t_21b29b36).
+        Nest {
+            prefix: "/api/v1/analytics",
+            src: include_str!("../analytics/mod.rs"),
+            func: "routes",
         },
         Nest {
             prefix: "/api/ai",

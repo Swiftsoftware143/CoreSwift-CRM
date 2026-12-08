@@ -533,8 +533,12 @@ async function loadTagsTab() {
   const el = document.getElementById('tagsTable');
   if (!el) return;
   try {
-    const cats = famList(await API.get('/tags/categories'), 'categories');
-    const tags = famList(await API.get('/tags'), 'tags');
+    // These are the /api/v1 routes (kanban t_21b29b36): the SAME handlers the console served on
+    // /api/tags, mounted where an issued key is also a credential. A screen calling a route the API
+    // does not expose is a capability nobody outside a browser can reach, which is exactly the gap
+    // David reported — so the UI and the API now name one path.
+    const cats = famList(await API.get('/v1/tags/categories'), 'categories');
+    const tags = famList(await API.get('/v1/tags'), 'tags');
     let h = card('Categories (' + cats.length + ')',
       dataTable(['Name', 'Colour', 'Created', 'Actions'],
         cats.map(function (c) {
@@ -555,6 +559,8 @@ async function loadTagsTab() {
           const cat = cats.find(function (c) { return c.id === t.category_id; });
           return '<span class="badge" role="button" tabindex="0" title="What starts when this tag is applied" style="cursor:pointer;background:' + (t.color || '#6366f1') + ';color:' + csBadgeInk(t.color) + ';padding:6px 12px" onclick="tgShowUsage(\'' + t.id + '\')">' +
             escapeHtml(t.name) + (cat ? ' · ' + escapeHtml(cat.name) : '') +
+            ' <a href="#" style="color:inherit" onclick="event.stopPropagation();tgRenameTag(\'' + t.id + '\');return false" title="Rename tag">✎</a>' +
+            ' <a href="#" style="color:inherit" onclick="event.stopPropagation();tgAssignTag(\'' + t.id + '\');return false" title="Assign to a contact">＋</a>' +
             ' <a href="#" style="color:inherit" onclick="event.stopPropagation();tgDeleteTag(\'' + t.id + '\');return false" title="Delete tag">✕</a></span>';
         }).join('') : '<span class="config-desc">No tags yet.</span>') + '</div>' +
       '<div id="tagUsagePanel"></div>', '');
@@ -609,14 +615,59 @@ async function tgShowUsage(id) {
   TG_USAGE = id;
   el.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Reading what &ldquo;' + escapeHtml(t.name || 'this tag') + '&rdquo; starts...</div>';
   try {
-    el.innerHTML = tgUsageHtml(await API.get('/tags/' + encodeURIComponent(id) + '/attached'));
+    el.innerHTML = tgUsageHtml(await API.get('/v1/tags/' + encodeURIComponent(id) + '/attached'));
   } catch (e) {
     TG_USAGE = null;
     el.innerHTML = icErr('Could not read what this tag starts', e.message);
   }
 }
+/// Rename a tag in place (kanban t_21b29b36). The id never changes, so every contact already
+/// carrying it keeps it and every automation that names it keeps firing — the dialog says so.
+function tgRenameTag(id) {
+  const t = TG_TAGS[id] || {};
+  showModal('Rename tag',
+    '<div class="form-group"><label>Name</label><input type="text" id="tgRenameInput" value="' + escapeHtmlAttr(t.name || '') + '" autofocus></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">The tag keeps its id: contacts already carrying it keep it, and automations that name it keep firing.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="tgRenameSave">Save</button>');
+  document.getElementById('tgRenameSave').onclick = async function () {
+    const name = (document.getElementById('tgRenameInput').value || '').trim();
+    if (!name) { toast('A tag needs a name', 'error'); return; }
+    try {
+      await API.patch('/v1/tags/' + encodeURIComponent(id), { name: name });
+      closeModal(); toast('Tag renamed', 'success');
+      TG_USAGE = id; loadTagsTab();
+    } catch (e) { toast('Could not rename it: ' + (e.message || e), 'error'); }
+  };
+}
+/// Assign a tag from the Tags screen (kanban t_21b29b36): pick a contact, POST
+/// /api/v1/contacts/:id/tags. The same route the API and the MCP door use.
+async function tgAssignTag(id) {
+  const t = TG_TAGS[id] || {};
+  let contacts = [];
+  try { contacts = famList(await API.get('/contacts?per_page=200'), 'contacts'); } catch (_) {}
+  if (!contacts.length) { toast('No contacts yet — add one on the Contacts tab first', 'error'); return; }
+  showModal('Assign “' + escapeHtml(t.name || 'this tag') + '”',
+    '<div class="form-group"><label>Contact</label><select id="tgAssignContact">' +
+      contacts.slice(0, 200).map(function (c) {
+        const nm = c.name || ((c.first_name || '') + ' ' + (c.last_name || '')).trim() || c.email || c.id;
+        return '<option value="' + escapeHtmlAttr(String(c.id)) + '">' + escapeHtml(nm) + '</option>';
+      }).join('') + '</select></div>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0">Applying a tag starts whatever the tag triggers — the panel behind this dialog lists it.</p>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" id="tgAssignGo">Assign</button>');
+  document.getElementById('tgAssignGo').onclick = async function () {
+    const cid = document.getElementById('tgAssignContact').value;
+    if (!cid) return;
+    try {
+      await API.post('/v1/contacts/' + encodeURIComponent(cid) + '/tags', { tag_id: id });
+      closeModal(); toast('Tag assigned', 'success');
+      TG_USAGE = id; loadTagsTab();
+    } catch (e) { toast('Could not assign it: ' + (e.message || e), 'error'); }
+  };
+}
 function tgToggleExclusive(id, on) {
-  API.patch('/tags/categories/' + id, { is_exclusive: on })
+  API.patch('/v1/tags/categories/' + id, { is_exclusive: on })
     .then(function () {
       toast(on ? 'One tag at a time from now on.' : 'Several tags from this category allowed.', 'success');
       loadTagsTab();
@@ -625,14 +676,14 @@ function tgToggleExclusive(id, on) {
 }
 function tgDeleteCategory(id) {
   confirmThen('Delete this category? Tags keep their name but lose the grouping.', function () {
-    API.del('/tags/categories/' + id)
+    API.del('/v1/tags/categories/' + id)
       .then(function () { toast('Category deleted', 'success'); loadTagsTab(); })
       .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
   });
 }
 function tgDeleteTag(id) {
   confirmThen('Delete this tag?', function () {
-    API.del('/tags/' + id)
+    API.del('/v1/tags/' + id)
       .then(function () { toast('Tag deleted', 'success'); loadTagsTab(); })
       .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
   });
@@ -819,8 +870,8 @@ async function ctLoadTags(cid) {
   if (!body) return;
   let all = [], mine = [];
   try {
-    all = famList(await API.get('/tags'), 'tags');
-    const d = await API.get('/tags/entity/contact/' + encodeURIComponent(cid));
+    all = famList(await API.get('/v1/tags'), 'tags');
+    const d = await API.get('/v1/tags/entity/contact/' + encodeURIComponent(cid));
     mine = (d && (d.assignments || d.tags)) || [];
     if (d && d.assignments) {
       // `assignments` carries the assignment id the DELETE route needs; `tags` is the
@@ -863,7 +914,7 @@ async function ctLoadTags(cid) {
 
 async function ctAssignTag(cid, tagId) {
   try {
-    await API.post('/tags/assign', { tag_id: tagId, entity_type: 'contact', entity_id: cid });
+    await API.post('/v1/contacts/' + encodeURIComponent(cid) + '/tags', { tag_id: tagId });
     toast('Tag assigned', 'success');
   } catch (e) { toast('Could not assign: ' + e.message, 'error'); }
   await ctLoadTags(cid);
@@ -872,7 +923,7 @@ async function ctAssignTag(cid, tagId) {
 
 async function ctUnassignTag(cid, assignmentId) {
   try {
-    await API.del('/tags/assign/' + encodeURIComponent(assignmentId));
+    await API.del('/v1/tags/assign/' + encodeURIComponent(assignmentId));
     toast('Tag removed', 'success');
   } catch (e) { toast('Could not remove: ' + e.message, 'error'); }
   await ctLoadTags(cid);

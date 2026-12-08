@@ -156,6 +156,7 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
                                             state,
                                         ),
                                         state,
+                                        allow_delete,
                                     ),
                                     state,
                                 ),
@@ -1170,24 +1171,56 @@ pub(crate) async fn forward(
     path: &str,
     body: Value,
 ) -> Result<Value, ToolError> {
+    forward_with(state, ctx, method, path, body, false, true).await
+}
+
+/// A forward that MAY remove: the two tag arms a workspace key needs (`delete_tag`, `remove_tag`).
+///
+/// `allow_delete` is the door's own decision (a `read_write_no_delete` credential is served from a
+/// registry with no destructive tool at all, `allow_delete = false`), and `api_proxy::call` re-checks
+/// it at the one place both forwarding doors pass through, so this flag can never widen a role.
+pub(crate) async fn forward_destructive(
+    state: &AppState,
+    ctx: &Ctx,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> Result<Value, ToolError> {
+    forward_with(state, ctx, method, path, body, true, true).await
+}
+
+/// A GET forward: no body is sent (a read handler never reads one) and no delete is implied.
+pub(crate) async fn forward_get(
+    state: &AppState,
+    ctx: &Ctx,
+    path: &str,
+) -> Result<Value, ToolError> {
+    forward_with(state, ctx, "GET", path, Value::Null, false, false).await
+}
+
+async fn forward_with(
+    state: &AppState,
+    ctx: &Ctx,
+    method: &str,
+    path: &str,
+    body: Value,
+    allow_delete: bool,
+    send_body: bool,
+) -> Result<Value, ToolError> {
     let tenant = ctx
         .scope
         .ids()
         .first()
         .copied()
         .ok_or(ToolError::NotFound)?;
-    let (status, text) = crate::api_proxy::call(
-        state,
-        tenant,
-        method,
-        path,
-        Some(body.to_string().into_bytes()),
-        // These four arms are fixed POST/PATCH writers — a booking setting, a payment key, a
-        // redirect — so they carry no delete for any caller. Saying so keeps the guard closed.
-        false,
-    )
-    .await
-    .map_err(app_error_to_tool)?;
+    let bytes = if send_body && !body.is_null() {
+        Some(body.to_string().into_bytes())
+    } else {
+        None
+    };
+    let (status, text) = crate::api_proxy::call(state, tenant, method, path, bytes, allow_delete)
+        .await
+        .map_err(app_error_to_tool)?;
     let payload: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
     if (200..300).contains(&status) {
         Ok(json!({ "status": status, "body": payload }))

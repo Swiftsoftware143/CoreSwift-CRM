@@ -6,7 +6,13 @@ pub mod triggers;
 use crate::AppState;
 use axum::{middleware, Router};
 
-pub fn router(state: AppState) -> Router<AppState> {
+/// The tag arms, WITHOUT a credential layer.
+///
+/// Split out of [`router`] for the `/api/v1` surface (kanban t_21b29b36): that door admits an issued
+/// API key OR a console session at ONE middleware, so it cannot carry `auth_middleware` on top. Both
+/// mounts therefore serve the SAME handlers — one code path, so a key can never reach a capability
+/// the console lacks or vice versa.
+pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/categories", axum::routing::get(handlers::list_categories))
         .route(
@@ -36,6 +42,11 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/entity/:entity_type/:entity_id",
             axum::routing::get(handlers::get_entity_tags),
         )
+}
+
+/// The console's tags router: [`routes`] plus the session gate and the body-read deadline.
+pub fn router(state: AppState) -> Router<AppState> {
+    routes()
         .layer(axum::middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,

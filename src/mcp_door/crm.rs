@@ -29,22 +29,27 @@ use sqlx::Row;
 
 use super::forward;
 use super::reads::{count, db, like, limit, page, s, scope, ts};
+use super::{forward_destructive, forward_get};
 use crate::AppState;
 
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 6] = [
+pub const OBJECT_READ_NAMES: [&str; 8] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
     "coreswift_list_campaigns",
     "coreswift_list_files",
     "coreswift_list_portal_clients",
+    // The two views a CEO reads after building the vocabulary (kanban t_21b29b36): what each tag
+    // is used for, and what the automations it wired up actually did.
+    "coreswift_tag_usage",
+    "coreswift_automation_performance",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 9] = [
+pub const OBJECT_WRITE_NAMES: [&str; 12] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -54,6 +59,12 @@ pub const OBJECT_WRITE_NAMES: [&str; 9] = [
     "coreswift_create_tag",
     "coreswift_assign_tag",
     "coreswift_create_campaign",
+    // The rest of the tag vocabulary (kanban t_21b29b36): rename, delete, and the removal arm.
+    // `delete_tag` and `remove_tag` are DESTRUCTIVE and are not offered at all to a key that may not
+    // delete — the registry leaves them out, and `api_proxy::call` re-checks at the door.
+    "coreswift_rename_tag",
+    "coreswift_delete_tag",
+    "coreswift_remove_tag",
 ];
 
 macro_rules! add_tool {
@@ -66,10 +77,17 @@ macro_rules! add_tool {
     }};
 }
 
-pub fn register(reg: Registry, state: &AppState) -> Registry {
+pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry {
     let reg = add_tool!(reg, state, list_lists_spec(), list_lists);
     let reg = add_tool!(reg, state, list_members_spec(), list_members);
     let reg = add_tool!(reg, state, list_tags_spec(), list_tags);
+    let reg = add_tool!(reg, state, tag_usage_spec(), tag_usage);
+    let reg = add_tool!(
+        reg,
+        state,
+        automation_performance_spec(),
+        automation_performance
+    );
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -81,6 +99,15 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
     let reg = add_tool!(reg, state, add_list_members_spec(), add_list_members);
     let reg = add_tool!(reg, state, create_tag_spec(), create_tag);
     let reg = add_tool!(reg, state, assign_tag_spec(), assign_tag);
+    let reg = add_tool!(reg, state, rename_tag_spec(), rename_tag);
+    // A credential that may not delete is never OFFERED a destructive tool (the same rule the custom
+    // object registry applies): the two removers are simply absent from its tool list.
+    let reg = if allow_delete {
+        let reg = add_tool!(reg, state, delete_tag_spec(), delete_tag);
+        add_tool!(reg, state, remove_tag_spec(), remove_tag)
+    } else {
+        reg
+    };
     add_tool!(reg, state, create_campaign_spec(), create_campaign)
 }
 
@@ -712,7 +739,10 @@ fn create_tag_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_tag",
         "WRITE. Create one tag in this workspace, optionally inside a tag category and with a colour. \
-         A tag in a one-tag-at-a-time category replaces the others in that category when applied.",
+         IDEMPOTENT BY NAME: a second call with a name the workspace already has answers the SAME \
+         tag (its id included) instead of duplicating or refusing, so a vocabulary script can be \
+         re-run safely. A tag in a one-tag-at-a-time category replaces the others in that category \
+         when applied.",
     )
     .schema(json!({
         "type": "object",
@@ -736,9 +766,114 @@ async fn create_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, Too
 fn assign_tag_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_assign_tag",
-        "WRITE. Apply one existing tag to one contact of this workspace. Applying a tag is how a lead \
-         is marked for another app in the suite, so the app's category rules apply: a tag in a \
-         one-tag-at-a-time category removes the others in that category from the contact.",
+        "WRITE. Apply one tag to one contact of this workspace, by `tag_id` OR by `name`. Applying a \
+         tag is how a lead is marked for another app in the suite, so the app's category rules \
+         apply: a tag in a one-tag-at-a-time category removes the others in that category from the \
+         contact. IDEMPOTENT: applying the same tag twice is one assignment.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "tag_id": { "type": "string", "description": "The tag's id, when known." },
+            "name": { "type": "string", "description": "The tag's name, e.g. \"Source: Google\"." },
+            "contact_id": { "type": "string" }
+        },
+        "required": ["contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn assign_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let contact_id = id_arg(args, "contact_id")?;
+    // Either an id or the tag's NAME (kanban t_21b29b36). A CEO that has just created "Source:
+    // Google" over the door knows its name; requiring it to re-read the list for an id is the kind
+    // of friction that makes a vocabulary drift. The v1 arm resolves both and is idempotent, so the
+    // second apply answers the same assignment.
+    let reference = match args.get("tag_id") {
+        Some(_) => {
+            let tag_id = id_arg(args, "tag_id")?;
+            json!({ "tag_id": tag_id })
+        }
+        None => json!({ "name": required(args, "name")? }),
+    };
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/contacts/{contact_id}/tags"),
+        reference,
+    )
+    .await
+}
+
+fn rename_tag_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_rename_tag",
+        "WRITE. Rename one tag of this workspace. The rename keeps the tag's id, so every contact \
+         already carrying it keeps it, and every automation that names it keeps firing. A name \
+         another tag of this workspace already holds is refused — rename onto a duplicate would \
+         merge two vocabularies by accident.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "tag_id": { "type": "string", "description": "The id the API returns." },
+            "name": { "type": "string", "description": "The new name, e.g. \"Lifecycle: Customer\"." }
+        },
+        "required": ["tag_id", "name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn rename_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let tag_id = id_arg(args, "tag_id")?;
+    let name = required(args, "name")?;
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("tags/{tag_id}"),
+        json!({ "name": name }),
+    )
+    .await
+}
+
+fn delete_tag_spec() -> ToolSpec {
+    ToolSpec::destructive(
+        "coreswift_delete_tag",
+        "DESTRUCTIVE. Delete one tag outright. REFUSED while an automation rule, an email \
+         sequence, a deal-stage automation or an integration mapping still names it — the refusal \
+         names the rule or sequence, because deleting through a live reference would silently \
+         unhook it. Remove those references first.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "tag_id": { "type": "string" } },
+        "required": ["tag_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn delete_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let tag_id = id_arg(args, "tag_id")?;
+    forward_destructive(
+        st,
+        ctx,
+        "DELETE",
+        &format!("tags/{tag_id}"),
+        Value::Null,
+    )
+    .await
+}
+
+fn remove_tag_spec() -> ToolSpec {
+    ToolSpec::destructive(
+        "coreswift_remove_tag",
+        "DESTRUCTIVE. Remove one tag from one contact, leaving the tag itself in the workspace. \
+         Idempotent: removing a tag the contact does not carry answers removed=false, not an error.",
     )
     .schema(json!({
         "type": "object",
@@ -752,17 +887,74 @@ fn assign_tag_spec() -> ToolSpec {
     .min_role(Role::Workspace)
 }
 
-async fn assign_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+async fn remove_tag(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     let tag_id = id_arg(args, "tag_id")?;
     let contact_id = id_arg(args, "contact_id")?;
-    forward(
+    // The assignment row, scoped to the caller's workspace. None = the contact does not carry it,
+    // which is the idempotent success the tool promised.
+    let assignment: Option<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tag_assignments
+          WHERE tag_id = $1 AND entity_type = 'contact' AND entity_id = $2
+            AND tenant_id::text = any($3::text[])
+          LIMIT 1",
+    )
+    .bind(uuid::Uuid::parse_str(&tag_id).map_err(|_| ToolError::Invalid("tag_id".into()))?)
+    .bind(uuid::Uuid::parse_str(&contact_id).map_err(|_| ToolError::Invalid("contact_id".into()))?)
+    .bind(scope(ctx))
+    .fetch_optional(&st.db)
+    .await
+    .map_err(db)?;
+    let Some(assignment) = assignment else {
+        return Ok(json!({ "removed": false, "tag_id": tag_id, "contact_id": contact_id }));
+    };
+    forward_destructive(
         st,
         ctx,
-        "POST",
-        "tags/assign",
-        json!({ "tag_id": tag_id, "entity_type": "contact", "entity_id": contact_id }),
+        "DELETE",
+        &format!("tags/assign/{assignment}"),
+        Value::Null,
     )
     .await
+}
+
+fn tag_usage_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_tag_usage",
+        "What each tag of this workspace is used for: how many contacts carry it (deleted contacts \
+         are not counted) and the category it belongs to. Read this after building a vocabulary to \
+         see which words the account actually applies.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn tag_usage(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/analytics/tags").await
+}
+
+fn automation_performance_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_automation_performance",
+        "What the automations did. `rules`: each automation rule with its execution count, the \
+         delayed actions it scheduled and completed, and the channel it works in (email / sms / \
+         internal). `sequences`: each email sequence with enrolled, active, completed, goal exits, \
+         replies, unsubscribes, conversion %, opt-outs and opt-out rate, and the channel split of \
+         the messages sent to the people inside it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn automation_performance(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/analytics/automations").await
 }
 
 fn create_campaign_spec() -> ToolSpec {

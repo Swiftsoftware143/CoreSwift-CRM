@@ -15,6 +15,9 @@ pub mod ai;
 mod alerts;
 pub mod analytics;
 mod api_proxy;
+/// The `/api/v1` product surface (kanban t_21b29b36): tags, assignment and analytics over an issued
+/// key OR a console session, on the console's own handlers. See `src/api_v1/mod.rs`.
+pub mod api_v1;
 pub mod audit;
 pub mod auth;
 pub mod automation;
@@ -808,6 +811,13 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/objects", custom_objects::router(state.clone()))
         .nest("/api/mcp", custom_objects::mcp::router(state.clone()))
         .nest("/api/analytics", analytics::router(state.clone()))
+        // THE v1 PRODUCT SURFACE (kanban t_21b29b36, David 2026-12-08): the tag vocabulary,
+        // assignment to a contact and the two analytics views, reachable with a workspace's ISSUED
+        // KEY as well as a console session — so a CEO builds and runs an account over the API/MCP
+        // without a human clicking. Same handlers as `/api/tags` and `/api/analytics` (the routers
+        // are split into an unauthenticated `routes()` + a session `router()`); this mount supplies
+        // the one middleware that accepts either credential and reads the workspace from it.
+        .nest("/api/v1", api_v1::router(state.clone()))
         // THE ACTION AGENT (ticketing suite item 1): limits, the ledger, and the door every action goes
         // through. Acting on a customer's record deserves its own mount, not a corner of another module.
         //

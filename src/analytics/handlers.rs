@@ -86,3 +86,215 @@ pub async fn contact_stats(
         json!({"total_contacts": total, "contacts_with_opportunities": with_opps, "contacts_with_tags": with_tags, "tagged_percentage": pct}),
     ))
 }
+
+/// `GET /api/v1/analytics/automations` — what each automation and each sequence actually did
+/// (kanban t_21b29b36).
+///
+/// Two collections, because "automation" in this product is two engines: a RULE (`automation_rules`)
+/// reacts to an event, and a SEQUENCE (`email_campaigns`) walks a person through steps. A CEO that
+/// builds a vocabulary over the API then needs to see whether the work it wired up produced anything,
+/// so the numbers here are the ones the console's own screens count — execution_count, the delayed
+/// actions a rule scheduled, and the enrolment states a sequence left behind.
+///
+/// Honest vocabulary: `goal_exits` are enrolments the product STOPPED because the person did the
+/// thing the sequence was for (replied, booked) — not a delivery refusal, which the runner writes
+/// into `stop_reason` with its own sentence. `conversion_pct` counts completed + goal exits over
+/// everyone ever enrolled. `opt_out_rate` counts that sequence's suppressions over the same base.
+/// Every count is tenant-scoped at the statement, so a foreign key sees nothing.
+pub async fn automation_performance(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| crate::errors::AppError::Unauthorized)?;
+    use sqlx::Row;
+
+    // Rules: what fired, and what it scheduled. `touched` is distinct people/objects the rule acted
+    // on; `scheduled` / `completed` are its delayed actions; a rule with executions but no delayed
+    // actions did its work inline (a tag move, a list add).
+    let rule_rows = sqlx::query(
+        "SELECT r.id, r.name, r.trigger_type, r.action_type, r.is_active,
+                r.execution_count::bigint AS executions, r.last_executed_at,
+                (SELECT count(DISTINCT d.entity_id) FROM delayed_actions d
+                  WHERE d.source_rule_id = r.id AND d.tenant_id = r.tenant_id) AS touched,
+                (SELECT count(*) FROM delayed_actions d
+                  WHERE d.source_rule_id = r.id AND d.tenant_id = r.tenant_id) AS scheduled,
+                (SELECT count(*) FROM delayed_actions d
+                  WHERE d.source_rule_id = r.id AND d.tenant_id = r.tenant_id AND d.executed) AS completed
+           FROM automation_rules r
+          WHERE r.tenant_id = $1
+          ORDER BY r.execution_count DESC, r.name",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+
+    let mut channels = serde_json::Map::new();
+    let mut rules = Vec::new();
+    for r in &rule_rows {
+        let action_type: String = r.get("action_type");
+        // The channel a rule works in is its action's transport, read from the engine's own
+        // vocabulary: `send_email` posts mail, anything sms posts a text, the rest is in-app work.
+        let lowered = action_type.to_lowercase();
+        let channel = if lowered.contains("email") {
+            "email"
+        } else if lowered.contains("sms") || lowered.contains("text") {
+            "sms"
+        } else {
+            "internal"
+        };
+        let slot = channels
+            .entry(channel.to_string())
+            .or_insert_with(|| json!(0));
+        if let Some(n) = slot.as_i64() {
+            *slot = json!(n + 1);
+        }
+        rules.push(json!({
+            "id": r.get::<Uuid, _>("id"),
+            "name": r.get::<String, _>("name"),
+            "trigger_type": r.get::<String, _>("trigger_type"),
+            "action_type": action_type,
+            "channel": channel,
+            "is_active": r.get::<bool, _>("is_active"),
+            "executions": r.get::<i64, _>("executions"),
+            "last_executed_at": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_executed_at"),
+            "touched": r.get::<Option<i64>, _>("touched"),
+            "scheduled": r.get::<Option<i64>, _>("scheduled"),
+            "completed": r.get::<Option<i64>, _>("completed"),
+        }));
+    }
+
+    // Sequences: enrolment states, the goal exits, and the opt-outs, per campaign.
+    let seq_rows = sqlx::query(
+        "SELECT c.id, c.name, c.status,
+                count(e.id) FILTER (WHERE e.entity_type = 'contact'
+                     AND (e.entity_id IN (SELECT id FROM contacts ct WHERE ct.tenant_id = c.tenant_id)))::bigint AS enrolled,
+                count(e.id) FILTER (WHERE e.status = 'active')::bigint AS active,
+                count(e.id) FILTER (WHERE e.status = 'completed')::bigint AS completed,
+                count(e.id) FILTER (WHERE e.status = 'stopped'
+                     AND coalesce(e.stop_reason, '') IN ('replied', 'booking_confirmed'))::bigint AS goal_exits,
+                count(e.id) FILTER (WHERE e.status = 'stopped'
+                     AND coalesce(e.stop_reason, '') = 'replied')::bigint AS replied,
+                count(e.id) FILTER (WHERE e.status = 'unsubscribed')::bigint AS unsubscribed,
+                (SELECT count(*) FROM email_campaign_optouts o
+                  WHERE o.campaign_id = c.id AND o.tenant_id = c.tenant_id)::bigint AS opt_outs
+           FROM email_campaigns c
+           LEFT JOIN email_campaign_enrollments e ON e.campaign_id = c.id
+          WHERE c.tenant_id = $1
+          GROUP BY c.id, c.name, c.status
+          ORDER BY c.name",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+
+    // Channel split per sequence: the messages actually handed to the transport for the people
+    // inside it, counted per channel. One query for the whole workspace, grouped by campaign.
+    let channel_rows = sqlx::query(
+        "SELECT e.campaign_id, o.channel, count(*)::bigint AS n
+           FROM email_campaign_enrollments e
+           JOIN email_campaigns c ON c.id = e.campaign_id AND c.tenant_id = $1
+           JOIN outbound_messages o ON o.contact_id = e.entity_id AND o.tenant_id = $1
+          WHERE e.entity_type = 'contact'
+          GROUP BY e.campaign_id, o.channel",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+    let mut split: std::collections::HashMap<Uuid, serde_json::Map<String, serde_json::Value>> =
+        std::collections::HashMap::new();
+    for row in &channel_rows {
+        let id: Uuid = row.get("campaign_id");
+        let channel: String = row.get("channel");
+        let n: i64 = row.get("n");
+        split.entry(id).or_default().insert(channel, json!(n));
+    }
+
+    let mut sequences = Vec::new();
+    for r in &seq_rows {
+        let id: Uuid = r.get("id");
+        let enrolled: i64 = r.get::<Option<i64>, _>("enrolled").unwrap_or(0);
+        let completed: i64 = r.get::<Option<i64>, _>("completed").unwrap_or(0);
+        let goal_exits: i64 = r.get::<Option<i64>, _>("goal_exits").unwrap_or(0);
+        let opt_outs: i64 = r.get::<Option<i64>, _>("opt_outs").unwrap_or(0);
+        let pct = |n: i64| {
+            if enrolled > 0 {
+                (n as f64 / enrolled as f64 * 10000.0).round() / 100.0
+            } else {
+                0.0
+            }
+        };
+        sequences.push(json!({
+            "id": id,
+            "name": r.get::<String, _>("name"),
+            "status": r.get::<String, _>("status"),
+            "enrolled": enrolled,
+            "active": r.get::<Option<i64>, _>("active").unwrap_or(0),
+            "completed": completed,
+            "goal_exits": goal_exits,
+            "replied": r.get::<Option<i64>, _>("replied").unwrap_or(0),
+            "unsubscribed": r.get::<Option<i64>, _>("unsubscribed").unwrap_or(0),
+            "conversion_pct": pct(completed + goal_exits),
+            "opt_outs": opt_outs,
+            "opt_out_rate": pct(opt_outs),
+            "channels": split.get(&id).cloned().unwrap_or_default(),
+        }));
+    }
+
+    Ok(Json(json!({
+        "rules": rules,
+        "sequences": sequences,
+        "rule_channels": channels,
+    })))
+}
+
+/// `GET /api/v1/analytics/attribution` — revenue per sequence, where the source event carries a value
+/// (kanban t_21b29b36).
+///
+/// The source event is the attribution captured with the contact (`contact_attribution.utm_campaign`
+/// names the sequence that carried them in), and the value is the deal's own `value`. Only deals with
+/// a value at or above zero are counted — a row without a value is not revenue and would silently
+/// drag an average to zero. Currency is part of the grouping: adding dollars to euros would be a
+/// worse answer than two rows.
+pub async fn attribution(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| crate::errors::AppError::Unauthorized)?;
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT coalesce(nullif(a.utm_campaign, ''), '(direct)') AS sequence,
+                coalesce(o.currency, '') AS currency,
+                count(DISTINCT o.id)::bigint AS deals,
+                count(DISTINCT o.id) FILTER (WHERE o.is_won)::bigint AS won_deals,
+                coalesce(sum(o.value), 0)::float8 AS value_total,
+                coalesce(sum(o.value) FILTER (WHERE o.is_won), 0)::float8 AS value_won,
+                (SELECT c2.id FROM email_campaigns c2
+                  WHERE c2.tenant_id = $1 AND c2.name = coalesce(nullif(a.utm_campaign, ''), '')
+                  LIMIT 1) AS campaign_id
+           FROM contact_attribution a
+           JOIN opportunities o
+             ON o.contact_id = a.contact_id AND o.tenant_id = a.tenant_id
+            AND o.value IS NOT NULL AND o.value >= 0
+          WHERE a.tenant_id = $1
+          GROUP BY 1, 2
+          ORDER BY value_won DESC, value_total DESC",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+    let sequences: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|r| {
+            json!({
+                "sequence": r.get::<String, _>("sequence"),
+                "campaign_id": r.get::<Option<Uuid>, _>("campaign_id"),
+                "currency": r.get::<String, _>("currency"),
+                "deals": r.get::<Option<i64>, _>("deals").unwrap_or(0),
+                "won_deals": r.get::<Option<i64>, _>("won_deals").unwrap_or(0),
+                "value_total": r.get::<Option<f64>, _>("value_total").unwrap_or(0.0),
+                "value_won": r.get::<Option<f64>, _>("value_won").unwrap_or(0.0),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "sequences": sequences })))
+}
