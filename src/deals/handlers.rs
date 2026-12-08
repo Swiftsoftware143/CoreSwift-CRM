@@ -595,6 +595,16 @@ async fn console_update(
         _ => None,
     };
 
+    // THE PERSON'S EMPLOYER IS THE DEAL'S COMPANY (measured live 2026-12-08, the same defect the
+    // create writer closes): editing a deal whose company field was never filled left
+    // `company_id NULL`, so the company's own page never listed the sale. Only fills a blank — an
+    // explicit company id or name on this request still wins, and COALESCE keeps the stored one
+    // when the person names no employer.
+    let company_id = match (company_id, contact_id.or(existing.contact_id)) {
+        (None, Some(cid)) => writer::company_of_contact(&state.db, tenant, cid).await?,
+        _ => company_id,
+    };
+
     let flags = writer::status_flags_pub(req.status.as_deref())?;
 
     // A WON DEAL MUST NAME A PERSON — THE FOURTH DOOR (2026-12-04). `set_status` (the console's

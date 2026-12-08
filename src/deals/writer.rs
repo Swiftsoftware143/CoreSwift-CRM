@@ -325,6 +325,23 @@ async fn first_stage(db: &PgPool, pipeline_id: Uuid) -> Result<Uuid, AppError> {
     .ok_or_else(|| AppError::BadRequest("this pipeline has no stages".to_string()))
 }
 
+/// The employer a contact ALREADY belongs to, tenant-scoped. `None` when the person names no
+/// company (or the id is another workspace's), so a deal is never invented a company it cannot see.
+pub async fn company_of_contact(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+) -> Result<Option<Uuid>, AppError> {
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        "SELECT company_id FROM contacts
+          WHERE id = $1 AND tenant_id = $2 AND company_id IS NOT NULL",
+    )
+    .bind(contact_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await?)
+}
+
 /// Find-or-create a contact by email. Email is the only field on `contacts` with a uniqueness
 /// guard (`(tenant_id, email)` where email is not null), so it is the only safe dedupe key —
 /// matching on a name would mint a duplicate per deal.
@@ -1167,6 +1184,18 @@ pub async fn upsert(
         company_id,
     )
     .await?;
+
+    // THE PERSON'S EMPLOYER IS THE DEAL'S COMPANY — the mirror of the rule above (measured live
+    // 2026-12-08): a deal created from a contact whose company the workspace already knew was
+    // written with `company_id NULL`, so the company's own page ("what is being sold to them") and
+    // every company-level money figure missed it — the console's New Deal form sends a contact and
+    // leaves the company field blank, which is the commonest way a deal is created. This only FILLS
+    // A BLANK from the person the deal already names: an explicit company id or name still wins
+    // (it was resolved first), and a person with no employer leaves the deal with none.
+    let company_id = match (company_id, contact_id) {
+        (None, Some(cid)) => company_of_contact(&state.db, tenant_id, cid).await?,
+        _ => company_id,
+    };
 
     // ── A WON DEAL MUST NAME A PERSON — THE PUSH/CREATE DOOR (2026-12-04) ───────────────────────
     // The stage door and the status door both refuse a win with nobody attached; this writer — the
