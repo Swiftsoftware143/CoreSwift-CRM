@@ -1,0 +1,14 @@
+-- 273 — `provider_keys.model` exists on live but NO migration ever created it
+-- (measured 2026-12-08: the deploy's own from-zero baseline reported
+-- `MISSING C provider_keys.model`, i.e. a database built from migrations alone lacks the column that
+-- live has carried since the AI provider screen shipped).
+--
+-- WHY IT MATTERS: src/ai/handlers.rs reads and writes `provider_keys.model` (SELECT … model …,
+-- INSERT INTO provider_keys (… model …) ON CONFLICT … DO UPDATE SET model = …), so a FRESH install
+-- failed with `column "model" of relation "provider_keys" does not exist` and no workspace could
+-- choose or keep a model on that install. The type is copied from live: varchar(120), NULLABLE —
+-- an empty model means "use the provider's own default".
+--
+-- Idempotent: a database that already carries the column (live) is unchanged, and a database built
+-- from scratch gains it. No data is written.
+ALTER TABLE provider_keys ADD COLUMN IF NOT EXISTS model varchar(120);
