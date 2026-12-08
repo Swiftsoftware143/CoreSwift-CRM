@@ -82,9 +82,26 @@ const tenantOwnerCell = (t) => {
   const badge = isProbeTenant(t)
     ? ' <span class="badge badge-warning" title="a reserved address, a probe-shaped slug, or a probe-named workspace — a harness artifact, not a customer">probe</span>'
     : '';
-  if (!oe) return '<span style="color:var(--text-muted)">no user</span>' + badge;
+  if (!oe) return '<span style="color:var(--text-muted)">no user</span>' + badge + machineMintBadge(t);
   return escapeHtml(oe) + badge;
 };
+// A MACHINE-MINTED WORKSPACE HAS A UUID FOR A SLUG AND NOBODY TO SIGN IN (measured 2026-12-07: two
+// rows named "FS-LegB" with slug c20605e4-…/eadf0874-…, one contact each, zero users). A real
+// workspace's slug is derived from its own name, so a bare uuid can only come from a minting door —
+// an app provisioned a workspace for a lead and the person never claimed it. It is NOT a probe (the
+// probe badge and the Select-probes control deliberately ignore no-owner rows so a portfolio/copy row
+// can never be swept), and it is NOT a customer either. Before this badge the row read as an ordinary
+// workspace whose owner cell merely said "no user", which is how such rows accumulate unseen in the
+// operator's list until he asks "who is this?".
+const UUID_SLUG_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function machineMintBadge(t) {
+  if (!t) return '';
+  const oe = String((t.owner_email || t.email) || '').trim();
+  if (oe) return '';
+  const slug = String(t.slug || t.tenant_slug || '').trim();
+  if (!UUID_SLUG_RE.test(slug)) return '';
+  return ' <span class="badge badge-muted" data-ops="tenant-machine-mint" title="Minted by an app\'s provisioning door for a lead that never claimed it: the slug is a bare uuid and no user row exists. Not a customer and not a probe — read it before deleting.">unclaimed</span>';
+}
 // The PLAN cell of the workspace list. `GET /api/admin/tenants` resolves each row's tier in ONE read
 // (2026-12-04), so the cell is painted HERE, from the row itself, and cached under the same keys the
 // progressive filler below uses — the table is complete on first paint and the screen makes no
