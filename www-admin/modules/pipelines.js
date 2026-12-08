@@ -19,7 +19,11 @@ async function showAddDealModal(){
   let opts='';
   try{
     const r=await API.get('/pipelines');
-    const list=(r&&Array.isArray(r.pipelines))?r.pipelines:[];
+    // GET /api/pipelines answers an ENVELOPE of WRAPPERS — {pipelines:[{pipeline:{…},stages:[…]}]}.
+    // Reading `p.id` on the wrapper left every option value "undefined", so Save posted to
+    // /api/pipelines/undefined/opportunities (measured live 2026-12-08: 400) and this form could
+    // never create a deal. Unwrap exactly as the tenant shell does.
+    const list=((r&&Array.isArray(r.pipelines))?r.pipelines:[]).map(x=>x.pipeline||x);
     opts=list.map(p=>'<option value="'+p.id+'">'+escapeHtml(p.name)+'</option>').join('');
     if(!opts) opts='<option value="">No pipeline yet — create one first</option>';
   }catch(e){ opts='<option value="">Could not load pipelines</option>'; }
