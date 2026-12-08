@@ -84,7 +84,7 @@ async fn key_or_session(
     let claims = if token.starts_with("csk_") {
         let (tenant, key_id) = crate::external_api::resolve_key(&state, req.headers()).await?;
         let (user_id, role): (Option<Uuid>, String) = sqlx::query_as(
-            "SELECT user_id, role FROM personal_api_keys WHERE id = $1 AND is_active = true",
+            "SELECT user_id, api_role FROM personal_api_keys WHERE id = $1 AND is_active = true",
         )
         .bind(key_id)
         .fetch_optional(&state.db)
