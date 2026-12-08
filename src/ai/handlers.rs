@@ -482,7 +482,7 @@ will check and come back, instead of guessing. Write the reply body only: no sub
 fn draft_token_prompt() -> String {
     let mut out = String::new();
     out.push_str(
-        "MERGE TOKENS. When the reply refers to the person, the business or a link, write the TOKEN \
+        "TOKENS. When the reply refers to the person, the business or a link, write the TOKEN \
          instead of the value — do not type a name, a company, a phone number, an address, an email \
          address or a link. The tokens available (double braces):\n",
     );
