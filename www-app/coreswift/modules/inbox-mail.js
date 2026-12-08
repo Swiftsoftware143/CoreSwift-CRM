@@ -657,26 +657,48 @@
   // screen read "Incoming mail is never refused" over an empty inbox. A customer writing to
   // support@ got silence and the operator saw nothing wrong. The server already reports the verdict
   // per domain (`webhook_signing_key_status`), so the screen states it instead of hiding it.
+  // ...but a MISSING signing key is not by itself a refusal (2026-12-08). The platform webhook token
+  // carried in the forward URL authenticates a delivery to a domain with no key of its own, and the
+  // receiver was storing exactly such mail while this banner claimed it was rejected. So the screen
+  // now separates the two states it used to conflate: a configured key that cannot be opened is a
+  // real refusal (it disables the token arm too), while "no key of its own" is an advisory about the
+  // forward route - amber, not red, and never the word "refused".
   function inboundRefusedHtml() {
-    var bad = (S.domains || []).filter(function (d) {
-      // Only a webhook receiver can be unarmed. `none` sends only; SendGrid authenticates its own way.
-      if ((d.inbound_provider || 'mailgun') !== 'mailgun') return false;
-      // Any verdict other than `usable` (`missing`, `malformed`, …) means the receiver refuses.
-      return d.webhook_signing_key_status !== 'usable';
+    var webhook = function (d) { return (d.inbound_provider || 'mailgun') === 'mailgun'; };
+    var refused = (S.domains || []).filter(function (d) {
+      return webhook(d) && d.webhook_signing_key_status === 'unreadable';
     });
-    if (!bad.length) return '';
-    var names = bad.map(function (d) { return d.domain || ''; }).filter(Boolean);
-    var list = names.slice(0, 5).join(', ')
-      + (names.length > 5 ? ' and ' + (names.length - 5) + ' more' : '');
-    return '<div data-inbound-refused="' + bad.length + '" style="padding:12px 14px;border-radius:8px;'
-      + 'background:rgba(220,38,38,.12);border:1px solid rgba(220,38,38,.5);margin-bottom:16px">'
-      + '<strong>Incoming mail is being refused for '
-      + (bad.length === 1 ? 'one of your domains' : bad.length + ' of your domains') + '.</strong>'
-      + '<div style="font-size:12.5px;opacity:.9;margin-top:4px">No Mailgun webhook signing key is set for '
-      + esc(list) + ', so every delivery to an address on ' + (bad.length === 1 ? 'it' : 'them')
-      + ' is rejected before it reaches this inbox. It is not a storage problem \u2014 the message never gets here. '
-      + 'Paste the domain\u2019s signing key under <strong>Email Domains &amp; Sending \u2192 Inbound mail</strong> to start receiving.</div>'
-      + '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" onclick="switchTab(\'email-settings\')">Fix incoming mail</button></div></div>';
+    var advisory = (S.domains || []).filter(function (d) {
+      if (!webhook(d)) return false;
+      var st = d.webhook_signing_key_status;
+      if (st === 'usable' || st === 'unreadable') return false;
+      // The server's own verdict: when the platform token carries this lane, receiving works and
+      // there is nothing to say.
+      return !d.inbound_forward_token;
+    });
+    var out = '';
+    if (refused.length) {
+      var rlist = refused.map(function (d) { return d.domain || ''; }).filter(Boolean);
+      out += '<div data-inbound-refused="' + refused.length + '" style="padding:12px 14px;border-radius:8px;'
+        + 'background:rgba(220,38,38,.12);border:1px solid rgba(220,38,38,.5);margin-bottom:12px">'
+        + '<strong>Incoming mail is being refused for ' + (refused.length === 1 ? 'one of your domains' : refused.length + ' of your domains') + '.</strong>'
+        + '<div style="font-size:12.5px;opacity:.9;margin-top:4px">The signing key saved for ' + esc(rlist.slice(0, 5).join(', '))
+        + ' cannot be read by this install, so no delivery to ' + (refused.length === 1 ? 'it' : 'them')
+        + ' can be authenticated. Paste the key again under <strong>Email Domains &amp; Sending \u2192 Inbound mail</strong>, or remove it so the platform credential carries the domain.</div>'
+        + '<div style="margin-top:8px"><button class="btn btn-primary btn-sm" onclick="switchTab(\'email-settings\')">Fix incoming mail</button></div></div>';
+    }
+    if (advisory.length) {
+      var alist = advisory.map(function (d) { return d.domain || ''; }).filter(Boolean);
+      var shown = alist.slice(0, 5).join(', ') + (alist.length > 5 ? ' and ' + (alist.length - 5) + ' more' : '');
+      out += '<div data-inbound-advisory="' + advisory.length + '" style="padding:12px 14px;border-radius:8px;'
+        + 'background:rgba(217,119,6,.10);border:1px solid rgba(217,119,6,.45);margin-bottom:12px">'
+        + '<strong>' + (advisory.length === 1 ? 'One domain has' : advisory.length + ' domains have') + ' no signing key of its own.</strong>'
+        + '<div style="font-size:12.5px;opacity:.9;margin-top:4px">Mail to ' + esc(shown)
+        + ' is accepted through this install\u2019s own signed forward address, so it does arrive. '
+        + 'If a message ever goes missing, check that the mail service\u2019s inbound route for each of those domains points at the exact address shown on that domain\u2019s setup page.</div>'
+        + '<div style="margin-top:8px"><button class="btn btn-secondary btn-sm" onclick="switchTab(\'email-settings\')">Review domains</button></div></div>';
+    }
+    return out;
   }
 
   function render() {

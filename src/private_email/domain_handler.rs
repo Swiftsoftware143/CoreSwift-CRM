@@ -638,6 +638,23 @@ pub async fn list_domains(
         }
     }
 
+    // Inbound authenticates by ONE of two credentials: a domain's own signing key, or the platform
+    // webhook token carried in the forward URL. Saying "refused" from the signing key alone was a
+    // false alarm the moment the token existed (measured 2026-12-08: the inbox banner claimed every
+    // delivery to five domains was refused while the receiver was storing them). The verdict goes in
+    // the payload so a screen never has to re-derive it — `unreadable` is still a refusal, because a
+    // configured-but-unopenable key disables the token arm too.
+    let platform_token_ready =
+        crate::communications::platform_mail_config::ensure_webhook_token(&state.db)
+            .await
+            .map(|t| t.len() >= 24)
+            .unwrap_or(false);
+    for row in out.iter_mut() {
+        if let Some(obj) = row.as_object_mut() {
+            obj.insert("inbound_forward_token".into(), json!(platform_token_ready));
+        }
+    }
+
     Ok(Json(serde_json::json!(out)))
 }
 
