@@ -117,7 +117,10 @@ pub async fn prequal_get(
                     ("text", "", "given-name")
                 } else if builtin == "last_name" {
                     ("text", "", "family-name")
-                } else if builtin == "business_name" {
+                } else if builtin == "company" {
+                    // `lead_capture::builtin_key` maps the CONTRACT's business_name to CoreSwift's
+                    // own column word `company`; matching on "business_name" here meant the company
+                    // box rendered autocomplete="off" (measured live 2026-12-08).
                     ("text", "", "organization")
                 } else {
                     ("text", "", "off")
