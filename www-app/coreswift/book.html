@@ -426,6 +426,14 @@
       var list = host.calendars || [];
       var slugName = host.workspace ? host.workspace.replace(/-/g, ' ') : '';
       el('calName').textContent = slugName ? 'Book with ' + slugName : 'Book';
+      // THE SUBTITLE USED TO BE A PROMISE NOBODY KEPT (measured 2026-12-08 on
+      // booking.coreswiftcrm.com/: the header sat on "Getting the latest availability…" for ever,
+      // because #calBlurb is a static placeholder that only the SINGLE-CALENDAR render replaces, and
+      // this host-root page never calls it). Say what this page is: a list to choose from, and
+      // nothing is held until a booking is confirmed.
+      el('calBlurb').textContent = list.length
+        ? 'Choose a calendar below \u2014 it opens the times, and nothing is reserved until you confirm.'
+        : '';
       document.title = slugName ? 'Book with ' + slugName + ' \u2014 appointment times' : 'Book an appointment';
       // THE PUBLIC LANDING PAGE NAMED THE BUSINESS BY ITS DATABASE SLUG, and its tab title was the
       // bare word "Book" (measured 2026-11-30 on booking.coreswiftcrm.com: heading "Book with
@@ -462,6 +470,9 @@
       }).join('') + '</div>';
     }).catch(function () {
       el('calName').textContent = 'Book';
+      // The header must not keep advertising "the latest availability" on a page that could not
+      // read any: the body below names the one way forward.
+      el('calBlurb').textContent = '';
       // Same audience as the empty state above: a walk-up visitor has no email to reply to, so the
       // direct-contact route is named first.
       el('body').innerHTML = '<div class="empty">This booking address is not available right now. ' +
