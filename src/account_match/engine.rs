@@ -357,20 +357,24 @@ pub async fn duplicate_groups(
     Ok(rows)
 }
 
-/// The contact of THIS tenant whose `email` column equals `email` exactly.
+/// The contact of THIS tenant whose `email` column matches `email`, compared case-insensitively.
 ///
-/// Moved here verbatim from `contacts::handlers::create`'s dedup read: same SQL, same `LIMIT 1`,
-/// and deliberately **not** filtered on `is_active` — the create path merges into whatever row
-/// already owns that address, including a deactivated one, and the schema's unique index
-/// (`idx_contacts_tenant_email`) is on the RAW column. Changing that predicate here would change
-/// which row a merge lands on, so it is preserved exactly.
+/// Moved here from `contacts::handlers::create`'s dedup read: same `LIMIT 1`, and deliberately
+/// **not** filtered on `is_active` — the create path merges into whatever row already owns that
+/// address, including a deactivated one.
+///
+/// 2026-12-08: the comparison is `lower(email) = lower($2)`. The write doors now store the
+/// contract's form (lower-cased) but rows written before that carry whatever case was typed, and a
+/// raw `=` let the SAME person be added twice — an upper-case address already on the row never met
+/// the lower-case one being typed. The unique index `idx_contacts_tenant_email` is still on the raw
+/// column; that is a storage guarantee, not a lookup rule.
 pub async fn find_contact_by_email_exact(
     db: &PgPool,
     tenant_id: Uuid,
     email: &str,
 ) -> Result<Option<Contact>, AppError> {
     let contact = sqlx::query_as::<_, Contact>(
-        "SELECT * FROM contacts WHERE tenant_id = $1 AND email = $2 LIMIT 1",
+        "SELECT * FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
     )
     .bind(tenant_id)
     .bind(email)

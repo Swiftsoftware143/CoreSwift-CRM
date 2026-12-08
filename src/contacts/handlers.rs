@@ -29,6 +29,31 @@ pub struct ContactSearchParams {
     pub per_page: Option<i64>,
 }
 
+/// The fleet lead-capture contract's storage form for an email (contract §2): trimmed, lower-cased,
+/// shape-checked. A value the contract would REFUSE is kept trimmed as typed rather than dropped —
+/// this console door predates the contract and carries customer data, so the fix here is that every
+/// door stores one form, not a new rejection on an existing screen. `None` and `Some("")` pass
+/// through untouched, so "clear the field" keeps working.
+fn normal_email(value: Option<String>) -> Option<String> {
+    value.map(|raw| {
+        let trimmed = raw.trim();
+        crate::lead_capture::email("Email", trimmed).unwrap_or_else(|_| trimmed.to_string())
+    })
+}
+
+/// The contract's storage form for a phone number: `+digits` when the person typed a leading `+`,
+/// the digits otherwise, formatting removed. An invalid value is kept trimmed as typed (see
+/// [`normal_email`]); an empty one stays empty so the UPDATE's "clear it" arm still works.
+fn normal_phone(value: Option<String>) -> Option<String> {
+    value.map(|raw| {
+        let trimmed = raw.trim();
+        match crate::lead_capture::phone("Phone", trimmed) {
+            Ok(Some(clean)) => clean,
+            _ => trimmed.to_string(),
+        }
+    })
+}
+
 /// GET /api/contacts — List contacts with pagination (tenant-scoped).
 pub async fn list(
     State(state): State<AppState>,
@@ -172,6 +197,26 @@ pub async fn create(
             "First name and last name are required".to_string(),
         ));
     }
+
+    // THE CONTRACT'S STORAGE FORM, ON THE DOOR CUSTOMERS ACTUALLY TYPE INTO (measured live
+    // 2026-12-08): this path stored `Probe.Probe-lc@Example.INVALID` and `+1 (813) 555-0197`
+    // verbatim, while the CSV import stored `probe.probe-lc@example.invalid` and `+18135550197`.
+    // Same person, two spellings — and because the duplicate check is an EMAIL comparison, retyping
+    // that person in lower case created a SECOND contact (two rows, one person). Normalise here,
+    // through the same pure functions every other capture door uses, so one person has one stored
+    // form whichever door they came through. This is the contract's own rule (§2), not a new one.
+    req.email = normal_email(req.email.take());
+    req.phone = normal_phone(req.phone.take());
+    req.first_name = crate::lead_capture::normalize_text(&req.first_name);
+    req.last_name = crate::lead_capture::normalize_text(&req.last_name);
+    req.title = req
+        .title
+        .take()
+        .map(|v| crate::lead_capture::normalize_text(&v));
+    req.company = req
+        .company
+        .take()
+        .map(|v| crate::lead_capture::normalize_text(&v));
 
     // t_47698f73: `company_id` may only name a company of the caller's own tenant. Before this,
     // any client could POST a random uuid and have it stored forever: no FK, no validation, no
@@ -370,15 +415,32 @@ pub async fn update(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
-    Json(req): Json<UpdateContactRequest>,
+    Json(mut req): Json<UpdateContactRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+
+    // Same contract §2 storage form as `create` (see the note there): an edit must not be able to
+    // put a differently-spelled address on the row, or the duplicate check stops seeing that person.
+    req.email = normal_email(req.email.take());
+    req.phone = normal_phone(req.phone.take());
+    req.first_name = req
+        .first_name
+        .take()
+        .map(|v| crate::lead_capture::normalize_text(&v));
+    req.last_name = req
+        .last_name
+        .take()
+        .map(|v| crate::lead_capture::normalize_text(&v));
+    req.company = req
+        .company
+        .take()
+        .map(|v| crate::lead_capture::normalize_text(&v));
 
     // If email is being changed, check that no OTHER contact already has that email for this tenant
     if let Some(ref email) = req.email {
         if !email.is_empty() {
             let existing = sqlx::query_as::<_, Contact>(
-                "SELECT * FROM contacts WHERE tenant_id = $1 AND email = $2 AND id != $3 LIMIT 1",
+                "SELECT * FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) AND id != $3 LIMIT 1",
             )
             .bind(account_id)
             .bind(email)
