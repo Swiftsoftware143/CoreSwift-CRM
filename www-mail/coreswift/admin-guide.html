@@ -673,5 +673,33 @@ nothing.</p>
 </tbody></table>
 <p><strong>Who may use it.</strong> Only a platform administrator. A customer's owner session is refused (403) and there is no API-key door at all. Every run writes one row per workspace to the audit log with the action <code>test_rows.deleted</code>, so a removal can always be attributed long after the fact.</p>
 <p><strong>One thing this control will not do.</strong> It does not sweep a customer's workspace, even for a row that is plainly a probe: a probe that once wrote into a live tenant leaves rows only you can rule on. Name those rows to the developer and they are removed individually, which is the same rule as everything else that is not self-evident.</p>
+<h2 id="guide-automation-starts">How an automation starts — tags, triggers and what actually fires</h2>
+<p>An automation in CoreSwift is a <strong>standing rule</strong>, not a one-off send. It starts when something happens to a contact, and the most common "something" is <strong>a tag landing on that person</strong>. This is how the pieces connect.</p>
+<h3>What can start one</h3>
+<ul>
+<li><strong>A tag is added</strong> — the main trigger. The tag can arrive from a capture form, a kinetic card, an import, a purchase, a person pressing a button on the contact, or <em>another automation</em>. Whatever adds it, every automation and every email sequence attached to that tag starts in the same breath.</li>
+<li><strong>A tag is removed</strong> — the mirror of the first: a rule can listen for a tag leaving a person.</li>
+<li><strong>A contact is created</strong> — a brand-new person, before anything else is known about them.</li>
+<li><strong>A deal changes stage</strong> — moving a deal to Won, or to any stage you nominate, starts the rules attached to that stage.</li>
+<li><strong>A contact goes quiet</strong> — no activity for the number of days you set; that is how win-back and re-engagement rules begin.</li>
+<li><strong>An email is opened</strong> — the open your mail provider reports, so a follow-up can go out while the interest is fresh.</li>
+<li><strong>A renewal date arrives</strong> — a renewal date kept on the contact, fired the number of days before it that you set.</li>
+<li><strong>By hand</strong> — a person selects contacts and adds them, or an import does it in bulk.</li>
+</ul>
+<h3>What "attached to a tag" means in practice</h3>
+<p>Two things can hang off one tag: an <strong>email sequence</strong> (a ladder of messages with waits and branches) and an <strong>automation rule</strong> (do this: add another tag, put the person in a list, create a task, send a message). Both name the tag they listen for — the automation screen shows every rule with its trigger and tag, and each sequence shows its own tag trigger — so "what happens when this tag lands?" is answered by those two screens.</p>
+<p><strong>The order is fixed and worth knowing:</strong> the tag is written first, then everything attached to it runs in sequence. That is why one tag can safely add a second tag — the second tag's own rules then run, and that is how chains are built. A chain that would loop back to a tag already on the person does not run twice: the system refuses to re-apply a tag the contact already carries.</p>
+<h3>Nobody gets the same sequence twice</h3>
+<p>A person can be enrolled in a given sequence <strong>once per phase</strong>. Re-applying the same tag does not re-send the ladder, and importing the same list again does not restart it. If you want a person to run a sequence a second time, that is a deliberate action (a new phase or a fresh campaign), never an accident.</p>
+<h3>How a running sequence stops</h3>
+<p>Every step has an exit, and these win over the next send: <strong>they reply</strong>, <strong>they buy</strong>, <strong>they opt out</strong>, or <strong>a person stops it</strong>. A stop is recorded with its reason on the enrollment, so "why did this person stop getting the sequence" has an answer on the screen rather than a guess.</p>
+<h3>What you should check before switching one on</h3>
+<ol>
+<li>Does the tag actually get applied? Open the capture door, the purchase path or the screen that should apply it and prove one contact carries it.</li>
+<li>Is the sequence attached to <em>that</em> tag, and is it active?</li>
+<li>Does every message have a stop condition (reply, purchase, opt-out)?</li>
+<li>Does the first message go out within the time you expect? Watch the first enrollment, not the whole list.</li>
+</ol>
+<p><strong>The honest limit:</strong> a wait only fires while the sender is running. If the worker is stopped, steps wait — they do not silently skip. The screen shows the next send time per person, so a stalled queue is visible rather than invisible.</p>
 
 </body></html>
