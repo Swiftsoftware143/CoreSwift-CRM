@@ -120,10 +120,18 @@ def main() -> int:
                 break
     check("the probe contact exists", bool(contact), f"http {st} {contact}")
 
+    # The card's fourth acceptance clause: a tag assigned OVER THE API must be visible on the contact
+    # in the UI. Assign it here, with the browser not yet open, so the screen can only be reading.
+    api_tag = "Source: Google"
+    st, body = http("POST", f"{base}/api/v1/tags", {"name": api_tag}, token)
+    check("a tag is created over the API", st in (200, 201), f"http {st}")
+    st, body = http("POST", f"{base}/api/v1/contacts/{contact}/tags", {"name": api_tag}, token)
+    check("the tag is assigned to the contact over the API", st in (200, 201), f"http {st} {json.dumps(body)[:120]}")
+
     try:
         check("the browser harness is present", os.path.exists(CJS), CJS)
         env = dict(os.environ, EMAIL=email, PW=password, CONTACT=str(contact), TAG=tag, NEWTAG=newtag,
-                   SHOT=shot, NODE_PATH="/opt/swift/browser-run/node_modules")
+                   SHOT=shot, APITAG=api_tag, NODE_PATH="/opt/swift/browser-run/node_modules")
         run = subprocess.run(["node", CJS], capture_output=True, text=True, timeout=420, env=env)
         line = ""
         for ln in reversed(run.stdout.strip().splitlines()):

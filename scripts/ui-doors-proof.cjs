@@ -25,6 +25,7 @@ function findChrome() {
 
 const EMAIL = process.env.EMAIL, PW = process.env.PW;
 const CONTACT = process.env.CONTACT, TAG = process.env.TAG, NEWTAG = process.env.NEWTAG;
+const APITAG = process.env.APITAG || 'Source: Google';
 const SHOT = process.env.SHOT || '/opt/swift/audits/t_21b29b36/ui-doors.png';
 const checks = [], errors = [], httpErrors = [], requests = [];
 const ok = (name, cond, detail) => checks.push({ name, pass: !!cond, detail: detail === undefined ? '' : String(detail).slice(0, 240) });
@@ -65,6 +66,16 @@ const ok = (name, cond, detail) => checks.push({ name, pass: !!cond, detail: det
   }, EMAIL, PW);
   ok('signed in through the inline form', login === 'called', login);
   ok('the shell knows the user', await wait(() => typeof STATE !== 'undefined' && STATE.user, 20000, 'STATE.user'));
+
+  // ── a tag assigned OVER THE API appears on the contact in the UI ──
+  // The card's own words: a CEO assigns from its workspace key and the console shows it. The probe's
+  // tag is applied by the python wrapper over the API BEFORE the browser starts; this leg only reads
+  // the screen, so it cannot pass by the screen doing the writing.
+  const opened2 = await p.evaluate((cid) => { if (typeof ctOpenTags === 'function') { ctOpenTags(cid); return true; } return false; }, CONTACT);
+  ok('the contact tag dialog opens', opened2 && await wait((t) => { const b = document.getElementById('ctTagsBody'); return b && !/loading/i.test(b.innerText) && b.innerText.includes(t); }, 20000, '#ctTagsBody shows the API tag', APITAG));
+  const contactDialog = await p.evaluate(() => (document.getElementById('ctTagsBody') || {}).innerText || '');
+  ok('a tag assigned over the API is on the contact in the UI', contactDialog.includes(APITAG), contactDialog.slice(0, 200));
+  await p.evaluate(() => { if (typeof closeModal === 'function') closeModal(); });
 
   // ── the Tags screen ──
   await p.evaluate(() => { document.querySelectorAll('.nav-item[data-group]').forEach(function (e) { e.click(); }); });
