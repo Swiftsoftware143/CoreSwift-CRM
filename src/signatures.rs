@@ -265,6 +265,88 @@ fn strip_event_attrs(tag: &str) -> String {
     out
 }
 
+/// Drop a LINE whose only content was an empty optional token.
+///
+/// "P.S. Follow us on Facebook: {{business.facebook}}" is the shape David specified. When the
+/// workspace has not filled Facebook in, that token renders empty and the line would read
+/// "P.S. Follow us on Facebook: " — a dangling label. The line is removed instead; a required
+/// detail (name, phone) is never the only thing on its line in the shapes we render, and the
+/// Business Profile screen already lists what is missing.
+fn tidy_lines(rendered: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for line in rendered.split('\n') {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let dangling = t
+            .chars()
+            .last()
+            .map(|c| matches!(c, ':' | '-' | '|' | ',' | '·' | '/' | '@'))
+            .unwrap_or(false)
+            || t.ends_with('—');
+        // A line with a label and nothing after it is dropped; a line that is only an empty result
+        // ("-" or "·") has no letter or digit at all and is dropped too.
+        if dangling && !t.chars().any(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        if !t.chars().any(|c| c.is_alphanumeric()) {
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n")
+}
+
+/// Turn a bare address (`https://…` or `www.…`) into a link, without touching text already inside a
+/// tag's attributes.
+///
+/// It is what makes "Follow us on Facebook: {{business.facebook}}" CLICKABLE without the author
+/// writing HTML. Text inside `<a href="…">` is skipped, because a URL there is already a link.
+fn linkify(html: &str) -> String {
+    let chars: Vec<char> = html.chars().collect();
+    let mut out = String::with_capacity(html.len() + 32);
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '<' {
+            // copy the whole tag untouched
+            let mut j = i;
+            while j < chars.len() && chars[j] != '>' {
+                j += 1;
+            }
+            out.extend(chars[i..(j + 1).min(chars.len())].iter());
+            i = j + 1;
+            continue;
+        }
+        // a bare URL: http(s):// or www.
+        let rest: String = chars[i..].iter().take(8).collect();
+        let starts =
+            rest.starts_with("https://") || rest.starts_with("http://") || rest.starts_with("www.");
+        if starts {
+            let mut j = i;
+            while j < chars.len() && !chars[j].is_whitespace() && chars[j] != '<' && chars[j] != '"'
+            {
+                j += 1;
+            }
+            let url: String = chars[i..j].iter().collect();
+            let href = if url.starts_with("www.") {
+                format!("https://{}", url)
+            } else {
+                url.clone()
+            };
+            out.push_str(&format!(
+                "<a href=\"{}\" style=\"color:#2563eb;text-decoration:underline\">{}</a>",
+                href, url
+            ));
+            i = j;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
 /// Strip tags for the plain-text part of the message.
 fn strip_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
@@ -290,7 +372,7 @@ fn strip_tags(html: &str) -> String {
 /// ignore all three; `max-width:100%` keeps a logo inside a 320px phone screen.
 pub fn block_html(
     body_html: &str,
-    ps_text: &str,
+    ps_html: &str,
     logo: Option<&LogoSrc>,
     rule_color: &str,
 ) -> String {
@@ -317,11 +399,14 @@ pub fn block_html(
             body
         ));
     }
-    let ps = ps_text.trim();
+    // `ps_html` arrives already escaped and sanitised by the caller (see `render_one_with_vars` and
+    // the preview handler), because the PS line carries merge tokens and links: converting it here
+    // would strip the anchors the tokens produced.
+    let ps = ps_html.trim();
     if !ps.is_empty() {
         inner.push_str(&format!(
             "<div style=\"font:13.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#374151;margin-top:10px\"><strong style=\"color:#111827\">P.S.</strong> {}</div>",
-            body_to_email_html(ps)
+            ps
         ));
     }
     if inner.is_empty() {
@@ -369,7 +454,9 @@ pub async fn render_one_with_vars(
     unresolved.sort();
     unresolved.dedup();
 
-    let body_html = body_to_email_html(&body);
+    // A line whose only value was an empty optional token disappears, and a bare URL becomes a link
+    // (David, 2026-12-08: every social asset is a merge field, and the PS line is clickable).
+    let body_html = linkify(&body_to_email_html(&tidy_lines(&body)));
     let rule_color = crate::branding::load(db, tenant_id)
         .await
         .map(|b| b.effective_color().to_string())
@@ -377,7 +464,7 @@ pub async fn render_one_with_vars(
 
     let html = block_html(
         &body_html,
-        &ps,
+        &linkify(&body_to_email_html(&tidy_lines(&ps))),
         if row.show_logo { logo.as_ref() } else { None },
         &rule_color,
     );
@@ -790,8 +877,8 @@ pub async fn preview_handler(
         .map(|b| b.effective_color().to_string())
         .unwrap_or_else(|| crate::branding::DEFAULT_BRAND_COLOR.to_string());
     let html = block_html(
-        &body_to_email_html(&rendered_body),
-        &rendered_ps,
+        &linkify(&body_to_email_html(&tidy_lines(&rendered_body))),
+        &linkify(&body_to_email_html(&tidy_lines(&rendered_ps))),
         logo.as_ref(),
         &rule_color,
     );
@@ -860,6 +947,26 @@ mod tests {
     #[test]
     fn an_empty_signature_renders_nothing() {
         assert_eq!(block_html("", "", None, "#000000"), "");
+    }
+
+    #[test]
+    fn a_dangling_optional_line_is_dropped() {
+        let out = tidy_lines("David\nFollow us on Facebook: \nP.S. Call me");
+        assert_eq!(out, "David\nP.S. Call me");
+    }
+
+    #[test]
+    fn a_filled_line_is_kept() {
+        let out = tidy_lines("Follow us on Facebook: https://facebook.com/acme");
+        assert!(out.contains("facebook.com/acme"));
+    }
+
+    #[test]
+    fn a_bare_url_becomes_a_link_and_existing_tags_are_untouched() {
+        let out = linkify("Follow us: https://facebook.com/acme <a href=\"https://x.test\">x</a>");
+        assert!(out.contains("<a href=\"https://facebook.com/acme\""));
+        assert!(out.contains("<a href=\"https://x.test\">x</a>"));
+        assert!(!out.contains("<a href=\"https://x.test\"><a"));
     }
 
     #[test]

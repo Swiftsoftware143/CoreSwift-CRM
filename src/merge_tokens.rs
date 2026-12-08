@@ -179,8 +179,15 @@ pub const CATALOG: &[TokenDef] = &[
         example: "support@example.com",
     },
     TokenDef {
-        token: "business.logo_url",
+        token: "business.logo",
         label: "Logo (image)",
+        group: "Branding logo",
+        fallback: "",
+        example: "https://example.com/logo.png",
+    },
+    TokenDef {
+        token: "business.logo_url",
+        label: "Logo address (the same image)",
         group: "Branding logo",
         fallback: "",
         example: "https://example.com/logo.png",
@@ -233,6 +240,20 @@ pub const CATALOG: &[TokenDef] = &[
         group: "Business Profile",
         fallback: "",
         example: "https://youtube.com/@example",
+    },
+    TokenDef {
+        token: "business.tiktok",
+        label: "TikTok",
+        group: "Business Profile",
+        fallback: "",
+        example: "https://tiktok.com/@example",
+    },
+    TokenDef {
+        token: "business.google_business",
+        label: "Google Business profile",
+        group: "Business Profile",
+        fallback: "",
+        example: "https://g.page/r/example",
     },
     // ── Sender: who the message is FROM (also Business Profile) ────────────────────────────────
     TokenDef {

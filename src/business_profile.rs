@@ -132,6 +132,7 @@ impl BusinessProfile {
                 "business.support_email",
                 self.support_email.trim().to_string(),
             ),
+            ("business.logo", self.logo_url.clone()),
             ("business.logo_url", self.logo_url.clone()),
             (
                 "business.calendar_link",
@@ -143,35 +144,86 @@ impl BusinessProfile {
             ("business.linkedin", self.social("linkedin")),
             ("business.x", self.social("x")),
             ("business.youtube", self.social("youtube")),
+            ("business.tiktok", self.social("tiktok")),
+            ("business.google_business", self.social("google_business")),
             ("sender.name", self.sender_name.trim().to_string()),
             ("sender.title", self.sender_title.trim().to_string()),
         ]
     }
 
-    /// The plain English list of what a customer should fill in next, most-consequential first.
-    pub fn missing(&self) -> Vec<&'static str> {
+    /// **Required** — what a business cannot trade without: name, street address, phone, website.
+    ///
+    /// David's rule (2026-12-08): onboarding must not become a form nobody finishes, so only these
+    /// block. The compliance items (legal name/EIN where SMS registration is used, privacy policy URL,
+    /// opt-in description) are required by the surfaces that mandate them, not by this screen.
+    pub fn missing_required(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         if self.display_name().is_empty() {
             out.push("Business name");
         }
+        if self.address_line1.trim().is_empty() {
+            out.push("Street address");
+        }
+        if self.city.trim().is_empty() {
+            out.push("City");
+        }
+        if self.region.trim().is_empty() {
+            out.push("State / region");
+        }
+        if self.postal_code.trim().is_empty() {
+            out.push("Postal code");
+        }
         if self.phone.trim().is_empty() {
             out.push("Phone");
-        }
-        if self.address_oneline().is_empty() {
-            out.push("Address");
         }
         if self.website.trim().is_empty() {
             out.push("Website");
         }
-        if self.support_email.trim().is_empty() {
-            out.push("Support email");
-        }
+        out
+    }
+
+    /// **Optional** — everything else. A missing optional field never stops activation; its token
+    /// renders empty and the signature line that carried it is dropped (see `signatures::tidy`).
+    pub fn missing_optional(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
         if self.logo_url.is_empty() {
             out.push("Logo");
+        }
+        if self.support_email.trim().is_empty() {
+            out.push("Support email");
         }
         if self.sender_name.trim().is_empty() {
             out.push("Sender name");
         }
+        if self.sender_title.trim().is_empty() {
+            out.push("Sender title");
+        }
+        if self.calendar_link.trim().is_empty() {
+            out.push("Calendar link");
+        }
+        if self.review_link.trim().is_empty() {
+            out.push("Review link");
+        }
+        for (key, label) in [
+            ("facebook", "Facebook"),
+            ("instagram", "Instagram"),
+            ("linkedin", "LinkedIn"),
+            ("x", "X / Twitter"),
+            ("youtube", "YouTube"),
+            ("tiktok", "TikTok"),
+            ("google_business", "Google Business profile"),
+        ] {
+            if self.social(key).is_empty() {
+                out.push(label);
+            }
+        }
+        out
+    }
+
+    /// Everything still missing, required first — kept for callers that want one list.
+    pub fn missing(&self) -> Vec<&'static str> {
+        let mut out = self.missing_required();
+        out.extend(self.missing_optional());
         out
     }
 }
@@ -293,8 +345,13 @@ pub async fn get_profile(
     let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let profile = load(&s.db, tenant_id).await;
     let missing = profile.missing();
+    let missing_required = profile.missing_required();
+    let missing_optional = profile.missing_optional();
     Ok(Json(json!({
         "profile": profile,
+        "missing_required": missing_required,
+        "missing_optional": missing_optional,
+        "required_complete": profile.missing_required().is_empty(),
         "has_record": !profile.legal_name.trim().is_empty()
             || !profile.trading_name.trim().is_empty()
             || !profile.phone.trim().is_empty()
@@ -430,7 +487,15 @@ pub async fn put_profile(
         None => None,
         Some(Value::Object(map)) => {
             let mut out = serde_json::Map::new();
-            for key in ["facebook", "instagram", "linkedin", "x", "youtube"] {
+            for key in [
+                "facebook",
+                "instagram",
+                "linkedin",
+                "x",
+                "youtube",
+                "tiktok",
+                "google_business",
+            ] {
                 if let Some(v) = map.get(key).and_then(|v| v.as_str()) {
                     let v = v.trim();
                     if !v.is_empty() {

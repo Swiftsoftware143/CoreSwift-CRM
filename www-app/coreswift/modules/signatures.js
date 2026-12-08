@@ -51,17 +51,26 @@ function bpRender() {
   var wrap = document.getElementById('bpWrap');
   if (!wrap || !BIZP.data) return;
   var d = BIZP.data, p = d.profile || {}, socials = p.socials || {};
-  var missing = d.missing || [];
+  // REQUIRED blocks onboarding; OPTIONAL never does (David, 2026-12-08: "onboarding must not become
+  // a form nobody finishes"). An optional token renders empty and its signature line is dropped.
+  var req = d.missing_required || [];
+  var opt = d.missing_optional || [];
 
   var h = '';
-  if (missing.length) {
+  if (req.length) {
     h += '<div class="card" style="border-left:3px solid var(--warning,#f59e0b)"><div class="card-body" data-ops="bp-missing">' +
-      '<strong>Still to fill in:</strong> ' + escapeHtml(missing.join(' · ')) +
-      '<p class="form-hint" style="margin:6px 0 0">An empty detail prints nothing in a signature instead of a blank gap — fill these in once and every message is complete.</p>' +
+      '<strong>Required, still to fill in:</strong> ' + escapeHtml(req.join(' · ')) +
+      '<p class="form-hint" style="margin:6px 0 0">These are the details a business cannot trade or be verified without. Everything below them is optional.</p>' +
       '</div></div>';
   } else {
     h += '<div class="card" style="border-left:3px solid var(--success,#10b981)"><div class="card-body" data-ops="bp-missing">' +
-      '<strong>Every detail is filled in.</strong> Signatures, emails, broadcasts and automations all use these values.</div></div>';
+      '<strong>Every required detail is filled in.</strong> Signatures, emails, broadcasts and automations all use these values.</div></div>';
+  }
+  if (opt.length) {
+    h += '<div class="card"><div class="card-body" data-ops="bp-optional"><strong style="font-weight:600">Optional — add later:</strong> ' +
+      escapeHtml(opt.join(' · ')) +
+      '<p class="form-hint" style="margin:6px 0 0">Nothing here blocks anything. A signature line that uses an empty field is simply left out of the message.</p>' +
+      '</div></div>';
   }
 
   // Logo
@@ -111,6 +120,8 @@ function bpRender() {
     bpField('bpLinkedin', 'LinkedIn', socials.linkedin) +
     bpField('bpX', 'X / Twitter', socials.x) +
     bpField('bpYoutube', 'YouTube', socials.youtube) +
+    bpField('bpTiktok', 'TikTok', socials.tiktok) +
+    bpField('bpGoogleBusiness', 'Google Business profile', socials.google_business, 'The public profile link — used by {{business.google_business}} and by review requests.') +
     '</div></div>';
 
   h += '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
@@ -148,7 +159,8 @@ async function bpSave() {
     review_link: bpVal('bpReviewLink'),
     socials: {
       facebook: bpVal('bpFacebook'), instagram: bpVal('bpInstagram'), linkedin: bpVal('bpLinkedin'),
-      x: bpVal('bpX'), youtube: bpVal('bpYoutube')
+      x: bpVal('bpX'), youtube: bpVal('bpYoutube'),
+      tiktok: bpVal('bpTiktok'), google_business: bpVal('bpGoogleBusiness')
     }
   };
   try {
