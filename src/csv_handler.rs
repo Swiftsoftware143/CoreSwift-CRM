@@ -416,23 +416,44 @@ pub async fn import_contacts(
         }
 
         // Insert
-        let first_name = mapped.get("first_name").map(|v| v.trim()).unwrap_or("");
-        let last_name = mapped.get("last_name").map(|v| v.trim()).unwrap_or("");
+        // The value STORED is the contract's normal form, not the cell as typed (contract §2: email
+        // lower-cased, phone keeps a leading + and the digits, formatting removed, names trimmed).
+        // `validate_row` has already proved each value passes, so these cannot fail here — they are
+        // the same functions, not a second rule.
+        let first_name = mapped
+            .get("first_name")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                crate::lead_capture::person_name("first_name", v).unwrap_or_else(|_| v.to_string())
+            })
+            .unwrap_or_default();
+        let last_name = mapped
+            .get("last_name")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                crate::lead_capture::person_name("last_name", v).unwrap_or_else(|_| v.to_string())
+            })
+            .unwrap_or_default();
         // `company` is in allowed_fields and every caller maps it, but the INSERT never bound it —
         // the value was accepted and silently dropped (found live 2026-09-22: importing a row with
         // Company set then exporting it produced an empty company column).
         let company = mapped
             .get("company")
             .map(|v| v.trim())
-            .filter(|v| !v.is_empty());
+            .filter(|v| !v.is_empty())
+            .and_then(|v| crate::lead_capture::business_name(v).unwrap_or(None));
         let email = mapped
             .get("email")
             .map(|v| v.trim())
-            .filter(|v| !v.is_empty());
+            .filter(|v| !v.is_empty())
+            .map(|v| crate::lead_capture::email("Email", v).unwrap_or_else(|_| v.to_string()));
         let phone = mapped
             .get("phone")
             .map(|v| v.trim())
-            .filter(|v| !v.is_empty());
+            .filter(|v| !v.is_empty())
+            .and_then(|v| crate::lead_capture::phone("Phone", v).unwrap_or(None));
         let title = mapped
             .get("title")
             .map(|v| v.trim())
