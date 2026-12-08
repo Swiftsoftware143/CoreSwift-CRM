@@ -98,6 +98,10 @@ pub struct CreateOpportunityRequest {
     pub contact_email: Option<String>,
     pub contact_phone: Option<String>,
     pub company_id: Option<Uuid>,
+    /// A NEW company, NAMED rather than picked. find-or-created the same way the /deals writer does,
+    /// so the console's free-text Company box and an outside push that names a company agree on one
+    /// row instead of minting a duplicate per spelling.
+    pub company_name: Option<String>,
     pub notes: Option<String>,
     /// `amount` is accepted as a synonym: outside systems call a deal's money an amount.
     #[serde(alias = "amount")]
@@ -239,6 +243,58 @@ pub async fn create(
         _ => first_stage.id,
     };
 
+    // COMPANY — one tenant-scoped resolution for both the deal row and the person it creates. An
+    // explicit id must belong to THIS workspace (previously it was bound to the INSERT unchecked, so
+    // a foreign uuid could be stored on a deal); a typed name is matched case-insensitively and
+    // created only when absent, so the same company is never stored twice.
+    let company_id: Option<Uuid> = match (
+        req.company_id,
+        req.company_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty()),
+    ) {
+        (Some(cid), _) => {
+            let ok = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1 AND tenant_id = $2)",
+            )
+            .bind(cid)
+            .bind(tenant_id)
+            .fetch_one(&state.db)
+            .await?;
+            if !ok {
+                return Err(AppError::NotFound(format!("Company {cid} not found")));
+            }
+            Some(cid)
+        }
+        (None, Some(name)) => {
+            let existing = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM companies WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
+            )
+            .bind(tenant_id)
+            .bind(name)
+            .fetch_optional(&state.db)
+            .await?;
+            Some(match existing {
+                Some(id) => id,
+                None => {
+                    let id = Uuid::new_v4();
+                    sqlx::query(
+                        "INSERT INTO companies (id, tenant_id, name, created_at, updated_at) \
+                         VALUES ($1,$2,$3,NOW(),NOW())",
+                    )
+                    .bind(id)
+                    .bind(tenant_id)
+                    .bind(name)
+                    .execute(&state.db)
+                    .await?;
+                    id
+                }
+            })
+        }
+        (None, None) => None,
+    };
+
     // MONEY IS AMOUNT + CURRENCY (David, 2026-11-20): this legacy route must not fall back to the
     // column's `DEFAULT 'USD'`, so it resolves the same way the deal writer does.
     let money = crate::deals::fx::quote(&state.db, tenant_id, req.currency.as_deref()).await?;
@@ -305,7 +361,7 @@ pub async fn create(
                         // (the pane lists `contacts.company_id`). Store the same pair the other
                         // write doors store — the tenant-scoped link plus the name the product
                         // renders (decision t_fbb30c16) — so the company's People list is complete.
-                        let deal_company_name = match req.company_id {
+                        let deal_company_name = match company_id {
                             Some(cid) => {
                                 crate::contacts::company_name_of_tenant(&state.db, cid, tenant_id)
                                     .await?
@@ -327,7 +383,7 @@ pub async fn create(
                         .bind(email)
                         .bind(&req.contact_phone)
                         .bind(&deal_company_name)
-                        .bind(req.company_id)
+                        .bind(company_id)
                         .execute(&state.db)
                         .await?;
 
@@ -351,7 +407,7 @@ pub async fn create(
         .bind(pipeline_id)
         .bind(start_stage_id)
         .bind(contact_id)
-        .bind(req.company_id)
+        .bind(company_id)
         .bind(&req.name)
         .bind(&req.notes)
         .bind(req.value)

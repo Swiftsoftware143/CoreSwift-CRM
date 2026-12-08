@@ -854,6 +854,15 @@ async function plAddDeal(pid, presetStageId) {
       opts += '<option value="' + c.id + '">' + escapeHtml(nm) + '</option>';
     });
   } catch (_) {}
+  // The workspace's own companies feed the datalist. A name that is not on the list is allowed:
+  // the deal writer find-or-creates it, so one company is never split across two spellings.
+  let companyOpts = '';
+  try {
+    const cos = famList(await API.get('/companies'), 'companies');
+    cos.slice(0, 200).forEach(function (c) {
+      if (c && c.name) companyOpts += '<option value="' + escapeHtmlAttr(c.name) + '"></option>';
+    });
+  } catch (_) {}
   const cur = PL_CURRENCY || '';
   showModal('New Deal',
     '<div class="form-group"><label>Deal name</label><input type="text" id="dlName"></div>' +
@@ -863,7 +872,16 @@ async function plAddDeal(pid, presetStageId) {
       '<option value="">Not recorded</option>' +
       ((window.PL_SOURCES || []).map(function (x) { return '<option value="' + escapeHtmlAttr(x) + '">' + escapeHtml(x) + '</option>'; }).join('')) +
     '</select></div>' +
-    '<div class="form-group"><label>Contact</label><select id="dlContact">' + opts + '</select></div>' +
+    '<div class="form-group"><label>Contact <span class="config-desc">(a person already in the CRM)</span></label><select id="dlContact">' + opts + '</select></div>' +
+    // A PERSON FIRST KNOWN THROUGH A DEAL (David, 2026-12-08): the form could only link a contact
+    // that already existed, so a deal for somebody new left the deal unlinked and the person nowhere.
+    // Name + email here creates the contact (idempotent on email) and links the deal to it.
+    '<div class="form-group"><label>Or a new person <span class="config-desc">(name and email)</span></label>' +
+      '<input type="text" id="dlNewName" placeholder="Full name" style="margin-bottom:6px">' +
+      '<input type="email" id="dlNewEmail" placeholder="name@company.com"></div>' +
+    '<div class="form-group"><label>Company</label>' +
+      '<input type="text" id="dlCompany" list="dlCompanyList" placeholder="Pick an existing company or type a new one">' +
+      '<datalist id="dlCompanyList">' + companyOpts + '</datalist></div>' +
     '<div class="form-group"><label>Stage</label><select id="dlStage">' + stageOpts + '</select></div>' +
     '<div class="form-group"><label>Value</label><input type="number" id="dlValue" step="0.01"></div>' +
     // Currency is chosen per deal from the real ISO list. It starts at the workspace default, which
@@ -917,6 +935,9 @@ async function plCreateDeal(pid) {
     name: name,
     stage_id: document.getElementById('dlStage').value || null,
     contact_id: document.getElementById('dlContact').value || null,
+    contact_name: (((document.getElementById('dlNewName') || {}).value) || '').trim() || null,
+    contact_email: (((document.getElementById('dlNewEmail') || {}).value) || '').trim() || null,
+    company_name: (((document.getElementById('dlCompany') || {}).value) || '').trim() || null,
     value: val === '' ? null : parseFloat(val),
     currency: (document.getElementById('dlCur').value || '').trim().toUpperCase() || null,
     exchange_rate: (function () {

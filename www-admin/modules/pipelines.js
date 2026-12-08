@@ -23,10 +23,18 @@ async function showAddDealModal(){
     opts=list.map(p=>'<option value="'+p.id+'">'+escapeHtml(p.name)+'</option>').join('');
     if(!opts) opts='<option value="">No pipeline yet — create one first</option>';
   }catch(e){ opts='<option value="">Could not load pipelines</option>'; }
+  let copts='';
+  try{
+    const cr=await API.get('/companies');
+    const cl=(cr&&Array.isArray(cr.companies))?cr.companies:[];
+    copts=cl.map(c=>'<option value="'+escapeHtmlAttr(c.name)+'">').join('');
+  }catch(e){ copts=''; }
   showModal('Add Deal',
     '<div class="form-group"><label>Deal Name</label><input type="text" id="newDealName"></div>'+
     '<div class="form-group"><label>Value</label><input type="number" id="newDealValue" step="0.01"></div>'+
-    '<div class="form-group"><label>Pipeline</label><select id="newDealPipeline">'+opts+'</select></div>',
+    '<div class="form-group"><label>Pipeline</label><select id="newDealPipeline">'+opts+'</select></div>'+
+    '<div class="form-group"><label>Company</label><input type="text" id="newDealCompany" list="newDealCompanyList" placeholder="Pick an existing company or type a new one"><datalist id="newDealCompanyList">'+copts+'</datalist></div>'+
+    '<div class="form-group"><label>Person <span class="config-desc">(name and email)</span></label><input type="text" id="newDealContactName" placeholder="Full name" style="margin-bottom:6px"><input type="email" id="newDealContactEmail" placeholder="name@company.com"></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="newDealCreate" onclick="createDeal()">Save</button>');
 }
 // Wired to the real backend: POST /api/pipelines/:pipeline_id/opportunities
@@ -45,6 +53,15 @@ async function createDeal(){
   if(btn){ btn.disabled=true; btn.textContent='Saving...'; }
   try {
     const body={ name: name };
+    // WHO THE DEAL IS ABOUT (David, 2026-12-08): a typed company name is find-or-created by the
+    // backend and a name+email becomes a contact, so a deal created here lands on that company's
+    // page and counts toward that person instead of pointing at nobody.
+    const coName=((document.getElementById('newDealCompany')||{}).value||'').trim();
+    const coPerson=((document.getElementById('newDealContactName')||{}).value||'').trim();
+    const coEmail=((document.getElementById('newDealContactEmail')||{}).value||'').trim();
+    if(coName) body.company_name=coName;
+    if(coPerson) body.contact_name=coPerson;
+    if(coEmail) body.contact_email=coEmail;
     if(valueRaw!==''){ const v=parseFloat(valueRaw); if(!isFinite(v)){ toast('Value must be a number','error'); if(btn){ btn.disabled=false; btn.textContent='Save'; } return; } body.value=v; }
     await API.post('/pipelines/'+encodeURIComponent(pid)+'/opportunities', body);
     closeModal();
