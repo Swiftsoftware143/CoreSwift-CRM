@@ -65,45 +65,109 @@ pub async fn deliver(
     let mut body_html = super::signature::body_to_html(body);
     let mut body_text = body.to_string();
     let mut inline: Option<providers::InlineImage> = None;
+    // True once the LIBRARY signature has been appended, so the legacy five-field block below does
+    // not print a second signature for the same message.
+    let mut signature_appended = false;
 
     if include_signature {
         let workspace = super::signature::load_workspace(db, tenant_id)
             .await
             .map_err(AppError::Database)?;
-        let own = super::signature::Signature {
-            full_name: mailbox.signature_full_name.clone().unwrap_or_default(),
-            job_title: mailbox.signature_job_title.clone().unwrap_or_default(),
-            company: mailbox.signature_company.clone().unwrap_or_default(),
-            phone: mailbox.signature_phone.clone().unwrap_or_default(),
-            line: mailbox.signature_line.clone().unwrap_or_default(),
-        };
-        let resolved = super::signature::resolve(
-            &mailbox.signature_mode,
-            &own,
-            mailbox.signature.as_deref(),
-            &workspace.signature,
-        );
-        if !resolved.is_empty() {
-            let (logo_src, logo_part) = match super::signature::send_logo(&workspace, &resolved) {
-                Some((src, logo)) => (Some(src), Some(logo.clone())),
-                None => (None, None),
-            };
-            body_html.push_str(&super::signature::html(
-                &resolved.signature,
-                resolved.legacy.as_deref(),
-                logo_src,
-                &workspace.rule_color,
-            ));
-            let lines = resolved.signature.text_lines(resolved.legacy.as_deref());
-            if !lines.is_empty() {
-                body_text = format!("{}\n\n--\n{}", body, lines.join("\n"));
+
+        // ── THE SIGNATURE LIBRARY FIRST (kanban t_f88afff0) ─────────────────────────────────────
+        // The workspace default is a LIBRARY row now (text + optional logo + optional PS, merge
+        // tokens allowed), so the composer appends whatever the workspace has pre-populated instead
+        // of five fixed fields. Appended HERE, at send, never into the stored draft: changing the
+        // default must not rewrite a message somebody already wrote.
+        // A mailbox set to `custom` keeps its own five fields, and `off` prints nothing — those two
+        // states are the person's explicit choice and the library does not override them.
+        if mailbox.signature_mode != "off" && mailbox.signature_mode != "custom" {
+            if let Some(row) = crate::signatures::resolve_chain(db, tenant_id, None, None)
+                .await
+                .map_err(AppError::Database)?
+            {
+                let contact =
+                    crate::merge_tokens::ContactVars::load_by_email(db, tenant_id, to).await;
+                let (logo_src, logo_part) = match (row.show_logo, workspace.logo.as_ref()) {
+                    (true, Some(logo)) => {
+                        let (w, h) = super::signature::display_size(
+                            logo.width_px.unwrap_or(0).max(0) as u32,
+                            logo.height_px.unwrap_or(0).max(0) as u32,
+                        );
+                        let alt = if workspace.brand_name.trim().is_empty() {
+                            "Logo".to_string()
+                        } else {
+                            workspace.brand_name.trim().to_string()
+                        };
+                        (
+                            Some(super::signature::LogoSrc {
+                                src: format!("cid:{}", super::signature::LOGO_CID),
+                                width: w,
+                                height: h,
+                                alt,
+                            }),
+                            Some(logo.clone()),
+                        )
+                    }
+                    _ => (None, None),
+                };
+                let rendered =
+                    crate::signatures::render_one(db, tenant_id, &row, contact.as_ref(), logo_src)
+                        .await;
+                if !rendered.is_empty() {
+                    signature_appended = true;
+                    body_html.push_str(&rendered.html);
+                    if !rendered.text.trim().is_empty() {
+                        body_text = format!("{}\n\n--\n{}", body, rendered.text);
+                    }
+                    if let Some(logo) = logo_part {
+                        inline = Some(providers::InlineImage {
+                            content_id: super::signature::LOGO_FILENAME.to_string(),
+                            content_type: logo.content_type,
+                            bytes: logo.bytes,
+                        });
+                    }
+                }
             }
-            if let Some(logo) = logo_part {
-                inline = Some(providers::InlineImage {
-                    content_id: super::signature::LOGO_FILENAME.to_string(),
-                    content_type: logo.content_type,
-                    bytes: logo.bytes,
-                });
+        }
+
+        if !signature_appended {
+            let own = super::signature::Signature {
+                full_name: mailbox.signature_full_name.clone().unwrap_or_default(),
+                job_title: mailbox.signature_job_title.clone().unwrap_or_default(),
+                company: mailbox.signature_company.clone().unwrap_or_default(),
+                phone: mailbox.signature_phone.clone().unwrap_or_default(),
+                line: mailbox.signature_line.clone().unwrap_or_default(),
+            };
+            let resolved = super::signature::resolve(
+                &mailbox.signature_mode,
+                &own,
+                mailbox.signature.as_deref(),
+                &workspace.signature,
+            );
+            if !resolved.is_empty() {
+                let (logo_src, logo_part) = match super::signature::send_logo(&workspace, &resolved)
+                {
+                    Some((src, logo)) => (Some(src), Some(logo.clone())),
+                    None => (None, None),
+                };
+                body_html.push_str(&super::signature::html(
+                    &resolved.signature,
+                    resolved.legacy.as_deref(),
+                    logo_src,
+                    &workspace.rule_color,
+                ));
+                let lines = resolved.signature.text_lines(resolved.legacy.as_deref());
+                if !lines.is_empty() {
+                    body_text = format!("{}\n\n--\n{}", body, lines.join("\n"));
+                }
+                if let Some(logo) = logo_part {
+                    inline = Some(providers::InlineImage {
+                        content_id: super::signature::LOGO_FILENAME.to_string(),
+                        content_type: logo.content_type,
+                        bytes: logo.bytes,
+                    });
+                }
             }
         }
     }

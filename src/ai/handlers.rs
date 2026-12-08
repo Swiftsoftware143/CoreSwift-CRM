@@ -473,6 +473,214 @@ not already state. If the sender asked something the email does not answer, the 
 will check and come back, instead of guessing. Write the reply body only: no subject line, no \
 \"Subject:\" prefix, no signature block, no markdown, plain English, at most 150 words.";
 
+/// The token catalogue as the model is told about it.
+///
+/// Kept to the tokens a DRAFT can honestly fill, in the same wording the editor shows, so the model
+/// asks for the record instead of typing a value. The instruction is explicit about the two things
+/// that go wrong: a typed name (wrong the moment the contact is renamed) and a typed phone number
+/// (wrong the moment the Business Profile changes).
+fn draft_token_prompt() -> String {
+    let mut out = String::new();
+    out.push_str(
+        "MERGE TOKENS. When the reply refers to the person, the business or a link, write the TOKEN \
+         instead of the value — do not type a name, a company, a phone number, an address, an email \
+         address or a link. The tokens available (double braces):\n",
+    );
+    for t in crate::merge_tokens::CATALOG {
+        // `object.*` is supplied by the sending surface and a reply has no object; offering it would
+        // invite a token that renders empty.
+        if t.token.starts_with("object.") {
+            continue;
+        }
+        out.push_str(&format!("- {{{{{}}}}} — {}\n", t.token, t.label));
+    }
+    out.push_str(
+        "\nExample opening: \"Hi {{contact.first_name}},\" — never \"Hi John,\". The signature is \
+         added by the system, so do not write one.",
+    );
+    out
+}
+
+/// Everything between `{{` and `}}` removed, so a check for a typed name cannot match the token that
+/// replaced it.
+fn strip_tokens(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
+            let mut j = i + 2;
+            while j < chars.len()
+                && !(chars[j] == '}' && chars.get(j + 1) == Some(&'}'))
+                && j - i < 100
+            {
+                j += 1;
+            }
+            if j < chars.len() {
+                i = j + 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Does `haystack` contain `needle` as a whole word (case-insensitive)?
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let needle = needle.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    let hay = haystack.to_lowercase();
+    let needle = needle.to_lowercase();
+    let mut from = 0usize;
+    while let Some(pos) = hay[from..].find(&needle) {
+        let start = from + pos;
+        let end = start + needle.len();
+        let before_ok = hay[..start]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        let after_ok = hay[end..]
+            .chars()
+            .next()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        if before_ok && after_ok {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
+/// A run of 7+ digits (with the usual separators) is a phone number, not prose.
+fn contains_phone_number(text: &str) -> bool {
+    let mut digits = 0usize;
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            digits += 1;
+            if digits >= 7 {
+                return true;
+            }
+        } else if !matches!(c, ' ' | '-' | '.' | '(' | ')' | '+') {
+            digits = 0;
+        }
+    }
+    false
+}
+
+/// Judge a finished draft: which tokens it used, which tokens are unknown, and every literal
+/// personal detail it typed instead.
+///
+/// Returns `(flags, tokens_used, unresolved)`. A flag never edits the draft — David's rule is the
+/// user can always edit, so this only tells them what to convert.
+fn audit_draft(
+    answer: &str,
+    contact: Option<&crate::merge_tokens::ContactVars>,
+    business_name: &str,
+) -> (Vec<serde_json::Value>, Vec<String>, Vec<String>) {
+    let mut flags: Vec<serde_json::Value> = Vec::new();
+    let mut tokens_used: Vec<String> = Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+
+    // Every token the draft contains, split into known and unknown.
+    let chars: Vec<char> = answer.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
+            let mut j = i + 2;
+            while j < chars.len()
+                && !(chars[j] == '}' && chars.get(j + 1) == Some(&'}'))
+                && j - i < 100
+            {
+                j += 1;
+            }
+            if j < chars.len() {
+                let key: String = chars[i + 2..j].iter().collect();
+                let key = key.trim().to_string();
+                if crate::merge_tokens::is_known(&key) {
+                    tokens_used.push(key);
+                } else {
+                    unresolved.push(key);
+                }
+                i = j + 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    tokens_used.sort();
+    tokens_used.dedup();
+    unresolved.sort();
+    unresolved.dedup();
+
+    // The text with tokens removed: a typed value can only hide in here.
+    let plain = strip_tokens(answer);
+
+    let mut push_flag = |kind: &str, text: String, token: &str, why: &str| {
+        flags.push(serde_json::json!({
+            "kind": kind,
+            "text": text,
+            "suggested_token": format!("{{{{{}}}}}", token),
+            "reason": why,
+        }));
+    };
+
+    if let Some(c) = contact {
+        let first = c.first_name.trim();
+        if first.chars().count() >= 2 && contains_word(&plain, first) {
+            push_flag(
+                "personal_name",
+                first.to_string(),
+                "contact.first_name",
+                "The contact's first name is typed as text. The token follows a rename; the typed name will not.",
+            );
+        }
+        let full = c.full_name();
+        if full.chars().count() >= 3 && contains_word(&plain, &full) {
+            push_flag(
+                "personal_name",
+                full.clone(),
+                "contact.full_name",
+                "The contact's full name is typed as text. Use the token so a correction reaches every message.",
+            );
+        }
+        if !c.email.trim().is_empty() && contains_word(&plain, c.email.trim()) {
+            push_flag(
+                "email_address",
+                c.email.trim().to_string(),
+                "contact.email",
+                "A literal email address is typed. Use the token so the address is never stale.",
+            );
+        }
+    }
+    if !business_name.trim().is_empty()
+        && business_name.trim().chars().count() >= 3
+        && contains_word(&plain, business_name.trim())
+    {
+        push_flag(
+            "business_name",
+            business_name.trim().to_string(),
+            "business.name",
+            "The business name is typed as text. The Business Profile is the one source; a typed name drifts from it.",
+        );
+    }
+    if contains_phone_number(&plain) {
+        push_flag(
+            "phone_number",
+            String::new(),
+            "business.phone",
+            "A phone number is typed as text. Change it once in Business Profile and let the token carry it.",
+        );
+    }
+
+    (flags, tokens_used, unresolved)
+}
+
 /// `POST /api/ai/assistant` — ask a question about this account's OWN mail.
 ///
 /// Two rules, both from David's standing AI rule (B205) and the private-email parity card
@@ -519,6 +727,9 @@ pub async fn assistant(
     // ── CONTEXT: stored rows, tenant-scoped, built here and never supplied by the caller ──
     let mut context = serde_json::Map::new();
     let user_prompt: String;
+    // The person the draft is addressed to, so the post-check can tell a TOKEN from a typed name
+    // (kanban t_f88afff0).
+    let mut draft_contact: Option<crate::merge_tokens::ContactVars> = None;
     match r.message_id {
         Some(mid) => {
             let row = sqlx::query(
@@ -551,6 +762,35 @@ pub async fn assistant(
             // about posting a book to a model.
             let cut: String = body.chars().take(6000).collect();
             let truncated = body.chars().count() > cut.chars().count();
+            if mode == "draft_reply" {
+                let (first, last) = match from_name.as_deref() {
+                    Some(n) if !n.trim().is_empty() => {
+                        let mut it = n.trim().split_whitespace();
+                        (
+                            it.next().unwrap_or_default().to_string(),
+                            it.collect::<Vec<_>>().join(" "),
+                        )
+                    }
+                    _ => (String::new(), String::new()),
+                };
+                // Prefer the stored contact record when the address is known: that is the record the
+                // tokens resolve to, and the flag check must judge against the same values.
+                draft_contact = match crate::merge_tokens::ContactVars::load_by_email(
+                    &s.db,
+                    tid,
+                    &from_address,
+                )
+                .await
+                {
+                    Some(c) => Some(c),
+                    None => Some(crate::merge_tokens::ContactVars {
+                        first_name: first,
+                        last_name: last,
+                        email: from_address.clone(),
+                        ..Default::default()
+                    }),
+                };
+            }
             context.insert("kind".into(), json!("message"));
             context.insert("message_id".into(), json!(mid));
             context.insert("subject".into(), json!(subject));
@@ -641,11 +881,21 @@ pub async fn assistant(
         }
     }
 
-    let system = if mode == "draft_reply" {
-        ASSISTANT_DRAFT_SYSTEM
+    // ── THE TOKEN CATALOGUE, GIVEN TO THE MODEL (kanban t_f88afff0) ─────────────────────────────
+    // David's rule: the AI must use merge tokens for names, company and links instead of typing a
+    // literal value, because a typed value is wrong the moment the record changes. The catalogue is
+    // the SAME data the editor lists, so the model is never told about a token the sender cannot fill.
+    let system_owned;
+    let system: &str = if mode == "draft_reply" {
+        system_owned = format!("{}\n\n{}", ASSISTANT_DRAFT_SYSTEM, draft_token_prompt());
+        &system_owned
     } else {
         ASSISTANT_SYSTEM
     };
+
+    let business_name = crate::business_profile::load(&s.db, tid)
+        .await
+        .display_name();
 
     match crate::ai::router::route_to_llm_tracked(
         &s.db,
@@ -657,15 +907,28 @@ pub async fn assistant(
     )
     .await
     {
-        Ok(answer) => Ok(Json(json!({
+        Ok(answer) => {
+            let (flags, tokens_used, unresolved) = if mode == "draft_reply" {
+                audit_draft(&answer, draft_contact.as_ref(), &business_name)
+            } else {
+                (Vec::new(), Vec::new(), Vec::new())
+            };
+            Ok(Json(json!({
             "answer": answer,
             "mode": mode,
             "message_id": r.message_id,
             "context": context,
+            // Every literal personal detail the model typed instead of a token, with the token that
+            // would have carried it. The user can convert it or leave it — nothing here edits the
+            // draft for them.
+            "flags": flags,
+            "tokens_used": tokens_used,
+            "unresolved_tokens": unresolved,
             // A draft is text for a composer. Stated in the payload so no client can read this
             // response as "sent".
             "sent": false,
-        }))),
+            })))
+        }
         Err(e) => Err(AppError::ServiceUnavailable(format!(
             "The AI provider did not answer, so there is no {}: {}",
             if mode == "draft_reply" {

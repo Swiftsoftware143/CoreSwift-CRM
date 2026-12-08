@@ -814,6 +814,13 @@ const SETTINGS_MENU = [
   // ONE branding record per workspace (David, 2026-11-30). Every surface reads it: the client
   // portal sign-in page, the portal, the booking page, transactional email and invoices.
   { id:'branding', icon:'🎨', label:'Branding' },
+  // THE BUSINESS PROFILE + THE SIGNATURE LIBRARY (kanban t_f88afff0, David 2026-12-08). The profile
+  // is the ONE record every merge field reads (name, address, phone, website, logo, sender, links);
+  // the signature library is where a signature is written once and used by the inbox, a broadcast or
+  // a single automation. Both sit beside Branding because they are the same kind of setup: say it
+  // once, every surface uses it.
+  { id:'business-profile', icon:'🏢', label:'Business Profile' },
+  { id:'signatures', icon:'✍️', label:'Signatures' },
   // Mail compliance (kanban t_bec0f198): the delivery evidence, the per-account do-not-mail
   // list, its remove arm and the two CSV downloads. The API has shipped all of it since
   // migration 181 and no console screen called any of it. It sits with the account's OWN

@@ -28,6 +28,9 @@ pub mod booking;
 pub mod bookings;
 pub mod branding;
 mod broadcasts;
+/// THE business record (kanban t_f88afff0): one row per workspace, the only source of the
+/// business.* / sender.* merge tokens. See `src/business_profile.rs`.
+pub mod business_profile;
 pub mod cadence;
 pub mod calendar_host;
 pub mod calendar_sync;
@@ -70,6 +73,8 @@ pub mod lists;
 pub mod lists_internal;
 pub mod mail_compliance;
 pub mod mcp_door;
+/// The ONE merge-token vocabulary (kanban t_f88afff0). See `src/merge_tokens.rs`.
+pub mod merge_tokens;
 pub mod messages;
 pub mod module_registry;
 pub mod monitoring;
@@ -95,6 +100,7 @@ pub mod sales_linkage;
 pub mod scoring;
 pub mod secret_box;
 pub mod security;
+pub mod signatures;
 pub mod sql_json;
 pub mod support_widgets;
 pub mod tag_provision_handler;
@@ -993,6 +999,14 @@ async fn main() -> anyhow::Result<()> {
             "/api/email-templates",
             email_templates::router(state.clone()),
         )
+        // THE BUSINESS PROFILE + THE SIGNATURE LIBRARY (kanban t_f88afff0). One business record per
+        // workspace feeds every merge token; the signature library feeds the inbox, broadcasts and
+        // each automation. Both carry `auth_middleware` themselves.
+        .nest(
+            "/api/business-profile",
+            business_profile::router(state.clone()),
+        )
+        .nest("/api/signatures", signatures::router(state.clone()))
         // Private email boxes (Mailgun integration, plan-gated)
         // The knowledge base: agents see everything in their account, customers see published public
         // articles of the account their widget names. Both halves live in `helpdesk::kb`.

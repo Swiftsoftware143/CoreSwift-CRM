@@ -50,6 +50,11 @@ pub struct BroadcastRequest {
     /// False (default) = resolve and report only. True = enqueue for the worker.
     #[serde(default)]
     pub send: bool,
+    /// Which signature this broadcast carries (kanban t_f88afff0). Omitted = the workspace default,
+    /// per the ONE resolution rule (automation → broadcast → default). A name that is not on this
+    /// workspace falls back rather than failing the send.
+    #[serde(default)]
+    pub signature_id: Option<Uuid>,
 }
 
 /// One resolved audience, with the reasons people were left out.
@@ -250,8 +255,32 @@ pub async fn preview(
     } else {
         Value::Null
     };
+    // What the message will actually say: the body rendered against the Business Profile (the ONE
+    // source of business/contact tokens) and the signature the chain resolves to.
+    let vars = crate::merge_tokens::build_vars(&s.db, t, None, &json!({})).await;
+    let value = vars.to_value();
+    let (rendered_body, unresolved) = crate::merge_tokens::render(&r.body, &value);
+    let sig_row = crate::signatures::resolve_chain(&s.db, t, None, r.signature_id)
+        .await
+        .map_err(AppError::Database)?;
+    let signature = match sig_row {
+        Some(row) => {
+            let logo = crate::signatures::url_logo(&s.db, t).await;
+            let rendered = crate::signatures::render_one(&s.db, t, &row, None, logo).await;
+            json!({
+                "id": row.id,
+                "name": row.name,
+                "html": rendered.html,
+                "unresolved": rendered.unresolved,
+            })
+        }
+        None => Value::Null,
+    };
     Ok(Json(json!({
         "would_send": res.recipients.len(),
+        "signature": signature,
+        "rendered_body": rendered_body,
+        "unresolved_tokens": unresolved,
         "no_address": res.no_address,
         "suppressed": res.suppressed.len(),
         "suppressed_examples": res.suppressed.iter().take(5)
@@ -295,8 +324,74 @@ pub async fn send(
         ));
     }
 
+    // ── THE MESSAGE EACH RECIPIENT ACTUALLY GETS (kanban t_f88afff0) ─────────────────────────────
+    // The body and the signature are rendered PER RECIPIENT so `{{contact.first_name}}` is that
+    // person and `{{business.phone}}` is the ONE Business Profile number. The business half is built
+    // once; only the contact keys change inside the loop.
+    let base_vars = crate::merge_tokens::build_vars(&s.db, t, None, &json!({})).await;
+    let base = base_vars.to_value();
+    let sig_row = crate::signatures::resolve_chain(&s.db, t, None, r.signature_id)
+        .await
+        .map_err(AppError::Database)?;
+    let sig_logo = match &sig_row {
+        Some(row) if row.show_logo => crate::signatures::url_logo(&s.db, t).await,
+        _ => None,
+    };
+    let mut unresolved_all: Vec<String> = Vec::new();
     let mut queued = 0i64;
+
     for (contact_id, email) in &res.recipients {
+        let contact = crate::merge_tokens::ContactVars::load(&s.db, t, *contact_id).await;
+        let vars = crate::merge_tokens::Vars::from_value(&base);
+        let vars = match contact.as_ref() {
+            Some(c) => vars.with_contact(c),
+            None => vars,
+        };
+        let value = vars.to_value();
+        let (subject_r, mut unresolved) = crate::merge_tokens::render(&subject, &value);
+        let (body_r, body_unresolved) = crate::merge_tokens::render(&body, &value);
+        unresolved.extend(body_unresolved);
+
+        let signature_html = match &sig_row {
+            Some(row) => {
+                let rendered = crate::signatures::render_one_with_vars(
+                    &s.db,
+                    t,
+                    row,
+                    &value,
+                    sig_logo.clone(),
+                )
+                .await;
+                unresolved.extend(rendered.unresolved.clone());
+                rendered.html
+            }
+            None => String::new(),
+        };
+        unresolved.sort();
+        unresolved.dedup();
+        for u in &unresolved {
+            if !unresolved_all.contains(u) {
+                unresolved_all.push(u.clone());
+            }
+        }
+
+        // A signature is HTML, so the row is HTML. Without one the plain-text shape is kept exactly
+        // as before (no markup is invented for a message that had none).
+        let (final_body, is_html) = if signature_html.trim().is_empty() {
+            (body_r.clone(), false)
+        } else {
+            let escaped = body_r
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            (
+                format!(
+                    "<div style=\"font:14px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;white-space:pre-wrap\">{escaped}</div>{signature_html}"
+                ),
+                true,
+            )
+        };
+
         // 'queued' — NOT 'pending'. The delivery worker claims rows with `status = 'queued'` and nothing
         // in this app ever reads 'pending' (measured t_ef792898: a broadcast wrote one 'pending' row that
         // no job would ever pick up, so the whole feature queued mail it could never send; every other
@@ -304,13 +399,14 @@ pub async fn send(
         sqlx::query(
             r#"INSERT INTO outbound_messages
                    (tenant_id, contact_id, channel, to_address, subject, body, status, is_html)
-               VALUES ($1, $2, 'email', $3, $4, $5, 'queued', false)"#,
+               VALUES ($1, $2, 'email', $3, $4, $5, 'queued', $6)"#,
         )
         .bind(t)
         .bind(contact_id)
         .bind(email)
-        .bind(&subject)
-        .bind(&body)
+        .bind(&subject_r)
+        .bind(&final_body)
+        .bind(is_html)
         .execute(&s.db)
         .await
         .map_err(AppError::Database)?;
@@ -326,6 +422,11 @@ pub async fn send(
         "invalid": res.invalid.len(),
         "invalid_examples": res.invalid.iter().take(5).collect::<Vec<_>>(),
         "duplicate_addresses": res.duplicates,
+        "signature": match &sig_row {
+            Some(row) => json!({"id": row.id, "name": row.name}),
+            None => Value::Null,
+        },
+        "unresolved_tokens": unresolved_all,
         // Stated, because the queue is not the inbox: the worker delivers these, applying the suppression
         // list, the footer, the unsubscribe headers and the platform mail pause.
         "note": "queued for delivery; the send pass applies the footer, the opt-out headers and the mail pause",

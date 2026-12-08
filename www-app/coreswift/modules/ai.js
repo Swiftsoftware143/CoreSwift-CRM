@@ -108,11 +108,20 @@ async function aiDraftReply() {
       message_id: id, mode: 'draft_reply',
       question: 'Write a reply to this message.'
     });
+    // THE TOKEN CHECK (kanban t_f88afff0). The draft is written with merge tokens instead of typed
+    // names, numbers and links; anything the model typed literally is listed here with the token
+    // that would carry it. Nothing is converted automatically — the user edits or leaves it.
+    const flags = (d && d.flags) || [];
+    const flagText = flags.length
+      ? ' Typed instead of a merge field: ' + flags.map(function (f) {
+          return (f.kind === 'phone_number' ? 'a phone number' : '"' + (f.text || f.kind) + '"') + ' → ' + f.suggested_token;
+        }).join('; ') + '. Open the draft and replace it if you want it to follow your records.'
+      : ' Every name, company and link in the draft is a merge field, so it follows your Business Profile.';
     if (typeof window.peOpenMessageWithDraft === 'function') {
       await window.peOpenMessageWithDraft(id, d.answer);
-      if (note) note.textContent = 'Draft placed in the reply box. Nothing is sent until you press Send reply.';
+      if (note) note.textContent = 'Draft placed in the reply box. Nothing is sent until you press Send reply.' + flagText;
     } else {
-      if (note) note.textContent = d.answer;
+      if (note) note.textContent = d.answer + flagText;
     }
   } catch (e) {
     if (note) note.textContent = e && e.message ? e.message : String(e);

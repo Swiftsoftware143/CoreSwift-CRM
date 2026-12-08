@@ -303,6 +303,7 @@ pub fn display_size(stored_w: u32, stored_h: u32) -> (u32, u32) {
 }
 
 /// Where the logo `<img>` points and how big it is drawn.
+#[derive(Debug, Clone)]
 pub struct LogoSrc {
     /// `cid:coreswift-logo.png` for a real send; the public URL for an on-screen preview.
     pub src: String,

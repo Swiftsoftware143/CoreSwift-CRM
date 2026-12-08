@@ -37,6 +37,14 @@ window.bcLoad = async function () {
       '</select></div>' +
       '<div class="form-group"><label>Subject</label><input id="bcSubject" type="text" placeholder="What the message is about"></div>' +
       '<div class="form-group"><label>Message</label><textarea id="bcBody" rows="8" placeholder="Write it once. Every recipient gets their own copy."></textarea></div>' +
+      // THE SIGNATURE, PICKED HERE (kanban t_f88afff0). Blank = the workspace default. Whatever is
+      // chosen is appended as the message is queued, with the Business Profile merge fields filled
+      // per recipient, so the block is never typed into the body.
+      '<div class="form-group"><label>Signature</label>' +
+        '<select id="bcSignature" onchange="bcSigChanged()"><option value="">Workspace default</option></select>' +
+        '<div id="bcSigNote" class="muted" style="font-size:12px;margin-top:4px"></div>' +
+        '<iframe id="bcSigPreview" sandbox="" style="display:none;width:100%;height:150px;border:1px solid var(--border,#333);border-radius:8px;background:#fff;margin-top:6px"></iframe>' +
+      '</div>' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
         '<button class="btn btn-secondary btn-sm" onclick="bcPreview()">Who would get this?</button>' +
         '<button class="btn btn-primary btn-sm" onclick="bcSend()">Send it now</button>' +
@@ -44,7 +52,50 @@ window.bcLoad = async function () {
       '<p class="muted" style="font-size:12px;margin-top:10px">A broadcast is queued for the mail pass, which applies your ' +
         'footer, the one-click opt-out and the suppression list. Anyone who asked this account to stop mailing is ' +
         'reported as skipped, never as sent.</p>';
+    bcLoadSignatures();
   } catch (e) { el.innerHTML = '<p class="muted">Could not load audiences: ' + escapeHtml(e.message) + '</p>'; }
+};
+
+// The signature library, offered in the composer. A failure here never blocks the send: the
+// workspace default is what the backend applies when nothing is chosen.
+window.bcLoadSignatures = async function () {
+  const sel = document.getElementById('bcSignature');
+  if (!sel) return;
+  try {
+    const d = await API.get('/signatures');
+    const rows = (d && d.signatures) || [];
+    sel.innerHTML = '<option value="">Workspace default</option>' + rows.map(function (s) {
+      return '<option value="' + escapeHtmlAttr(s.id) + '">' + escapeHtml(s.name) + (s.is_default ? ' (default)' : '') + '</option>';
+    }).join('');
+    const note = document.getElementById('bcSigNote');
+    if (note) {
+      note.textContent = d && d.default_id
+        ? 'The default is added to every message unless you pick another above.'
+        : 'No signature is set yet — add one on the Signatures screen.';
+    }
+  } catch (e) { /* leave the single "Workspace default" option */ }
+};
+
+window.bcSigChanged = async function () {
+  const sel = document.getElementById('bcSignature');
+  const frame = document.getElementById('bcSigPreview');
+  const note = document.getElementById('bcSigNote');
+  if (!sel || !frame) return;
+  const id = sel.value;
+  if (!id) {
+    frame.style.display = 'none';
+    if (note) note.textContent = '';
+    return;
+  }
+  try {
+    const d = await API.post('/signatures/preview', { id: id });
+    frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:12px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">' +
+      (d.html || '<p style="color:#6b7280;font:13px system-ui">This signature has nothing to print.</p>') + '</body></html>';
+    frame.style.display = '';
+    if (note) note.textContent = (d.unresolved && d.unresolved.length)
+      ? 'Merge fields with no value yet: ' + d.unresolved.join(', ')
+      : 'This is the block that will be added to every copy.';
+  } catch (e) { frame.style.display = 'none'; }
 };
 
 window.bcKindChanged = function () {
@@ -56,8 +107,13 @@ window.bcKindChanged = function () {
 
 function bcAudience() {
   const kind = (document.getElementById('bcKind') || {}).value;
-  if (kind === 'tag') return { tag_id: (document.getElementById('bcTag') || {}).value };
-  return { list_id: (document.getElementById('bcList') || {}).value };
+  const sig = ((document.getElementById('bcSignature') || {}).value || '').trim();
+  const base = kind === 'tag'
+    ? { tag_id: (document.getElementById('bcTag') || {}).value }
+    : { list_id: (document.getElementById('bcList') || {}).value };
+  // '' means "let the backend resolve the workspace default" — never send an empty id.
+  if (sig) base.signature_id = sig;
+  return base;
 }
 
 window.bcPreview = async function () {

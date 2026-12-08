@@ -40,7 +40,7 @@ const RULE_ACTIONS = [
   // has an owner and a due date.
   ['CreateTask', 'Create a task for a person']
 ];
-let RULE_PICKERS = { tags: [], lists: [], templates: [] };
+let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [] };
 
 function rulePickerOpts(kind, selected) {
   const rows = RULE_PICKERS[kind] || [];
@@ -51,10 +51,13 @@ function rulePickerOpts(kind, selected) {
 async function loadRulePickers(force) {
   if (RULE_PICKERS.loaded && !force) return RULE_PICKERS;
   const grab = async (path, key) => { try { return famList(await API.get(path), key); } catch (e) { return []; } };
-  const [tags, lists, templates] = await Promise.all([
-    grab('/tags', 'tags'), grab('/lists', 'lists'), grab('/comms/templates', 'templates')
+  const [tags, lists, templates, signatures] = await Promise.all([
+    grab('/tags', 'tags'), grab('/lists', 'lists'), grab('/comms/templates', 'templates'),
+    // The signature LIBRARY (kanban t_f88afff0): each automation may carry its own signature, so it
+    // is picked here and stored on the rule's action_config.
+    grab('/signatures', 'signatures')
   ]);
-  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], loaded: true };
+  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], loaded: true };
   return RULE_PICKERS;
 }
 
@@ -69,6 +72,7 @@ function ruleConfigChanged() {
   show('ruleCfgRenewal', t === 'date.renewal');
   show('ruleCfgInactive', t === 'contact.inactive');
   show('ruleCfgTemplate', a === 'send_email' || a === 'send_sms');
+  show('ruleCfgSignature', a === 'send_email');
   show('ruleCfgActionTag', a === 'AddTag' || a === 'RemoveTag');
   show('ruleCfgActionList', a === 'AddToList' || a === 'RemoveFromList');
   show('ruleCfgNotify', a === 'NotifyUser');
@@ -107,6 +111,12 @@ function showAddRuleModal(){
     '<div class="form-group" id="ruleCfgTemplate" style="display:none"><label>Email/SMS template</label>' +
       '<select id="ruleTemplate" onchange="ruleConfigChanged()">' + rulePickerOpts('templates') + '</select>' +
       '<small id="ruleTplSubject" style="color:var(--text-secondary)"></small></div>' +
+    // EACH AUTOMATION CAN CARRY ITS OWN SIGNATURE (David, 2026-12-08). Blank = the workspace default,
+    // which is what most rules want; a sales rule and a support rule can now end differently.
+    '<div class="form-group" id="ruleCfgSignature" style="display:none"><label>Signature</label>' +
+      '<select id="ruleSignature"><option value="">Workspace default</option>' +
+        (RULE_PICKERS.signatures || []).map(function (sg) { return '<option value="' + escapeHtmlAttr(sg.id) + '">' + escapeHtml(sg.name) + (sg.is_default ? ' (default)' : '') + '</option>'; }).join('') +
+      '</select><small style="color:var(--text-secondary)">Only for email. Each automation may use a different signature.</small></div>' +
     '<div class="form-group" id="ruleCfgActionTag" style="display:none"><label>Tag to apply</label>' +
       '<select id="ruleActionTag">' + rulePickerOpts('tags') + '</select></div>' +
     '<div class="form-group" id="ruleCfgActionList" style="display:none"><label>List</label>' +
@@ -202,6 +212,10 @@ async function createAutomationRule(saveAsDraft){
     const tpl = ((document.getElementById('ruleTemplate')||{}).value||'').trim();
     if (!tpl) { toast('Pick a template — an email step needs one','error'); return; }
     action_config.template_id = tpl;
+    if (action_type === 'send_email') {
+      const sig = ((document.getElementById('ruleSignature')||{}).value||'').trim();
+      if (sig) action_config.signature_id = sig;
+    }
   } else if (action_type === 'AddTag' || action_type === 'RemoveTag') {
     const tid = ((document.getElementById('ruleActionTag')||{}).value||'').trim();
     if (!tid) { toast('Pick the tag to apply','error'); return; }
@@ -304,6 +318,7 @@ async function loadRulesTab(){
       if (tc.condition && tc.condition.type === 'no_reply') bits.push('only if no reply');
       const ac = r.action_config || {};
       if (ac.template_id) bits.push('template: ' + ruleNameOf('templates', ac.template_id));
+      if (ac.signature_id) bits.push('signature: ' + ruleNameOf('signatures', ac.signature_id));
       return '<div class="config-item"><div class="config-info"><div class="config-label">'+escapeHtml(r.name||'\u2014')+
         ' <span style="font-size:11px;padding:1px 8px;border-radius:10px;background:'+(active?'var(--bg-secondary)':'var(--bg-secondary)')+';color:'+(active?'var(--text-primary)':'var(--text-secondary)')+';border:1px solid var(--border)">'+(active?'Active':'Draft')+'</span></div>'+
         '<div class="config-desc">'+escapeHtml(String(r.trigger_type||''))+' \u2192 '+escapeHtml(String(r.action_type||''))+(bits.length?' \u00b7 '+escapeHtml(bits.join(' \u00b7 ')):'')+'</div></div>'+
