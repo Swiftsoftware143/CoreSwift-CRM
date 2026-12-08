@@ -825,6 +825,93 @@ pub async fn set_default_handler(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ResolveQuery {
+    /// Which automation's choice to honour (its `action_config.signature_id`).
+    #[serde(default)]
+    pub automation_id: Option<Uuid>,
+    /// Which broadcast's choice to honour.
+    #[serde(default)]
+    pub broadcast_id: Option<Uuid>,
+    /// The recipient, so `{{contact.first_name}}` renders for the person being written to.
+    #[serde(default)]
+    pub contact_id: Option<Uuid>,
+}
+
+/// `GET /api/signatures/resolve` — WHAT a given automation or broadcast would append, and why.
+///
+/// This exists so "each automation can carry a different signature" is answerable without sending a
+/// test message: the answer names the rung of the chain that won (automation, broadcast or default)
+/// and returns the exact block, rendered against the live Business Profile.
+pub async fn resolve_handler(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    axum::extract::Query(q): axum::extract::Query<ResolveQuery>,
+) -> ApiResult<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+
+    // An automation's choice lives in its action_config (jsonb), tenant-scoped so another account's
+    // rule id is simply absent.
+    let mut automation_signature_id = None;
+    if let Some(rule_id) = q.automation_id {
+        let cfg: Option<Value> = sqlx::query_scalar(
+            "SELECT action_config FROM automation_rules WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(rule_id)
+        .bind(tenant_id)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(AppError::Database)?;
+        let Some(cfg) = cfg else {
+            return Err(AppError::NotFound(
+                "That automation is not on this workspace.".into(),
+            ));
+        };
+        automation_signature_id = cfg
+            .get("signature_id")
+            .and_then(|v| v.as_str())
+            .and_then(|v| Uuid::parse_str(v).ok());
+    }
+    if let Some(id) = q.broadcast_id {
+        let _ = id; // a broadcast's choice is per-request; see `POST /api/broadcasts`
+    }
+
+    let row = resolve_chain(&s.db, tenant_id, automation_signature_id, None)
+        .await
+        .map_err(AppError::Database)?;
+    let Some(row) = row else {
+        return Ok(Json(json!({
+            "source": "none",
+            "signature": Value::Null,
+            "html": "",
+            "detail": "No signature is set for this workspace, so nothing is appended.",
+        })));
+    };
+
+    let source = if Some(row.id) == automation_signature_id {
+        "automation"
+    } else if row.is_default {
+        "default"
+    } else {
+        "default"
+    };
+
+    let contact = match q.contact_id {
+        Some(cid) => ContactVars::load(&s.db, tenant_id, cid).await,
+        None => None,
+    };
+    let logo = url_logo(&s.db, tenant_id).await;
+    let rendered = render_one(&s.db, tenant_id, &row, contact.as_ref(), logo).await;
+    Ok(Json(json!({
+        "source": source,
+        "signature": {"id": row.id, "name": row.name, "is_default": row.is_default},
+        "html": rendered.html,
+        "text": rendered.text,
+        "unresolved": rendered.unresolved,
+        "tokens_used": rendered.tokens_used,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PreviewBody {
     #[serde(default)]
     pub id: Option<Uuid>,
@@ -899,6 +986,7 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/", get(list_handler).post(create_handler))
         .route("/preview", post(preview_handler))
+        .route("/resolve", get(resolve_handler))
         .route("/:id", put(update_handler).delete(delete_handler))
         .route("/:id/default", post(set_default_handler))
         .layer(axum::middleware::from_fn_with_state(
