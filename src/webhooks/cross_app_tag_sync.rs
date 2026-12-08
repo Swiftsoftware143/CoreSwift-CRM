@@ -317,6 +317,9 @@ pub async fn handle_tag_sync(
     // (kanban t_56dddec2). Gated on `rows_affected()`: the statement is `ON CONFLICT DO NOTHING`,
     // so a repeat sync of unchanged tags writes nothing and fires nothing.
     for tag_name in &req.tags {
+        // One lifecycle spelling (kanban t_7da77ddf): a spoke that still sends `Churned` lands on
+        // the `Dead` tag, which is the tag the Dead list is driven by.
+        let tag_name = &crate::tags::canonical_name(tag_name);
         // Create tag if it doesn't exist
         let tag_id = create_or_get_tag(&s.db, tenant_id, tag_name).await?;
 
