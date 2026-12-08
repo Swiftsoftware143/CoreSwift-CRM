@@ -299,12 +299,25 @@ pub async fn create(
                             _ => (email.to_string(), String::new()),
                         };
                         let id = Uuid::new_v4();
+                        // THE DEAL'S COMPANY IS THE NEW PERSON'S EMPLOYER (measured live
+                        // 2026-12-08): this door stored a contact with no employer at all, so a
+                        // person first known through a deal vanished from that company's own page
+                        // (the pane lists `contacts.company_id`). Store the same pair the other
+                        // write doors store — the tenant-scoped link plus the name the product
+                        // renders (decision t_fbb30c16) — so the company's People list is complete.
+                        let deal_company_name = match req.company_id {
+                            Some(cid) => {
+                                crate::contacts::company_name_of_tenant(&state.db, cid, tenant_id)
+                                    .await?
+                            }
+                            None => None,
+                        };
                         // ON CONFLICT DO NOTHING against the partial unique index: if a concurrent
                         // request created the same contact, this is a no-op and the re-SELECT wins.
                         sqlx::query(
-                            r#"INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, source,
+                            r#"INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company, company_id, source,
                                                      created_at, updated_at)
-                               VALUES ($1,$2,$3,$4,$5,$6,'deal',NOW(),NOW())
+                               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'deal',NOW(),NOW())
                                ON CONFLICT (tenant_id, email) WHERE email IS NOT NULL DO NOTHING"#,
                         )
                         .bind(id)
@@ -313,6 +326,8 @@ pub async fn create(
                         .bind(&last)
                         .bind(email)
                         .bind(&req.contact_phone)
+                        .bind(&deal_company_name)
+                        .bind(req.company_id)
                         .execute(&state.db)
                         .await?;
 
