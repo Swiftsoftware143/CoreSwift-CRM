@@ -1131,7 +1131,7 @@ pub async fn upsert(
         None => None,
     };
 
-    let flags = status_flags(req.status.as_deref())?;
+    let mut flags = status_flags(req.status.as_deref())?;
 
     // ── pipeline ────────────────────────────────────────────────────────────────────────────
     let wanted_pipeline_id = req.pipeline_id.or(existing.as_ref().map(|d| d.pipeline_id));
@@ -1197,21 +1197,6 @@ pub async fn upsert(
         _ => company_id,
     };
 
-    // ── A WON DEAL MUST NAME A PERSON — THE PUSH/CREATE DOOR (2026-12-04) ───────────────────────
-    // The stage door and the status door both refuse a win with nobody attached; this writer — the
-    // one behind POST /api/deals (a new deal created already-won) and POST /api/external/deals (the
-    // other apps' push) — did not: measured live, POST /api/deals {"status":"won"} with no contact
-    // answered 201 and minted a won deal for money that no lifetime figure can count, while the same
-    // close was 422 on POST /deals/:id/status. Checked before any INSERT/UPDATE so a refused win
-    // writes nothing, and in the same one sentence every door uses (`sales_linkage::deal_refusal`).
-    if matches!(flags, Some((true, _))) && contact_id.is_none() {
-        let name = blank(&req.name)
-            .or_else(|| existing.as_ref().map(|d| d.name.clone()))
-            .unwrap_or_default();
-        return Err(AppError::Validation(crate::sales_linkage::deal_refusal(
-            &name,
-        )));
-    }
     let owner_id = resolve_owner(
         state,
         tenant_id,
@@ -1349,6 +1334,55 @@ pub async fn upsert(
         Some((false, false)) => (stage_id, false),
         None => (stage_id, false),
     };
+    // ── THE STAGE IS THE SOURCE OF TRUTH FOR "CLOSED" (measured live 2026-12-08) ─────────────────
+    // The console's New Deal form sends a STAGE and no `status`, so picking "Won" minted a deal that
+    // sat in the won stage with `is_won = false`: the dashboard's Won Deal Value read $0.00, the
+    // pipeline report counted it as open (measured on a fresh workspace: three deals worth $850.50,
+    // one of them in Won, reported `open_count 3 / open_value 850.5`) and the deal's own badge said
+    // open. An explicit `status` still wins — it also picks the closed stage above — and when none
+    // is sent the TARGET STAGE's own flags are written, so the badge, the board and every report
+    // read the same fact.
+    // ONLY a closed stage is derived: a stage carrying neither flag leaves the stored flags alone,
+    // so a push that repeats a deal's own open stage can never silently reopen a win.
+    let closed_by_stage = if closed_stage {
+        false
+    } else {
+        let stage_flags: Option<(bool, bool)> = if target_stage_id == stage.id {
+            Some((stage.is_won, stage.is_lost))
+        } else {
+            sqlx::query_as::<_, (bool, bool)>(
+                "SELECT is_won, is_lost FROM pipeline_stages WHERE id = $1 AND pipeline_id = $2",
+            )
+            .bind(target_stage_id)
+            .bind(pipeline_id)
+            .fetch_optional(&state.db)
+            .await?
+        };
+        match stage_flags {
+            Some((w, l)) if w || l => {
+                flags = Some((w, l));
+                true
+            }
+            _ => false,
+        }
+    };
+
+    // ── A WON DEAL MUST NAME A PERSON — THE PUSH/CREATE DOOR (2026-12-04) ───────────────────────
+    // The stage door and the status door both refuse a win with nobody attached; this writer — the
+    // one behind POST /api/deals (a new deal created already-won) and POST /api/external/deals (the
+    // other apps' push) — did not: measured live, POST /api/deals {"status":"won"} with no contact
+    // answered 201 and minted a won deal for money that no lifetime figure can count, while the same
+    // close was 422 on POST /deals/:id/status. Checked before any INSERT/UPDATE so a refused win
+    // writes nothing, and in the same one sentence every door uses (`sales_linkage::deal_refusal`).
+    if matches!(flags, Some((true, _))) && contact_id.is_none() {
+        let name = blank(&req.name)
+            .or_else(|| existing.as_ref().map(|d| d.name.clone()))
+            .unwrap_or_default();
+        return Err(AppError::Validation(crate::sales_linkage::deal_refusal(
+            &name,
+        )));
+    }
+
     let stage_changed = existing
         .as_ref()
         .map(|d| d.stage_id != target_stage_id)
@@ -1588,11 +1622,40 @@ pub async fn upsert(
         .await?;
     }
 
-    if created && closed_stage {
+    if created && (closed_stage || closed_by_stage) {
         // A push that lands straight on a closed stage still runs that stage's hooks/clock.
         fire_stage_hooks(state, tenant_id, deal.id, target_stage_id, actor).await;
     } else if stage_changed {
         fire_stage_hooks(state, tenant_id, deal.id, target_stage_id, actor).await;
+    }
+
+    if created && closed_by_stage {
+        // A DEAL BORN ON A CLOSED STAGE RUNS THE SAME CLOSE PATH (2026-12-08): the stage move and
+        // "Mark won" both feed the product purchase ledger, the won-deal campaign and the contact's
+        // "deal closed" score. A deal created already closed skipped all three, so a sale could sit
+        // in Won counted by nobody. Every writer here is idempotent, and this runs once per birth.
+        if matches!(flags, Some((true, _))) {
+            crate::products::record_deal_purchase_logged(&state.db, tenant_id, deal.id).await;
+            crate::campaigns::enrol::fire_deal_won(&state.db, tenant_id, deal.id).await;
+        }
+        if let Some(contact_id) = deal.contact_id {
+            let db = state.db.clone();
+            tokio::spawn(async move {
+                if let Err(e) = crate::scoring::engine::calculate_score(
+                    &db,
+                    tenant_id,
+                    contact_id,
+                    "deal_closed",
+                )
+                .await
+                {
+                    tracing::warn!(
+                        error = %e,
+                        "a deal born on a closed stage could not update the contact's score"
+                    );
+                }
+            });
+        }
     }
 
     // ── CONSENT RECORDED IN THE DISPATCH APP (B218, 2026-11-21) ───────────────────────────────────
