@@ -413,6 +413,11 @@ pub async fn handle_tag_sync(
     // city tag from the address and keep the campaign that produced it; a typed value stays.
     crate::growth::capture::after_contact_captured(&s.db, tenant_id, contact_id).await;
 
+    // A SYNCED TAG IS A LIST RULE INPUT (kanban t_7da77ddf): refresh this tenant's dynamic lists
+    // once, so a tag this sync applied (Dead, Prospect, a product Customer) moves the contact onto
+    // the rule-driven list immediately instead of at somebody's next hand edit.
+    crate::lists::evaluator::refresh_dynamic_lists(&s.db, tenant_id).await;
+
     tracing::info!(
         "TagSync processed: contact={} tenant={} tags={:?} added={:?} removed={:?} triggered_by={}",
         contact_id,
