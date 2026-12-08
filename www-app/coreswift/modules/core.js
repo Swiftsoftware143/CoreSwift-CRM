@@ -642,15 +642,18 @@ function showApp() {
   // Paint the workspace's own colour before the first screen, so the console never flashes our stock
   // indigo and then changes (t_f621aa30). Fire-and-forget: the stock accent is the fallback.
   loadWorkspaceAccent();
-  switchTab('dashboard');
   // DEEP LINK (?tab=billing). The mail client's storage banner has to send an owner to the screen
   // that sells more storage; before this the console ignored the query string, so the only door was
   // "sign in, then find Plans & Billing yourself". Only a REAL tab id is honoured, so a typo can
   // never paint an empty screen.
+  // The id is captured BEFORE the first switchTab: switchTab now keeps the address bar in step, so
+  // it rewrites the query string and would erase ?tab= before it was ever read (measured 2026-12-08).
+  let wantedTab = null;
+  try { wantedTab = new URLSearchParams(window.location.search).get('tab'); } catch (_) {}
+  switchTab('dashboard');
   try {
-    const wanted = new URLSearchParams(window.location.search).get('tab');
     const known = [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU, ...BOTTOM_MENU].flatMap(it => it.type === 'group' && it.children ? it.children.map(c => c.id) : [it.id]);
-    if (wanted && known.indexOf(wanted) >= 0) switchTab(wanted);
+    if (wantedTab && known.indexOf(wantedTab) >= 0) switchTab(wantedTab);
   } catch (_) { /* a malformed query string must never block the console */ }
   checkPlan();
   loadUsage();

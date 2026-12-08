@@ -315,7 +315,6 @@ function showApp() {
   if (nameEl) nameEl.textContent = STATE.user.name || STATE.user.email;
   paintAvatar();
   renderSidebar();
-  switchTab('dashboard');
   // A link to one console module (?tab=<id>) must open THAT module. The sidebar
   // buttons call switchTab(id) directly, so a deep link was the only way in that silently fell back
   // to Dashboard — measured live 2026-12-08 on admin.coreswiftcrm.com: /?tab=tenants answered
@@ -323,13 +322,17 @@ function showApp() {
   // is one THIS sidebar publishes (the same registries renderSidebar paints, with the ADMIN block
   // gated exactly as it is there), so an unknown or unauthorized id still lands on Dashboard and a
   // module page can never reach a screen the operator could not click.
+  // The id is captured BEFORE the first switchTab: switchTab now keeps the address bar in step, so
+  // it rewrites the query string and would erase ?tab= before it was ever read.
+  let wantedTab = null;
+  try { wantedTab = new URLSearchParams(window.location.search).get('tab'); } catch (_) {}
+  switchTab('dashboard');
   try {
-    const wanted = new URLSearchParams(window.location.search).get('tab');
     const lists = (typeof isPlatformUser === 'function' && isPlatformUser())
       ? [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU]
       : [...MENU, ...SETTINGS_MENU];
     const known = lists.flatMap(it => it.type === 'group' && it.children ? it.children.map(c => c.id) : [it.id]);
-    if (wanted && known.indexOf(wanted) >= 0) switchTab(wanted);
+    if (wantedTab && known.indexOf(wantedTab) >= 0) switchTab(wantedTab);
   } catch (_) { /* a malformed query string must never block the console */ }
   checkPlan();
 }
