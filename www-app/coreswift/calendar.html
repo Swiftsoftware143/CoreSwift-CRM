@@ -3,8 +3,19 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Calendar</title>
+<title>Book an appointment</title>
 <meta name="robots" content="noindex">
+<!-- A SHARED CALENDAR LINK PREVIEWS AS A BOOKING PAGE (2026-12-08). The static head used to read
+     "Calendar" and carry no description, so a calendar link texted or posted to a customer showed
+     a bare word and no hint of what it was — the same defect the booking page had before its
+     og: tags landed. The per-workspace name still arrives from the API and is applied to the tab
+     title (and the og tags) by paintBrand; these static values are what a preview crawler reads
+     before/without running JavaScript. -->
+<meta name="description" content="See live availability and book a time online — pick a place, confirm in seconds.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Book an appointment">
+<meta property="og:description" content="See live availability and book a time online — pick a place, confirm in seconds.">
+<meta name="twitter:card" content="summary">
 <!--
   The HOSTED CALENDAR PAGE (kanban t_8457bfef).
 
@@ -210,7 +221,19 @@
     if (t.accent_color) document.documentElement.style.setProperty('--accent2', t.accent_color);
     var name = t.branding_name || t.name || 'Calendar';
     el('brandName').textContent = name;
-    document.title = name + ' — Calendar';
+    document.title = name + ' — book an appointment';
+    // The static head carries a generic booking title for a crawler that never runs this script;
+    // once the workspace IS known, the tab and the share preview name the business instead.
+    (function (meta) {
+      meta.forEach(function (m) {
+        var tag = document.querySelector(m.sel);
+        if (tag) tag.setAttribute('content', m.val);
+      });
+    })([
+      { sel: 'meta[property="og:title"]', val: name + ' — book an appointment' },
+      { sel: 'meta[property="og:description"]', val: 'See live availability and book a time with ' + name + ' online.' },
+      { sel: 'meta[name="description"]', val: 'See live availability and book a time with ' + name + ' online.' }
+    ]);
     el('brandLine').textContent = site.calendars.length
       ? (site.open_slots ? site.open_slots + ' place' + (site.open_slots === 1 ? '' : 's') + ' open right now' : 'Places are currently full')
       : 'This calendar has no open places yet';
