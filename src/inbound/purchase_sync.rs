@@ -449,9 +449,12 @@ pub async fn sync_purchase(
     }
 
     // ── WHERE THE BUYER CAME FROM (kanban t_7da77ddf) ─────────────────────────────────────────
-    // A buyer this door creates carries the one source spelling, `Source: Purchase`; an existing
-    // card keeps its first touch (the column is COALESCE-filled by `source::record`).
-    crate::contacts::source::record(db, tenant_id, contact_id, "Purchase").await?;
+    // Only a card THIS purchase created is attributed to the sale (`Source: Purchase`). A card that
+    // already existed keeps its first touch: a purchase must not rewrite "came from Facebook" and
+    // must not add a second channel tag for somebody the CRM already knew.
+    if created_new {
+        crate::contacts::source::record(db, tenant_id, contact_id, "Purchase").await?;
+    }
 
     // 8 ── ONE audit line naming the redirect: which app sold, which product, which tag, which
     // payment. This is the question the card says nothing could answer.

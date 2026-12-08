@@ -303,11 +303,19 @@ pub async fn handle_tag_sync(
     // A SIBLING APP CAPTURED THIS PERSON ON THE WEB (kanban t_7da77ddf): one source spelling in
     // THIS tenant — the one the request named — and a Prospect marker on a card that is not a
     // customer. `req.source_app` stays the app-attribution axis, not the channel.
-    if let Err(e) =
-        crate::contacts::source::record_lead_capture(&s.db, tenant_id, contact_id, "Web-to-Lead")
-            .await
-    {
-        tracing::warn!(error = %e, "TagSync: source could not be recorded");
+    // Only a contact THIS sync brought into existence is a capture; a re-sync of an existing
+    // card must not add a second channel tag (first touch belongs to whoever captured it).
+    if is_new {
+        if let Err(e) = crate::contacts::source::record_lead_capture(
+            &s.db,
+            tenant_id,
+            contact_id,
+            "Web-to-Lead",
+        )
+        .await
+        {
+            tracing::warn!(error = %e, "TagSync: source could not be recorded");
+        }
     }
 
     // Sync tags: ensure each tag exists in CoreSwift, then assign.

@@ -456,7 +456,9 @@ pub(crate) async fn upsert_contact(
             .bind(&state)
             .bind(&country)
             .bind(&notes)
-            .bind(&source)
+            .bind(crate::contacts::source::tag_name(
+                source.as_deref().unwrap_or("Web-to-Lead"),
+            ))
             .bind(source_app)
             .bind(source_raw)
             .bind(probe)
@@ -500,10 +502,13 @@ pub(crate) async fn upsert_contact(
     let id = Uuid::new_v4();
     // The pipeline-facing label. A probe row is 'probe' from the first push; every other lead keeps
     // the spoke slug exactly as before (the handler already defaulted `source` to it).
+    // The column carries the ONE spelling (`Source: <Label>`), never the caller's raw string
+    // (kanban t_7da77ddf): the spoken alias "Facebook page" is stored as "Source: Facebook", exactly
+    // the tag applied below. A probe row keeps its own label so probe traffic stays countable.
     let insert_source = if probe {
         Some("probe".to_string())
     } else {
-        source.clone()
+        crate::contacts::source::tag_name(source.as_deref().unwrap_or("Web-to-Lead"))
     };
     let attribution = json!({
         "source_app": source_app,
