@@ -224,11 +224,29 @@ pub async fn create(
     // answer a 404 naming the field rather than a 500 from the constraint — and covers the case
     // the FK cannot see, a real company that belongs to somebody else's tenant.
     if let Some(company_id) = req.company_id {
-        if !super::company_of_tenant(&state.db, company_id, account_id).await? {
-            return Err(AppError::NotFound(format!(
-                "Company {} not found for this tenant",
-                company_id
-            )));
+        match super::company_name_of_tenant(&state.db, company_id, account_id).await? {
+            // A CONTACT THAT NAMES A COMPANY CARRIES ITS NAME (measured live 2026-12-08). The
+            // free-text `company` is the employer every surface renders (decision t_fbb30c16) and
+            // this door used to leave it empty whenever the caller named only the link — so the
+            // person appeared in the company's own pane while their line in the Contacts tab
+            // showed an em dash. Fill the display half from the same tenant-scoped row this gate
+            // just proved; an employer the caller typed still wins.
+            Some(name) => {
+                if req
+                    .company
+                    .as_deref()
+                    .map(|c| c.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    req.company = Some(name);
+                }
+            }
+            None => {
+                return Err(AppError::NotFound(format!(
+                    "Company {} not found for this tenant",
+                    company_id
+                )))
+            }
         }
     }
 
@@ -472,11 +490,29 @@ pub async fn update(
     // names nothing. 404 for a company that is not the caller's, rather than a FK 500 or a
     // silently stored dangling reference.
     if let Some(company_id) = req.company_id {
-        if !super::company_of_tenant(&state.db, company_id, account_id).await? {
-            return Err(AppError::NotFound(format!(
-                "Company {} not found for this tenant",
-                company_id
-            )));
+        match super::company_name_of_tenant(&state.db, company_id, account_id).await? {
+            // A CONTACT THAT NAMES A COMPANY CARRIES ITS NAME (measured live 2026-12-08). The
+            // free-text `company` is the employer every surface renders (decision t_fbb30c16) and
+            // this door used to leave it empty whenever the caller named only the link — so the
+            // person appeared in the company's own pane while their line in the Contacts tab
+            // showed an em dash. Fill the display half from the same tenant-scoped row this gate
+            // just proved; an employer the caller typed still wins.
+            Some(name) => {
+                if req
+                    .company
+                    .as_deref()
+                    .map(|c| c.trim().is_empty())
+                    .unwrap_or(true)
+                {
+                    req.company = Some(name);
+                }
+            }
+            None => {
+                return Err(AppError::NotFound(format!(
+                    "Company {} not found for this tenant",
+                    company_id
+                )))
+            }
         }
     }
 

@@ -38,6 +38,26 @@ pub async fn company_of_tenant(
     Ok(found.is_some())
 }
 
+/// The NAME of a company of this tenant, or `None` when the id names nothing in it.
+///
+/// The same tenant gate as [`company_of_tenant`], returning the string the write doors need:
+/// `contacts.company` (the free-text employer the product renders, decision t_fbb30c16) is kept
+/// true for every row that names a `company_id`. Measured live 2026-12-08: a contact created with
+/// only `company_id` sat in the Companies pane ("Acme Tire & Auto") while its own row rendered an
+/// em dash in the Contacts tab, because nothing ever wrote the name into the column the tab reads.
+/// The link stays the machine-readable half; this only stops the two halves disagreeing.
+pub async fn company_name_of_tenant(
+    db: &sqlx::PgPool,
+    company_id: Uuid,
+    tenant_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT name FROM companies WHERE id = $1 AND tenant_id = $2")
+        .bind(company_id)
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+}
+
 use crate::AppState;
 use axum::{middleware, Router};
 
