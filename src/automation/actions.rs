@@ -454,10 +454,84 @@ async fn exec_send_email(
     };
 
     let vars = merge_vars(db, tenant_id, entity_type, entity_id, &to).await;
-    let subject = crate::email::render_template(&raw_subject, &vars);
-    let body_text = crate::email::render_template(&raw_body, &vars);
-    let known = crate::email::get_merge_fields("default");
-    for (field, text) in [("subject", subject.as_str()), ("body", body_text.as_str())] {
+    let subject_legacy = crate::email::render_template(&raw_subject, &vars);
+    let body_legacy = crate::email::render_template(&raw_body, &vars);
+
+    // ── THE ONE TOKEN VOCABULARY (kanban t_f88afff0) ────────────────────────────────────────────
+    // The legacy pass above fills `{{name}}` / `{{brand_name}}`; the dotted catalogue
+    // (`{{business.phone}}`, `{{contact.first_name}}`, `{{sender.name}}` …) is filled here from the
+    // ONE Business Profile record, so an automation prints the stored company phone and never a copy
+    // typed into its template. Changing the phone there changes THIS message with no second edit.
+    let contact_vars = if entity_type == "contact" {
+        crate::merge_tokens::ContactVars::load(db, tenant_id, entity_id).await
+    } else {
+        None
+    };
+    let token_vars = crate::merge_tokens::build_vars(
+        db,
+        tenant_id,
+        contact_vars.as_ref(),
+        &serde_json::json!({}),
+    )
+    .await;
+    let token_value = token_vars.to_value();
+    let (subject, _) = crate::merge_tokens::render(&subject_legacy, &token_value);
+    let (body_text, _) = crate::merge_tokens::render(&body_legacy, &token_value);
+
+    // ── THE SIGNATURE THIS AUTOMATION NAMES (kanban t_f88afff0) ─────────────────────────────────
+    // Resolution order is automation -> workspace default -> none, i.e. `action_config.signature_id`
+    // when the rule names one, else the workspace default. Appended at SEND time, so editing the
+    // signature later never rewrites a message that already left.
+    let mut rendered_sig = None;
+    if rule.action_config.get("signature_id").is_some() {
+        let sig_id = rule
+            .action_config
+            .get("signature_id")
+            .and_then(|v| v.as_str())
+            .and_then(|v| Uuid::parse_str(v).ok());
+        if let Some(row) = crate::signatures::resolve_chain(db, tenant_id, sig_id, None).await? {
+            let logo = if row.show_logo {
+                crate::signatures::url_logo(db, tenant_id).await
+            } else {
+                None
+            };
+            rendered_sig = Some(
+                crate::signatures::render_one_with_vars(db, tenant_id, &row, &token_value, logo)
+                    .await,
+            );
+        }
+    } else if let Some(row) = crate::signatures::resolve_chain(db, tenant_id, None, None).await? {
+        let logo = if row.show_logo {
+            crate::signatures::url_logo(db, tenant_id).await
+        } else {
+            None
+        };
+        rendered_sig = Some(
+            crate::signatures::render_one_with_vars(db, tenant_id, &row, &token_value, logo).await,
+        );
+    }
+    let (final_body, is_html) = match rendered_sig.as_ref() {
+        Some(sig) if !sig.is_empty() => {
+            let escaped = body_text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            (
+                format!(
+                    "<div style=\"font:14px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;white-space:pre-wrap\">{escaped}</div>{}",
+                    sig.html
+                ),
+                true,
+            )
+        }
+        _ => (body_text.clone(), false),
+    };
+
+    let mut known = crate::email::get_merge_fields("default");
+    for t in crate::merge_tokens::CATALOG {
+        known.push(t.token);
+    }
+    for (field, text) in [("subject", subject.as_str()), ("body", final_body.as_str())] {
         let leftover = crate::email::leftover_placeholders(text, &known);
         if leftover.is_empty() {
             continue;
@@ -492,15 +566,22 @@ async fn exec_send_email(
     let automation_domain = crate::communications::providers::account_main_domain(db, tenant_id)
         .await
         .map(|base| crate::communications::providers::automation_subdomain(&base));
+    let contact_id = if entity_type == "contact" {
+        Some(entity_id)
+    } else {
+        None
+    };
     let _ = sqlx::query(
-        "INSERT INTO outbound_messages(id, tenant_id, channel, to_address, subject, body, status, automation_domain)
-         VALUES($1, $2, 'email', $3, $4, $5, 'queued', $6)",
+        "INSERT INTO outbound_messages(id, tenant_id, contact_id, channel, to_address, subject, body, status, is_html, automation_domain)
+         VALUES($1, $2, $3, 'email', $4, $5, $6, 'queued', $7, $8)",
     )
     .bind(msg_id)
     .bind(tenant_id)
+    .bind(contact_id)
     .bind(&to)
     .bind(&subject)
-    .bind(&body_text)
+    .bind(&final_body)
+    .bind(is_html)
     .bind(automation_domain.as_deref())
     .execute(db)
     .await;
@@ -517,7 +598,7 @@ async fn exec_send_email(
                 dom,
                 &to,
                 Some(subject.to_string()),
-                &body_text,
+                &final_body,
             )
             .await;
             crate::communications::providers::deliver(db, &cfg, crate::mail_compliance::CLASS_BULK)

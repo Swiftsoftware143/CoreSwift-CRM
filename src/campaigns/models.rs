@@ -23,6 +23,8 @@ pub struct EmailCampaign {
     pub enrol_on_booking: bool,
     /// An operator-recorded no-show enrols the contact here (the re-book arm).
     pub enrol_on_no_show: bool,
+    /// The signature THIS sequence appends (kanban t_f88afff0). NULL = the workspace default.
+    pub signature_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -119,6 +121,9 @@ pub struct UpdateCampaignRequest {
     pub enrol_on_booking: Option<bool>,
     /// Enrol the contact into this campaign when an operator records a no-show.
     pub enrol_on_no_show: Option<bool>,
+    /// The signature this sequence appends (kanban t_f88afff0). An empty string returns it to the
+    /// workspace default; absent leaves it as it was.
+    pub signature_id: Option<String>,
 }
 
 /// POST /api/campaigns/review-request — build the review-request sequence in one call.

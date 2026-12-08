@@ -341,6 +341,19 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             demo.as_deref(),
             &brand,
         );
+        // The sequence's OWN signature (or the workspace default) and the dotted token catalogue,
+        // appended at SEND time (kanban t_f88afff0) — never written into the stored step copy.
+        let contact_vars =
+            crate::merge_tokens::ContactVars::load(db, d.tenant_id, d.entity_id).await;
+        let (body_text, body_html) = super::render::finish_message(
+            db,
+            d.tenant_id,
+            d.campaign_id,
+            contact_vars.as_ref(),
+            body_text,
+            body_html,
+        )
+        .await;
 
         // ── RULE 4: the account's own automation lane, or a recorded refusal.
         let automation_domain =

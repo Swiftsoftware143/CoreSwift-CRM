@@ -181,6 +181,10 @@ async function cmDetails(id) {
     steps.forEach(function (s) { CM_STEPS[s.id] = s; });
     const triggers = famList(await API.get('/campaigns/' + id + '/triggers'), 'triggers');
     const enrolls = famList(await API.get('/campaigns/' + id + '/enrollments'), 'enrollments');
+    // The signature LIBRARY (kanban t_f88afff0): each sequence may sign differently. A failure here
+    // must not hide the campaign, so it degrades to "workspace default" only.
+    let sigList = [];
+    try { sigList = (await API.get('/signatures')).signatures || []; } catch (e) { sigList = []; }
     let h = card('📢 ' + fh(camp.name) + ' — steps',
       '<div style="margin-bottom:10px"><button class="btn btn-primary btn-sm" onclick="cmNewStep(\'' + id + '\')">Add step</button></div>' +
       dataTable(['#', 'Template', 'Purpose', 'Copy', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
@@ -217,6 +221,22 @@ async function cmDetails(id) {
       '<div class="badge ' + (camp.enrol_on_deal_won ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
         (camp.enrol_on_deal_won ? 'On — a won deal starts this sequence' : 'Off — deals close without asking') + '</div>' +
       '<div id="cmPreviewBox" style="margin-top:12px"></div>', '');
+    // ── THE SEQUENCE'S SIGNATURE (kanban t_f88afff0) ────────────────────────────────────────────
+    // "A different signature per automation": pick one here and every step of THIS sequence signs
+    // with it; leave it on the default and the workspace signature follows the business record.
+    h += '<br>' + card('✍️ Signature for this sequence',
+      '<p class="config-desc" style="margin:0 0 10px">Every email in this sequence ends with this signature. Choose the workspace default, or give this sequence its own — two sequences can sign differently.</p>' +
+      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
+        '<div style="flex:1;min-width:260px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Signature</label>' +
+        '<select id="cmSignature"><option value="">Workspace default</option>' +
+        sigList.map(function (sg) {
+          return '<option value="' + escapeHtml(sg.id) + '"' + (sg.id === camp.signature_id ? ' selected' : '') + '>' +
+            escapeHtml(sg.name) + (sg.is_default ? ' (workspace default)' : '') + '</option>';
+        }).join('') + '</select></div>' +
+        '<button class="btn btn-secondary btn-sm" onclick="cmSaveSignature(\'' + id + '\')">Save signature</button>' +
+      '</div>' +
+      '<div class="badge ' + (camp.signature_id ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
+        (camp.signature_id ? 'This sequence carries its own signature' : 'This sequence uses the workspace default') + '</div>', '');
     // ── THE BOOKING CHAIN (kanban t_7ddbd0c4) ───────────────────────────────────────────────────
     // Three separate questions, so three separate switches: does a booking END this sequence, does
     // a booking START one, and does a recorded no-show offer a re-book. Each is a plain checkbox
@@ -302,6 +322,18 @@ async function cmSaveReviewUrl(cid) {
   try {
     await API.patch('/campaigns/' + cid, { review_url: url });
     toast(url ? 'Review address saved' : 'Review address cleared', 'success');
+    cmDetails(cid);
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+// ── the sequence's signature (kanban t_f88afff0) ────────────────────────────────────────────────
+// '' means "workspace default" and is sent deliberately, because the server reads an empty string as
+// CLEAR and an absent field as "leave it" — the two answers must not be the same request.
+async function cmSaveSignature(cid) {
+  const sel = document.getElementById('cmSignature');
+  const val = sel ? (sel.value || '') : '';
+  try {
+    await API.patch('/campaigns/' + cid, { signature_id: val });
+    toast(val ? 'Signature saved for this sequence' : 'This sequence uses the workspace default', 'success');
     cmDetails(cid);
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }

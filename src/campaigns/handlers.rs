@@ -261,6 +261,27 @@ pub async fn update(
         None => None,
     };
 
+    // ── THE SEQUENCE'S OWN SIGNATURE (kanban t_f88afff0) ────────────────────────────────────────
+    // '' CLEARS it back to the workspace default; a named id must belong to THIS workspace, so a
+    // foreign id is refused here rather than silently falling through the chain at send time.
+    let signature_given = r.signature_id.is_some();
+    let signature_value: Option<Uuid> = match r.signature_id.as_deref() {
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => {
+            let id = Uuid::parse_str(raw.trim())
+                .map_err(|_| AppError::Validation("That is not a signature id.".into()))?;
+            crate::signatures::load_one(&s.db, tid, id)
+                .await?
+                .ok_or_else(|| {
+                    AppError::Validation(
+                        "That signature is not in this workspace's library.".into(),
+                    )
+                })?;
+            Some(id)
+        }
+        None => None,
+    };
+
     let campaign = sqlx::query_as::<_, EmailCampaign>(
         r#"UPDATE email_campaigns SET
             name = COALESCE($1, name),
@@ -271,6 +292,7 @@ pub async fn update(
             stop_on_booking = COALESCE($9, stop_on_booking),
             enrol_on_booking = COALESCE($10, enrol_on_booking),
             enrol_on_no_show = COALESCE($11, enrol_on_no_show),
+            signature_id = CASE WHEN $12 THEN $13 ELSE signature_id END,
             updated_at = NOW()
            WHERE id = $7 AND tenant_id = $8 RETURNING *"#,
     )
@@ -285,6 +307,8 @@ pub async fn update(
     .bind(r.stop_on_booking)
     .bind(r.enrol_on_booking)
     .bind(r.enrol_on_no_show)
+    .bind(signature_given)
+    .bind(signature_value)
     .fetch_optional(&s.db)
     .await?
     .ok_or(AppError::NotFound("Campaign not found".into()))?;

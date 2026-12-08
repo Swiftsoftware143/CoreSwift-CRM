@@ -107,6 +107,60 @@ pub async fn demo_link(db: &PgPool, tenant_id: Uuid) -> Option<String> {
     slug.map(|s| format!("{BOOKING_PUBLIC_BASE}/book/{s}"))
 }
 
+/// Finish one campaign message: fill the dotted token catalogue from the ONE Business Profile, then
+/// append the signature the sequence named — or the workspace default (kanban t_f88afff0).
+///
+/// This is the campaign rung of the resolution chain: `email_campaigns.signature_id` beats the
+/// default, and a missing row falls back. It runs at SEND (and at preview, which calls the same
+/// function), never into the stored step copy, so changing the signature never rewrites history.
+pub async fn finish_message(
+    db: &PgPool,
+    tenant_id: Uuid,
+    campaign_id: Uuid,
+    contact: Option<&crate::merge_tokens::ContactVars>,
+    text: String,
+    html: String,
+) -> (String, String) {
+    let vars = crate::merge_tokens::build_vars(db, tenant_id, contact, &json!({})).await;
+    let value = vars.to_value();
+    let (text, _) = crate::merge_tokens::render(&text, &value);
+    let (html, _) = crate::merge_tokens::render_html(&html, &value);
+
+    let choice: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT signature_id FROM email_campaigns WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(campaign_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+
+    let Some(row) = crate::signatures::resolve_chain(db, tenant_id, choice.flatten(), None)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return (text, html);
+    };
+    let logo = if row.show_logo {
+        crate::signatures::url_logo(db, tenant_id).await
+    } else {
+        None
+    };
+    let rendered = crate::signatures::render_one_with_vars(db, tenant_id, &row, &value, logo).await;
+    if rendered.is_empty() {
+        return (text, html);
+    }
+    let text = if rendered.text.trim().is_empty() {
+        text
+    } else {
+        format!("{}\n\n{}", text.trim_end(), rendered.text)
+    };
+    let html = format!("{}{}", html, rendered.html);
+    (text, html)
+}
+
 /// The branded header and the merge fields for one campaign message. `demo_link` is the workspace's
 /// booking address as resolved by [`demo_link`]; the runner and the preview both pass the same value,
 /// so a previewed reminder and a sent one cannot disagree about where the button goes.
@@ -204,6 +258,17 @@ pub async fn render_step(
         demo.as_deref(),
         &brand,
     );
+    // The signature this sequence carries, plus the dotted token catalogue (kanban t_f88afff0).
+    let contact_vars = crate::merge_tokens::ContactVars::load(db, tenant_id, contact_id).await;
+    let (text, html) = finish_message(
+        db,
+        tenant_id,
+        campaign_id,
+        contact_vars.as_ref(),
+        text,
+        html,
+    )
+    .await;
 
     Ok(Some(RenderedStep {
         step_order,
