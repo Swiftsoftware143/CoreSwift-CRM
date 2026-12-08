@@ -1,19 +1,25 @@
 /* CoreSwift ADMIN console module: tracked-links
- * Extracted verbatim from the single-file admin console (kanban t_19b1ae8a).
+ * Extracted verbatim from the single-file console (kanban t_19b1ae8a); this file owns the
+ * Tracked Links screen: the list, the per-link editor, and the click numbers.
+ *
+ * KANBAN t_8c8bdba2 (David, 2026-12-08): a link can now APPLY A TAG when it is clicked. Every link
+ * in an email, broadcast, signature (the PS marketing line included) and automation message is
+ * rewritten per recipient into a signed redirect, so a click is both attribution and a behavioural
+ * trigger. This screen is the editor for those links:
+ *
+ *   SOURCE OF TRUTH: GET /api/tracked-links answers
+ *     {"links":[{id, tenant_id, slug, target_url, label, link_kind, created_at, click_count,
+ *                last_clicked_at, tags:[{id,name,color}]}]}
+ *   POST /api/tracked-links  {target_url, label?, link_kind?, tag_ids?[]}
+ *   PUT  /api/tracked-links/:id {target_url?, label?, link_kind?, tag_ids?[]}
+ *   DELETE /api/tracked-links/:id
+ *
+ * A destination is ONE row: re-saving the same URL updates it and its tag set instead of splitting
+ * the click count. `tag_ids: []` means "count the click, tag nobody" (still tracked, still attributed).
  */
+var TL_EDITING = null;   // null = creating; otherwise the id being edited
+var TL_KIND = 'custom';  // interest | visited | offer | custom
 
-// -- Tracked Links (kanban t_bd9470b6; copy-ready URL added by t_8feaf6e0) -------------------
-// SOURCE OF TRUTH: GET /api/tracked-links answers {"links":[{id,tenant_id,tag_id,slug,target_url,
-// created_at,click_count,tag_name,tag_color}]} (TrackedLinkWithClicks, src/tracked_links/handlers.rs).
-// EVERY cell below is one of those keys - no column is invented - and the count in the card header is
-// the length of the array the route returned. The list answer carries NO tracking_url key (only the
-// CREATE response does, and that one is host-relative: "/track/<slug>"), so the tracking URL is
-// COMPOSED here from the row's own slug and this page's origin - no API change, no new column.
-// WHY location.origin is the right host: sites/coreswift.conf proxies `location ^~ /track/` to the app
-// on BOTH vhosts that serve this shell (app.coreswiftcrm.com and admin.coreswiftcrm.com, kanban
-// t_0d241bc7), so the host that served this page is exactly the host that resolves the link - which is
-// also what makes rows created BEFORE this change retrievable. `+ Generate Link` POSTs the same route
-// with {tag_id, target_url} (CreateTrackedLinkRequest); a row's Delete calls DELETE /api/tracked-links/:id.
 function tlAbsUrl(v) {
   const s = String(v == null ? '' : v).trim();
   if (!s) return '';
@@ -22,8 +28,36 @@ function tlAbsUrl(v) {
   return origin + (s.charAt(0) === '/' ? s : '/track/' + encodeURIComponent(s));
 }
 
-// Create success state: the URL stays on screen until the admin dismisses it (the old flow toasted it
-// for 5 s and then closed the modal, so a dismissed-by-accident URL could never be retrieved again).
+// Copy-to-clipboard. navigator.clipboard needs a secure context; the readonly input / rendered text
+// next to every Copy control keeps the URL selectable when it is unavailable.
+function tlCopyUrl(text, btn) {
+  const s = String(text == null ? '' : text);
+  const done = function () {
+    if (btn) { const t = btn.textContent; btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = t; }, 1500); }
+    toast('Copied: ' + s, 'success');
+  };
+  const fallback = function () {
+    const ta = document.createElement('textarea');
+    ta.value = s;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(s).then(done, function () {
+      if (fallback()) { done(); } else { toast('Could not copy - the URL is: ' + s, 'error'); }
+    });
+  } else if (fallback()) { done(); }
+  else { toast('Could not copy - the URL is: ' + s, 'error'); }
+}
+
+// Create success state: the URL stays on screen until the admin dismisses it.
 function tlShowCreatedLink(abs, target) {
   if (!abs) {
     closeModal();
@@ -31,16 +65,30 @@ function tlShowCreatedLink(abs, target) {
     return;
   }
   showModal('Tracked Link Ready',
-    '<div class="form-group"><label>Tracking URL</label>' +
+    '<div class="form-group"><label>Share URL (tracks anybody who uses it)</label>' +
       '<div style="display:flex;gap:8px;align-items:center">' +
         '<input type="text" id="tlCreatedUrl" readonly value="' + escapeHtmlAttr(abs) + '" style="flex:1">' +
         '<button class="btn btn-secondary btn-sm" data-url="' + escapeHtmlAttr(abs) + '"' +
         ' onclick="tlCopyUrl(this.getAttribute(\'data-url\'), this)">Copy</button>' +
       '</div>' +
-      '<span class="form-hint">Send this link out. Every click is counted on this row and redirects to the destination below.</span></div>' +
+      '<span class="form-hint">Links inside emails are tracked per recipient automatically - this share URL is for places you post by hand.</span></div>' +
     '<div class="form-group"><label>Destination</label>' +
       '<div style="font-size:13px;color:var(--text-secondary)">' + escapeHtml(String(target == null ? '' : target)) + '</div></div>',
     '<button class="btn btn-primary" onclick="closeModal()">Done</button>');
+}
+
+function tlTagBadges(l) {
+  const tags = Array.isArray(l.tags) ? l.tags : [];
+  if (!tags.length) return '<span style="color:var(--text-muted)">counts only</span>';
+  return tags.map(function (t) {
+    return '<span class="badge" style="background:' + (t.color || 'var(--accent-subtle)') + ';color:#fff">' +
+      escapeHtml(t.name) + '</span>';
+  }).join(' ');
+}
+
+function tlKindLabel(k) {
+  const map = { interest: 'Interest', visited: 'Visited', offer: 'Clicked offer', custom: 'Link' };
+  return map[String(k || 'custom')] || 'Link';
 }
 
 async function loadTrackedLinksTab() {
@@ -50,108 +98,203 @@ async function loadTrackedLinksTab() {
     const links = famList(await API.get('/tracked-links'), 'links');
     const rows = links.map(function (l) {
       const slug = String(l.slug || '');
-      const tag = l.tag_name
-        ? '<span class="badge" style="background:' + (l.tag_color || 'var(--accent-subtle)') + ';color:#fff">' + escapeHtml(l.tag_name) + '</span>'
-        : '—';
       const abs = tlAbsUrl(slug);
+      const clicks = (typeof l.click_count === 'number' && isFinite(l.click_count)) ? String(l.click_count) : '0';
+      const last = l.last_clicked_at ? new Date(l.last_clicked_at).toLocaleString() : '—';
       return [
-        (abs
-          ? '<a href="' + escapeHtmlAttr(abs) + '" target="_blank" rel="noopener">' + escapeHtml(abs) + '</a>' +
-            ' <button class="btn btn-ghost btn-xs" data-url="' + escapeHtmlAttr(abs) + '"' +
-            ' onclick="tlCopyUrl(this.getAttribute(\'data-url\'), this)" title="Copy this tracking URL">Copy</button>' +
-            '<div style="font-size:11px;color:var(--text-muted)">slug ' + escapeHtml(slug) + '</div>'
-          : '\u2014'),
-        tag,
-        l.target_url
+        '<div style="font-weight:600">' + escapeHtml(String(l.label || l.target_url || 'Link')) + '</div>' +
+          '<div style="font-size:11px;color:var(--text-muted)">' + escapeHtml(tlKindLabel(l.link_kind)) + '</div>',
+        (l.target_url
           ? '<a href="' + escapeHtmlAttr(String(l.target_url)) + '" target="_blank" rel="noopener">' + escapeHtml(String(l.target_url)) + '</a>'
-          : '—',
-        (typeof l.click_count === 'number' && isFinite(l.click_count)) ? String(l.click_count) : '—',
-        l.created_at ? new Date(l.created_at).toLocaleDateString() : '—',
-        '<button class="btn btn-ghost btn-xs" onclick="tlDeleteLink(\'' + escapeHtmlAttr(String(l.id)) + '\')">Delete</button>'
+          : '—') +
+          (abs
+            ? '<div style="font-size:11px;color:var(--text-muted)">share URL ' +
+              '<button class="btn btn-ghost btn-xs" data-url="' + escapeHtmlAttr(abs) + '"' +
+              ' onclick="tlCopyUrl(this.getAttribute(\'data-url\'), this)" title="Copy the hand-share URL">copy</button></div>'
+            : ''),
+        tlTagBadges(l),
+        '<span title="clicks recorded">' + clicks + '</span>',
+        last,
+        '<button class="btn btn-ghost btn-xs" onclick="tlEditLink(\'' + escapeHtmlAttr(String(l.id)) + '\')">Edit</button>' +
+          '<button class="btn btn-ghost btn-xs" onclick="tlDeleteLink(\'' + escapeHtmlAttr(String(l.id)) + '\')">Delete</button>'
       ];
     });
     el.innerHTML = card('Tracked Links (' + links.length + ')',
-      dataTable(['Tracking URL', 'Tag', 'Destination', 'Clicks', 'Created', 'Actions'], rows,
-        'No tracked links yet. Generate a tracked URL to monitor clicks and conversions.'), '');
+      dataTable(['Link', 'Destination', 'On click applies', 'Clicks', 'Last click', 'Actions'], rows,
+        'No tracked links yet. Links inside your emails are tracked automatically; add one here to choose a tag a click should apply.'), '');
   } catch (e) {
-    const msg = String((e && e.message) || e);
-    // A 402 is the module gate (FeatureGate "tracked_links", src/tracked_links/mod.rs): this
-    // workspace's plan does not include the module, so NO SOURCE answered. That is not "you have no
-    // links" and it must not be dressed up as an empty list.
-    // 2026-11-18: the words an operator read in THIS panel were still internal transport terms,
-    // the same class the eleven panels fixed earlier today and this one missed. The gated branch
-    // quoted the route (`GET /api/tracked-links`) and the sentinel “Payment required” to the
-    // operator — and carried a doubled “the the” — while a failed read printed
-    // “Tracked Links endpoint: <message>”. The gate's own human sentence now rides
-    // `planGateText`, and a failed read says what could not be loaded, in the console's own voice.
-    el.innerHTML = card('Tracked Links', /payment required|402/i.test(msg)
+    el.innerHTML = card('Tracked Links', (e && e.planGate)
       ? '<div class="empty-state"><div class="empty-icon">🔒</div>' +
         '<h3>Tracked Links is not included in this plan</h3>' +
-        '<p>' + escapeHtml(planGateText(e)) + '</p>' +
+        '<p>' + escapeHtml(e.planMessage || 'Tracked Links is not available on your current plan. Upgrade to access it.') +
+        ' This module may be switched off on your plan — check <strong>Features &amp; Plans</strong>.</p>' +
         '<button class="btn btn-secondary" onclick="openUpgradeModal()">View Plans</button></div>'
-      : '<p style="color:var(--error)">Could not load your tracked links: ' + escapeHtml(msg) + '</p>');
+      : '<p style="color:var(--text-secondary)">' + escapeHtml('We could not load your tracked links just now. Nothing was changed - reload the page to try again.') + '</p>');
   }
 }
 
-// `+ Generate Link`. The modal was a stub: two inputs with NO ids, and a Generate button whose only job
-// was closeModal() + toast('Link generated','success') - POST /api/tracked-links was never called and no
-// row was ever created. The route needs {tag_id, target_url} and refuses a tag that is not one of this
-// workspace's active tags, so the Tag picker is filled from GET /api/tags (the Tags tab's own source).
+// The suggestion chips: each one names the kind of link and prefixes the label, so a customer gets
+// the product's default vocabulary without inventing it. "Interest: MissedCall Responder".
+function tlKindPick(kind) {
+  TL_KIND = kind;
+  const label = document.getElementById('tlLabel');
+  const prefixes = { interest: 'Interest: ', visited: 'Visited: ', offer: 'Clicked: ', custom: '' };
+  if (label) {
+    if (!label.value.trim() || /^(Interest|Visited|Clicked):\s*$/.test(label.value)) {
+      label.value = prefixes[kind] || '';
+    }
+    label.focus();
+  }
+  ['interest', 'visited', 'offer', 'custom'].forEach(function (k) {
+    const b = document.getElementById('tlKind_' + k);
+    if (b) b.className = 'btn btn-sm ' + (k === kind ? 'btn-primary' : 'btn-secondary');
+  });
+}
+
+function tlTagCheckboxes(tags, selected) {
+  const chosen = selected || [];
+  if (!tags.length) return '<div style="color:var(--text-muted);font-size:13px">No tags yet — create one below.</div>';
+  return tags.map(function (t) {
+    const on = chosen.indexOf(String(t.id)) >= 0 ? ' checked' : '';
+    return '<label style="display:flex;align-items:center;gap:8px;padding:3px 0;font-weight:400">' +
+      '<input type="checkbox" class="tlTagCb" value="' + escapeHtmlAttr(String(t.id)) + '"' + on + '>' +
+      '<span class="badge" style="background:' + (t.color || 'var(--accent-subtle)') + ';color:#fff">' + escapeHtml(t.name) + '</span>' +
+      '</label>';
+  }).join('');
+}
+
+async function tlFillTags(selected) {
+  const box = document.getElementById('tlTags');
+  if (!box) return;
+  try {
+    const tags = famList(await API.get('/tags'), 'tags').filter(function (t) { return t.is_active !== false; });
+    box.innerHTML = tlTagCheckboxes(tags, selected);
+  } catch (e) {
+    box.innerHTML = '<div style="color:var(--text-secondary);font-size:13px">Could not load tags: ' + escapeHtml(String(e.message)) + '</div>';
+  }
+}
+
 async function showAddLinkModal() {
-  showModal('Generate Tracked Link',
-    '<div class="form-group"><label>Tag</label><select id="tlTag"><option value="">Loading tags...</option></select>' +
-      '<span class="form-hint">A tracked link belongs to one of this workspace\u2019s tags.</span></div>' +
-    '<div class="form-group"><label>Destination URL</label>' +
-      '<input type="url" id="tlUrl" placeholder="https://example.com/offer"></div>',
+  TL_EDITING = null;
+  TL_KIND = 'custom';
+  showModal('Tracked Link',
+    '<div class="form-group"><label>What is this link?</label>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" id="tlKind_interest" class="btn btn-sm btn-secondary" onclick="tlKindPick(\'interest\')">Interest in a product</button>' +
+        '<button type="button" id="tlKind_visited" class="btn btn-sm btn-secondary" onclick="tlKindPick(\'visited\')">Visited a page</button>' +
+        '<button type="button" id="tlKind_offer" class="btn btn-sm btn-secondary" onclick="tlKindPick(\'offer\')">Clicked an offer</button>' +
+        '<button type="button" id="tlKind_custom" class="btn btn-sm btn-primary" onclick="tlKindPick(\'custom\')">Something else</button>' +
+      '</div></div>' +
+    '<div class="form-group"><label for="tlLabel">Label</label>' +
+      '<input type="text" id="tlLabel" maxlength="120" placeholder="Interest: MissedCall Responder">' +
+      '<span class="form-hint">Shown in the click log. The suggestions above fill the prefix for you.</span></div>' +
+    '<div class="form-group"><label for="tlUrl">Destination URL</label>' +
+      '<input type="url" id="tlUrl" placeholder="https://example.com/offer"></div>' +
+    '<div class="form-group"><label>On click, apply tag(s)</label>' +
+      '<div id="tlTags" style="max-height:170px;overflow:auto"><div style="color:var(--text-muted);font-size:13px">Loading tags...</div></div>' +
+      '<div style="display:flex;gap:6px;margin-top:8px">' +
+        '<input type="text" id="tlNewTag" placeholder="Or create a tag, e.g. Interest: MissedCall Responder" style="flex:1">' +
+        '<button class="btn btn-secondary btn-sm" type="button" onclick="tlNewTag()">Create</button>' +
+      '</div>' +
+      '<span class="form-hint">None ticked = the click is counted but tags nobody.</span></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
-    '<button class="btn btn-primary" onclick="tlCreateLink()">Generate</button>');
+    '<button class="btn btn-primary" onclick="tlSaveLink()">Save link</button>');
+  await tlFillTags([]);
+}
+
+async function tlEditLink(id) {
+  TL_EDITING = id;
+  TL_KIND = 'custom';
+  let l = null;
   try {
-    const tags = famList(await API.get('/tags'), 'tags');
-    const sel = document.getElementById('tlTag');
-    if (!sel) return;                    // the modal was closed while the tags were loading
-    sel.innerHTML = tags.length
-      ? tags.map(function (t) {
-          return '<option value="' + escapeHtmlAttr(String(t.id)) + '">' + escapeHtml(t.name) + '</option>';
-        }).join('')
-      : '<option value="">No tags yet - create one on the Tags tab first</option>';
+    const links = famList(await API.get('/tracked-links'), 'links');
+    l = links.filter(function (x) { return String(x.id) === String(id); })[0] || null;
+  } catch (e) { toast('Could not load that link: ' + e.message, 'error'); return; }
+  if (!l) { toast('That link is no longer on this account', 'error'); return; }
+  TL_KIND = l.link_kind || 'custom';
+  const selected = (Array.isArray(l.tags) ? l.tags : []).map(function (t) { return String(t.id); });
+  showModal('Edit Tracked Link',
+    '<div class="form-group"><label>What is this link?</label>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<button type="button" id="tlKind_interest" class="btn btn-sm btn-secondary" onclick="tlKindPick(\'interest\')">Interest in a product</button>' +
+        '<button type="button" id="tlKind_visited" class="btn btn-sm btn-secondary" onclick="tlKindPick(\'visited\')">Visited a page</button>' +
+        '<button type="button" id="tlKind_offer" class="btn btn-sm btn-secondary" onclick="tlKindPick(\'offer\')">Clicked an offer</button>' +
+        '<button type="button" id="tlKind_custom" class="btn btn-sm btn-secondary" onclick="tlKindPick(\'custom\')">Something else</button>' +
+      '</div></div>' +
+    '<div class="form-group"><label for="tlLabel">Label</label>' +
+      '<input type="text" id="tlLabel" maxlength="120" value="' + escapeHtmlAttr(String(l.label || '')) + '"></div>' +
+    '<div class="form-group"><label for="tlUrl">Destination URL</label>' +
+      '<input type="url" id="tlUrl" value="' + escapeHtmlAttr(String(l.target_url || '')) + '"></div>' +
+    '<div class="form-group"><label>On click, apply tag(s)</label>' +
+      '<div id="tlTags" style="max-height:170px;overflow:auto"><div style="color:var(--text-muted);font-size:13px">Loading tags...</div></div>' +
+      '<div style="display:flex;gap:6px;margin-top:8px">' +
+        '<input type="text" id="tlNewTag" placeholder="Or create a tag" style="flex:1">' +
+        '<button class="btn btn-secondary btn-sm" type="button" onclick="tlNewTag()">Create</button>' +
+      '</div>' +
+      '<span class="form-hint">None ticked = the click is counted but tags nobody.</span></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="tlSaveLink()">Save link</button>');
+  await tlFillTags(selected);
+  tlKindPick(TL_KIND);
+}
+
+async function tlNewTag() {
+  const input = document.getElementById('tlNewTag');
+  const name = (((input || {}).value) || '').trim();
+  if (!name) { toast('Type the tag name first', 'error'); return; }
+  try {
+    const t = await API.post('/tags', { name: name });
+    if (input) input.value = '';
+    const box = document.getElementById('tlTags');
+    if (box && t && t.id) {
+      const holder = document.createElement('div');
+      holder.innerHTML = tlTagCheckboxes([t], [String(t.id)]);
+      box.appendChild(holder.firstChild);
+      toast('Tag created and ticked', 'success');
+    }
   } catch (e) {
-    const sel = document.getElementById('tlTag');
-    if (sel) sel.innerHTML = '<option value="">Could not load tags: ' + escapeHtml(String(e.message)) + '</option>';
+    toast('Could not create the tag: ' + e.message, 'error');
   }
 }
 
-async function tlCreateLink() {
+async function tlSaveLink() {
   const url = ((((document.getElementById('tlUrl') || {}).value) || '')).trim();
-  const tag = ((((document.getElementById('tlTag') || {}).value) || '')).trim();
-  if (!tag) { toast('Pick a tag - a tracked link must belong to one', 'error'); return; }
+  const label = ((((document.getElementById('tlLabel') || {}).value) || '')).trim();
   if (!url) { toast('Destination URL is required', 'error'); return; }
+  const tagIds = Array.prototype.slice
+    .call(document.querySelectorAll('.tlTagCb'))
+    .filter(function (cb) { return cb.checked; })
+    .map(function (cb) { return cb.value; });
+  const body = { target_url: url, label: label, link_kind: TL_KIND, tag_ids: tagIds };
   try {
-    const r = await API.post('/tracked-links', { tag_id: tag, target_url: url });
-    // The success state is a MODAL, not a toast: the URL has to survive the toast's 5 s life so the
-    // customer can still copy it after reading the dialog (kanban t_8feaf6e0).
-    tlShowCreatedLink(tlAbsUrl((r && (r.tracking_url || r.slug)) || ''), url);
-    loadTrackedLinksTab();
+    if (TL_EDITING) {
+      await API.put('/tracked-links/' + TL_EDITING, body);
+      closeModal();
+      toast('Link saved', 'success');
+      loadTrackedLinksTab();
+    } else {
+      const r = await API.post('/tracked-links', body);
+      tlShowCreatedLink(tlAbsUrl((r && (r.tracking_url || r.slug)) || ''), url);
+      loadTrackedLinksTab();
+    }
   } catch (e) {
-    // the route answers the reason: 404 "Tag ... not found or inactive", 402 when the module is off
-    toast('Could not create link: ' + e.message, 'error');
+    toast('Could not save the link: ' + e.message, 'error');
   }
 }
 
 function tlDeleteLink(id) {
-  if (!window.confirm('Delete this tracked link? Its tracking URL will stop redirecting.')) return;
+  if (!window.confirm('Delete this tracked link? Its tracking URL will stop redirecting and its click count is removed.')) return;
   API.del('/tracked-links/' + id).then(function () {
     toast('Tracked link deleted', 'success');
     loadTrackedLinksTab();
   }).catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
 }
+/* tab registry entry moved out of the base literal */
 TAB_RENDERERS['tracked-links'] = () => {
-    // The rows come from the loader below (TAB_LOADERS['tracked-links'] -> loadTrackedLinksTab).
-    // This renderer used to return a HARD-CODED "No tracked links yet" empty state and issue NO
-    // request at all, so an account whose links really exist was told it had none - while the
-    // dashboard tile counted the very same route (kanban t_bd9470b6).
-    return pageHeader('Tracked Links', 'Generate trackable URLs for campaigns',
-      '<button class="btn btn-primary btn-sm" onclick="showAddLinkModal()">+ Generate Link</button>') +
+    return pageHeader('Tracked Links', 'Track clicks, and tag the people who make them',
+      '<button class="btn btn-primary btn-sm" onclick="showAddLinkModal()">+ New Tracked Link</button>') +
     '<div id="trackedLinksTable"><div class="loading-wrap"><div class="spinner"></div> Loading tracked links...</div></div>';
   };
 
+/* tab registry entry moved out of the base literal */
 TAB_LOADERS['tracked-links'] = async () => { await loadTrackedLinksTab(); };
