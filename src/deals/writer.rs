@@ -1140,6 +1140,19 @@ pub async fn upsert(
             .ok_or_else(|| AppError::BadRequest("this pipeline has no stages".to_string()))?;
 
     // ── linked rows ─────────────────────────────────────────────────────────────────────────
+    // COMPANY FIRST, THEN THE PERSON (measured live 2026-12-08): the person's employer was read
+    // from `req.company_id` only, so a console deal whose company was typed as a NAME created the
+    // contact with `company_id NULL` — the deal carried the company, the person did not, and the
+    // company's own People list never showed them. Resolving the company first (id OR name) and
+    // passing the RESOLVED id into the contact resolution makes the pair agree in one write.
+    let company_id = resolve_company(
+        state,
+        tenant_id,
+        req.company_id
+            .or_else(|| existing.as_ref().and_then(|d| d.company_id)),
+        req.company_name.as_deref(),
+    )
+    .await?;
     let contact_id = resolve_contact(
         state,
         tenant_id,
@@ -1148,8 +1161,7 @@ pub async fn upsert(
         req.contact_email.as_deref(),
         req.contact_name.as_deref(),
         req.contact_phone.as_deref(),
-        req.company_id
-            .or_else(|| existing.as_ref().and_then(|d| d.company_id)),
+        company_id,
     )
     .await?;
 
@@ -1168,14 +1180,6 @@ pub async fn upsert(
             &name,
         )));
     }
-    let company_id = resolve_company(
-        state,
-        tenant_id,
-        req.company_id
-            .or_else(|| existing.as_ref().and_then(|d| d.company_id)),
-        req.company_name.as_deref(),
-    )
-    .await?;
     let owner_id = resolve_owner(
         state,
         tenant_id,
