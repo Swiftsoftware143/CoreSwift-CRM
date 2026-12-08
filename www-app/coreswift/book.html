@@ -481,6 +481,9 @@
       if (!cal.resources && payload.resources) cal.resources = payload.resources;
       if (!cal.bundles && payload.bundles) cal.bundles = payload.bundles;
       if (payload.branding) cal.branding = payload.branding;
+      // CAN THIS BE BOOKED AT ALL (2026-12-07): the console's own verdict, carried onto the public
+      // page so the empty grid can name the real reason instead of guessing at one.
+      if (payload.readiness) cal.readiness = payload.readiness;
       STATE.cal = cal;
       // The questions this calendar asks. A failure here must not stop a booking: the server enforces
       // the mandatory ones anyway, and an empty list simply means "no extra questions".
@@ -639,8 +642,16 @@
       }
       applyTheme(cal);
       el('calName').textContent = cal.name || 'Book';
+      // DO NOT INVITE A PICK THAT CANNOT HAPPEN (2026-12-07): the server's own readiness verdict
+      // travels with the calendar (the SAME predicate the console's booking screens read), so a
+      // public link with nothing bookable says so at the top instead of telling the visitor to pick
+      // something that does not exist and then explaining the emptiness further down.
+      var rdy = cal.readiness || null;
+      var notReady = !!(rdy && rdy.bookable === false && (rdy.needs || []).indexOf('a bookable position') >= 0);
       el('calBlurb').textContent = cal.description ||
-        'Pick what you want below. Nothing is reserved until you confirm.';
+        (notReady
+          ? 'This calendar is not taking bookings yet. If you were expecting to book here, contact the business and they will help.'
+          : 'Pick what you want below. Nothing is reserved until you confirm.');
       // THE BRAND'S OWN NAME, in the header and the tab: a reader who opens a link for SwiftSoftware
       // should see whose calendar it is, not only the appointment's name.
       var bname = (cal.branding && cal.branding.name) || '';
@@ -691,7 +702,18 @@
   // the two ways a person can actually get helped, the same two the missing-calendar state names.
   function emptyGridHtml() {
     var lim = STATE.limits;
+    var ready = (STATE.cal && STATE.cal.readiness) || null;
+    // WHY NOTHING IS HERE, from the server's own verdict (2026-12-07). No bookable position at all
+    // is a setup gap on the owner's side: no date range will ever produce a slot, so the generic
+    // "nothing is open in these dates" advice would send the visitor looking for a wider window that
+    // does not exist. Everything else keeps the two existing sentences.
     if (lim && lim.open_total === 0) {
+      var needs = (ready && ready.needs) || [];
+      if (needs.indexOf('a bookable position') >= 0) {
+        return '<div class="empty">This calendar is not open for booking yet \u2014 there is nothing ' +
+          'to pick. If you were expecting to book here, please contact the business directly and ' +
+          'they will help \u2014 if you followed a link in an email, reply to that email.</div>';
+      }
       return '<div class="empty">This calendar has no open times yet. ' +
         'If you were expecting to book here, please contact the business directly and they will ' +
         'help \u2014 if you followed a link in an email, reply to that email.</div>';

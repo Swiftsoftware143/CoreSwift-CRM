@@ -1422,6 +1422,22 @@ pub async fn public_calendar(
             v
         })
         .collect();
+    // CAN A CUSTOMER BOOK THIS RIGHT NOW (2026-12-07, the roadmap's "booking readiness, everywhere"):
+    // the console has answered this per calendar since 2026-11-20 and the list since 2026-12-02, but
+    // the PUBLIC page — the one surface a customer actually lands on — was told nothing, so a link to
+    // a calendar with no positions drew the same "no open times yet" advice as a calendar that is
+    // merely between windows. The verdict is computed by the SAME `bookable_verdict` the console
+    // reads (one predicate, one answer), and only a NEED the owner can fix is named; the page turns
+    // it into a sentence that says what is actually true instead of inviting the visitor to widen a
+    // date range that can never help.
+    let counts = bookable_counts_by_calendar(&pool, cal.tenant_id).await?;
+    let bc = counts.get(&cal.id).copied().unwrap_or_default();
+    let (bookable_now, readiness_needs) = bookable_verdict(
+        cal.kind.as_str(),
+        bc.resources,
+        bc.hour_rules,
+        bc.open_slots,
+    );
     Ok(Json(json!({
         "calendar": { "name": cal.name, "slug": cal.slug, "kind": cal.kind, "timezone": cal.timezone,
                       "currency": cal.currency, "hold_minutes": cal.hold_minutes, "settings": cal.settings },
@@ -1429,6 +1445,7 @@ pub async fn public_calendar(
         "resources": resource_json,
         "bundles": bundles,
         "branding": branding,
+        "readiness": { "bookable": bookable_now, "needs": readiness_needs },
     })))
 }
 
