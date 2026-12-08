@@ -840,7 +840,7 @@ TAB_LOADERS['companies'] = async () => {
       let rows = [];
       if (Array.isArray(companies)) {
         rows = companies.slice(0, 50).map(c => [
-          escapeHtml(c.name || '—'),
+          `<span style="cursor:pointer;text-decoration:underline" title="Open this company" onclick="viewCompany('${c.id}')">${escapeHtml(c.name || '—')}</span>`,
           escapeHtml(c.industry || '—'),
           escapeHtml(c.email || '—'),
           escapeHtml(c.website || '—'),
@@ -852,7 +852,8 @@ TAB_LOADERS['companies'] = async () => {
           // the list (src/companies/handlers.rs:21) filters `WHERE is_active = true`, so a rendered
           // row is active by construction and a PATCH that clears it makes the row leave the table
           // (measured live). Removing the column is the honest arm (kanban t_4b1081bf).
-          `<button class="btn btn-ghost btn-xs" onclick="editCompany('${c.id}')">Edit</button>`
+          `<button class="btn btn-ghost btn-xs" onclick="viewCompany('${c.id}')">View</button>` +
+          ` <button class="btn btn-ghost btn-xs" onclick="editCompany('${c.id}')">Edit</button>`
         ]);
       }
       companiesTableEl.innerHTML = dataTable(
@@ -863,3 +864,76 @@ TAB_LOADERS['companies'] = async () => {
       companiesTableEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('your companies'))}</p></div></div>`;
     }
   };
+
+/* A money value as a person reads it. Deals carry their own currency. */
+function coMoney(v, cur) {
+  if (v === null || v === undefined || v === '') return '—';
+  const n = Number(v);
+  if (!isFinite(n)) return '—';
+  const code = (cur || 'USD').toUpperCase();
+  try {
+    return n.toLocaleString(undefined, { style: 'currency', currency: code, maximumFractionDigits: 2 });
+  } catch (e) {
+    return code + ' ' + n.toFixed(2);
+  }
+}
+
+/* The company's own page — WHO WORKS HERE and WHAT IS BEING SOLD TO THEM.
+   The Companies tab used to end at a count and an Edit modal, so the people behind the number and
+   the deals attached to the organisation could not be reached from the company itself.
+   GET /api/companies/{id} carries both lists (src/companies/handlers.rs::get): one round trip. */
+async function viewCompany(id) {
+  let c;
+  try { c = await API.get('/companies/' + encodeURIComponent(id)); }
+  catch (e) { toast('Could not load company: ' + e.message, 'error'); return; }
+  if (!c || !c.id) { toast('Company not found', 'error'); return; }
+
+  const people = Array.isArray(c.contacts) ? c.contacts : [];
+  const deals = Array.isArray(c.deals) ? c.deals : [];
+
+  const facts = [c.industry, c.website, c.phone, c.email]
+    .filter(v => v && String(v).trim())
+    .map(v => escapeHtml(String(v)))
+    .join(' · ');
+  const head = '<div style="margin-bottom:12px;color:var(--text-secondary)">' +
+    (facts || 'No company details yet.') + '</div>' +
+    '<div style="margin-bottom:16px">' +
+    '<strong>' + people.length + '</strong> ' + (people.length === 1 ? 'contact' : 'contacts') +
+    ' · <strong>' + (c.open_deal_count || 0) + '</strong> open ' +
+    ((c.open_deal_count === 1) ? 'deal' : 'deals') +
+    ' worth <strong>' + coMoney(c.open_deal_value, (deals[0] && deals[0].currency) || 'USD') + '</strong>' +
+    '</div>';
+
+  const peopleRows = people.map(p => {
+    const name = ((p.first_name || '') + ' ' + (p.last_name || '')).trim() || '—';
+    return [
+      escapeHtml(name),
+      escapeHtml(p.title || '—'),
+      escapeHtml(p.email || '—'),
+      escapeHtml(p.phone || '—'),
+      '<button class="btn btn-ghost btn-xs" onclick="closeModal();editContact(\'' + p.id + '\')">Open</button>'
+    ];
+  });
+  const peopleHtml = peopleRows.length
+    ? dataTable(['Name', 'Title', 'Email', 'Phone', ''], peopleRows, '')
+    : '<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">No contacts are linked to this company yet. A contact whose company name is this one appears here.</p></div></div>';
+
+  const dealRows = deals.map(d => [
+    escapeHtml(d.name || '—'),
+    escapeHtml(d.stage_name || '—'),
+    escapeHtml(coMoney(d.value, d.currency)),
+    d.is_won ? 'Won' : (d.is_lost ? 'Lost' : 'Open'),
+    escapeHtml(d.expected_close_date || '—')
+  ]);
+  const dealsHtml = dealRows.length
+    ? dataTable(['Deal', 'Stage', 'Value', 'Status', 'Expected close'], dealRows, '')
+    : '<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">No deals for this company yet. A deal created with this company attached is listed here.</p></div></div>';
+
+  showModal(escapeHtml(c.name || 'Company'),
+    head + '<h4 style="margin:4px 0 8px">People</h4>' + peopleHtml +
+    '<h4 style="margin:18px 0 8px">Deals</h4>' + dealsHtml,
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
+    '<button class="btn btn-primary btn-sm" onclick="closeModal();editCompany(\'' + c.id + '\')">Edit company</button>',
+    true);
+}
+window.viewCompany = viewCompany;

@@ -4,6 +4,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde_json::json;
+use sqlx::Row;
 use uuid::Uuid;
 
 use super::models::*;
@@ -114,7 +115,93 @@ pub async fn get(
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::NotFound(format!("Company {} not found", id)))?;
-    Ok(Json(json!(company)))
+
+    // WHO WORKS HERE AND WHAT IS BEING SOLD TO THEM. Until now GET /api/companies/{id} answered
+    // the company row and a count, so the console's Companies tab could list "Acme Widgets Ltd 2
+    // contacts" and nothing else: the two rows behind that number (and every deal attached to the
+    // organisation) were unreachable from the company you were looking at, even though every one of
+    // those routes already existed elsewhere. Measured live 2026-12-08: the tab's only per-row action
+    // was Edit, and `contacts`/`deals` were absent from this payload.
+    //
+    // The people list uses the SAME filters the Contacts tab applies (`tenant_id`, `company_id`,
+    // `is_active = true`), so the number in the row and the rows in this pane cannot disagree.
+    let people = sqlx::query(
+        "SELECT id, first_name, last_name, email, phone, title FROM contacts \
+         WHERE tenant_id = $1 AND company_id = $2 AND is_active = true \
+         ORDER BY first_name, last_name LIMIT 200",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut contacts: Vec<serde_json::Value> = Vec::with_capacity(people.len());
+    for r in people {
+        contacts.push(json!({
+            "id": r.try_get::<Uuid, _>("id")?,
+            "first_name": r.try_get::<String, _>("first_name")?,
+            "last_name": r.try_get::<String, _>("last_name")?,
+            "email": r.try_get::<Option<String>, _>("email")?,
+            "phone": r.try_get::<Option<String>, _>("phone")?,
+            "title": r.try_get::<Option<String>, _>("title")?,
+        }));
+    }
+
+    // Deals live in `opportunities` (the console's "Deals"); the stage name comes from
+    // `pipeline_stages`, so the pane can name the stage without a second round trip. `value` is
+    // numeric on the table and cast to float8 here so it serialises as a number, not a string.
+    let deal_rows = sqlx::query(
+        "SELECT o.id, o.name, o.value::float8 AS value, o.currency, \
+                s.name AS stage_name, o.is_won, o.is_lost, \
+                to_char(o.expected_close_date, 'YYYY-MM-DD') AS expected_close_date \
+           FROM opportunities o \
+           LEFT JOIN pipeline_stages s ON s.id = o.stage_id \
+          WHERE o.tenant_id = $1 AND o.company_id = $2 \
+          ORDER BY (o.is_won OR o.is_lost), o.created_at DESC LIMIT 200",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut deals: Vec<serde_json::Value> = Vec::with_capacity(deal_rows.len());
+    let mut open_deal_count: i64 = 0;
+    let mut open_deal_value: f64 = 0.0;
+    for r in deal_rows {
+        let won = r.try_get::<Option<bool>, _>("is_won")?.unwrap_or(false);
+        let lost = r.try_get::<Option<bool>, _>("is_lost")?.unwrap_or(false);
+        let value: Option<f64> = r.try_get("value")?;
+        if !won && !lost {
+            open_deal_count += 1;
+            if let Some(v) = value {
+                open_deal_value += v;
+            }
+        }
+        deals.push(json!({
+            "id": r.try_get::<Uuid, _>("id")?,
+            "name": r.try_get::<String, _>("name")?,
+            "value": value,
+            "currency": r.try_get::<Option<String>, _>("currency")?,
+            "stage_name": r.try_get::<Option<String>, _>("stage_name")?,
+            "is_won": won,
+            "is_lost": lost,
+            "expected_close_date": r.try_get::<Option<String>, _>("expected_close_date")?,
+        }));
+    }
+
+    // The company's own fields stay at the TOP level (the Edit modal reads `c.name`, `c.email`, …),
+    // and the two lists ride alongside them.
+    let mut body = json!(company);
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("open_deal_count".to_string(), json!(open_deal_count));
+        obj.insert(
+            "open_deal_value".to_string(),
+            json!((open_deal_value * 100.0).round() / 100.0),
+        );
+        obj.insert("contacts".to_string(), json!(contacts));
+        obj.insert("deals".to_string(), json!(deals));
+    }
+    Ok(Json(body))
 }
 
 pub async fn update(
