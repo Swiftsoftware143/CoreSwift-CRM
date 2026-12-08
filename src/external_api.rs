@@ -403,9 +403,13 @@ pub(crate) async fn upsert_contact(
     }
 
     // Upsert by (tenant_id, email) when email present; otherwise insert new.
+    // Case-insensitive since 2026-12-08: the values above are already the contract's form
+    // (`lead_capture::email` lower-cases), but a row written before that carries whatever case the
+    // person typed, and an exact `=` let the SAME lead be inserted twice from two sibling apps —
+    // one pushing "John@Acme.com", the other "john@acme.com".
     if let Some(em) = &email {
         let existing = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM contacts WHERE tenant_id = $1 AND email = $2",
+            "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2)",
         )
         .bind(tenant_id)
         .bind(em)

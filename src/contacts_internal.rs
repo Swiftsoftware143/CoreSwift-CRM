@@ -63,6 +63,50 @@ pub async fn internal_create(
         return Err(AppError::BadRequest("first_name is required".into()));
     }
 
+    // THE CONTRACT'S STORAGE FORM (contract §2, measured live 2026-12-08 on the console door): this
+    // is a CAPTURE door — a sibling app pushing a lead it already captured — so the row it writes
+    // must hold the same bytes the public forms and the import write, or the same person pushed by
+    // two apps (or by an app and by hand) becomes two contacts. `normalize_text` trims/collapses
+    // whitespace; email is lower-cased and shape-checked; phone keeps `+digits`. A value the
+    // contract would refuse is kept trimmed as typed rather than dropped, because this route has no
+    // per-field refusal channel and losing a lead is worse than storing an odd one.
+    let first_name = crate::lead_capture::normalize_text(&first_name);
+    let last_name = crate::lead_capture::normalize_text(&last_name);
+    let email = email.map(|v| {
+        let trimmed = v.trim().to_string();
+        crate::lead_capture::email("Email", &trimmed).unwrap_or(trimmed)
+    });
+    let phone = phone.map(|v| {
+        let trimmed = v.trim().to_string();
+        match crate::lead_capture::phone("Phone", &trimmed) {
+            Ok(Some(clean)) => clean,
+            _ => trimmed,
+        }
+    });
+    let title = title.map(|v| crate::lead_capture::normalize_text(&v));
+
+    // One person, one row (2026-12-08). The values above are now stored in the contract's form, but
+    // rows written before that keep whatever case they were typed in, and the ON CONFLICT below is
+    // an exact column match — so a lead already held as "John@Acme.com" would be inserted a second
+    // time as "john@acme.com". The lookup is case-insensitive and happens BEFORE the insert, so a
+    // repeat push resolves to the row that already owns the address and no duplicate can land.
+    if let Some(email) = &email {
+        let existing: Option<(Uuid,)> = sqlx::query_as(
+            "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(email)
+        .fetch_optional(&s.db)
+        .await?;
+        if let Some((id,)) = existing {
+            return Ok(Json(serde_json::json!({
+                "id": id.to_string(),
+                "first_name": first_name,
+                "last_name": last_name,
+            })));
+        }
+    }
+
     // t_47698f73: a reference that resolves to nothing is no longer storable. The FK column
     // (migration 087) rejects a uuid that names no company at all; it cannot see tenancy, so this
     // rejects a company belonging to another tenant. Here (internal sync, no JWT) the answer is a
@@ -109,7 +153,7 @@ pub async fn internal_create(
             // Already owned by an existing row (or lost the race): hand back the winner's id so
             // the caller's follow-up (list membership + tag) works exactly as on the create path.
             let existing: (Uuid,) = sqlx::query_as(
-                "SELECT id FROM contacts WHERE tenant_id = $1 AND email = $2 LIMIT 1",
+                "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
             )
             .bind(tenant_id)
             .bind(&email)
