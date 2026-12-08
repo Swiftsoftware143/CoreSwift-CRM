@@ -110,21 +110,48 @@ pub async fn handle_tag_provision(
         .trim()
         .to_string();
 
+    // The ADDRESS is a person's data and this line ships to the log aggregator: report its length,
+    // never the value (same rule as the internal-key refusal above).
     tracing::info!(
-        "tag_provision: received for tag={} email={} first={} last={} company={}",
+        "tag_provision: received for tag={} email_len={} first={} last={} company={}",
         req.tag.name,
-        email,
+        email.len(),
         first_name,
         last_name,
         company_name
     );
 
-    // 2. If no email, use a placeholder from the tag + timestamp
-    let lookup_email = if email.is_empty() {
-        format!("fs-provision-{}@placeholder.swift.local", Uuid::new_v4())
-    } else {
-        email.clone()
-    };
+    // 1b. A lead with NO address cannot become a workspace.
+    //
+    // This door used to mint a `fs-provision-<uuid>@placeholder.swift.local` sink for such a lead:
+    // a tenant with no owner, no login and a contact nobody can reach. That row is indistinguishable
+    // from a customer in the operator's Workspaces list — measured 2026-12-07 17:52Z, when two
+    // `FS-LegB` workspaces were minted this way and sat beside real accounts. The SIBLING door
+    // `/api/v1/internal/provision-free-account` already refuses every placeholder address
+    // (`is_placeholder_address`, kanban t_a8bd2860) for the same reason — never mint on an address
+    // that can never receive the credentials — so this is one rule, applied at both doors.
+    // Answered 200 with a self-describing refusal: a capture is not an outage, and the caller gets
+    // the reason instead of a 5xx to retry.
+    if email.is_empty() {
+        tracing::info!(
+            "tag_provision: refused (no_email) tag={} first={} last={} company={} — a workspace needs the address its owner signs in with",
+            req.tag.name,
+            first_name,
+            last_name,
+            company_name
+        );
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "status": "refused",
+                "reason": "no_email",
+                "detail": "A free workspace needs an email address — it is the login its owner signs in with. The lead was not provisioned."
+            })),
+        ));
+    }
+
+    // 2. The address is present (step 1b refused the empty case).
+    let lookup_email = email.clone();
 
     // 3. Check if contact already exists by email
     let existing_contact: Option<(Uuid, Uuid)> = sqlx::query_as(
