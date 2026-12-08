@@ -911,7 +911,8 @@ GET /api/account-match/merges?limit=20</pre>
 Content-Type: application/json
 
 { "name": "Acme Corp", "industry": "Technology", "size": "51-200" }</pre></div>
-      <div class="step"><strong>Link Contacts</strong><p>Companies have no detail page; a contact carries a free-text <code>company</code> field and the Companies list shows a per-company contact count.</p></div>
+      <div class="step"><strong>Link Contacts</strong><p>A contact that names its company is attached to that company's record &mdash; the same company whatever the capitalisation &mdash; so the contact count in the list and the people listed on the company's own page always agree.</p></div>
+      <div class="step"><strong>Open a company</strong><p>Click a company's name, or its <strong>View</strong> button, to open the company's page: its own details, <strong>People</strong> (every linked contact, each one opens in the contact editor) and <strong>Deals</strong> (name, stage, value, status, expected close), with the number of open deals and what they are worth at the top.</p></div>
       <div class="step"><strong>Edit or Delete</strong><p>Soft delete (<code>is_active = false</code>).</p></div>
     </div>
   </div>
