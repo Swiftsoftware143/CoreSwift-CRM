@@ -491,11 +491,20 @@ pub async fn import_contacts(
             .map(|v| v.trim())
             .filter(|v| !v.is_empty());
 
+        // A CONTACT THAT NAMES A COMPANY IS THAT COMPANY'S CONTACT (measured live 2026-12-08): an
+        // imported employer is linked to a company record too, so an imported book fills the
+        // Companies screen exactly like typed contacts do. One get-or-create per row, tenant-scoped
+        // and case-insensitive, so two spellings of one employer never become two organisations.
+        let company_id = match company.as_deref() {
+            Some(name) => crate::companies::ensure_named(&app_state.db, account_id, name).await?,
+            None => None,
+        };
+
         let result: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
             r#"INSERT INTO contacts
-               (id, tenant_id, email, phone, first_name, last_name, company, title, notes,
+               (id, tenant_id, email, phone, first_name, last_name, company, company_id, title, notes,
                 address_line1, address_line2, city, state, postal_code, country, gender, is_active)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,true)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,true)
                RETURNING id"#,
         )
         .bind(Uuid::new_v4())
@@ -505,6 +514,7 @@ pub async fn import_contacts(
         .bind(first_name)
         .bind(last_name)
         .bind(company)
+        .bind(company_id)
         .bind(title)
         .bind(notes)
         .bind(address_line1)

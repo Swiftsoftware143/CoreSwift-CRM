@@ -1,5 +1,8 @@
 pub mod handlers;
+pub mod link;
 pub mod models;
+
+pub use link::ensure_named;
 
 use crate::AppState;
 use axum::{middleware, Router};

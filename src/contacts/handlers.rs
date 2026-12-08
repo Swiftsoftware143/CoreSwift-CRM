@@ -232,6 +232,17 @@ pub async fn create(
         }
     }
 
+    // A CONTACT THAT NAMES A COMPANY IS THAT COMPANY'S CONTACT (measured live 2026-12-08: eleven
+    // contacts named an employer in free text while the companies table held nothing, so the
+    // Companies screen was empty and no deal could link to an organisation the CRM already knew).
+    // When the caller types a company name and names no company id, the name IS the link: get-or-
+    // create it (tenant-scoped, case-insensitive) and store the id. An explicit id still wins.
+    if req.company_id.is_none() {
+        if let Some(name) = req.company.as_deref() {
+            req.company_id = crate::companies::ensure_named(&state.db, account_id, name).await?;
+        }
+    }
+
     // If email is provided, check for existing contact with same email for this tenant
     if let Some(ref email) = req.email {
         if !email.is_empty() {
@@ -466,6 +477,15 @@ pub async fn update(
                 "Company {} not found for this tenant",
                 company_id
             )));
+        }
+    }
+
+    // Same rule as `create`: an edit that types a company name and names no company id links the
+    // contact to that organisation (get-or-create, tenant-scoped, case-insensitive). Measured live
+    // 2026-12-08: the employer lived only in free text, so the Companies screen knew nothing.
+    if req.company_id.is_none() {
+        if let Some(name) = req.company.as_deref() {
+            req.company_id = crate::companies::ensure_named(&state.db, account_id, name).await?;
         }
     }
 
