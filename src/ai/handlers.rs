@@ -1045,12 +1045,22 @@ pub async fn save_provider(
     if r.select.unwrap_or(true) {
         // The choice is written to the workspace's own row, where the CHECK constraint
         // `ai_provider_subscription_owner_only` refuses the owner's subscription for a customer
-        // workspace even if this handler were bypassed.
-        sqlx::query("UPDATE tenants SET ai_provider = $2 WHERE id = $1")
+        // workspace even if this handler were bypassed. A constraint that fires is still a refusal
+        // a person must be able to READ: without this arm it surfaced as a bare 500 "Database
+        // error" (measured live 2026-12-08), which reads as a broken app rather than as a rule.
+        let written = sqlx::query("UPDATE tenants SET ai_provider = $2 WHERE id = $1")
             .bind(tid)
             .bind(&provider.key)
             .execute(&s.db)
-            .await?;
+            .await;
+        if let Err(e) = written {
+            if e.to_string()
+                .contains("ai_provider_subscription_owner_only")
+            {
+                return Err(AppError::ForbiddenReason(provider.owner_only_sentence()));
+            }
+            return Err(AppError::Database(e));
+        }
     }
 
     // Read back through the mask, so the response says exactly what the screen will show next.

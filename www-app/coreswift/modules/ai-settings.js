@@ -183,7 +183,7 @@ async function aiSetSave() {
     if (baseEl) body.base_url = baseEl.value.trim();
     // A blank key field means "keep what is stored" — never overwrite a working key with nothing.
     if (keyEl && keyEl.value.trim()) body.api_key = keyEl.value.trim();
-    const res = await API.post('/ai/provider', body);
+    const res = await API.post('/ai/providers', body);
     if (out) {
       out.innerHTML = '<p style="color:var(--success,#10b981);margin:0">Saved. ' + escapeHtml(item.label) +
         ' is now the provider for this workspace' +
