@@ -602,7 +602,14 @@ fn audit_draft(
             if j < chars.len() {
                 let key: String = chars[i + 2..j].iter().collect();
                 let key = key.trim().to_string();
-                if crate::merge_tokens::is_known(&key) {
+                // KNOWN means "in the catalogue" (or a legacy bare name), not "starts with a known
+                // namespace": `{{business.nope}}` begins with `business.` but no value can ever fill
+                // it, so it is unresolved and must be named rather than passed off as a token.
+                let in_catalogue = crate::merge_tokens::known_tokens()
+                    .iter()
+                    .any(|t| *t == key.as_str());
+                let legacy = crate::merge_tokens::LEGACY.contains(&key.as_str());
+                if in_catalogue || legacy {
                     tokens_used.push(key);
                 } else {
                     unresolved.push(key);
