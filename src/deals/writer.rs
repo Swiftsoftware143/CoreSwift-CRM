@@ -72,7 +72,7 @@ pub async fn find_or_create_contact(
     name: Option<&str>,
     phone: Option<&str>,
 ) -> Result<Option<Uuid>, AppError> {
-    resolve_contact(state, tenant, None, Some(email), name, phone).await
+    resolve_contact(state, tenant, None, Some(email), name, phone, None).await
 }
 
 pub async fn write_custom_fields_pub(
@@ -335,7 +335,19 @@ async fn resolve_contact(
     email: Option<&str>,
     name: Option<&str>,
     phone: Option<&str>,
+    company_id: Option<Uuid>,
 ) -> Result<Option<Uuid>, AppError> {
+    // THE DEAL'S COMPANY IS THE PERSON'S EMPLOYER (measured live 2026-12-08): this door used to
+    // insert the contact with no employer at all, so a person first known through a deal was
+    // missing from that company's own page (the pane lists `contacts.company_id`). Resolve the
+    // couple through the tenant-scoped reader the other write doors use, so a foreign uuid simply
+    // does not match and nothing is stored.
+    let deal_company: Option<(Uuid, String)> = match company_id {
+        Some(cid) => crate::contacts::company_name_of_tenant(&state.db, cid, tenant_id)
+            .await?
+            .map(|n| (cid, n)),
+        None => None,
+    };
     if let Some(id) = contact_id {
         let ok: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM contacts WHERE id = $1 AND tenant_id = $2)",
@@ -360,6 +372,23 @@ async fn resolve_contact(
     .fetch_optional(&state.db)
     .await?
     {
+        // An existing person the deal just named: fill ONLY what is empty, so a link the workspace
+        // already had is never re-pointed by a deal.
+        if let Some((cid, cname)) = deal_company.as_ref() {
+            sqlx::query(
+                "UPDATE contacts SET
+                    company_id = COALESCE(company_id, $3),
+                    company    = COALESCE(NULLIF(btrim(company), ''), $4),
+                    updated_at = NOW()
+                  WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tenant_id)
+            .bind(*cid)
+            .bind(cname)
+            .execute(&state.db)
+            .await?;
+        }
         return Ok(Some(id));
     }
     let (first, last) = match name.map(str::trim).filter(|n| !n.is_empty()) {
@@ -371,8 +400,8 @@ async fn resolve_contact(
     };
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, source, created_at, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'deal',NOW(),NOW())
+        "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company, company_id, source, created_at, updated_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'deal',NOW(),NOW())
          ON CONFLICT (tenant_id, email) WHERE email IS NOT NULL DO NOTHING",
     )
     .bind(id)
@@ -381,6 +410,8 @@ async fn resolve_contact(
     .bind(&last)
     .bind(email)
     .bind(phone)
+    .bind(deal_company.as_ref().map(|(_, n)| n))
+    .bind(deal_company.as_ref().map(|(c, _)| *c))
     .execute(&state.db)
     .await?;
     Ok(Some(
@@ -1117,6 +1148,8 @@ pub async fn upsert(
         req.contact_email.as_deref(),
         req.contact_name.as_deref(),
         req.contact_phone.as_deref(),
+        req.company_id
+            .or_else(|| existing.as_ref().and_then(|d| d.company_id)),
     )
     .await?;
 
