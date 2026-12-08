@@ -1277,7 +1277,6 @@ pub async fn summarize_message(
         tenant_id,
         "email_summary",
         "deepseek",
-        &mk,
         system,
         &user,
     )

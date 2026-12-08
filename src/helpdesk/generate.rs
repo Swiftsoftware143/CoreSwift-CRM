@@ -172,7 +172,6 @@ pub async fn generate(
         tenant_id,
         "ticket_draft",
         "deepseek",
-        &mk,
         &system,
         &user,
     )

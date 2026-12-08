@@ -325,7 +325,6 @@ pub async fn compose_for_contact(
         crate::ai::router::ai_compose_follow_up(
             db,
             tid,
-            &mk,
             &name,
             &name, // business_name same as contact name for now
             context,
@@ -653,7 +652,6 @@ pub async fn assistant(
         tid,
         "email_assistant",
         "deepseek",
-        &mk,
         system,
         &user_prompt,
     )
@@ -777,4 +775,411 @@ pub async fn usage(
         "platform_key_available": platform_available,
         "ai_running": has_own_key || platform_available,
     })))
+}
+
+// ────────────────────────────────────────────────────────────────────────────────────────────────
+// PROVIDER REGISTRY SCREEN (kanban t_252d5e94): Settings -> AI
+//
+// David, 2026-12-08: "give them multiple options not just Claude but deep seek Kimi, Gemini pretty
+// much all the major ones." Three routes back the screen, and every one of them is scoped to the
+// account on the token:
+//
+//   GET  /api/ai/providers  the registry + this workspace's state (never the key itself)
+//   POST /api/ai/provider   choose a provider, save its model / base URL / key
+//   POST /api/ai/test       one cheap real call, answered with the provider's own words
+//
+// The owner-only Claude subscription is REFUSED here with a sentence for a customer workspace. It is
+// not hidden from the dropdown and it is not a 404 — a control that is merely hidden is not an
+// enforcement, and a customer who is told the reason can choose an API key instead of guessing.
+// ────────────────────────────────────────────────────────────────────────────────────────────────
+
+#[derive(Debug, serde::Deserialize)]
+pub struct SaveAiProviderRequest {
+    /// The registry key: openai, deepseek, moonshot, google, xai, mistral, groq, openrouter,
+    /// together, perplexity, custom, anthropic, claude_subscription.
+    pub provider: String,
+    /// Write-only. Never read back. Submitting the MASK the screen showed keeps the stored key.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// The model to use. Omitted/blank = the registry's default for this provider.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Only honoured for a provider whose registry row says the base URL is editable (custom/local).
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// True (default) also makes this the workspace's chosen provider.
+    #[serde(default)]
+    pub select: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct TestAiProviderRequest {
+    /// Defaults to the workspace's chosen provider.
+    #[serde(default)]
+    pub provider: Option<String>,
+}
+
+/// `GET /api/ai/providers` — every provider the registry knows, plus what THIS workspace has set.
+///
+/// The key is never present: `key_masked` is the same three-and-three mask the credential screens use,
+/// and `key_set` is the boolean a screen actually needs.
+pub async fn providers(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::auth::middleware::require_account_admin(&c)?;
+    use sqlx::Row;
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let owner = crate::ai::registry::is_owner_workspace(&s.db, tid).await;
+    let registry = crate::ai::registry::all(&s.db).await;
+
+    let chosen: Option<String> =
+        sqlx::query_scalar::<_, Option<String>>("SELECT ai_provider FROM tenants WHERE id = $1")
+            .bind(tid)
+            .fetch_optional(&s.db)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+
+    let rows = sqlx::query(
+        "SELECT provider, api_key, base_url, model, is_active
+           FROM provider_keys
+          WHERE tenant_id = $1",
+    )
+    .bind(tid)
+    .fetch_all(&s.db)
+    .await
+    .unwrap_or_default();
+
+    let mut items = Vec::with_capacity(registry.len());
+    for p in &registry {
+        let row = rows
+            .iter()
+            .find(|r| r.get::<String, _>("provider").eq_ignore_ascii_case(&p.key));
+
+        let (key_set, key_masked, workspace_base_url, model, is_active) = match row {
+            Some(r) => {
+                let sealed: String = r.get("api_key");
+                let plain = crate::secret_box::open(tid, &sealed);
+                let key_set = !plain.trim().is_empty();
+                (
+                    key_set,
+                    if key_set {
+                        crate::provider_keys::handlers::mask_key(&plain)
+                    } else {
+                        String::new()
+                    },
+                    r.try_get::<Option<String>, _>("base_url").ok().flatten(),
+                    r.try_get::<Option<String>, _>("model").ok().flatten(),
+                    r.try_get::<bool, _>("is_active").ok().unwrap_or(true),
+                )
+            }
+            None => (false, String::new(), None, None, true),
+        };
+
+        // The platform credential is what makes the AI work out of the box; a screen that hid that
+        // would leave an owner wondering why calls succeed with no key of their own.
+        let platform_key = crate::provider_keys::platform_key_for(&p.key).is_some();
+        let refused = p.owner_only && !owner;
+
+        items.push(json!({
+            "key": p.key,
+            "label": p.label,
+            "adapter": p.adapter,
+            "note": p.note,
+            "models": p.models,
+            "model_default": p.model_default,
+            "model": model,
+            "base_url": p.base_url,
+            "base_url_editable": p.base_url_editable,
+            "workspace_base_url": workspace_base_url,
+            "key_set": key_set,
+            "key_masked": key_masked,
+            "key_required": p.key_required,
+            "owner_only": p.owner_only,
+            "selectable": !refused,
+            "refused_reason": if refused { Some(p.owner_only_sentence()) } else { None },
+            "chosen": chosen.as_deref().map(|c| c.eq_ignore_ascii_case(&p.key)).unwrap_or(false),
+            "configured": if p.key_required { key_set } else { owner },
+            "on_platform_key": platform_key && !key_set && !p.owner_only,
+            "is_active": is_active,
+        }));
+    }
+
+    Ok(Json(json!({
+        "chosen": chosen,
+        "owner_workspace": owner,
+        "items": items,
+    })))
+}
+
+/// `POST /api/ai/provider` — save this workspace's choice: provider, model, key, base URL.
+///
+/// One write path for all four fields, because the screen has one Save. The key is sealed with the
+/// same `secret_box` the credential screens use, and a submitted MASK keeps the stored key (the screen
+/// round-trips what it showed).
+pub async fn save_provider(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(r): Json<SaveAiProviderRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::auth::middleware::require_account_admin(&c)?;
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let provider = crate::ai::registry::get(&s.db, r.provider.trim())
+        .await
+        .ok_or_else(|| {
+            AppError::Validation(format!(
+                "'{}' is not an AI provider this app knows.",
+                r.provider
+            ))
+        })?;
+
+    // THE OWNER-ONLY DOOR, shut in the handler. The dropdown still shows it (with its sentence) so a
+    // customer can read WHY, but a request that asks for it is refused here, not merely discouraged.
+    if provider.owner_only && !crate::ai::registry::is_owner_workspace(&s.db, tid).await {
+        return Err(AppError::ForbiddenReason(provider.owner_only_sentence()));
+    }
+
+    let submitted_key = r
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(|k| k.to_string());
+
+    let existing: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT api_key, base_url, model FROM provider_keys WHERE tenant_id = $1 AND provider = $2",
+    )
+    .bind(tid)
+    .bind(&provider.key)
+    .fetch_optional(&s.db)
+    .await?;
+
+    // A round-tripped mask is not a key: keep what is stored.
+    let key_after = match (&submitted_key, &existing) {
+        (Some(submitted), Some((stored, _, _))) => {
+            let plain = crate::secret_box::open(tid, stored);
+            if !plain.trim().is_empty()
+                && crate::provider_keys::handlers::mask_key(&plain) == *submitted
+            {
+                stored.clone()
+            } else {
+                crate::secret_box::seal(tid, submitted)?
+            }
+        }
+        (Some(submitted), None) => crate::secret_box::seal(tid, submitted)?,
+        (None, Some((stored, _, _))) => stored.clone(),
+        (None, None) => String::new(),
+    };
+
+    if provider.key_required && key_after.trim().is_empty() {
+        return Err(AppError::Validation(format!(
+            "Paste your {} API key first — without a key there is nothing to call.",
+            provider.label
+        )));
+    }
+
+    // The base URL belongs to the provider unless its row says the customer may set it.
+    let base_url = match r
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        Some(b) if provider.base_url_editable => {
+            if !(b.starts_with("http://") || b.starts_with("https://")) {
+                return Err(AppError::Validation(
+                    "The base URL must start with http:// or https:// — that is where the app will send the request."
+                        .into(),
+                ));
+            }
+            Some(b.trim_end_matches('/').to_string())
+        }
+        Some(_) => existing.as_ref().and_then(|(_, b, _)| b.clone()),
+        None => existing.as_ref().and_then(|(_, b, _)| b.clone()),
+    };
+
+    if provider.key == "custom" && base_url.as_deref().unwrap_or("").is_empty() {
+        return Err(AppError::Validation(
+            "Give the custom endpoint's base URL (for example http://127.0.0.1:8080/v1) and the model it serves."
+                .into(),
+        ));
+    }
+
+    let model = r
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(|m| m.to_string())
+        .or_else(|| existing.as_ref().and_then(|(_, _, m)| m.clone()));
+
+    if provider.key == "custom" && model.as_deref().unwrap_or("").is_empty() {
+        return Err(AppError::Validation(
+            "Name the model your custom endpoint serves (for example llama-3.2-1b-instruct)."
+                .into(),
+        ));
+    }
+
+    sqlx::query(
+        "INSERT INTO provider_keys (tenant_id, provider, api_key, base_url, model, is_active, scope)
+         VALUES ($1, $2, $3, $4, $5, true, 'tenant')
+         ON CONFLICT (tenant_id, provider) DO UPDATE
+            SET api_key = EXCLUDED.api_key,
+                base_url = COALESCE(EXCLUDED.base_url, provider_keys.base_url),
+                model = COALESCE(EXCLUDED.model, provider_keys.model),
+                is_active = true,
+                updated_at = now()",
+    )
+    .bind(tid)
+    .bind(&provider.key)
+    .bind(&key_after)
+    .bind(&base_url)
+    .bind(&model)
+    .execute(&s.db)
+    .await?;
+
+    if r.select.unwrap_or(true) {
+        // The choice is written to the workspace's own row, where the CHECK constraint
+        // `ai_provider_subscription_owner_only` refuses the owner's subscription for a customer
+        // workspace even if this handler were bypassed.
+        sqlx::query("UPDATE tenants SET ai_provider = $2 WHERE id = $1")
+            .bind(tid)
+            .bind(&provider.key)
+            .execute(&s.db)
+            .await?;
+    }
+
+    // Read back through the mask, so the response says exactly what the screen will show next.
+    let stored: Option<String> = sqlx::query_scalar(
+        "SELECT api_key FROM provider_keys WHERE tenant_id = $1 AND provider = $2",
+    )
+    .bind(tid)
+    .bind(&provider.key)
+    .fetch_optional(&s.db)
+    .await?;
+    let plain = stored
+        .map(|s| crate::secret_box::open(tid, &s))
+        .unwrap_or_default();
+
+    Ok(Json(json!({
+        "provider": provider.key,
+        "label": provider.label,
+        "key_set": !plain.trim().is_empty(),
+        "key_masked": if plain.trim().is_empty() { String::new() } else { crate::provider_keys::handlers::mask_key(&plain) },
+        "model": model,
+        "base_url": base_url,
+        "chosen": r.select.unwrap_or(true),
+    })))
+}
+
+/// `POST /api/ai/test` — one cheap REAL call, printed with the provider's own words.
+///
+/// A screen that says "Saved" and never calls anything is how a customer ends up believing the AI is
+/// on when their key is wrong. This makes the smallest call the provider allows and answers with its
+/// text, or with its refusal, verbatim.
+pub async fn test_provider(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(r): Json<TestAiProviderRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::auth::middleware::require_account_admin(&c)?;
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let wanted = match r
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(p) => p.to_string(),
+        None => {
+            sqlx::query_scalar::<_, Option<String>>("SELECT ai_provider FROM tenants WHERE id = $1")
+                .bind(tid)
+                .fetch_optional(&s.db)
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+                .unwrap_or_else(|| "deepseek".to_string())
+        }
+    };
+
+    // A refusal here is a 400/403 with the same sentence the screen showed, never a silent no-op.
+    let rt = match crate::ai::registry::runtime_for(&s.db, tid, &wanted).await {
+        Ok(rt) => rt,
+        Err(sentence) => {
+            let refused_owner_only = sentence.contains("not available to a customer workspace");
+            return Err(if refused_owner_only {
+                AppError::ForbiddenReason(sentence)
+            } else {
+                AppError::BadRequest(sentence)
+            });
+        }
+    };
+
+    let started = std::time::Instant::now();
+    let system =
+        "You are a connectivity test for an email assistant. Answer in one short sentence.";
+    let user = "Reply with: my model is working.";
+    let outcome = crate::ai::registry::draft(tid, &rt, system, user, 32).await;
+    let ms = started.elapsed().as_millis() as i64;
+
+    let provider = rt.provider.key.clone();
+    let model = rt.model.clone();
+    let on_platform = rt.on_platform;
+
+    match outcome {
+        Ok(answer) => {
+            crate::ai::router::record_usage(
+                &s.db,
+                tid,
+                "provider_test",
+                &provider,
+                &model,
+                answer.tokens_in,
+                answer.tokens_out,
+                on_platform,
+                true,
+                None,
+            )
+            .await;
+            Ok(Json(json!({
+                "ok": true,
+                "provider": provider,
+                "label": rt.provider.label,
+                "model": model,
+                "answer": answer.text,
+                "ms": ms,
+                "platform_key": on_platform,
+            })))
+        }
+        Err(e) => {
+            crate::ai::router::record_usage(
+                &s.db,
+                tid,
+                "provider_test",
+                &provider,
+                &model,
+                0,
+                0,
+                on_platform,
+                false,
+                Some(&e),
+            )
+            .await;
+            Ok(Json(json!({
+                "ok": false,
+                "provider": provider,
+                "label": rt.provider.label,
+                "model": model,
+                "error": e,
+                "ms": ms,
+                "platform_key": on_platform,
+            })))
+        }
+    }
 }

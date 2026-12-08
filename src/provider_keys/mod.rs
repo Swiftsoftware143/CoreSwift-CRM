@@ -73,17 +73,28 @@ impl ModelKeys {
 ///
 /// Read once per call rather than cached: a key rotated into the environment takes effect without a
 /// restart, and this runs a handful of times a minute at most, never in a hot loop.
-fn platform_key(provider: &str) -> Option<String> {
-    let var = match provider {
-        "deepseek" => "DEEPSEEK_API_KEY",
-        "openai" => "OPENAI_API_KEY",
-        "anthropic" => "ANTHROPIC_API_KEY",
-        _ => return None,
+///
+/// The provider list is the REGISTRY's (`ai_providers`), not a literal here: a provider someone adds
+/// a row for is one the platform fallback can also answer with, as long as its env var is set. The
+/// variable name is `{PROVIDER}_API_KEY` with Google's own names for Gemini, since Google never
+/// called a key `GOOGLE_API_KEY` in its AI docs.
+pub fn platform_key_for(provider: &str) -> Option<String> {
+    let p = provider.to_ascii_lowercase();
+    let names: Vec<String> = match p.as_str() {
+        "google" | "gemini" => vec!["GEMINI_API_KEY".into(), "GOOGLE_API_KEY".into()],
+        // The owner's subscription is not a key; the bridge authenticates itself.
+        "claude_subscription" => return None,
+        other => vec![format!(
+            "{}_API_KEY",
+            other.to_ascii_uppercase().replace('-', "_")
+        )],
     };
-    std::env::var(var)
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    names.iter().find_map(|var| {
+        std::env::var(var)
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    })
 }
 
 pub async fn model_keys(
@@ -99,14 +110,16 @@ pub async fn model_keys_with_source(db: &sqlx::PgPool, tenant_id: uuid::Uuid) ->
 
     let mut map = HashMap::new();
 
-    // ONLY model providers. The table holds every credential an account owns — mailgun, telnyx, and the
-    // model keys — and the first version of this query took all of them, so an account with a mail key
-    // "had a model key" and every AI call failed at a provider that was never configured.
+    // ONLY model providers — the ones in the AI REGISTRY (`ai_providers`). The table holds every
+    // credential an account owns (mailgun, telnyx, stripe, and the model keys), and the first version
+    // of this query took all of them, so an account with a mail key "had a model key" and every AI call
+    // failed at a provider that was never configured. The second version listed four names here in
+    // Rust; the list is the registry's now, so a provider added as a row is usable immediately.
     let rows: Vec<(uuid::Uuid, String, String)> = sqlx::query_as(
-        "SELECT tenant_id, provider, api_key FROM provider_keys
-          WHERE tenant_id = $1 AND is_active AND api_key <> ''
-            AND lower(provider) IN ('deepseek', 'openai', 'anthropic', 'claude')
-          ORDER BY updated_at DESC",
+        "SELECT pk.tenant_id, pk.provider, pk.api_key FROM provider_keys pk
+           JOIN ai_providers ap ON ap.key = lower(pk.provider)
+          WHERE pk.tenant_id = $1 AND pk.is_active AND pk.api_key <> ''
+          ORDER BY pk.updated_at DESC",
     )
     .bind(tenant_id)
     .fetch_all(db)
@@ -142,15 +155,29 @@ pub async fn model_keys_with_source(db: &sqlx::PgPool, tenant_id: uuid::Uuid) ->
 
     // THE PLATFORM FALLBACK, applied per provider and only where the account has nothing. Recorded in
     // `platform`, so a call made with our credential is billed to us in the usage table instead of
-    // disappearing into a customer's totals.
+    // disappearing into a customer's totals. Tried for every registry provider the platform holds a
+    // credential for — the day we add a platform key for another provider, it answers with no code
+    // change here. The owner-only bridge is excluded: it is not a platform credential for customers.
     let mut platform = std::collections::HashSet::new();
-    for provider in ["deepseek", "openai", "anthropic"] {
-        if map.contains_key(provider) {
+    let registry_keys: Vec<String> =
+        sqlx::query_scalar("SELECT key FROM ai_providers WHERE NOT owner_only ORDER BY sort_order")
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+    if registry_keys.is_empty() {
+        // Fail visibly rather than silently: an unreadable registry used to be indistinguishable from
+        // "no platform key", which is exactly the silent-AI-is-off state this whole path exists to end.
+        tracing::warn!(
+            "the AI provider registry is empty — no platform model credential can be used"
+        );
+    }
+    for provider in registry_keys {
+        if map.contains_key(&provider) {
             continue;
         }
-        if let Some(key) = platform_key(provider) {
-            map.insert(provider.to_string(), key);
-            platform.insert(provider.to_string());
+        if let Some(key) = platform_key_for(&provider) {
+            map.insert(provider.clone(), key);
+            platform.insert(provider);
         }
     }
 

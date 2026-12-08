@@ -308,7 +308,6 @@ never the person's name or details.\n- The title is the question in the customer
         tenant_id,
         "ticket_learn",
         "deepseek",
-        &mk,
         system,
         &user,
     )

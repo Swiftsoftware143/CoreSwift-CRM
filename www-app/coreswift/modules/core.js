@@ -784,6 +784,9 @@ const SETTINGS_MENU = [
   // modal, and once the banner was dismissed the plan list was unreachable. It belongs in
   // the tenant's own Settings.
   { id:'billing', icon:'💳', label:'Billing & Plans' },
+  // SETTINGS -> AI (kanban t_252d5e94): the provider registry screen — provider, model, key,
+  // base URL for a custom endpoint, a Test that makes one real call, and the usage line.
+  { id:'ai-settings', icon:'🧠', label:'AI' },
   { id:'integrations', icon:'🔌', label:'Integration Center' },
   // The visual field mapper (spec: docs/coreswift-data-mapping-spec-2026-11-13.md).
   // It sits with the Integration Center because it consumes the same per-app connections.
@@ -1088,7 +1091,7 @@ async function checkPlan() {
   // sidebar shows no badge, never a guess.
   const PLAN_LOCK_TABS = {
     account_match: ['duplicates'],
-    ai_enabled: ['lead-scoring', 'ai-assistant'],
+    ai_enabled: ['lead-scoring', 'ai-assistant', 'ai-settings'],
     // NOT 'rules' any more (David, 2026-12-04): the Rules screen is reachable on EVERY plan because
     // the default follow-up cadence lives on it and runs from day one. A "Upgrade" badge on a screen
     // whose first card says "already running" teaches the customer the cadence is locked too. The

@@ -15,6 +15,7 @@
 pub mod engine;
 pub mod handlers;
 pub mod models;
+pub mod registry;
 pub mod router;
 
 use crate::AppState;
@@ -35,6 +36,13 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/assistant", axum::routing::post(handlers::assistant))
         // What the AI cost this account, and whether our credential paid. Beside the features that spend it.
         .route("/usage", axum::routing::get(handlers::usage))
+        // THE PROVIDER REGISTRY SCREEN (kanban t_252d5e94). Settings -> AI: which providers exist,
+        // which one this workspace chose, its model / base URL / key, and a Test that calls it.
+        .route(
+            "/providers",
+            axum::routing::get(handlers::providers).post(handlers::save_provider),
+        )
+        .route("/test", axum::routing::post(handlers::test_provider))
         // Plan gating — the admin controls this module per plan
         // (the module & feature registry is the source of truth for the admin UI — see src/module_registry).
         .layer(axum::middleware::from_fn_with_state(
