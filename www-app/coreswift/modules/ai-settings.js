@@ -221,7 +221,9 @@ async function aiSetTest() {
       out.innerHTML = '<div style="border-left:3px solid var(--success,#10b981);padding-left:10px">' +
         '<p style="margin:0 0 4px"><strong>' + escapeHtml(res.label || item.label) + '</strong> answered in ' +
         escapeHtml(String(res.ms || 0)) + ' ms on <code>' + escapeHtml(res.model || '') + '</code>' +
-        (res.platform_key ? ' (the platform\'s own key)' : '') + ':</p>' +
+        (res.provider === 'claude_subscription'
+          ? ' (on the owner\'s own subscription)'
+          : (res.platform_key ? ' (the platform\'s own key)' : '')) + ':</p>' +
         '<p style="margin:0;white-space:pre-wrap">' + escapeHtml(res.answer || '') + '</p></div>';
     } else {
       out.innerHTML = '<div style="border-left:3px solid var(--error);padding-left:10px">' +
