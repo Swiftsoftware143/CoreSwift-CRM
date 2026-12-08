@@ -336,6 +336,31 @@
     return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) +
       ' · ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   }
+  /* HOW LONG THE APPOINTMENT IS (2026-12-08). Every tile and summary line showed only the START
+     ("Tue, Dec 8 · 9:15 AM"), so a customer comparing a 30-minute call against a 45-minute one had
+     to guess the length — the one number that decides whether the time fits their day. The
+     availability payload has always carried `ends_at`, so the label now reads the range
+     ("9:15 – 9:45 AM"). The same-day guard keeps a multi-day range reading as its start date,
+     and a missing/short end falls back to the start-only label rather than inventing a time. */
+  function timeParts(d) {
+    var s = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }).trim();
+    var m = /^(.*?)\s*(AM|PM)$/i.exec(s);
+    return m ? { hm: m[1].trim(), ap: m[2].toUpperCase() } : { hm: s, ap: '' };
+  }
+  function whenLabel(a) {
+    var start = a && a.starts_at;
+    if (!start) return '';
+    var end = a.ends_at;
+    if (!end) return dayLabel(start);
+    var s = new Date(start), e = new Date(end);
+    if (isNaN(s) || isNaN(e) || e.getTime() <= s.getTime()) return dayLabel(start);
+    if (s.toDateString() !== e.toDateString()) return dayLabel(start);
+    var sp = timeParts(s), ep = timeParts(e);
+    var range = sp.ap === ep.ap
+      ? sp.hm + ' \u2013 ' + ep.hm + ' ' + ep.ap
+      : sp.hm + ' ' + sp.ap + ' \u2013 ' + ep.hm + ' ' + ep.ap;
+    return s.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + ' · ' + range;
+  }
   // WHICH CLOCK IS THE VISITOR READING (2026-12-05). Every time on this page renders in the
   // VISITOR's own zone (`toLocaleTimeString` with no zone), while the owner defines the calendar
   // in the zone the server stored (`booking_calendars.timezone`, carried here as `cal.timezone`).
@@ -810,7 +835,7 @@
         '<span class="tick">✓</span>' +
         (sold ? '<span class="sold">Booked</span>' : '') +
         '<span class="placement">' + esc(placement) + '</span>' +
-        '<span class="when">' + esc(dayLabel(a.starts_at)) + '</span>' +
+        '<span class="when">' + esc(whenLabel(a)) + '</span>' +
         (zonesDiffer() ? '<span class="meta" style="font-size:11.5px;opacity:.8">' + esc(zoneShort(calZone())) + ': ' + esc(labelInZone(a.starts_at, calZone())) + '</span>' : '') +
         (sub ? '<span class="meta" style="font-size:12px">' + esc(sub) + '</span>' : '') +
         '<span class="meta">' + (a.remaining > 1 ? a.remaining + ' places left' : 'One place') + '</span>' +
@@ -824,7 +849,7 @@
 
     var lines = picked.length ? picked.map(function (a) {
       return '<div class="line"><span><b>' + esc(a.resource_name || res[a.resource_id] || 'Slot') + '</b><br>' +
-        '<span style="color:#64748b;font-size:12px">' + esc(dayLabel(a.starts_at)) + esc(zoneSuffix(a.starts_at)) + '</span></span>' +
+        '<span style="color:#64748b;font-size:12px">' + esc(whenLabel(a)) + esc(zoneSuffix(a.starts_at)) + '</span></span>' +
         '<span style="display:flex;gap:8px;align-items:center">' + moneyOrFree(a.price_cents) +
         '<button class="x" title="Remove" onclick="BKUI.toggle(\'' + keyOf(a) + '\')">×</button></span></div>';
     }).join('') : '<p class="hint" style="margin:0">Nothing picked yet — tap a slot.</p>';
@@ -1152,7 +1177,7 @@
       '<div class="ref">' + esc(order.id || '') + '</div>' +
       '<ul>' +
         picked.map(function (p) {
-          return '<li><b>' + esc(p.resource_name || p.label || 'Slot') + '</b> — ' + esc(dayLabel(p.starts_at)) + esc(zoneSuffix(p.starts_at)) + ' · ' + moneyOrFree(p.price_cents) + '</li>';
+          return '<li><b>' + esc(p.resource_name || p.label || 'Slot') + '</b> — ' + esc(whenLabel(p)) + esc(zoneSuffix(p.starts_at)) + ' · ' + moneyOrFree(p.price_cents) + '</li>';
         }).join('') +
         '<li>Total: <b>' + moneyOrFree(order.total_cents) + '</b></li>' +
       '</ul>' +
