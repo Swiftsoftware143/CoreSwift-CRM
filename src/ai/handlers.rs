@@ -1456,3 +1456,76 @@ pub async fn test_provider(
         }
     }
 }
+
+#[cfg(test)]
+mod draft_audit_tests {
+    use super::audit_draft;
+    use crate::merge_tokens::ContactVars;
+
+    fn contact() -> ContactVars {
+        ContactVars {
+            first_name: "John".into(),
+            last_name: "Smith".into(),
+            email: "john@example.invalid".into(),
+            phone: "+1 305 555 0199".into(),
+            company: "Northwind".into(),
+            job_title: String::new(),
+        }
+    }
+
+    /// The acceptance shape (kanban t_f88afff0): a draft that uses the tokens raises NO flag, so the
+    /// operator is not nagged about a draft that is already correct.
+    #[test]
+    fn a_tokenized_draft_raises_no_flags() {
+        let answer = "Hi {{contact.first_name}},\n\nThanks for reaching out — Dana will follow up \
+                      from {{business.name}} shortly.\n\n{{sender.name}}";
+        let (flags, tokens_used, unresolved) = audit_draft(answer, Some(&contact()), "Northwind");
+        assert!(flags.is_empty(), "flags: {flags:?}");
+        assert!(unresolved.is_empty(), "unresolved: {unresolved:?}");
+        assert!(tokens_used.contains(&"contact.first_name".to_string()));
+        assert!(tokens_used.contains(&"business.name".to_string()));
+        assert!(tokens_used.contains(&"sender.name".to_string()));
+    }
+
+    /// The literal the task names: `Hi John,` must come back as a flag naming the token that would
+    /// have carried it — flagged, never silently rewritten.
+    #[test]
+    fn a_literal_first_name_is_flagged() {
+        let (flags, _, _) = audit_draft(
+            "Hi John,\n\nThanks for your note.",
+            Some(&contact()),
+            "Northwind",
+        );
+        assert!(
+            flags.iter().any(|f| f["kind"] == "personal_name"
+                && f["suggested_token"] == "{{contact.first_name}}"),
+            "flags: {flags:?}"
+        );
+    }
+
+    /// A typed phone number is the other literal the task names (the Business Profile owns it).
+    #[test]
+    fn a_literal_phone_number_is_flagged() {
+        let (flags, _, _) = audit_draft(
+            "Call me on +1 305 555 0123 any time.",
+            Some(&contact()),
+            "Northwind",
+        );
+        assert!(
+            flags.iter().any(|f| f["kind"] == "phone_number"),
+            "flags: {flags:?}"
+        );
+    }
+
+    /// A token the catalogue does not know is reported as unresolved instead of being mailed as
+    /// literal braces.
+    #[test]
+    fn an_unknown_token_is_unresolved() {
+        let (_, _, unresolved) = audit_draft(
+            "Hi {{contact.first_name}}, see {{business.nope}}",
+            Some(&contact()),
+            "",
+        );
+        assert_eq!(unresolved, vec!["business.nope".to_string()]);
+    }
+}
