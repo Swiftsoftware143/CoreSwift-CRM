@@ -316,6 +316,21 @@ function showApp() {
   paintAvatar();
   renderSidebar();
   switchTab('dashboard');
+  // A link to one console module (?tab=<id>) must open THAT module. The sidebar
+  // buttons call switchTab(id) directly, so a deep link was the only way in that silently fell back
+  // to Dashboard — measured live 2026-12-08 on admin.coreswiftcrm.com: /?tab=tenants answered
+  // "Dashboard", while clicking the same nav item answered "Workspaces". Honour the id only when it
+  // is one THIS sidebar publishes (the same registries renderSidebar paints, with the ADMIN block
+  // gated exactly as it is there), so an unknown or unauthorized id still lands on Dashboard and a
+  // module page can never reach a screen the operator could not click.
+  try {
+    const wanted = new URLSearchParams(window.location.search).get('tab');
+    const lists = (typeof isPlatformUser === 'function' && isPlatformUser())
+      ? [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU]
+      : [...MENU, ...SETTINGS_MENU];
+    const known = lists.flatMap(it => it.type === 'group' && it.children ? it.children.map(c => c.id) : [it.id]);
+    if (wanted && known.indexOf(wanted) >= 0) switchTab(wanted);
+  } catch (_) { /* a malformed query string must never block the console */ }
   checkPlan();
 }
 
@@ -630,6 +645,17 @@ function switchTab(tabId) {
     el.classList.toggle('active', el.dataset.tab === tabId);
   });
   renderTab(tabId);
+  // Keep the address bar on the screen that is open, so a reload and a copied link both come back
+  // HERE. replaceState, not pushState: a screen switch is not a new history entry, so Back keeps its
+  // meaning. The hash is preserved because this console deep-links a ticket through `#ticket=<uuid>`.
+  // Measured 2026-12-08: a reload of Workspaces landed on Dashboard and the URL named no screen, so
+  // no operator screen could be linked at all.
+  try {
+    const q = new URLSearchParams(window.location.search);
+    if (tabId && tabId !== 'dashboard') q.set('tab', tabId); else q.delete('tab');
+    const qs = q.toString();
+    history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + (window.location.hash || ''));
+  } catch (_) { /* an address-bar update must never break a screen switch */ }
   // Fleet inline guide (FS-10 pattern): keep the contextual help on the tab that is open.
   if (window.inlineGuidePage) window.inlineGuidePage(tabId);
   // Close user menu

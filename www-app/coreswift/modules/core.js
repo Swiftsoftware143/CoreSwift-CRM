@@ -993,6 +993,16 @@ function switchTab(tabId) {
     el.classList.toggle('active', el.dataset.tab === tabId);
   });
   renderTab(tabId);
+  // Keep the address bar on the screen that is open, so a reload and a copied link both come back
+  // HERE. replaceState, not pushState: a screen switch is not a new history entry, so Back keeps its
+  // meaning. Measured 2026-12-08: a reload of Workspaces landed on Dashboard and the URL named no
+  // screen, so no operator screen could be linked at all.
+  try {
+    const q = new URLSearchParams(window.location.search);
+    if (tabId && tabId !== 'dashboard') q.set('tab', tabId); else q.delete('tab');
+    const qs = q.toString();
+    history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + (window.location.hash || ''));
+  } catch (_) { /* an address-bar update must never break a screen switch */ }
   // Tell the inline guide which console screen is now open. The tab switch changes no path and no
   // hash, so the widget cannot follow it on its own — it needs this forced key (fleet standard).
   if (window.inlineGuidePage) window.inlineGuidePage(tabId);
