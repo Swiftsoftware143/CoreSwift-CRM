@@ -104,8 +104,26 @@ pub async fn prequal_get(
                 }
                 body.push_str("</select>");
             } else {
+                // Browser layer (contract §3, hint only): a phone question shows the number pad and
+                // an email question offers the address keyboard, and the five standard fields carry
+                // their autocomplete names — recognised from the LABEL, exactly as the server maps
+                // them. The server rule is unchanged; this only helps the person typing.
+                let builtin = crate::lead_capture::builtin_key(label).unwrap_or("");
+                let (ty, mode, ac) = if kind == "email" || builtin == "email" {
+                    ("email", "", "email")
+                } else if kind == "tel" || builtin == "phone" {
+                    ("tel", " inputmode=\"tel\"", "tel")
+                } else if builtin == "first_name" {
+                    ("text", "", "given-name")
+                } else if builtin == "last_name" {
+                    ("text", "", "family-name")
+                } else if builtin == "business_name" {
+                    ("text", "", "organization")
+                } else {
+                    ("text", "", "off")
+                };
                 body.push_str(&format!(
-                    "<input id=\"a{key}\" name=\"a{key}\" type=\"text\" autocomplete=\"off\">"
+                    "<input id=\"a{key}\" name=\"a{key}\" type=\"{ty}\"{mode} autocomplete=\"{ac}\">"
                 ));
             }
             body.push_str("</div>");

@@ -785,10 +785,15 @@ pub async fn public_support_request(
     // public "contact us" path, so any visitor's paste could lose their request to a 500). The
     // shared hygiene helper strips the NUL; the value's own line breaks survive, so a multi-line
     // message still reads as the visitor typed it.
-    let name = cap_chars(
-        &crate::security::free_text::strip_nul(body.name.as_deref().unwrap_or("")),
-        120,
-    );
+    // The visitor's name obeys the fleet lead-capture contract too (David, 2026-12-07): bounded at
+    // 100 characters and control-character-free, refused with the contract's own sentence. Blank
+    // stays allowed — this door does not require a name — but a PRESENT one is never stored unchecked.
+    let raw_name = crate::security::free_text::strip_nul(body.name.as_deref().unwrap_or(""));
+    let name = if raw_name.trim().is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::person_name("Name", &raw_name)?
+    };
     let message = cap_chars(
         &crate::security::free_text::strip_nul(
             body.body
@@ -1144,10 +1149,15 @@ pub async fn public_plan_request(
     Json(body): Json<super::models::PublicPlanRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let email = crate::lead_capture::email("Email", &body.email)?;
-    let name = cap_chars(
-        &crate::security::free_text::strip_nul(body.name.as_deref().unwrap_or("")),
-        120,
-    );
+    // The visitor's name obeys the fleet lead-capture contract too (David, 2026-12-07): bounded at
+    // 100 characters and control-character-free, refused with the contract's own sentence. Blank
+    // stays allowed — this door does not require a name — but a PRESENT one is never stored unchecked.
+    let raw_name = crate::security::free_text::strip_nul(body.name.as_deref().unwrap_or(""));
+    let name = if raw_name.trim().is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::person_name("Name", &raw_name)?
+    };
     let note = cap_chars(
         &crate::security::free_text::strip_nul(
             body.note

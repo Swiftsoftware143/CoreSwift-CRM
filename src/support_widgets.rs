@@ -667,6 +667,18 @@ pub async fn widget_submit(
     .await?
     .ok_or_else(|| AppError::NotFound("Widget not found".into()))?;
 
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
+    // `/opt/swift/docs/lead-capture-contract.md`: the embeddable widget is a public form a visitor
+    // types their own name and address into, so the server — not the browser — is authoritative.
+    // Before this arm carried NO rule at all: `name@example`, a control character or a blank name
+    // were inserted straight into `tickets` (the field's own sentence now answers 422 instead).
+    let email = crate::lead_capture::email("Email", &req.email)?;
+    let name = crate::lead_capture::person_name("Name", &req.name)?;
+    // The same invisible-NUL class the two `/s/:tenant_id` arms strip: a value pasted out of a
+    // spreadsheet must not turn this door into a 500 with the visitor's message lost.
+    let subject = crate::security::free_text::strip_nul(&req.subject);
+    let message = crate::security::free_text::strip_nul(&req.message);
+
     let ticket_id = Uuid::new_v4();
     let mut tx = s.db.begin().await?;
     let number: i32 = sqlx::query_scalar(
@@ -677,10 +689,10 @@ pub async fn widget_submit(
     .bind(ticket_id)
     .bind(tenant_id)
     .bind(widget_id)
-    .bind(&req.subject)
-    .bind(&req.message)
-    .bind(&req.name)
-    .bind(&req.email)
+    .bind(&subject)
+    .bind(&message)
+    .bind(&name)
+    .bind(&email)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -690,7 +702,7 @@ pub async fn widget_submit(
     )
     .bind(Uuid::new_v4())
     .bind(ticket_id)
-    .bind(&req.message)
+    .bind(&message)
     .execute(&mut *tx)
     .await?;
 
@@ -698,10 +710,10 @@ pub async fn widget_submit(
     // shipped 2026-11-30 covered inbound MAIL only, so a request filed through this embeddable
     // widget landed silently. Same transaction as the ticket: they commit together, and a notice
     // failure is logged rather than losing the visitor's message.
-    let notice_from = if req.email.trim().is_empty() {
-        &req.name
+    let notice_from = if email.trim().is_empty() {
+        &name
     } else {
-        &req.email
+        &email
     };
     if let Err(e) = crate::helpdesk::notify::notify_ticket_activity(
         &mut *tx,
@@ -709,7 +721,7 @@ pub async fn widget_submit(
         ticket_id,
         crate::helpdesk::notify::TicketNotice::Opened {
             number,
-            subject: &req.subject,
+            subject: &subject,
             from: notice_from,
             door: crate::helpdesk::notify::TicketDoor::SupportWidget,
         },

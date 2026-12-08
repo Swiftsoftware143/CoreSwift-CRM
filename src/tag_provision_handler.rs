@@ -110,6 +110,39 @@ pub async fn handle_tag_provision(
         .trim()
         .to_string();
 
+    // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
+    // `/opt/swift/docs/lead-capture-contract.md`: this is the tag/capture INGEST — a lead's own
+    // details arrive from the spoke and a workspace is minted out of them. Before this the door
+    // stored whatever it was handed: `name@example` minted a workspace whose login can never receive
+    // credentials, and `813-CALL-ME` became a phone. Every value is refused HERE, BEFORE any row is
+    // written, with the contract's own sentence (422), so a bad capture mints nothing at all.
+    let email = if email.is_empty() {
+        // The `no_email` arm below keeps its own 200 + self-describing refusal.
+        String::new()
+    } else {
+        crate::lead_capture::email("Email", &email)?
+    };
+    let first_name = if first_name.is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::person_name("First name", &first_name)?
+    };
+    let last_name = if last_name.is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::person_name("Last name", &last_name)?
+    };
+    let company_name = if company_name.is_empty() {
+        String::new()
+    } else {
+        crate::lead_capture::business_name(&company_name)?.unwrap_or_default()
+    };
+    let phone = if phone.is_empty() {
+        None
+    } else {
+        crate::lead_capture::phone("Phone", &phone)?
+    };
+
     // The ADDRESS is a person's data and this line ships to the log aggregator: report its length,
     // never the value (same rule as the internal-key refusal above).
     tracing::info!(
@@ -296,11 +329,37 @@ pub async fn handle_tag_provision(
     .bind(if first_name.is_empty() { &tenant_name } else { &first_name })
     .bind(if last_name.is_empty() { "Provisioned" } else { &last_name })
     .bind(&lookup_email)
-    .bind(if phone.is_empty() { None } else { Some(&phone) })
+    .bind(phone.as_deref())
     .bind(if company_name.is_empty() { None } else { Some(&company_name) })
     .bind(format!("funnelswift:{}", req.source))
     .execute(&s.db)
     .await?;
+
+    // The caller's own custom questions are preserved under their labels (contract §1: never
+    // silently dropped). The field is auto-provisioned per workspace exactly as the hub ingest does.
+    if let Some(serde_json::Value::Object(map)) = req.contact.custom_fields.as_ref() {
+        for (label, value) in map {
+            let label = label.trim();
+            if label.is_empty() {
+                continue;
+            }
+            let text = crate::lead_capture::answer_text(value);
+            if text.is_empty() {
+                continue;
+            }
+            let key = crate::external_api::normalize_key(label);
+            let field_id = crate::external_api::ensure_field(
+                &s,
+                tenant_id,
+                &key,
+                label,
+                "text",
+                "funnelswift",
+            )
+            .await?;
+            crate::external_api::set_field_value(&s, contact_id, field_id, &text).await?;
+        }
+    }
 
     tracing::info!(
         "tag_provision: created contact {} ({} {}) in tenant {}",
