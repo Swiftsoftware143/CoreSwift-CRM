@@ -58,6 +58,7 @@ use crate::errors::AppError;
 use crate::AppState;
 
 pub mod crm;
+pub mod mail_identity;
 pub mod reads;
 
 /// The generic write/read door, on top of the twelve domain reads below: every `/api/**` path this account
@@ -143,20 +144,23 @@ pub async fn door_for_bearer(
 
 fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     let registry = register_branding_tools(
-        register_calendar_mirror_tools(
-            register_booking_tools(
-                register_api_tool(
-                    crate::cadence::mcp::register(
-                        crate::training::mcp::register(
-                            crate::outbox::mcp::register(
-                                crate::growth::mcp::register(
-                                    crm::register(
-                                        reads::register(
-                                            custom_object_registry(state, allow_delete)?,
+        mail_identity::register(
+            register_calendar_mirror_tools(
+                register_booking_tools(
+                    register_api_tool(
+                        crate::cadence::mcp::register(
+                            crate::training::mcp::register(
+                                crate::outbox::mcp::register(
+                                    crate::growth::mcp::register(
+                                        crm::register(
+                                            reads::register(
+                                                custom_object_registry(state, allow_delete)?,
+                                                state,
+                                            ),
                                             state,
+                                            allow_delete,
                                         ),
                                         state,
-                                        allow_delete,
                                     ),
                                     state,
                                 ),
@@ -165,9 +169,9 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
                             state,
                         ),
                         state,
+                        allow_delete,
                     ),
                     state,
-                    allow_delete,
                 ),
                 state,
             ),

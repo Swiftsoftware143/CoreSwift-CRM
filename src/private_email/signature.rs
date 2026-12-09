@@ -488,19 +488,53 @@ pub async fn get_signature(
         },
     };
 
+    // ── THE LIBRARY FIRST, exactly as the send path does (kanban t_59a1d612) ────────────────────
+    // The mailbox states `inherit` (and an unnamed mailbox) send the workspace's LIBRARY default, so
+    // the pane must show that same block. It used to show the legacy five fields, which stopped
+    // carrying a phone number the moment the Business Profile became the one record every token
+    // reads: the composer would show an old number and the message would leave with the new one.
+    // `custom` and `off` stay the person's explicit choice and keep the five fields / silence.
+    let library_state = resolved.mode != "off" && resolved.mode != "custom";
+    let mut library_html = String::new();
+    let mut library_pick: Option<Value> = None;
+    if library_state {
+        let row = crate::signatures::resolve_chain(&s.db, tenant_id, None, None)
+            .await
+            .map_err(AppError::Database)?;
+        if let Some(row) = row {
+            let logo = crate::signatures::url_logo(&s.db, tenant_id).await;
+            let rendered = crate::signatures::render_one(&s.db, tenant_id, &row, None, logo).await;
+            if !rendered.is_empty() {
+                library_html = rendered.html;
+                library_pick = Some(json!({
+                    "id": row.id,
+                    "name": row.name,
+                    "is_default": row.is_default,
+                }));
+            }
+        }
+    }
+
     let logo_src = preview_logo(&workspace, &resolved);
-    let html = if resolved.is_empty() {
-        String::new()
+    let (html, source) = if !library_html.is_empty() {
+        (library_html, "library")
+    } else if resolved.is_empty() {
+        (String::new(), "none")
     } else {
-        html(
-            &resolved.signature,
-            resolved.legacy.as_deref(),
-            logo_src,
-            &workspace.rule_color,
+        (
+            html(
+                &resolved.signature,
+                resolved.legacy.as_deref(),
+                logo_src,
+                &workspace.rule_color,
+            ),
+            "fields",
         )
     };
 
     Ok(Json(json!({
+        "source": source,
+        "library_signature": library_pick,
         "mailbox": mailbox.as_ref().map(|m| json!({
             "id": m.id,
             "email_address": m.email_address,
@@ -511,7 +545,7 @@ pub async fn get_signature(
         "resolved": resolved.signature,
         "legacy": resolved.legacy,
         "mode": resolved.mode,
-        "has_signature": !resolved.is_empty(),
+        "has_signature": !html.is_empty(),
         "logo": workspace.logo.as_ref().map(|l| json!({
             "url": workspace.logo_url,
             "width_px": l.width_px,
