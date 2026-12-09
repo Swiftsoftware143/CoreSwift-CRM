@@ -159,6 +159,9 @@ async function loadRevenueCard() {
 async function loadPaymentInstructionsCard() {
   const el = document.getElementById('payInstrCard');
   if (!el) return;
+  const payStateLine = (written) => written
+    ? '<strong>Buyers can pay.</strong> A visitor on the price list is shown the words below, so a plan can be sold even with no card processor connected.'
+    : '<strong>Buyers cannot pay yet.</strong> No card processor is connected and nothing is written below, so a visitor is shown no way to send the money.';
   let d = {};
   try {
     d = await API.get('/admin/billing-settings');
@@ -169,9 +172,7 @@ async function loadPaymentInstructionsCard() {
   let ready = null;
   try { ready = await API.get('/billing/readiness'); } catch (_) {}
   const written = !!(ready && ready.how_to_pay && ready.how_to_pay.written) || !!String(d.payment_instructions || '').trim();
-  const stateLine = written
-    ? '<strong>Buyers can pay.</strong> A visitor on the price list is shown the words below, so a plan can be sold even with no card processor connected.'
-    : '<strong>Buyers cannot pay yet.</strong> No card processor is connected and nothing is written below, so a visitor is shown no way to send the money.';
+  const stateLine = payStateLine(written);
   el.innerHTML = card('How a buyer pays',
     '<p class="form-hint" data-pay-state>' + stateLine + '</p>' +
     '<div class="form-group"><label for="payInstrText">Payment instructions shown to buyers</label>' +
@@ -191,6 +192,8 @@ async function loadPaymentInstructionsCard() {
       let live = null;
       try { live = await API.get('/billing/readiness'); } catch (_) {}
       const canPay = !!(live && live.can_sell);
+      const stateEl = document.querySelector('#payInstrCard [data-pay-state]');
+      if (stateEl) stateEl.innerHTML = payStateLine(set);
       if (st) {
         st.textContent = set
           ? (canPay ? 'Saved — buyers can pay: the price list now shows these words.' : 'Saved, but readiness still reports buyers cannot pay — check the words are not blank.')
