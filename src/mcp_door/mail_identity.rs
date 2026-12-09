@@ -38,13 +38,13 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         get_business_profile_spec(),
         move |ctx: Ctx, _args: Value| {
             let st = st.clone();
-            Box::pin(async move { forward_get(&st, &ctx, "business-profile/").await })
+            Box::pin(async move { forward_get(&st, &ctx, "business-profile").await })
         },
     );
     let st = state.clone();
     let reg = reg.with_fn(set_business_profile_spec(), move |ctx: Ctx, args: Value| {
         let st = st.clone();
-        Box::pin(async move { forward(&st, &ctx, "PUT", "business-profile/", args).await })
+        Box::pin(async move { forward(&st, &ctx, "PUT", "business-profile", args).await })
     });
 
     let st = state.clone();
