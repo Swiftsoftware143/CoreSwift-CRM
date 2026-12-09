@@ -75,18 +75,24 @@ pub async fn db_scope_middleware(
             };
         }
 
-        // A session JWT: the workspace its `aid` claim names. Signature/expiry only — the auth
-        // middleware still performs the full session checks (blacklist, live workspace, user).
-        if let Ok(claims) = crate::auth::middleware::verify_token(token, &state.config.jwt_secret) {
-            let tenant = Uuid::parse_str(claims.aid.trim()).ok();
-            if tenant.is_none() {
-                tracing::warn!(
-                    workspace = %claims.aid,
-                    path = %path,
-                    "session carries no usable workspace id — running fail-closed"
-                );
+        // A session JWT: the workspace its `aid` claim names. Only a three-segment token is even
+        // tried — an opaque credential would otherwise log a verification warning per request.
+        // Signature/expiry only; the auth middleware still performs the full session checks
+        // (blacklist, live workspace, user).
+        if token.matches('.').count() == 2 {
+            if let Ok(claims) =
+                crate::auth::middleware::verify_token(token, &state.config.jwt_secret)
+            {
+                let tenant = Uuid::parse_str(claims.aid.trim()).ok();
+                if tenant.is_none() {
+                    tracing::warn!(
+                        workspace = %claims.aid,
+                        path = %path,
+                        "session carries no usable workspace id — running fail-closed"
+                    );
+                }
+                return tenant_context::scope(tenant, next.run(req)).await;
             }
-            return tenant_context::scope(tenant, next.run(req)).await;
         }
 
         // An unreadable credential fails closed; the boundary answers 401.
