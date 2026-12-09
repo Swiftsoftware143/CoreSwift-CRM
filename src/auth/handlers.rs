@@ -467,7 +467,10 @@ pub async fn login(
     let platform_admin =
         crate::auth::platform_admin::is_platform_admin(&state.db, &user.id.to_string()).await?;
 
-    let (access_token, refresh_token, expires_in) = generate_tokens(&user, &state)?;
+    // `iat` may not predate the account's session line: signing in during the one-second window
+    // after "sign out of all devices" must not hand back a token its own middleware refuses.
+    let floor = session_floor(&state.db, user.id).await?;
+    let (access_token, refresh_token, expires_in) = generate_tokens_at(&user, &state, floor)?;
 
     // The ACCOUNT's own name, so the console can say which account asked instead of "(unnamed)".
     let account_name = account_display_name(&state.db, user.tenant_id).await;
@@ -908,9 +911,41 @@ pub(crate) fn verify_password(password: &str, hash: &str) -> Result<bool, AppErr
         .is_ok())
 }
 
+/// The earliest instant a NEW session may claim it was minted: never earlier than the account's
+/// session line (`GREATEST(password_changed_at, sessions_valid_from)`).
+///
+/// Why a door needs this: `POST /auth/logout-all` (and `close_account`) move the line one second
+/// PAST now, because a token's `iat` has second granularity and a token minted in the same second
+/// as the revocation would otherwise survive it. That +1s overshoot is what makes the revocation
+/// complete — and it also means a sign-in landing INSIDE that one-second window would mint a token
+/// the middleware immediately refuses (`iat < line`), i.e. the person signs out of every device and
+/// the very next sign-in is rejected for a second. Clamping the new token's `iat` up to the line
+/// closes that window without weakening the revocation: nothing minted BEFORE the line can ever be
+/// clamped, so every session the person asked to end still ends.
+async fn session_floor(db: &sqlx::PgPool, user_id: uuid::Uuid) -> Result<usize, AppError> {
+    let line: Option<i64> = sqlx::query_scalar(
+        "SELECT floor(EXTRACT(EPOCH FROM GREATEST(password_changed_at, sessions_valid_from)))::bigint \
+           FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    Ok(line.unwrap_or(0).max(0) as usize)
+}
+
 /// Generate access and refresh tokens for a user.
 fn generate_tokens(user: &TeamMember, state: &AppState) -> Result<(String, String, i64), AppError> {
-    let now = Utc::now().timestamp() as usize;
+    generate_tokens_at(user, state, 0)
+}
+
+/// [`generate_tokens`], with `iat` clamped up to `not_before` — see [`session_floor`].
+fn generate_tokens_at(
+    user: &TeamMember,
+    state: &AppState,
+    not_before: usize,
+) -> Result<(String, String, i64), AppError> {
+    let now = (Utc::now().timestamp() as usize).max(not_before);
     let access_exp = now + state.config.jwt_access_expiry as usize;
     let refresh_exp = now + state.config.jwt_refresh_expiry as usize;
 
