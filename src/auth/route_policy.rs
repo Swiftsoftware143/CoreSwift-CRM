@@ -1553,6 +1553,54 @@ mod tests {
             src: include_str!("../bookings/mod.rs"),
             func: "public_router",
         },
+        // THE SEQUENCE EVENT INBOX (2026-12-09): `main.rs` has nested both halves since the template
+        // library shipped, but neither was in this table — so the census could not see the three
+        // ANONYMOUS arms (`/snippet`, `/snippet.js`, `/native`) it names in `PUBLIC_ROUTES`, and
+        // `every_allowlist_entry_names_a_mounted_route` went red against a CORRECTLY mounted router.
+        // Two rows, one module: the session router and the capture router (its own CORS + limiter).
+        // A mount this table cannot see is a surface nobody reviews.
+        Nest {
+            prefix: "/api/sequence-events",
+            src: include_str!("../sequence_events/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/public/sequence-events",
+            src: include_str!("../sequence_events/mod.rs"),
+            func: "public_router",
+        },
+        // THE `/api/v1` PRODUCT SURFACE (kanban t_21b29b36, 2026-12-09): `main.rs` nests
+        // `api_v1::router` at `/api/v1` and that router nests FIVE module routers, but the census
+        // only parses `.route(` literals, so a `.nest(` inside it is invisible. The consequence was
+        // concrete: `API_KEY_ROUTES`/`READ_ONLY_KEY_ROUTES` name `/api/v1/templates`,
+        // `/api/v1/playbooks` and `/api/v1/sequence-events`, and
+        // `every_allowlist_entry_names_a_mounted_route` went red against a correctly mounted router.
+        // One row per sub-mount, `routes()` being the function that carries the leaves.
+        Nest {
+            prefix: "/api/v1/tags",
+            src: include_str!("../tags/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/analytics",
+            src: include_str!("../analytics/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/templates",
+            src: include_str!("../templates/handlers.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/playbooks",
+            src: include_str!("../playbooks/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/sequence-events",
+            src: include_str!("../sequence_events/mod.rs"),
+            func: "routes",
+        },
         // The hosted calendar address (kanban t_8457bfef). One module, two mounts: the console's own
         // address settings and the public page/book pair the hosted address serves.
         Nest {
@@ -2339,24 +2387,28 @@ mod tests {
     /// `INTERNAL_ROUTES` to the new `DUAL_CREDENTIAL_ROUTES` — no mount added or removed there, and
     /// the 22 root-level mounts are unchanged.
 
-    /// 736 mounted / 714 on `/api**` / 22 root-level (2026-12-09, ADDRESS AT ONBOARDING): +1 on
-    /// `/api**` — `GET /api/calendar-host/check` (kanban t_5cff4029), the live "is this name free"
-    /// preview behind onboarding step 1b. Session-only, scoped to the caller's own account, no
-    /// allowlist entry. The 22 root-level mounts are unchanged.
+    /// 770 mounted / 748 on `/api**` / 22 root-level (2026-12-09, THE `/api/v1` SURFACE IS VISIBLE
+    /// AT LAST + the address at onboarding): +1 on `/api**` from `GET /api/calendar-host/check`
+    /// (kanban t_5cff4029, the live "is this name free" preview) and +33 from the five `/api/v1`
+    /// sub-mounts and the sequence-event inbox, which `mounted_routes()` had never been able to see
+    /// (it parses `.route(` literals, and a `.nest(` inside `api_v1::router` is not one). Those
+    /// routes were MOUNTED all along — `every_allowlist_entry_names_a_mounted_route` was simply red
+    /// about them, which is exactly the "a mount this table cannot see is a surface nobody reviews"
+    /// case the NESTS table exists for. Re-measured from the router, never incremented.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            736,
+            770,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 714,
+            api, 748,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus
