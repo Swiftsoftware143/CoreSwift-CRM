@@ -91,6 +91,10 @@ pub struct CreateCampaignRequest {
     pub funnelswift_sync: Option<bool>,
     /// Steps to build (template_name, subject, body, delay_days)
     pub steps: Option<Vec<StepDefinition>>,
+    /// Start this sequence when a canonical event with this name arrives (spec C). Optional and
+    /// DRAFT-safe: nothing is enrolled while the campaign is a draft.
+    #[serde(default)]
+    pub trigger_event: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

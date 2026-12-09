@@ -171,7 +171,7 @@ pub async fn automation_performance(
                 count(e.id) FILTER (WHERE e.status = 'active')::bigint AS active,
                 count(e.id) FILTER (WHERE e.status = 'completed')::bigint AS completed,
                 count(e.id) FILTER (WHERE e.status = 'stopped'
-                     AND coalesce(e.stop_reason, '') IN ('replied', 'booking_confirmed'))::bigint AS goal_exits,
+                     AND coalesce(e.stop_reason, '') IN ('replied', 'booking_confirmed', 'purchase'))::bigint AS goal_exits,
                 count(e.id) FILTER (WHERE e.status = 'stopped'
                      AND coalesce(e.stop_reason, '') = 'replied')::bigint AS replied,
                 count(e.id) FILTER (WHERE e.status = 'unsubscribed')::bigint AS unsubscribed,
@@ -195,6 +195,7 @@ pub async fn automation_performance(
            JOIN email_campaigns c ON c.id = e.campaign_id AND c.tenant_id = $1
            JOIN outbound_messages o ON o.contact_id = e.entity_id AND o.tenant_id = $1
           WHERE e.entity_type = 'contact'
+            AND o.template_data->>'campaign_id' = e.campaign_id::text
           GROUP BY e.campaign_id, o.channel",
     )
     .bind(t)
@@ -209,6 +210,56 @@ pub async fn automation_performance(
         split.entry(id).or_default().insert(channel, json!(n));
     }
 
+    // Email engagement and SMS volume per sequence (spec D: "email CTR vs SMS reply"). Counts come
+    // from the outbound rows the runner actually wrote, keyed by the campaign_id it stamped on them.
+    let engage_rows = sqlx::query(
+        "SELECT o.template_data->>'campaign_id' AS cid,
+                count(*) FILTER (WHERE o.channel = 'email')::bigint AS email_sent,
+                count(*) FILTER (WHERE o.channel = 'email' AND o.opened_at IS NOT NULL)::bigint AS opens,
+                count(*) FILTER (WHERE o.channel = 'email' AND o.clicked_at IS NOT NULL)::bigint AS clicks,
+                count(*) FILTER (WHERE o.channel = 'sms')::bigint AS sms_sent
+           FROM outbound_messages o
+          WHERE o.tenant_id = $1 AND o.template_data ? 'campaign_id'
+          GROUP BY 1",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+    let mut engage: std::collections::HashMap<String, (i64, i64, i64, i64)> =
+        std::collections::HashMap::new();
+    for row in &engage_rows {
+        let cid: Option<String> = row.get("cid");
+        if let Some(cid) = cid {
+            engage.insert(
+                cid,
+                (
+                    row.get::<Option<i64>, _>("email_sent").unwrap_or(0),
+                    row.get::<Option<i64>, _>("opens").unwrap_or(0),
+                    row.get::<Option<i64>, _>("clicks").unwrap_or(0),
+                    row.get::<Option<i64>, _>("sms_sent").unwrap_or(0),
+                ),
+            );
+        }
+    }
+    // SMS replies are recorded by the event inbox when a door reports one (sms.replied, with the
+    // sequence in the payload). A workspace that never reports one honestly shows zero.
+    let sms_reply_rows = sqlx::query(
+        "SELECT payload->>'campaign_id' AS cid, count(*)::bigint AS n
+           FROM sequence_events
+          WHERE tenant_id = $1 AND event_name IN ('sms.reply', 'sms.replied', 'reply.sms')
+            AND payload ? 'campaign_id'
+          GROUP BY 1",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+    let mut sms_replies: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+    for row in &sms_reply_rows {
+        if let Some(cid) = row.get::<Option<String>, _>("cid") {
+            sms_replies.insert(cid, row.get::<Option<i64>, _>("n").unwrap_or(0));
+        }
+    }
+
     let mut sequences = Vec::new();
     for r in &seq_rows {
         let id: Uuid = r.get("id");
@@ -219,6 +270,15 @@ pub async fn automation_performance(
         let pct = |n: i64| {
             if enrolled > 0 {
                 (n as f64 / enrolled as f64 * 10000.0).round() / 100.0
+            } else {
+                0.0
+            }
+        };
+        let (email_sent, opens, clicks, sms_sent) =
+            engage.get(&id.to_string()).copied().unwrap_or((0, 0, 0, 0));
+        let rate = |n: i64, d: i64| {
+            if d > 0 {
+                (n as f64 / d as f64 * 10000.0).round() / 100.0
             } else {
                 0.0
             }
@@ -237,6 +297,14 @@ pub async fn automation_performance(
             "opt_outs": opt_outs,
             "opt_out_rate": pct(opt_outs),
             "channels": split.get(&id).cloned().unwrap_or_default(),
+            // Spec D: email CTR vs SMS reply, both from real rows.
+            "email_sent": email_sent,
+            "email_opens": opens,
+            "email_clicks": clicks,
+            "email_ctr_pct": rate(clicks, email_sent),
+            "email_open_pct": rate(opens, email_sent),
+            "sms_sent": sms_sent,
+            "sms_replies": sms_replies.get(&id.to_string()).copied().unwrap_or(0),
         }));
     }
 

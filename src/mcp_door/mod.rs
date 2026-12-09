@@ -58,6 +58,7 @@ use crate::errors::AppError;
 use crate::AppState;
 
 pub mod crm;
+pub mod library;
 pub mod mail_identity;
 pub mod reads;
 
@@ -152,13 +153,16 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
                             crate::training::mcp::register(
                                 crate::outbox::mcp::register(
                                     crate::growth::mcp::register(
-                                        crm::register(
-                                            reads::register(
-                                                custom_object_registry(state, allow_delete)?,
+                                        library::register(
+                                            crm::register(
+                                                reads::register(
+                                                    custom_object_registry(state, allow_delete)?,
+                                                    state,
+                                                ),
                                                 state,
+                                                allow_delete,
                                             ),
                                             state,
-                                            allow_delete,
                                         ),
                                         state,
                                     ),

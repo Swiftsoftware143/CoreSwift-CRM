@@ -110,15 +110,20 @@ pub async fn create(
         None => None,
     };
 
+    // Capacity is an entitlement (David, 2026-12-08): a creation door refuses over-limit with a
+    // sentence that names the limit. Checked BEFORE the first write so a refusal leaves nothing.
+    crate::templates::gate::ensure_sequence_capacity(&s.db, tid).await?;
+
     let campaign = sqlx::query_as::<_, EmailCampaign>(
-        r#"INSERT INTO email_campaigns (id, tenant_id, name, description, status, created_by)
-           VALUES ($1, $2, $3, $4, 'draft', $5) RETURNING *"#,
+        r#"INSERT INTO email_campaigns (id, tenant_id, name, description, status, created_by, trigger_event)
+           VALUES ($1, $2, $3, $4, 'draft', $5, $6) RETURNING *"#,
     )
     .bind(Uuid::new_v4())
     .bind(tid)
     .bind(&r.name)
     .bind(&r.description)
     .bind(uid)
+    .bind(r.trigger_event.as_deref())
     .fetch_one(&s.db)
     .await?;
 
@@ -403,6 +408,10 @@ pub async fn activate(
             "Campaign must have at least one step before activating".into(),
         ));
     }
+
+    // Spec E: an unresolved [AMBER …] field BLOCKS activation and names itself. Checked against the
+    // STORED steps, so a body edited after install cannot slip past.
+    crate::templates::gate::ensure_no_amber(&s.db, tid, id).await?;
 
     let campaign = sqlx::query_as::<_, EmailCampaign>(
         r#"UPDATE email_campaigns SET status = 'active', updated_at = NOW()

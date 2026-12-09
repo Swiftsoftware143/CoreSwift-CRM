@@ -522,6 +522,7 @@ async function cadenceRestore() {
 
 TAB_RENDERERS['rules'] = () => {
     return pageHeader('Automation Rules', 'IF-THIS-THEN-THAT automation engine',
+      '<button class="btn btn-secondary btn-sm" onclick="switchTab(\'templates\')">Template library →</button> ' +
       '<span id="newRuleWrap"><button class="btn btn-primary btn-sm" onclick="showAddRuleModal()">+ New Rule</button></span>') +
     '<div id="rulesContent">' +
       '<div id="cadencePanel"><div class="loading-wrap"><div class="spinner"></div> Loading your cadence...</div></div>' +

@@ -518,6 +518,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // `ticket_messages`, was unreachable to them. The reference (the ticket's own uuid) plus the
     // address they filed with is the capability; every mismatch answers one neutral sentence.
     "/api/public/support-answer",
+    // THE CANONICAL EVENT INBOX, public doors (kanban t_cf475ea4). A customer's own site has no
+    // session: the workspace token in the query string names the workspace and can only WRITE an
+    // event into it (never read one). The snippet file is fetched by a browser as a script.
+    "/api/public/sequence-events/snippet",
+    "/api/public/sequence-events/snippet.js",
+    "/api/public/sequence-events/native",
     // The per-tenant email-branding logo (kanban t_feab8aff). A MAIL CLIENT fetches this <img src>
     // with NO credential at all — a token-gated logo would simply never render. It returns one
     // thing: the image that tenant uploaded, keyed by an unguessable uuid; 404 when there is none.
@@ -833,6 +839,22 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/analytics/pipelines",
     "/api/v1/analytics/scores",
     "/api/v1/analytics/contacts",
+    // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
+    // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
+    // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
+    // workspace argument — and the role gate refuses a read_only key every write arm.
+    "/api/v1/templates",
+    "/api/v1/templates/capacity",
+    "/api/v1/templates/categories",
+    "/api/v1/templates/categories/:id",
+    "/api/v1/templates/:id",
+    "/api/v1/templates/:id/install",
+    "/api/v1/playbooks",
+    "/api/v1/playbooks/:id",
+    "/api/v1/playbooks/:id/versions",
+    "/api/v1/sequence-events",
+    "/api/v1/sequence-events/doors",
+    "/api/v1/sequence-events/test",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -868,6 +890,13 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/analytics/pipelines"),
     ("GET", "/api/v1/analytics/scores"),
     ("GET", "/api/v1/analytics/contacts"),
+    // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
+    ("GET", "/api/v1/templates"),
+    ("GET", "/api/v1/templates/capacity"),
+    ("GET", "/api/v1/playbooks"),
+    ("GET", "/api/v1/playbooks/:id"),
+    ("GET", "/api/v1/sequence-events"),
+    ("GET", "/api/v1/sequence-events/doors"),
 ];
 
 /// May a `read_only` issued key use this (method, path)?

@@ -700,6 +700,9 @@ const MENU = [
   ]},
   { type:'group', icon:'📣', label:'Marketing', children:[
     { id:'campaigns', icon:'📢', label:'Campaigns' },
+    // TEMPLATES (kanban t_cf475ea4): the lifecycle library and the canonical event inbox. Its own
+    // tab because it is a library, not one campaign; reached from Automation too.
+    { id:'templates', icon:'🗂️', label:'Templates' },
     // The entry MUST carry an icon: the sidebar paints `<span class="nav-icon">${it.icon}</span>`
     // for every entry, so a child without one rendered the literal word `undefined` beside
     // "Broadcast" on every customer's console (measured live 2026-11-27).

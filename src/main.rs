@@ -88,6 +88,7 @@ pub mod personal_api_keys;
 pub mod pipelines;
 pub mod plan_requests;
 pub mod plans;
+pub mod playbooks;
 pub mod portfolio;
 pub mod private_email;
 pub mod products;
@@ -100,6 +101,7 @@ pub mod sales_linkage;
 pub mod scoring;
 pub mod secret_box;
 pub mod security;
+pub mod sequence_events;
 pub mod signatures;
 pub mod sql_json;
 pub mod support_widgets;
@@ -107,6 +109,7 @@ pub mod tag_provision_handler;
 pub mod tags;
 pub mod tasks;
 pub mod telnyx;
+pub mod templates;
 pub mod tenant_context;
 pub mod tenant_purge;
 pub mod tenants_internal;
@@ -742,6 +745,10 @@ async fn main() -> anyhow::Result<()> {
         // an issued key reaches the same handlers through /api/agent/growth/….
         .nest("/api/growth", growth::router(state.clone()))
         .nest("/api/public/growth", growth::public_router(state.clone()))
+        .nest(
+            "/api/public/sequence-events",
+            sequence_events::public_router(),
+        )
         .nest("/api/lists", lists::router(state.clone()))
         .nest(
             "/api/internal/lists",
@@ -841,6 +848,12 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/ai", ai::router(state.clone()))
         // Billing (plan tiers, feature toggles)
         .nest("/api/campaigns", campaigns::router(state.clone()))
+        .nest("/api/templates", templates::handlers::router(state.clone()))
+        .nest("/api/playbooks", playbooks::router(state.clone()))
+        .nest(
+            "/api/sequence-events",
+            sequence_events::router(state.clone()),
+        )
         .nest("/api/billing", billing::router(state.clone()))
         // THE ANONYMOUS PRICE LIST (kanban t_3f4c16a7). Mounted HERE, outside every module router
         // and its auth layer, because a visitor on the marketing pricing page has no session: the

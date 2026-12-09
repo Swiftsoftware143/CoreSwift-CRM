@@ -38,6 +38,9 @@ pub fn router(state: AppState) -> Router<AppState> {
     let guarded = Router::new()
         .nest("/tags", crate::tags::routes())
         .nest("/analytics", crate::analytics::routes())
+        .nest("/templates", crate::templates::handlers::routes())
+        .nest("/playbooks", crate::playbooks::routes())
+        .nest("/sequence-events", crate::sequence_events::routes())
         .merge(contacts_router())
         .layer(middleware::from_fn_with_state(
             state.clone(),

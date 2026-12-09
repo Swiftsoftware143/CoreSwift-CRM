@@ -318,6 +318,36 @@ pub async fn create_account(
         }
     }
 
+    // ── 1d. the template library (David, 2026-12-08; kanban t_cf475ea4) ────────────────────────
+    // A brand-new workspace ARRIVES with its plan's lifecycle sequences as DRAFTS: the 27-template
+    // catalogue is seeded (editable name/category/steps, stable code) and every template the plan
+    // includes is installed as a `draft` campaign — nothing armed, nothing sent. A savepoint, because
+    // a library is a product default, never a condition of having an account: a failure is logged and
+    // the account still exists (the Templates tab seeds the catalogue again on demand).
+    if sqlx::query("SAVEPOINT template_library")
+        .execute(&mut *conn)
+        .await
+        .is_ok()
+    {
+        match crate::templates::seed::seed_workspace(&mut *conn, tenant_id, None).await {
+            Ok(_) => {
+                let _ = sqlx::query("RELEASE SAVEPOINT template_library")
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(tenant = %tenant_id, error = %e,
+                    "the template library could not be seeded for a new workspace");
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT template_library")
+                    .execute(&mut *conn)
+                    .await;
+                let _ = sqlx::query("RELEASE SAVEPOINT template_library")
+                    .execute(&mut *conn)
+                    .await;
+            }
+        }
+    }
+
     // ── 2. the other unique index on `users`: (tenant_id, email) ───────────────────────────────
     // This is the message that tells a team member they already belong to THIS workspace.
     let existing = sqlx::query_scalar::<_, i64>(
