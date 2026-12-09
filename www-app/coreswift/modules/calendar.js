@@ -721,7 +721,7 @@ function bkCreatePanel() {
         '<label>Time zone<input id="bkTz" value="America/New_York"></label>' +
         '<label>Hold for (minutes)<input id="bkHold" type="number" value="30" min="1" max="240"></label>' +
       '</div>' +
-      '<button class="btn btn-primary"' + (needsAddress ? ' disabled title="Choose your address first"' : ' onclick="bkCreate()"') + '>Create calendar</button>' +
+      '<button class="btn btn-primary"' + (needsAddress ? ' disabled style="opacity:.55;cursor:not-allowed" title="Choose your address first"' : ' onclick="bkCreate()"') + '>Create calendar</button>' +
       (needsAddress ? '<div class="muted" style="margin-top:6px">Choose your address above first — a calendar needs a public link you are happy to hand out.</div>' : '') +
       '<span class="bk-flash" id="bkFlash"></span>' +
     '</div>';

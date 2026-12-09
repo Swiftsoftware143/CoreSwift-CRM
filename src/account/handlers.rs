@@ -57,13 +57,17 @@ pub async fn create(
     if r.name.is_empty() || r.slug.is_empty() {
         return Err(AppError::Validation("Name and slug required".to_string()));
     }
+    // The ADDRESS, through the same predicate signup uses (2026-12-09): an agency admin minting a
+    // sub-account is minting a workspace whose host is `<slug>.coreswiftcrm.com`, so a reserved or
+    // unroutable label here produced a client workspace with no working address.
+    let slug = crate::security::tenant_address::checked(&r.slug).map_err(AppError::Validation)?;
     // The mint and its plan row commit TOGETHER (kanban t_6f225dd4). A sub-account that landed with
     // no `tenant_plans` row resolved through `module_registry::resolve`'s `no_plan` arm — every
     // registered module granted and NO numeric ceiling — so an agency admin could mint workspaces
     // that escaped every allowance. It now gets the same platform default a signup gets.
     let mut tx = s.db.begin().await?;
     let account = sqlx::query_as::<_, Account>("INSERT INTO tenants(id,name,slug,logo_url,primary_color,accent_color,custom_domain) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *")
-        .bind(Uuid::new_v4()).bind(&r.name).bind(&r.slug).bind(&r.logo_url).bind(&r.primary_color).bind(&r.accent_color).bind(&r.custom_domain)
+        .bind(Uuid::new_v4()).bind(&r.name).bind(&slug).bind(&r.logo_url).bind(&r.primary_color).bind(&r.accent_color).bind(&r.custom_domain)
         .fetch_one(&mut *tx).await.map_err(|e| { if let sqlx::Error::Database(ref d) = e { if d.constraint() == Some("tenants_slug_key") { return AppError::Duplicate(format!("Slug '{}' exists", r.slug)); } } AppError::Database(e) })?;
     crate::billing::seat_default_plan(&mut tx, account.id).await?;
     // The account's own key, in the SAME transaction (plan §6 rule 5, kanban t_a68c7658): a
@@ -105,8 +109,16 @@ pub async fn update(
     if c.role != "agency_admin" && aid != id {
         return Err(AppError::Forbidden);
     }
+    // A RENAME is an address change (2026-12-09): the same predicate, so a workspace can never be
+    // moved onto a platform host or a label the edge cannot route.
+    let slug = match r.slug.as_deref() {
+        Some(raw) => {
+            Some(crate::security::tenant_address::checked(raw).map_err(AppError::Validation)?)
+        }
+        None => None,
+    };
     Ok(Json(json!(sqlx::query_as::<_, Account>("UPDATE tenants SET name=COALESCE($1,name), slug=COALESCE($2,slug), logo_url=COALESCE($3,logo_url), primary_color=COALESCE($4,primary_color), accent_color=COALESCE($5,accent_color), custom_domain=COALESCE($6,custom_domain), is_active=COALESCE($7,is_active), updated_at=NOW() WHERE id=$8 RETURNING *")
-        .bind(&r.name).bind(&r.slug).bind(&r.logo_url).bind(&r.primary_color).bind(&r.accent_color).bind(&r.custom_domain).bind(r.is_active).bind(id).fetch_optional(&s.db).await?.ok_or(AppError::NotFound(format!("Account {id} not found")))?)))
+        .bind(&r.name).bind(&slug).bind(&r.logo_url).bind(&r.primary_color).bind(&r.accent_color).bind(&r.custom_domain).bind(r.is_active).bind(id).fetch_optional(&s.db).await?.ok_or(AppError::NotFound(format!("Account {id} not found")))?)))
 }
 
 pub async fn delete(

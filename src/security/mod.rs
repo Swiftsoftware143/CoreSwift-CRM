@@ -5,3 +5,4 @@ pub mod free_text;
 pub mod probe_addr;
 pub mod ssrf;
 pub mod tag_name;
+pub mod tenant_address;

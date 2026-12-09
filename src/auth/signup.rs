@@ -243,7 +243,7 @@ pub async fn create_account(
         seat_entry_plan(&mut *conn, existing, req.entry_plan_slug).await?;
         (existing, name, slug, is_active, None)
     } else {
-        let (name, slug) = tenant_identity(&req, &owner_name);
+        let (name, slug) = tenant_identity(&req, &owner_name)?;
         let tenant_id = Uuid::new_v4();
         let row: (String, String, Option<bool>) = sqlx::query_as(
             r#"INSERT INTO tenants (id, name, slug, probe_harness)
@@ -674,15 +674,29 @@ fn supplied(value: Option<&str>) -> Option<String> {
 /// so a custom name is never thrown away because the slug was omitted (the old tuple match did
 /// exactly that), and no caller that used to get a `201` now gets a refusal — a blank explicit
 /// value is a caller saying "no preference", which is precisely what the auto arm is for.
-fn tenant_identity(req: &MintRequest<'_>, owner_name: &str) -> (String, String) {
+fn tenant_identity(req: &MintRequest<'_>, owner_name: &str) -> Result<(String, String), AppError> {
     let name = supplied(req.account_name).unwrap_or_else(|| format!("{}'s Workspace", owner_name));
 
-    let slug = supplied(req.account_slug).unwrap_or_else(|| {
-        let local_part = req.email.split('@').next().unwrap_or("user");
-        format!("{}-{}", local_part, &Uuid::new_v4().to_string()[..8])
-    });
+    // The ADDRESS is the workspace's own host label (`<slug>.coreswiftcrm.com`), so it is checked
+    // by the ONE predicate every door shares (`security::tenant_address`) instead of being bound
+    // verbatim (2026-12-09). A CHOSEN address that is a platform host (`www`, `app`, `admin`,
+    // `booking`, `inbox`) or that has nothing usable in it is refused with a sentence, because the
+    // customer would otherwise be shown an address that is not theirs or does not resolve. A
+    // derived one is normalised instead of refused: the caller never chose it, so a signup must
+    // never be blocked on it.
+    let slug = match supplied(req.account_slug) {
+        Some(chosen) => {
+            crate::security::tenant_address::checked(&chosen).map_err(AppError::Validation)?
+        }
+        None => {
+            let local_part = req.email.split('@').next().unwrap_or("user");
+            let base = format!("{}-{}", local_part, &Uuid::new_v4().to_string()[..8]);
+            crate::security::tenant_address::normalise(&base)
+                .unwrap_or_else(|| format!("workspace-{}", &Uuid::new_v4().to_string()[..8]))
+        }
+    };
 
-    (name, slug)
+    Ok((name, slug))
 }
 
 /// The name a minted account's first workspace carries: the account's own name, clipped to
@@ -891,6 +905,14 @@ mod tests {
 
     /// One mint request, with only the two optional account fields varying.
     fn identity(account_name: Option<&str>, account_slug: Option<&str>) -> (String, String) {
+        identity_result(account_name, account_slug).expect("an ordinary identity always mints")
+    }
+
+    /// The same, WITHOUT unwrapping — the arm that proves a refused ADDRESS never mints.
+    fn identity_result(
+        account_name: Option<&str>,
+        account_slug: Option<&str>,
+    ) -> Result<(String, String), AppError> {
         tenant_identity(
             &MintRequest {
                 email: "probe-x@example.invalid",
@@ -905,5 +927,26 @@ mod tests {
             },
             "Bob",
         )
+    }
+
+    /// The address is the workspace's HOST LABEL, so it is checked before the INSERT (2026-12-09):
+    /// a platform host or a value with nothing usable is refused with a sentence, and a messy value
+    /// is normalised into a label the edge can route (measured live before this: `Acme_Plumbing`
+    /// was stored verbatim and `Acme_Plumbing.coreswiftcrm.com` did not resolve).
+    #[test]
+    fn the_workspace_address_is_checked_before_it_is_minted() {
+        for reserved in ["www", "APP", "admin", "booking", "inbox"] {
+            let err = identity_result(Some("Acme"), Some(reserved)).expect_err("must be refused");
+            assert!(
+                err.to_string().contains("CoreSwift address"),
+                "{reserved}: {err}"
+            );
+        }
+        let (_, slug) = identity(Some("Acme Plumbing"), Some("Acme_Plumbing"));
+        assert_eq!(slug, "acme-plumbing");
+        // A blank explicit slug is "no preference" and falls back to the derived address, which is
+        // normalised too — never an empty host label.
+        let (_, derived) = identity(None, Some("   "));
+        assert!(derived.starts_with("probe-x-"), "{derived}");
     }
 }

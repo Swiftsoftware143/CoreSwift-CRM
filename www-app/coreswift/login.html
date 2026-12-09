@@ -280,6 +280,19 @@ button:disabled{opacity:.6;cursor:not-allowed}
     if (s.length > 40) { s = s.slice(0, 40).replace(/-$/, ''); }
     return s;
   }
+  // Names CoreSwift already uses for its own hosts — and the mail/DNS/status names the operator
+  // must stay free to add — can never be a customer's address (2026-12-09). The SERVER is the
+  // authority (`security::tenant_address::RESERVED`, the same list every door binds through); this
+  // copy exists only so the answer arrives while the owner is still typing, instead of after a
+  // round trip that used to mint a workspace whose address was our own marketing page.
+  var RESERVED_ADDRESSES = { www: 1, app: 1, admin: 1, api: 1, mail: 1, inbox: 1, pmail: 1,
+    smtp: 1, imap: 1, pop: 1, ns1: 1, ns2: 1, status: 1, booking: 1, docs: 1, help: 1,
+    support: 1, portal: 1, login: 1, signup: 1, register: 1, cdn: 1, static: 1, assets: 1,
+    calendar: 1, crm: 1, mcp: 1, dev: 1, staging: 1, autodiscover: 1, autoconfig: 1, localhost: 1 };
+  function reservedSentence(slug) {
+    return "'" + slug + "' is a CoreSwift address, so it cannot be your workspace address. " +
+      'Choose a different workspace name — your booking page and calendar links use this address.';
+  }
   (function () {
     var input = document.getElementById('rgWs');
     var hint = document.getElementById('rgWsAddr');
@@ -287,6 +300,10 @@ button:disabled{opacity:.6;cursor:not-allowed}
     var base = hint.textContent;
     function paint() {
       var s = slugifyWs(input.value);
+      if (s && RESERVED_ADDRESSES[s]) {
+        hint.textContent = reservedSentence(s);
+        return;
+      }
       hint.textContent = s ? 'Your address: ' + s + '.coreswiftcrm.com' : base;
     }
     input.addEventListener('input', paint);
@@ -564,6 +581,10 @@ button:disabled{opacity:.6;cursor:not-allowed}
       // The address follows the name (see slugifyWs). Omitted when the name yields nothing usable —
       // the server then derives its own, so a signup can never be BLOCKED on the address.
       var wsSlug = slugifyWs(ws);
+      if (wsSlug && RESERVED_ADDRESSES[wsSlug]) {
+        show(reservedSentence(wsSlug), false);
+        return;
+      }
       if (wsSlug) body.account_slug = wsSlug;
     }
     if (INVITE) {
