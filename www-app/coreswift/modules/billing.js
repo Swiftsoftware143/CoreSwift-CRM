@@ -52,7 +52,7 @@ async function loadFeatureMatrix() {
       '<p style="color:var(--text-secondary);margin-top:14px;max-width:820px">' +
       'A <strong>ticked</strong> box grants the capability to every workspace on that plan. An ' +
       '<strong>unset</strong> box means the plan carries no entry at all, and the server <em>refuses</em> ' +
-      'it (fail-closed) — so the sentence a customer gets and the box you tick always agree. ' +
+      'it (fail-closed) — so the sentence a company gets and the box you tick always agree. ' +
       'Changes save immediately and apply to the next request.</p>';
 
     // WHOLE MODULES (David, 2026-11-30). The client portal is sold as a MODULE, and a features-only
@@ -114,10 +114,10 @@ async function loadFeatureMatrix() {
 // the customer's plan ladder under "How to pay for a paid plan".
 function fpPayInstructionsSection() {
   return '<div style="margin-top:26px;max-width:980px">' +
-    '<h3 style="margin:0 0 6px">How customers pay you</h3>' +
+    '<h3 style="margin:0 0 6px">How clients pay you</h3>' +
     '<p style="color:var(--text-secondary);margin:0 0 14px;font-size:13px">' +
     'While a plan has no payment page, these are the only payment instructions a buyer sees: they ' +
-    'are published on your public price list and shown in the customer’s plan ladder under ' +
+    'are published on your public price list and shown in the client’s plan ladder under ' +
     '<strong>How to pay for a paid plan</strong>. Put your real details here (bank transfer, Zelle, ' +
     'cheque, an invoice address); you switch the workspace onto the plan once the money lands.</p>' +
     '<textarea id="fpPayInstr" rows="4" style="width:100%;padding:10px;border:1px solid var(--border,#333);' +
@@ -347,8 +347,8 @@ function renderPlanNotices(u, over) {
   }
   if (u.support_intake_unreadable === true) {
     const n = (u.tickets || 0);
-    html += card('⚠ Customer requests you cannot open',
-      '<p style="color:var(--text-secondary);margin-bottom:10px">This account is holding <strong>' + n + (n === 1 ? ' customer request' : ' customer requests') + '</strong> in a support queue this plan refuses to open. The intake is not plan-gated, so requests keep arriving through the 💬 <strong>My Support</strong> portal and the embed widget — nothing is lost. They appear in <strong>Support Tickets</strong> as soon as the plan includes it.</p>',
+    html += card('⚠ Client requests you cannot open',
+      '<p style="color:var(--text-secondary);margin-bottom:10px">This account is holding <strong>' + n + (n === 1 ? ' client request' : ' client requests') + '</strong> in a support queue this plan refuses to open. The intake is not plan-gated, so requests keep arriving through the 💬 <strong>My Support</strong> portal and the embed widget — nothing is lost. They appear in <strong>Support Tickets</strong> as soon as the plan includes it.</p>',
       '<button class="btn btn-primary btn-sm" onclick="switchTab(&#39;billing&#39;)">💳 See plans</button>');
   }
   el.innerHTML = html;
@@ -744,7 +744,7 @@ TAB_RENDERERS['features-plans'] = () => {
       // touching the plan. Writes `tenant_plans.feature_overrides` — resolution step 1, which wins
       // over the plan — so the button and the door cannot disagree.
       card('One workspace — grant or refuse a feature',
-        '<p class="form-hint" style="margin-top:0">Use this when one customer needs a capability their plan does not sell, or must lose one their plan does. It writes the per-workspace override the app checks before the plan, and it changes no other workspace.</p>' +
+        '<p class="form-hint" style="margin-top:0">Use this when one company needs a capability their plan does not sell, or must lose one their plan does. It writes the per-workspace override the app checks before the plan, and it changes no other workspace.</p>' +
         '<div class="form-group"><label for="entTenant">Workspace</label><select id="entTenant" data-ops="entitlement-tenant" onchange="loadEntitlements()"></select></div>' +
         '<div id="entList" data-ops="entitlement-list" class="form-hint">Pick a workspace to see what it is entitled to.</div>') +
       '<br>' +

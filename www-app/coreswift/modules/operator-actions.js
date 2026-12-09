@@ -14,7 +14,7 @@
 var OPS = { intents: [] };
 
 function opsShell() {
-  return pageHeader('Operator Actions', 'The handful of things an operator can do on a customer account',
+  return pageHeader('Operator Actions', 'The handful of things an operator can do on a company account',
     '<button class="btn btn-secondary btn-sm" onclick="opsLoad()">↻ Reload</button>') +
     '<div class="card"><div class="card-body">' +
       '<p style="color:var(--text-secondary);margin:0 0 12px">Each action below is run by the server exactly as an agent would run it. The list is read from the API, never typed here.</p>' +
@@ -58,7 +58,7 @@ function opsPick(name) {
   }).join('');
   box.innerHTML = '<div class="form-group"><label for="opsIntent">Action</label><select id="opsIntent" onchange="opsPick(this.value)">' + opts + '</select></div>' +
     fields + optional + '<button type="button" class="btn btn-primary" id="opsRun">Run it</button>' +
-    '<p style="color:var(--text-secondary);font-size:12px;margin:10px 0 0">Creating an account makes a real customer account and mints its API key. Nothing here can be undone from this screen.</p>';
+    '<p style="color:var(--text-secondary);font-size:12px;margin:10px 0 0">Creating an account makes a real company account and mints its API key. Nothing here can be undone from this screen.</p>';
   const run = document.getElementById('opsRun');
   if (run) run.onclick = function () { opsRun(name); };
 }

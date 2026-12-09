@@ -35,7 +35,7 @@ TAB_RENDERERS['growth'] = function growthRenderer() {
       'Reads the deal\u2019s own state \u2014 days since the last touch, days in the stage, opens, clicks, lead score, open tasks \u2014 and names the next action with the numbers behind it.',
       dealSel + ' <button class="btn btn-primary btn-sm" onclick="growthNext()">What next?</button>') +
     sec('gTriggers', 'Keyword reply triggers',
-      'A word in a customer\u2019s reply can apply a tag, move their open deal and return canned copy (for example: reply SAMPLE). Matching is case-insensitive and runs on every new inbound message. Edit a trigger to fix its word or copy, or pause it without losing the rule.',
+      'A word in a client\u2019s reply can apply a tag, move their open deal and return canned copy (for example: reply SAMPLE). Matching is case-insensitive and runs on every new inbound message. Edit a trigger to fix its word or copy, or pause it without losing the rule.',
       '<div id="gTriggerList"></div><hr style="border:0;border-top:1px solid var(--border);margin:10px 0">' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
       '<input id="gTrigWord" placeholder="keyword, e.g. SAMPLE" style="width:180px">' +

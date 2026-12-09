@@ -31,7 +31,7 @@ const TICKET_VIEWS = [
   ['open',       'Open'],
   ['mine',       'My open'],
   ['unassigned', 'Unassigned'],
-  ['waiting',    'Waiting on customer'],
+  ['waiting',    'Waiting on client'],
   ['due',        'Due soon'],
   ['ai',         'AI handed off'],
   ['all',        'All']
@@ -219,11 +219,11 @@ function openMySupportPortal() {
     STATE.portalUrl = (d && d.portal_url) || '';
     if (!STATE.portalUrl) { toast('The portal link is unavailable right now', 'error'); return; }
     open(STATE.portalUrl);
-  }).catch(e => toast('Could not open the customer portal: ' + e.message, 'error'));
+  }).catch(e => toast('Could not open the client portal: ' + e.message, 'error'));
 }
 /* tab registry entry moved out of the base literal */
 TAB_RENDERERS['tickets'] = () => {
-    return pageHeader('Support Tickets', 'Manage customer support tickets',
+    return pageHeader('Support Tickets', 'Manage client support tickets',
       // CS-22: the customer-facing portal. The URL comes from the API (GET /api/tickets ->
       // portal_url), which builds it from the tenant on the token — nothing hardcoded here.
       // `data-keep-on-lock`: the intake is deliberately NOT plan-gated (the pane says so when the
@@ -249,7 +249,7 @@ TAB_LOADERS['tickets'] = async () => {
     // discovered later (David, 2026-11-20).
     try {
       const tkReady = await loadMailReadiness();
-      const tkBanner = mailLaneBanner(tkReady, 'inbox', 'Replying to customers from the shared inbox needs inbound mail set up.');
+      const tkBanner = mailLaneBanner(tkReady, 'inbox', 'Replying to clients from the shared inbox needs inbound mail set up.');
       const tkPanel = document.getElementById('tabPanels');
       if (tkBanner && tkPanel) tkPanel.insertAdjacentHTML('afterbegin', tkBanner);
     } catch (e) {}
@@ -297,7 +297,7 @@ TAB_LOADERS['tickets'] = async () => {
       );
     } catch(e) {
       ticketsTableEl.innerHTML = (e && e.planGate)
-        ? `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">\u{1F512} ${escapeHtml(e.planMessage || 'Support tickets is not available on your current plan. Upgrade to access it.')}</p><p style="color:var(--text-secondary);margin-top:10px">Requests your customers submit through the 💬 My Support portal or the embed widget are still accepted and stored while you are on this plan — the intake is not plan-gated — and they appear in this list as soon as the plan includes Support tickets.</p><div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" onclick="switchTab('billing')">See plans</button><span style="font-size:13px;color:var(--text-secondary)">Every plan and its price are on the Billing screen, and a request from there reaches our team.</span></div></div></div>`
+        ? `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">\u{1F512} ${escapeHtml(e.planMessage || 'Support tickets is not available on your current plan. Upgrade to access it.')}</p><p style="color:var(--text-secondary);margin-top:10px">Requests your clients submit through the 💬 My Support portal or the embed widget are still accepted and stored while you are on this plan — the intake is not plan-gated — and they appear in this list as soon as the plan includes Support tickets.</p><div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap"><button type="button" class="btn btn-primary btn-sm" onclick="switchTab('billing')">See plans</button><span style="font-size:13px;color:var(--text-secondary)">Every plan and its price are on the Billing screen, and a request from there reaches our team.</span></div></div></div>`
         : `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('your support tickets'))}</p></div></div>`;
     }
   };

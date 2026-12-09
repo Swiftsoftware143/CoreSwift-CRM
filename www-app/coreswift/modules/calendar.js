@@ -91,7 +91,7 @@ function calHostRender() {
         // Clearly the ACCOUNT's address, not a calendar's: these two were confused once already.
         '<button class="btn btn-primary btn-sm" onclick="calHostSaveSub()">Save account address</button>' +
       '</div>' +
-      '<span class="form-hint">Letters, numbers and hyphens. This is the address your customers keep, so pick the name you want them to remember.</span></div>' +
+      '<span class="form-hint">Letters, numbers and hyphens. This is the address your clients keep, so pick the name you want them to remember.</span></div>' +
     '<div class="form-group"><label for="calHostDomain">Use your own domain (optional)</label>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         '<input type="text" id="calHostDomain" value="' + escapeHtmlAttr(h.custom_domain || '') + '" style="max-width:320px" ' +
@@ -106,7 +106,7 @@ function calHostRender() {
                    : '<span class="badge badge-warning">address not chosen yet</span> ') +
       calHostBadge(h.custom_domain_status) +
       (h.custom_domain && h.custom_domain_status === 'verified'
-        ? ' <span style="color:var(--text-muted);font-size:.85rem">Your customers reach this calendar at <strong>' + escapeHtml(h.custom_domain) + '</strong>.</span>'
+        ? ' <span style="color:var(--text-muted);font-size:.85rem">Your clients reach this calendar at <strong>' + escapeHtml(h.custom_domain) + '</strong>.</span>'
         : '') +
       (h.custom_domain_last_error
         ? '<div class="form-hint" style="color:#b42318;margin-top:6px">' + escapeHtml(h.custom_domain_last_error) + '</div>'
@@ -130,7 +130,7 @@ function addrCardHtml() {
   const sys = CALHOST.system_domain || '';
   return '<div class="card" id="addrCard" style="margin-bottom:18px;border:2px solid var(--accent,#2563eb)">' +
     '<h3 style="margin-top:0">1b. Choose your address</h3>' +
-    '<p class="muted" style="margin-top:-6px">This is the name your customers will see and remember. ' +
+    '<p class="muted" style="margin-top:-6px">This is the name your clients will see and remember. ' +
       'Everything you build — calendars, campaigns, pages — hangs off it, so it comes first.</p>' +
     '<label for="addrName">Your address name</label>' +
     '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
@@ -498,7 +498,7 @@ async function loadBookingsTab() {
     }).join('<br>');
   } else if (cals.length === 0) {
     calEl.innerHTML = card('📅 Booking calendars',
-      '<p style="color:var(--text-secondary);margin:0">No booking calendars yet — a calendar holds the opening times a customer books against, and every booking is taken on it.</p>' +
+      '<p style="color:var(--text-secondary);margin:0">No booking calendars yet — a calendar holds the opening times a client books against, and every booking is taken on it.</p>' +
       '<button type="button" class="btn btn-primary btn-sm" style="margin-top:10px" onclick="switchTab(\'booking\')">Create a booking calendar</button>', '');
   }
 
@@ -747,7 +747,7 @@ async function bkCreate() {
 
 function bkListPanel() {
   if (!BK.list.length) {
-    return '<div class="card"><div class="empty-state"><p class="muted">No calendars yet. Create one above — customers see nothing until you do.</p></div></div>';
+    return '<div class="card"><div class="empty-state"><p class="muted">No calendars yet. Create one above — clients see nothing until you do.</p></div></div>';
   }
   const rows = BK.list.map(function (c) {
     return '<tr onclick="bkOpen(\'' + c.id + '\')" style="cursor:pointer">' +
@@ -775,7 +775,7 @@ function bkListPanel() {
         '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkOpen(\'' + c.id + '\')">Open</button></td></tr>';
   }).join('');
   return bkHostPanel() +
-    '<div class="card"><table class="table"><thead><tr><th>Calendar</th><th>Type</th><th>Can customers book?</th><th>Workspace</th><th>Currency</th><th>Time zone</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    '<div class="card"><table class="table"><thead><tr><th>Calendar</th><th>Type</th><th>Can clients book?</th><th>Workspace</th><th>Currency</th><th>Time zone</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
 
 /* COPY A CALENDAR — ASK THE TWO THINGS THAT MAKE THE COPY USEFUL (David, 2026-11-23).
@@ -889,9 +889,9 @@ async function bkPaintReadiness(calId) {
       '</div></div>';
   }).join('');
   el.innerHTML = '<div class="card" style="margin-bottom:16px;border-left:3px solid ' + (r.bookable_now ? '#059669' : '#f59e0b') + '">' +
-    '<strong>' + (r.bookable_now ? 'A customer can book this now' : 'Not bookable yet — this is what is missing') + '</strong>' +
+    '<strong>' + (r.bookable_now ? 'A client can book this now' : 'Not bookable yet — this is what is missing') + '</strong>' +
     '<div style="font-size:12.5px;opacity:.8;margin-top:2px">' +
-    (r.bookable_now ? 'The public link below offers real appointments or positions.' : 'The public link below opens and offers nothing, which looks like a broken site to a customer.') +
+    (r.bookable_now ? 'The public link below offers real appointments or positions.' : 'The public link below opens and offers nothing, which looks like a broken site to a client.') +
     '</div>' + ticks + '</div>';
 }
 
@@ -903,7 +903,7 @@ async function bkPaintReadiness(calId) {
  * really produces — rendered by the server through the same path a send uses — and lets the account keep
  * its own wording. */
 function bkConfirmationPanel() {
-  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">The confirmation email your customer gets</h3>' +
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">The confirmation email your client gets</h3>' +
     '<div id="bkConfBody"><p class="muted">Loading&hellip;</p></div></div>';
 }
 
@@ -916,8 +916,8 @@ async function bkLoadConfirmation() {
     box.innerHTML =
       '<p class="muted" style="margin-top:-6px">' +
         (r.sends_to_customer
-          ? 'Sent automatically when a booking is confirmed. This is the message a customer actually receives.'
-          : 'This calendar is set NOT to email the customer. The wording below is what it would send if you switch it on.') +
+          ? 'Sent automatically when a booking is confirmed. This is the message a client actually receives.'
+          : 'This calendar is set NOT to email the client. The wording below is what it would send if you switch it on.') +
         (r.has_own_wording ? ' <strong>Your own wording is in use.</strong>' : ' <strong>The built-in wording is in use.</strong>') +
       '</p>' +
       '<h4 style="margin:14px 0 6px">Subject</h4>' +
@@ -1069,8 +1069,8 @@ function bkEmbedPanel(slug) {
   }
   return '<div style="margin-top:16px;border-top:1px dashed #e2e8f0;padding-top:12px">' +
     '<strong>Put this calendar on a website</strong>' +
-    '<p class="muted" style="margin:4px 0 0;font-size:12px">Paste either snippet on any page. The calendar keeps its own address, so the customer\'s site never handles a booking or a card.</p>' +
-    box('Inline — sits in the page', 'The frame resizes itself as the customer filters or picks.', inline, 'bkCodeInline') +
+    '<p class="muted" style="margin:4px 0 0;font-size:12px">Paste either snippet on any page. The calendar keeps its own address, so the client\'s site never handles a booking or a card.</p>' +
+    box('Inline — sits in the page', 'The frame resizes itself as the client filters or picks.', inline, 'bkCodeInline') +
     box('Popup — floats over the page', 'A button in the corner opens the calendar in a modal, so the visitor never leaves what they were reading.', popup, 'bkCodePopup') +
     '</div>';
 }
@@ -1097,7 +1097,7 @@ function bkThemePanel(cal) {
   var disabled = inherit ? ' disabled' : '';
   return '<div class="card" style="margin-bottom:18px">' +
     '<h3 style="margin-top:0">Look and feel</h3>' +
-    '<p class="muted" style="margin-top:-6px">What your customers see on the booking page. Pick ONE colour and a scheme model — the page generates the button, the highlight, the tints, the gradient and the texture from it, and every label is contrast-checked before it is saved.</p>' +
+    '<p class="muted" style="margin-top:-6px">What your clients see on the booking page. Pick ONE colour and a scheme model — the page generates the button, the highlight, the tints, the gradient and the texture from it, and every label is contrast-checked before it is saved.</p>' +
     '<div class="bk-form">' +
       '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThInherit" style="width:auto"' + (inherit ? ' checked' : '') + ' onchange="bkThemeInheritToggle()"> Use my workspace colour and style<span class="muted" style="font-weight:400">Uncheck to give this one calendar its own brand.</span></label>' +
       '<label>Brand colour — the ONE colour<input id="bkThBrand" type="color" value="' + escapeHtml(t.brand || '#6366f1') + '"' + disabled + ' oninput="bkSyncThemeHex()"></label>' +
@@ -1334,7 +1334,7 @@ function bkRenderNotify() {
   }
   card.innerHTML = '<div class="card" style="margin-bottom:18px">' +
     '<h3 style="margin-top:0">Who hears about a booking</h3>' +
-    '<p class="muted" style="margin-top:-6px">The customer always gets a confirmation. Add the people who should know too, and choose when to remind.</p>' +
+    '<p class="muted" style="margin-top:-6px">The client always gets a confirmation. Add the people who should know too, and choose when to remind.</p>' +
 
     '<strong style="font-size:13px">Team members</strong>' +
     rowList(n.notify_emails, function (e) { return escapeHtml(e.email) + (e.label ? ' <span class="muted">· ' + escapeHtml(e.label) + '</span>' : ''); }, 'bkRemoveEmail') +
@@ -1352,7 +1352,7 @@ function bkRenderNotify() {
         '<option value="60">1 hour before</option><option value="180">3 hours before</option>' +
         '<option value="1440" selected>1 day before</option><option value="2880">2 days before</option>' +
         '<option value="10080">1 week before</option></select></label>' +
-      '<label>Who<select id="bkNewAudience"><option value="customer">The customer</option><option value="team">The team</option></select></label>' +
+      '<label>Who<select id="bkNewAudience"><option value="customer">The client</option><option value="team">The team</option></select></label>' +
     '</div>' +
     '<button class="btn btn-secondary btn-sm" onclick="bkAddReminder()">Add reminder</button>' +
 
@@ -2004,7 +2004,7 @@ function bkPayPanel(cal) {
     '<div id="bkPayWire" style="margin-top:14px"></div>' +
     '<p class="muted" style="font-size:12px;margin-top:10px">' +
       (withOwn ? withOwn + ' product(s) here have their own checkout, which overrides this. ' : '') +
-      'A product with its own checkout shows it in <em>What customers can book</em>.</p>' +
+      'A product with its own checkout shows it in <em>What clients can book</em>.</p>' +
     '</div>';
 }
 
@@ -2064,7 +2064,7 @@ function bkResourcePanel(res, kind) {
         '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkDeleteResource(\'' + r.id + '\', ' + JSON.stringify(r.name).replace(/"/g, '&quot;') + ')">Delete</button> ' +
         '<button class="btn btn-secondary btn-sm" onclick="bkEditSlotPrices(\'' + r.id + '\')">Slots</button></td></tr>';
   }).join('');
-  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">What customers can book</h3>' +
+  return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">What clients can book</h3>' +
     (res.length ? '<table class="table"><thead><tr><th>Name</th><th>' + priceLabel + '</th><th>Length</th><th>Places</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>'
                 : '<p class="muted">Nothing bookable yet. Add the first one below.</p>') +
     '<div class="bk-form" id="bkResAddForm" style="margin-top:12px">' +
@@ -2073,7 +2073,7 @@ function bkResourcePanel(res, kind) {
       // THE "WAS" PRICE (2026-11-23): a founders rate needs the old figure beside it. Display only —
       // the amount charged is always the price above, and this never reaches pricing or checkout.
       '<label>Compare-at price ($)<input id="bkResCompare" type="number" min="0" step="0.01" inputmode="decimal" placeholder="leave empty for none">' +
-        '<span class="muted" style="font-weight:400">Shown struck through beside the price, only when it is higher. Customers are charged the price above.</span></label>' +
+        '<span class="muted" style="font-weight:400">Shown struck through beside the price, only when it is higher. Clients are charged the price above.</span></label>' +
       '<label>Length (min)<input id="bkResDur" type="number" value="' + (kind === 'appointment' ? 30 : 60) + '"></label>' +
       // THE ARTWORK SPEC (ZaarHub, 2026-11-24): the confirmation email states it, so it belongs to the
       // position rather than being hardcoded per product name in a mail template.
@@ -2237,7 +2237,7 @@ function bkCancelResourceEdit() {
 }
 
 function bkDeleteResource(id, name) {
-  confirmThen('Remove “' + name + '” from what customers can book? Its open dates go with it. If any booking is still live against it, this is refused and tells you how many.', async function () {
+  confirmThen('Remove “' + name + '” from what clients can book? Its open dates go with it. If any booking is still live against it, this is refused and tells you how many.', async function () {
     try {
       var r = await bkCall('DELETE', '/resources/' + encodeURIComponent(id));
       await bkInit();
@@ -2600,7 +2600,7 @@ async function bkLoadOrders() {
     const res = await bkCall('GET', '/calendars/' + BK.current + '/orders');
     const rows = (res && res.orders) ? res.orders : (Array.isArray(res) ? res : []);
     if (!rows.length) { el.innerHTML = '<p class="muted">No orders yet.</p>'; return; }
-    el.innerHTML = '<table class="table"><thead><tr><th>Customer</th><th>CRM contact</th><th>Total</th><th>Booking</th><th>Payment</th><th>Source</th><th>Came from</th><th>When</th><th></th></tr></thead><tbody>' +
+    el.innerHTML = '<table class="table"><thead><tr><th>Client</th><th>CRM contact</th><th>Total</th><th>Booking</th><th>Payment</th><th>Source</th><th>Came from</th><th>When</th><th></th></tr></thead><tbody>' +
       rows.map(function (o) {
         const live = o.status === 'pending';
         // DID THIS ORDER MAKE A CONTACT? (David, 2026-11-26) A test booking on a reserved address is
@@ -2686,7 +2686,7 @@ async function bkMarkPaidSave(id, cents, needContact) {
     const emailEl = document.getElementById('bkPaidEmail');
     const wanted = ((emailEl && emailEl.value) || '').trim();
     if (!wanted) {
-      toast('Nothing was recorded. This booking names nobody, so it cannot be marked paid yet — attach the customer to the booking (or add them as a contact), then mark it paid.', 'error');
+      toast('Nothing was recorded. This booking names nobody, so it cannot be marked paid yet — attach the client to the booking (or add them as a contact), then mark it paid.', 'error');
       if (emailEl) emailEl.focus();
       return;
     }
@@ -2735,7 +2735,7 @@ function bkCancelOrder(id) {
 async function bkRemoveTestOrder(id, email) {
   const ok = confirmThen('Remove the test order from ' + (email || 'this reserved address') + '?\n\n' +
     'This deletes the order and its positions. It is only offered for a booking whose buyer address is a ' +
-    'reserved test identity that never became a customer, and the removal is recorded in the audit log.');
+    'reserved test identity that never became a client, and the removal is recorded in the audit log.');
   if (!ok) return;
   try {
     const r = await bkCall('DELETE', '/orders/' + id);

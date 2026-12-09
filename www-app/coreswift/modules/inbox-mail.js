@@ -1031,7 +1031,7 @@
       '<div class="form-group"><label>Which domain?</label><select id="peNewDomain">' + opts + '</select></div>'
       + '<div class="form-group"><label>The address</label>'
       + '<div style="display:flex;align-items:center;gap:6px"><input id="peNewLocal" placeholder="info" style="flex:1"><span style="opacity:.75">@ your domain</span></div>'
-      + '<p style="font-size:12px;opacity:.7;margin:6px 0 0">Common ones: <strong>info@</strong> for enquiries, <strong>support@</strong> for customers who need help, and your own name. ' + mailboxAllowanceSentence() + '</p></div>'
+      + '<p style="font-size:12px;opacity:.7;margin:6px 0 0">Common ones: <strong>info@</strong> for enquiries, <strong>support@</strong> for clients who need help, and your own name. ' + mailboxAllowanceSentence() + '</p></div>'
       + '<div id="peNewMsg" style="font-size:13px"></div>',
       '<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>'
       + '<button class="btn btn-primary" onclick="peSubmitInbox()">Create inbox</button>');

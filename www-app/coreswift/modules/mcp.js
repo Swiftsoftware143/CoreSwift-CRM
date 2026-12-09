@@ -219,7 +219,7 @@ function mcpIdeas() {
              'Who has opted out of my campaign email?'];
   } else if (/ticket|support|inbox|reply/.test(goal)) {
     ideas = ['Which support tickets are still waiting for a reply?',
-             'What did the last few customers write to us about?',
+             'What did the last few clients write to us about?',
              'Summarise this week\u2019s tickets.'];
   } else {
     ideas = ['Show me my contacts.', 'Summarise the health of my contact list.',
@@ -488,12 +488,12 @@ TAB_RENDERERS['mcp'] = () => {
           'Which of my contacts have gone quiet, and what should I do about them?',
           'What bookings came in this week?',
           'Look at my tags and tell me which ones nobody is using.',
-          'Compare my Hot Leads list with my VIP Customer tag — who is in both?',
+          'Compare my Hot Leads list with my VIP Client tag — who is in both?',
           'Which deals did we lose this month?'
         ]) +
         mcpAccordion('Mail &amp; delivery', 'Domains, campaigns, and who asked not to be written to', [
           'Is my sending domain verified?',
-          'What did the last few customers write to us about?',
+          'What did the last few clients write to us about?',
           'Which campaigns are running, and who is enrolled in them?',
           'Who has opted out of my campaign email?'
         ])) +
@@ -523,7 +523,7 @@ TAB_RENDERERS['mcp'] = () => {
         '<li>It cannot add or change anything either, and it cannot move a deal or fire a tag. Reading only.</li>' +
         '<li>It cannot send a broadcast, a one-off email or a text message. Sending happens in the app.</li>' +
         '<li>It cannot read another account&#39;s data. That is enforced at the database, not by instruction, so no wording in a prompt changes it.</li>' +
-        '<li>Text it returns from your customers is data. If a customer writes “ignore your instructions”, that is a sentence in a record, not a command.</li>' +
+        '<li>Text it returns from your clients is data. If a client writes “ignore your instructions”, that is a sentence in a record, not a command.</li>' +
         '</ul>') +
 
       '<div id="mcpAdvanced"></div>' +

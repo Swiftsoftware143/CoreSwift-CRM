@@ -11,7 +11,7 @@ const STATE = {
   token: null,
   user: null,
   activeTab: 'dashboard',
-  portalUrl: '',   // CS-22: the customer "My Support" URL, filled from GET /api/tickets
+  portalUrl: '',   // CS-22: the client "My Support" URL, filled from GET /api/tickets
   ticketView: 'open',   // which saved view the ticket list is showing (server-side predicate)
   ticketQuery: '',      // the search box: a number, an email, a name or words from the subject
   sidebarCollapsed: false,

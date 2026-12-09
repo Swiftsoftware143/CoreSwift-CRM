@@ -290,8 +290,8 @@ async function openTicket(id) {
       (assignee ? ' <span style="opacity:.7">(set in the shared inbox)</span>' : ' <span style="opacity:.7">(assign it from the shared inbox)</span>') + '</p>' +
       // CS-22: what the customer needs in order to see this request in the 💬 My Support portal —
       // their address plus a reference. The ticket id is already on screen; nothing is hardcoded.
-      '<p style="color:var(--text-muted);font-size:12px">Customer portal reference: <code>' +
-        escapeHtml(String(t.id || id).slice(0, 8)) + '</code> — the customer opens My Support and signs in with their email address and this reference.</p>' +
+      '<p style="color:var(--text-muted);font-size:12px">Client portal reference: <code>' +
+        escapeHtml(String(t.id || id).slice(0, 8)) + '</code> — the client opens My Support and signs in with their email address and this reference.</p>' +
       // WHERE THE WORK IS. The status line above is this desk's own record and until now nothing in
       // the console could change it, so a ticket could only be moved by an agent or the API. The
       // options are the table's six values; the labels are the words a person uses for them.
@@ -319,7 +319,7 @@ async function openTicket(id) {
         // the wrong one.
         const isNote = (m.kind || 'reply') === 'note';
         const accent = isNote ? '#d97706' : 'var(--border)';
-        const who = isNote ? 'internal note · never sent to the customer'
+        const who = isNote ? 'internal note · never sent to the client'
                            : escapeHtml(m.sender_type || '') + ' · reply sent';
         html += '<div style="border-left:3px solid ' + accent + ';padding:6px 10px;margin-bottom:8px' +
           (isNote ? ';background:rgba(217,119,6,.08);border-radius:0 6px 6px 0' : '') + '">' +
@@ -343,7 +343,7 @@ async function openTicket(id) {
           '</div>';
       });
     }
-    html += '<div class="form-group"><label>Write to the customer, or leave a note only your team sees</label>' +
+    html += '<div class="form-group"><label>Write to the client, or leave a note only your team sees</label>' +
       ((CR.replies && CR.replies.length)
         ? '<select style="margin-bottom:6px" onchange="if(this.value){insertCanned(this.value, \'' + id + '\');this.value=\'\'}">' +
           '<option value="">Insert a saved answer…</option>' +
@@ -389,7 +389,7 @@ async function loadTicketHistory(currentId, email, contactId) {
           escapeHtml(x.status) + '</span>' +
       '</div>').join('');
     el.innerHTML = '<div class="card"><div class="card-body">' +
-      '<div style="font-size:13px;margin-bottom:6px"><strong>' + all.length + '</strong> earlier ticket(s) from this customer' +
+      '<div style="font-size:13px;margin-bottom:6px"><strong>' + all.length + '</strong> earlier ticket(s) from this client' +
         (open ? ' — <span style="color:#b45309">' + open + ' still open</span>' : '') + '</div>' +
       rows + '</div></div>';
   } catch (e) {

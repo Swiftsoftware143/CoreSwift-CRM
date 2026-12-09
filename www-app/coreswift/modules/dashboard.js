@@ -241,10 +241,10 @@ function paintDashAwaiting(tickets) {
     : '';
   let h = '<div class="card" data-dash-awaiting="' + n + '" style="margin-bottom:16px"><div class="card-body">';
   h += '<div style="display:flex;align-items:flex-start;gap:12px">';
-  h += '<div style="flex:1"><h3 style="margin:0 0 4px">Customers waiting for a reply</h3>';
+  h += '<div style="flex:1"><h3 style="margin:0 0 4px">Clients waiting for a reply</h3>';
   h += '<p style="color:var(--text-secondary);font-size:13px;margin:0">' +
-       (n === 1 ? '1 customer wrote in and nobody has answered yet'
-                : n + ' customers wrote in and nobody has answered yet') +
+       (n === 1 ? '1 client wrote in and nobody has answered yet'
+                : n + ' clients wrote in and nobody has answered yet') +
        ' — ' + wait + '.</p>';
   if (oldest) {
     h += '<p style="margin:6px 0 0;font-size:13px"><strong>' + escapeHtml(oldest) + '</strong>' +

@@ -150,7 +150,7 @@ async function loadKb() {
           : '<span class="badge badge-muted">archived</span>';
       const vis = a.visibility === 'internal'
         ? '<span class="badge badge-muted">team only</span>'
-        : '<span class="badge badge-success">customers</span>';
+        : '<span class="badge badge-success">clients</span>';
       return [
         escapeHtml(a.title || '—'),
         badge,
@@ -162,7 +162,7 @@ async function loadKb() {
       ];
     });
     el.innerHTML = dataTable(['Title', 'Status', 'Who can read it', 'Starts', 'Updated', ''], rows,
-      'No articles yet. Write the answer to the question your customers ask most.');
+      'No articles yet. Write the answer to the question your clients ask most.');
   } catch (e) {
     el.innerHTML = '<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">' +
       escapeHtml(e.message) + '</p></div></div>';
@@ -190,9 +190,9 @@ function kbEdit(id) {
     '</select></div>' +
     '<div class="form-group"><label>Who can read it</label><select id="kbVis">' +
       '<option value="public"' + ((a ? a.visibility : 'public') === 'public' ? ' selected' : '') +
-        '>Customers (shown in the widget&rsquo;s search)</option>' +
+        '>Clients (shown in the widget&rsquo;s search)</option>' +
       '<option value="internal"' + (a && a.visibility === 'internal' ? ' selected' : '') +
-        '>Team only (never shown to a customer)</option>' +
+        '>Team only (never shown to a client)</option>' +
     '</select></div>';
   showModal(a ? '📚 Edit article' : '📚 New article', html,
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
@@ -294,7 +294,7 @@ async function crDelete(id) {
 
 TAB_RENDERERS['knowledge'] = () => pageHeader(
   'Knowledge Base',
-  'Answers your team writes once — for customers, or for the team only',
+  'Answers your team writes once — for clients, or for the team only',
   '<button class="btn btn-primary btn-sm" onclick="kbNew()">+ New article</button>'
 ) + '<div class="card" style="margin-bottom:16px"><div class="card-header">From solved tickets ' +
   '<span style="font-size:12px;color:var(--text-muted)">— answers that already helped somebody</span></div>' +
@@ -309,7 +309,7 @@ TAB_RENDERERS['knowledge'] = () => pageHeader(
     '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<div class="form-group" style="flex:1;min-width:150px"><label>Industry</label>' +
         '<input type="text" id="genIndustry" placeholder="local media"></div>' +
-      '<div class="form-group" style="flex:1;min-width:150px"><label>Who are your customers?</label>' +
+      '<div class="form-group" style="flex:1;min-width:150px"><label>Who are your clients?</label>' +
         '<input type="text" id="genAudience" placeholder="local business owners"></div>' +
       '<div class="form-group" style="width:110px"><label for="genCount">How many</label>' +
         '<input type="number" id="genCount" value="6" min="1" max="12"></div>' +

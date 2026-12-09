@@ -44,7 +44,7 @@
 
 <h2>2. The lists and tags everything else is built on</h2>
 <div class="step">
-  <p><span class="n">1</span><strong>Make the lists first.</strong> A list is a saved group of contacts — “Palm Bay Sponsors”, “Customers”, “Nurture”. Calendar capture, tickets, campaigns and automations all <em>point at</em> a list, so creating them first means you never have to leave a screen to create one mid-setup.</p>
+  <p><span class="n">1</span><strong>Make the lists first.</strong> A list is a saved group of contacts — “Palm Bay Sponsors”, “Clients”, “Nurture”. Calendar capture, tickets, campaigns and automations all <em>point at</em> a list, so creating them first means you never have to leave a screen to create one mid-setup.</p>
   <p><span class="n">2</span><strong>Make the tags, in categories.</strong> Categories are how a set of tags is applied at once (“Products”, “Services”). For a lead temperature, create a category and switch on <em>only one tag at a time</em>: assigning Hot then removes Warm, so a contact is never two temperatures.</p>
   <p class="why">Why the order matters: a calendar that captures a sponsor needs a tag to apply and a list to join. If neither exists, the booking still happens — and writes nothing you can see.</p>
 </div>
@@ -59,7 +59,7 @@
 </div>
 
 <h2>4. Tickets: a queue with no list has no funnel</h2>
-<div class="needs"><strong>Requires:</strong> a list for tickets to land on (create it here — the picker has “create a list” beside it), and inbound mail if customers should raise tickets by email.</div>
+<div class="needs"><strong>Requires:</strong> a list for tickets to land on (create it here — the picker has “create a list” beside it), and inbound mail if clients should raise tickets by email.</div>
 <div class="step">
   <p><span class="n">1</span><strong>Choose the list</strong> tickets land on. Every ticket that arrives puts its person on that list, so “who has an open issue” is a list you can mail, not a screen you must open.</p>
   <p><span class="n">2</span><strong>Say what “closed” means.</strong> When a ticket is closed you can apply a tag, add the person to a list, take them off another, or send a message — configured once, applied every time.</p>
@@ -72,7 +72,7 @@
   <p><span class="n">1</span><strong>Create the calendar and its positions</strong>, with prices and sizes. Set opening hours, or no time will be offered.</p>
   <p><span class="n">2</span><strong>Press “Edit capture settings”.</strong> Add the tags a booking should apply — they may contain <code>{product}</code>, <code>{city}</code> and <code>{calendar}</code>, filled from what the buyer chose — tick whole tag categories, and tick the lists the contact joins.</p>
   <p><span class="n">3</span><strong>Attach the checkout</strong> if the booking takes money, and say whether payment is taken inside the page before or after booking.</p>
-  <p class="why">Test it: book from a phone with a real address. The Orders table shows a CRM column — “created”, or “none” with the reason. A test on a reserved address is deliberately not allowed to invent a customer, and it says so.</p>
+  <p class="why">Test it: book from a phone with a real address. The Orders table shows a CRM column — “created”, or “none” with the reason. A test on a reserved address is deliberately not allowed to invent a client, and it says so.</p>
 </div>
 
 <h2>6. Automations, last — because they act on what exists</h2>
@@ -86,7 +86,7 @@
 <h2>7. The things people get wrong</h2>
 <ul>
   <li><strong>Creating the thing after the feature.</strong> Make lists and tags first; every other screen points at them.</li>
-  <li><strong>Testing with a test address.</strong> Reserved test addresses never create a customer. Test with an address you actually own.</li>
+  <li><strong>Testing with a test address.</strong> Reserved test addresses never create a client. Test with an address you actually own.</li>
   <li><strong>Assuming an empty screen is broken.</strong> It should explain itself. If it does not, that is the defect.</li>
   <li><strong>Skipping DNS.</strong> A domain added but not verified sends nothing, and the screen says which record is missing — copy it exactly.</li>
   <li><strong>Two tags from one “temperature” category.</strong> Switch the category to one-at-a-time and the newest wins, in the database, whoever assigned it.</li>

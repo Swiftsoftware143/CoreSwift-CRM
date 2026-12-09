@@ -24,8 +24,8 @@ function campaignsShell() {
 // The wording is editable afterwards from the campaign's own steps; these are the defaults.
 function cmReviewRequest() {
   showModal('Ask for a review after a won deal',
-    '<p class="config-desc">When you mark a deal as <strong>won</strong>, that customer is asked once for a review. If they do not reply, one reminder follows. A reply stops it, and an unsubscribe stops it for good.</p>' +
-    '<div class="form-group"><label>Where do customers leave a review?</label>' +
+    '<p class="config-desc">When you mark a deal as <strong>won</strong>, that client is asked once for a review. If they do not reply, one reminder follows. A reply stops it, and an unsubscribe stops it for good.</p>' +
+    '<div class="form-group"><label>Where do clients leave a review?</label>' +
     '<input type="text" id="rrUrl" placeholder="https://g.page/your-business/review"></div>' +
     '<div class="form-group"><label>Days before the reminder</label>' +
     '<input type="number" id="rrWait" value="3" min="1" max="30"></div>' +
@@ -208,7 +208,7 @@ async function cmDetails(id) {
           ];
         }), 'This campaign has no steps yet.'));
     h += '<br>' + card('⭐ Review request after a won deal',
-      '<p class="config-desc" style="margin:0 0 10px">Ask each customer for a review the moment their deal is won, then remind them once. A reply stops the sequence; an unsubscribe stops it for good.</p>' +
+      '<p class="config-desc" style="margin:0 0 10px">Ask each client for a review the moment their deal is won, then remind them once. A reply stops the sequence; an unsubscribe stops it for good.</p>' +
       '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
         '<div style="flex:1;min-width:260px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Where reviews are left</label>' +
         '<input type="text" id="cmReviewUrl" placeholder="https://g.page/your-business/review" value="' + escapeHtml(camp.review_url || '') + '"></div>' +

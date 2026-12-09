@@ -436,8 +436,8 @@ function cadenceCostHtml(c) {
         '<strong>&#9670; Uses AI — where something has to be understood</strong>' +
         '<ul style="margin:8px 0 0;padding-left:18px;color:var(--text-secondary);font-size:13px">' + aiRows + '</ul></div>' +
     '</div>' +
-    '<p style="margin:12px 0 0;color:var(--text-secondary)">The divide is the point. &ldquo;Has this customer got the tag?&rdquo; is a yes/no check, so a rule answers it and no credit is spent. ' +
-    '&ldquo;Is this customer unhappy with us?&rdquo; needs something to understand what they meant — that is where AI earns its keep. AI sits on top of the rules, never instead of them.</p>', '');
+    '<p style="margin:12px 0 0;color:var(--text-secondary)">The divide is the point. &ldquo;Has this client got the tag?&rdquo; is a yes/no check, so a rule answers it and no credit is spent. ' +
+    '&ldquo;Is this client unhappy with us?&rdquo; needs something to understand what they meant — that is where AI earns its keep. AI sits on top of the rules, never instead of them.</p>', '');
 }
 
 function cadenceByokHtml(c) {

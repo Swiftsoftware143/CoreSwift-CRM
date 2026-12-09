@@ -876,7 +876,7 @@ function icRenderUpgradePaths() {
   const el = document.getElementById('icUpgradeWrap');
   if (!el) return;
   let html = card('🚀 Sister products (upgrade paths)',
-    '<p style="color:var(--text-secondary);margin:0">These products feed CoreSwift. A customer who already runs one of them is the natural ' +
+    '<p style="color:var(--text-secondary);margin:0">These products feed CoreSwift. A client who already runs one of them is the natural ' +
     'cross-sell — connect the app above and its captured leads land here as contacts.</p>');
   html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px">';
   icUpgradePaths().forEach(s => {

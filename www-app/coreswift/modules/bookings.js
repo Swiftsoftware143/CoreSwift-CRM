@@ -250,7 +250,7 @@ async function bkOpenOrder(id) {
   });
   const line = function (k, v) { return '<div class="form-group"><label>' + k + '</label><div>' + (v === null || v === undefined || v === '' ? '—' : escapeHtml(String(v))) + '</div></div>'; };
   showModal('Order ' + escapeHtml(String(o.id || '').slice(0, 8)),
-    line('Customer', o.customer_name) + line('Email', o.customer_email) + line('Phone', o.customer_phone) +
+    line('Client', o.customer_name) + line('Email', o.customer_email) + line('Phone', o.customer_phone) +
     line('Total', o.total_cents == null ? '' : bkMoney(o.total_cents)) +
     line('Booking', o.status) + line('Payment', o.payment_status) +
     line('Placed', o.created_at ? new Date(o.created_at).toLocaleString() : '') +

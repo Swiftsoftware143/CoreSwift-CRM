@@ -160,13 +160,13 @@ TAB_RENDERERS['branding'] = () => {
   card('Brand identity', '' +
     '<div class="form-group"><label for="brandName">Business display name</label>' +
       '<input type="text" id="brandName" maxlength="60" placeholder="e.g. Giraudy Capital" oninput="markBrandingUnsaved();paintBrandPreview()">' +
-      '<span class="form-hint">Up to 60 characters. The name your customers see, and the alt text on your logo so a blocked image still says whose page this is.</span></div>' +
+      '<span class="form-hint">Up to 60 characters. The name your clients see, and the alt text on your logo so a blocked image still says whose page this is.</span></div>' +
     '<div class="form-group"><label for="brandSupportName">Support / portal name</label>' +
       '<input type="text" id="brandSupportName" maxlength="80" placeholder="e.g. Giraudy Capital Support" oninput="markBrandingUnsaved();paintBrandPreview()">' +
       '<span class="form-hint">What your desk and portal call themselves. Leave it blank to use the business display name.</span></div>' +
     '<div class="form-group"><label for="brandEmailFrom">Email &ldquo;from&rdquo; name</label>' +
       '<input type="text" id="brandEmailFrom" maxlength="80" placeholder="e.g. Giraudy Capital" oninput="markBrandingUnsaved()">' +
-      '<span class="form-hint">The friendly name on the messages your customers receive. The sending address stays the one this app has verified, so mail keeps arriving.</span></div>' +
+      '<span class="form-hint">The friendly name on the messages your clients receive. The sending address stays the one this app has verified, so mail keeps arriving.</span></div>' +
     '<div class="form-group"><label for="brandColor">Brand colour &mdash; the ONE colour</label> ' +
       '<input type="color" id="brandColor" value="#6366f1" style="width:64px;height:34px;padding:2px;vertical-align:middle" oninput="syncBrandColourFromPicker();markBrandingUnsaved();paintBrandPreview()"> ' +
       '<input type="text" id="brandColorHex" maxlength="7" placeholder="#6366f1" style="width:96px;font-family:ui-monospace,monospace" oninput="syncBrandColourFromHex();markBrandingUnsaved();paintBrandPreview()">' +
@@ -227,7 +227,7 @@ TAB_RENDERERS['branding'] = () => {
     '<ul id="brandWhereList" class="form-hint" style="margin:6px 0 0 18px;padding:0"></ul>') +
   '<br>' +
   card('Preview the email', '' +
-    '<p class="form-hint" style="margin-top:0">The message a new customer receives, rendered by the mailer itself &mdash; your logo, display name and colour included. It shows your <strong>saved</strong> branding: press <strong>Save branding</strong> to see a change here.</p>' +
+    '<p class="form-hint" style="margin-top:0">The message a new client receives, rendered by the mailer itself &mdash; your logo, display name and colour included. It shows your <strong>saved</strong> branding: press <strong>Save branding</strong> to see a change here.</p>' +
     '<div id="brandPreviewSubject" style="font-weight:600;font-size:13.5px;color:var(--text-primary);margin:12px 0 8px"></div>' +
     '<iframe id="brandPreviewFrame" sandbox="" title="Email preview" style="width:100%;height:440px;border:1px solid var(--border,#e5e7eb);border-radius:8px;background:#fff"></iframe>' +
     '<div id="brandPreviewNote" class="form-hint" style="margin-top:8px"></div>',
@@ -404,7 +404,7 @@ async function loadBrandPreview() {
         ? (d.logo_is_own
             ? 'The real message, built from your saved logo, display name and colour.'
             : 'The real message, built from your saved display name and colour.')
-        : 'Nothing is branded yet, so this is the header your customers receive today. Set a name or a logo and save to change it.';
+        : 'Nothing is branded yet, so this is the header your clients receive today. Set a name or a logo and save to change it.';
     }
   } catch (e) {
     if (subject) subject.textContent = '';

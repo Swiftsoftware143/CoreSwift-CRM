@@ -87,11 +87,11 @@ function bpRender() {
 
   // Identity
   h += '<div class="card" style="margin-bottom:16px"><div class="card-header">Your business</div><div class="card-body">' +
-    bpField('bpTradingName', 'Business name', p.trading_name, 'What customers see — e.g. Giraudy Capital.') +
+    bpField('bpTradingName', 'Business name', p.trading_name, 'What clients see — e.g. Giraudy Capital.') +
     bpField('bpLegalName', 'Legal name', p.legal_name, 'Only used where a legal name is required, e.g. invoices.') +
     bpField('bpPhone', 'Phone', p.phone, 'Change it here once and every signature, email and broadcast shows the new number.') +
     bpField('bpWebsite', 'Website', p.website, 'Full address, e.g. https://example.com') +
-    bpField('bpSupportEmail', 'Support email', p.support_email, 'Where customer replies should go.', 'email') +
+    bpField('bpSupportEmail', 'Support email', p.support_email, 'Where client replies should go.', 'email') +
     '</div></div>';
 
   // Address
@@ -107,7 +107,7 @@ function bpRender() {
 
   // Sender + links
   h += '<div class="card" style="margin-bottom:16px"><div class="card-header">Who signs your mail</div><div class="card-body">' +
-    bpField('bpSenderName', 'Sender name', p.sender_name, 'The person a customer is writing back to.') +
+    bpField('bpSenderName', 'Sender name', p.sender_name, 'The person a client is writing back to.') +
     bpField('bpSenderTitle', 'Sender title', p.sender_title, 'e.g. Managing Partner') +
     bpField('bpCalendarLink', 'Calendar link', p.calendar_link, 'Used by {{business.calendar_link}} in a signature.') +
     bpField('bpReviewLink', 'Review link', p.review_link, 'Used by {{business.review_link}} — the "leave us a review" line.') +

@@ -32,10 +32,10 @@ function productsShell() {
         '<button class="btn btn-secondary btn-sm" id="pvCancelBtn" style="display:none" onclick="pvCancelEdit()">Cancel</button>' +
       '</div><div id="pvMsg" style="margin-top:6px"></div>' +
     '</div>' +
-    '<div class="card"><h3 style="margin-top:0">What one customer has spent</h3>' +
+    '<div class="card"><h3 style="margin-top:0">What one client has spent</h3>' +
       '<p class="muted" style="margin-top:0">Enter the contact&rsquo;s email. The value is worked out from their purchases: paid one-offs once, recurring ones by the periods elapsed, refunds and unpaid shown separately.</p>' +
       '<div class="bk-form">' +
-        '<label>Contact email<input id="pvContact" placeholder="customer@example.com"></label>' +
+        '<label>Contact email<input id="pvContact" placeholder="client@example.com"></label>' +
         '<button class="btn btn-secondary btn-sm" onclick="pvLoadContact()">Look up</button>' +
       '</div>' +
       '<div id="pvContactOut" style="margin-top:12px"></div>' +
@@ -159,7 +159,7 @@ async function pvLoadContact() {
       // caption comes from the server and says how many, instead of this screen presenting a clean
       // number over a gap. An empty caption is the only honest "there is nothing missing".
       (ltv.unlinked_sales_caption ? '<p style="margin:0 0 8px;color:var(--warning);font-weight:500">' + escapeHtml(ltv.unlinked_sales_caption) + '</p>' : '') +
-      (ltv.orders_without_contact ? '<p class="muted" style="margin:0 0 8px">' + ltv.orders_without_contact + ' booking' + (ltv.orders_without_contact === 1 ? '' : 's') + ' on this account name nobody at all — marking one paid will ask you who the customer was.</p>' : '') +
+      (ltv.orders_without_contact ? '<p class="muted" style="margin:0 0 8px">' + ltv.orders_without_contact + ' booking' + (ltv.orders_without_contact === 1 ? '' : 's') + ' on this account name nobody at all — marking one paid will ask you who the client was.</p>' : '') +
       // ── A SALE CAN BE CORRECTED (2026-12-06) ───────────────────────────────────────────────────
       // The ledger used to be append-only: refunds and mistyped amounts were permanent, so the
       // lifetime figure above could never be made right. Each row now carries the two corrections a

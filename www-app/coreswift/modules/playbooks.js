@@ -109,7 +109,7 @@ function pbBuilder(def) {
       '<input type="text" id="pbGoal" value="' + escapeHtmlAttr(pbText(def.goal) === '—' ? '' : pbText(def.goal)) + '" placeholder="e.g. turn a trial into a paying account">' +
       '<p class="form-hint">One sentence: what this plan is for.</p></div>' +
     '<div class="form-group"><label for="pbAudience">Who it applies to</label>' +
-      '<input type="text" id="pbAudience" value="' + escapeHtmlAttr(pbText(def.audience_rule) === '—' ? '' : pbText(def.audience_rule)) + '" placeholder="e.g. contacts tagged Trial who are not customers">' +
+      '<input type="text" id="pbAudience" value="' + escapeHtmlAttr(pbText(def.audience_rule) === '—' ? '' : pbText(def.audience_rule)) + '" placeholder="e.g. contacts tagged Trial who are not clients">' +
       '<p class="form-hint">The rule that picks the people. Write it the way you would say it.</p></div>' +
     '<div class="form-group"><label>Steps, in order</label>' +
       '<div class="table-wrap"><table><thead><tr><th>Step</th><th>What happens</th><th>Wait</th><th>Then go to</th><th></th></tr></thead>' +
@@ -118,7 +118,7 @@ function pbBuilder(def) {
       '<p class="form-hint">“Then go to” chains the steps. A step that loops back to one already taken is refused at save — a person would be sent round for ever.</p></div>' +
     '<div class="form-group"><label for="pbStops">Conditions that stop it</label>' +
       '<textarea id="pbStops" rows="3" placeholder="One per line">' + escapeHtml(stops.map(String).join('\n')) + '</textarea>' +
-      '<p class="form-hint">At least one, and never empty: the reasons a run ends early (they replied, they opted out, they became a customer).</p></div>' +
+      '<p class="form-hint">At least one, and never empty: the reasons a run ends early (they replied, they opted out, they became a client).</p></div>' +
     '<div id="pbOut" data-ops="pb-result" style="margin-top:8px"></div>';
 }
 
