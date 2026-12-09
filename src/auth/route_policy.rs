@@ -2387,6 +2387,11 @@ mod tests {
     /// `INTERNAL_ROUTES` to the new `DUAL_CREDENTIAL_ROUTES` — no mount added or removed there, and
     /// the 22 root-level mounts are unchanged.
 
+    /// 772 mounted / 750 on `/api**` / 22 root-level (2026-12-09, SIGN OUT OF ALL DEVICES): +2 on
+    /// `/api**` from `POST /auth/logout-all` (kanban t_6b91f406 landing work), which the auth
+    /// router mounts under BOTH `/api` and `/api/v1` like every other route on its guarded group —
+    /// one handler, two mounts, so the census moves by two. The 22 root-level mounts are unchanged.
+    ///
     /// 770 mounted / 748 on `/api**` / 22 root-level (2026-12-09, THE `/api/v1` SURFACE IS VISIBLE
     /// AT LAST + the address at onboarding): +1 on `/api**` from `GET /api/calendar-host/check`
     /// (kanban t_5cff4029, the live "is this name free" preview) and +33 from the five `/api/v1`
@@ -2401,14 +2406,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            770,
+            772,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 748,
+            api, 750,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

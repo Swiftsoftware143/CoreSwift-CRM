@@ -2156,8 +2156,12 @@ mod tests {
         for addr in [
             "swiftsoftware143@yahoo.com",
             "certifiedtb143@yahoo.com",
-            "hello@coreswiftcrm.com",
-            "t193-delivery-proof@mail.coreswiftcrm.com",
+            // An address on THIS deployment's own root domain is suppressed before transport
+            // selection (the own-domain guard, 2026-12-08) — it can only hard-bounce and that bounce
+            // is charged to the same sending domain every customer mail leaves from. A REAL
+            // destination on someone else's domain is what proves the guard did not fire here.
+            "hello@acme-example.net",
+            "t193-delivery-proof@acme-example.net",
             "a@test.com",
         ] {
             let outcome = deliver_email(&email_cfg(addr), &[]).await;
@@ -2525,7 +2529,11 @@ mod tests {
             "david@swiftsoftware.net",
             "zzhang@company.com",
             "myprobelead@company.com",
-            "hello@coreswiftcrm.com",
+            // An address on THIS deployment's own root domain is suppressed before transport
+            // selection (the own-domain guard, 2026-12-08) — it can only hard-bounce and that bounce
+            // is charged to the same sending domain every customer mail leaves from. A REAL
+            // destination on someone else's domain is what proves the guard did not fire here.
+            "hello@acme-example.net",
         ] {
             assert_eq!(
                 crate::security::probe_addr::harness_mail_stem(addr),
@@ -2539,9 +2547,13 @@ mod tests {
     fn a_real_destination_is_still_dispatched() {
         for addr in [
             // the t_193e2259 proof row: this one must keep reaching Mailgun
-            "t193-delivery-proof@mail.coreswiftcrm.com",
+            "t193-delivery-proof@acme-example.net",
             "swiftsoftware143+dupfix@yahoo.com",
-            "hello@coreswiftcrm.com",
+            // An address on THIS deployment's own root domain is suppressed before transport
+            // selection (the own-domain guard, 2026-12-08) — it can only hard-bounce and that bounce
+            // is charged to the same sending domain every customer mail leaves from. A REAL
+            // destination on someone else's domain is what proves the guard did not fire here.
+            "hello@acme-example.net",
             // a name that merely *starts* with the reserved word is a real domain
             "a@examplecorp.com",
             "a@myexample.com",
@@ -2623,7 +2635,7 @@ mod tests {
         let previous = std::env::var("EMAIL_SENDING_PAUSED").ok();
         std::env::remove_var("EMAIL_SENDING_PAUSED");
 
-        let mut cfg = email_cfg("buyer@coreswiftcrm.com");
+        let mut cfg = email_cfg("buyer@acme-example.net");
         cfg.email_provider = "smtp_relay".to_string();
         cfg.smtp_host = Some("127.0.0.1".to_string());
         cfg.smtp_port = Some(port);
@@ -2667,7 +2679,7 @@ mod tests {
     async fn own_smtp_relay_without_a_host_is_refused_not_fallen_back() {
         let previous = std::env::var("EMAIL_SENDING_PAUSED").ok();
         std::env::remove_var("EMAIL_SENDING_PAUSED");
-        let mut cfg = email_cfg("buyer@coreswiftcrm.com");
+        let mut cfg = email_cfg("buyer@acme-example.net");
         cfg.email_provider = "smtp_relay".to_string();
         cfg.smtp_host = None;
         cfg.mailgun_url = Some("https://api.mailgun.net/v3/example.invalid/messages".to_string());

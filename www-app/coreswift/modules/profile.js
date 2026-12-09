@@ -91,6 +91,16 @@ async function loadProfileTab() {
       '<div class="form-group"><label for="currentPw">Current Password</label><input type="password" id="currentPw" autocomplete="current-password"> <span class="form-hint">Required — proves it is really you.</span></div>',
       '<button class="btn btn-primary" data-ops="profile-password" onclick="changePassword()">Update Password</button>') +
     '<br>' +
+    // SIGN OUT OF ALL DEVICES (2026-12-09). Until this existed, the only session control was the
+    // ordinary sign-out, which ends ONE browser — so a laptop left behind, a phone that changed
+    // hands or a shared machine stayed signed in until its token expired. The server
+    // moves the account's own session line (`users.sessions_valid_from`), which is the column every
+    // credential is already judged against, so every device is retired at once — including this one.
+    card('Where you are signed in',
+      '<p style="color:var(--text-secondary);margin:0 0 10px">Each device you sign in on keeps its own session. If you have signed in somewhere you no longer use &mdash; an old laptop, a borrowed computer, a phone you have replaced &mdash; this ends <strong>every</strong> session on your account at once, including this one. Your data, your password and your plan are untouched, and signing in again works normally.</p>' +
+      '<p class="form-hint" style="margin:0">People on your team are not affected: this signs out your own sessions only.</p>',
+      '<button class="btn btn-secondary" data-ops="profile-logout-all" onclick="signOutEverywhere()">Sign out of all devices</button>') +
+    '<br>' +
     // CONTACTS IN YOUR OWN ADDRESS BOOK (kanban t_c335f8fa). Apple Contacts, Thunderbird and Outlook
     // can subscribe to this workspace's contacts over CardDAV. A DAV client cannot send a session
     // token, so it signs in with the person's email and an APP PASSWORD minted here — the console
@@ -432,6 +442,39 @@ async function changePassword() {
     // The API's own sentence (e.g. "Current password is incorrect") is what the user acts on.
     toast(e.message, 'error');
   }
+}
+
+// SIGN OUT OF ALL DEVICES (2026-12-09). One button, one server call, and then the ordinary local
+// sign-out runs EVEN IF the call failed — a dead network must never leave a person stuck inside a
+// session they asked to end. The confirm names the one thing that surprises people: this browser is
+// signed out too.
+function signOutEverywhere() {
+  confirmThen(
+    'Sign out of all devices?\n\n' +
+    'Every session on your account ends at once, including this one, and every device — phone, ' +
+    'laptop, tablet — has to sign in again with your password. Your data and your plan are not ' +
+    'changed.',
+    async function () {
+      const btn = document.querySelector('[data-ops="profile-logout-all"]');
+      if (btn) { btn.disabled = true; btn.textContent = 'Signing out…'; }
+      try {
+        const res = await fetch('/api/auth/logout-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + STATE.token }
+        });
+        // A 401 is the good case here only if the line had ALREADY moved (a double press); either way
+        // the local sign-out below is what the person asked for, so it runs whatever the answer.
+        if (!res.ok && res.status !== 401) {
+          let d = {};
+          try { d = await res.json(); } catch (_) {}
+          toast((d && (d.message || d.error)) || ('Could not sign out everywhere (HTTP ' + res.status + ')'), 'error');
+        }
+      } catch (e) {
+        toast('Could not reach the server — this device will still be signed out.', 'error');
+      }
+      logout();
+    }
+  );
 }
 
 // ── DOWNLOAD MY DATA (kanban t_e2ec5452) ───────────────────────────────────────────────────────

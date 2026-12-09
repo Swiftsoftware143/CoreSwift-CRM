@@ -689,6 +689,47 @@ pub async fn logout(
     Ok(Json(json!({"message": "Logged out successfully"})))
 }
 
+/// POST /api/auth/logout-all — end EVERY session this account holds, on every device.
+///
+/// The fleet's session line (`users.sessions_valid_from`) is what `auth_middleware` and
+/// `mid::refuse_revoked_session` judge every credential against, so moving it one second past now
+/// retires every token minted before it — including the one this request arrived with, which is the
+/// honest meaning of "sign out of all devices". A fresh sign-in afterwards mints a token whose `iat`
+/// is newer than the line and works normally, so nothing is locked out: the password, the data and
+/// the plan are untouched. The one-second step (not `NOW()`) is the same one `close_account` uses,
+/// and for the same reason: `iat` has second granularity, so a token minted in the same second as
+/// the line would otherwise survive; stepping past it is what makes "everywhere" true.
+pub async fn logout_all(
+    State(state): State<AppState>,
+    request: Request,
+) -> ApiResult<impl IntoResponse> {
+    let token = request
+        .headers()
+        .get("Authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or(AppError::Unauthorized)?;
+
+    let claims = middleware::verify_token(token, &state.config.jwt_secret)?;
+    let user_id = uuid::Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
+
+    let moved = sqlx::query(
+        "UPDATE users \
+            SET sessions_valid_from = date_trunc('second', NOW()) + interval '1 second' \
+          WHERE id = $1",
+    )
+    .bind(user_id)
+    .execute(&state.db)
+    .await?;
+
+    if moved.rows_affected() == 0 {
+        return Err(AppError::Unauthorized);
+    }
+
+    tracing::info!(user = %user_id, "every session for this account was retired on request");
+    Ok(Json(json!({ "status": "signed_out_everywhere" })))
+}
+
 // ========== Private helpers ==========
 
 /// A returning user signing up again is the common case, not an exotic one — and it used to answer

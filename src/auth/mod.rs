@@ -89,6 +89,15 @@ pub fn router(state: AppState) -> Router<AppState> {
         // issued key and no MCP tool can reach it. The handler re-verifies the password and the
         // typed word DELETE itself; `tenant_purge::erase_tenant` owns the destruction.
         .route("/erase-data", axum::routing::post(handlers::erase_data))
+        // SIGN OUT OF ALL DEVICES (2026-12-09). The caller's OWN account, always: the handler reads
+        // the user id from the verified bearer, so there is no path id to spoof and no way to reach
+        // another person's sessions. It moves the account's session line (`users.sessions_valid_from`)
+        // one second past now, which is the column `auth_middleware` already judges every credential
+        // against — so this is a session control on the existing mechanism, not a second one. On this
+        // guarded group like every other act on the caller's own account, and absent from
+        // `API_KEY_ROUTES` / `INTERNAL_ROUTES` for the same reason as the exit doors: a machine
+        // credential must not be able to end a human's sessions.
+        .route("/logout-all", axum::routing::post(handlers::logout_all))
         // INNERMOST, deliberately: `auth_middleware` is applied below (a later `.layer()` is
         // OUTERMOST in axum) so it stays outside the deadline. An unauthenticated request with a
         // declared body is answered 401 at once without its body ever being read, and a declared
