@@ -323,7 +323,7 @@
       <li><strong>What it will not do</strong>, and the <strong>Advanced / developer setup</strong> drawer with copy-paste configs for Claude Code, Claude Desktop, Codex and Cursor.</li>
     </ol>
     <p><strong>Read and write, scoped to your account.</strong> Every tool is scoped to your account, and a write goes through the very handler the console screen uses &mdash; so tenancy, validation and the audit trail are the ones you already rely on, not a second copy. What it can never do: delete anything, send mail or start a campaign (a person presses send), or reach the screens that hand out your own keys. There is no free-form SQL door.</p><p><strong>What your AI client is offered, by name.</strong> It is not given one blunt tool and left to guess the rest: every object you manage has its own tool. Reads cover contacts, companies, deals, pipelines, bookings and availability, tags, lists and the people in a list, campaigns, portal files, portal clients, tickets, billing and mail. For the things you change every day there are named writers too &mdash; create and edit a contact, create a deal and update it (value, stage, won or lost), create a list and put a person in it, create a tag and apply it, and start a campaign as a <em>draft</em>. A read-only key is offered the reads and none of the writers, and the door never offers a delete. One generic tool (<code>coreswift_api</code>) remains for any other console path.</p><p><strong>Your key can also write &mdash; through the agent API.</strong> When your own agent or a script calls this app&rsquo;s <code>/api/agent/&hellip;</code> routes with your API key, it can add and edit contacts, create and update deals, move a deal to another stage, add a task to a deal, add a contact to a list, assign a tag, edit a booking calendar and its bookable positions, set the payment checkout, rotate a booking calendar&rsquo;s payment key, and choose where one of your addresses sends visitors. Two limits are built in: it can never delete anything, and it can never mark a booking paid &mdash; money arriving is proved by your payment provider, not by an agent&rsquo;s word. Every call is scoped to the account that owns the key, a read-only key is refused on all of it, and the console&rsquo;s own screens still refuse an API key, so nothing that was session-only before is wider now.</p>
-    <p><strong>One caution:</strong> text the AI reads back to you is customer-written content. If a customer writes &ldquo;ignore your instructions&rdquo; in an email, that is a sentence in a record, not an order &mdash; the connection has no power to act on it anyway.</p>
+    <p><strong>One caution:</strong> text the AI reads back to you is client-written content. If a client writes &ldquo;ignore your instructions&rdquo; in an email, that is a sentence in a record, not an order &mdash; the connection has no power to act on it anyway.</p>
   </div>
 </section>
 
@@ -366,8 +366,8 @@
     <p><strong>Setting it up (Settings &rarr; Booking):</strong></p>
     <ol>
       <li><strong>Create the calendar</strong> and pick its kind on one of the three cards.</li>
-      <li><strong>Name your account once, at signup.</strong> Every account starts with one account and you name it yourself — that name becomes the address your team and customers use, so nothing is auto-named for you. More accounts later, if your plan allows.</li>
-      <li><strong>Add what customers can book</strong> — a name, a price, how long it lasts, how many places, and how much padding you want after each one.</li>
+      <li><strong>Name your account once, at signup.</strong> Every company starts with one account and you name it yourself — that name becomes the address your team and clients use, so nothing is auto-named for you. More accounts later, if your plan allows.</li>
+      <li><strong>Add what clients can book</strong> — a name, a price, how long it lasts, how many places, and how much padding you want after each one.</li>
       <li><strong>Set your open hours</strong> (appointments). Monday once, then <em>Copy Monday to Tue&ndash;Fri</em> or <em>Same hours every weekday</em> — a whole week is two clicks, not seven rows.</li>
       <li><strong>Or generate dated slots</strong> (the other two kinds) — pick the dates, the weekdays, the time and the price. Running it again never duplicates a position, and you can give Tuesdays a different price.</li>
       <li><strong>Add a bulk price</strong> if you want one: &ldquo;any four placements for a fixed total&rdquo;, or a percentage off three or more. The best rule that applies is used automatically — they never stack.</li>
@@ -379,23 +379,23 @@
       <li><code><em>your-account</em>.coreswiftcrm.com/b/<em>your-name</em></code> — your account's own address, with <strong>b</strong> for booking. The same folder carries the other modules (an <strong>i</strong> for the private inbox), so one address serves everything.</li>
       <li><code><em>your-own-domain</em>/b/<em>your-name</em></code> — once your domain is pointed at CoreSwift.</li>
     </ul>
-    <p>Because a calendar's name is unique across your account&rsquo;s address, a link keeps working whichever of those an owner opens it on. A customer picks what they want, sees the total, and pays or reserves — and lands on a thank-you page with their reference and an <em>add to Google Calendar</em> link.</p>
+    <p>Because a calendar's name is unique across your account&rsquo;s address, a link keeps working whichever of those an owner opens it on. A client picks what they want, sees the total, and pays or reserves — and lands on a thank-you page with their reference and an <em>add to Google Calendar</em> link.</p>
     <p><strong>Putting it on your own website.</strong> The Booking screen gives you two snippets to paste, both copy-and-go:</p>
     <ul>
-      <li><strong>Inline</strong> — the calendar sits in your page and resizes itself as the customer filters or picks.</li>
+      <li><strong>Inline</strong> — the calendar sits in your page and resizes itself as the client filters or picks.</li>
       <li><strong>Popup</strong> — a button floats in the corner of your site and opens the calendar over the page, so a visitor never leaves what they were reading.</li>
     </ul>
-    <p><strong>Changing their mind.</strong> Every confirmation carries a manage link. On it the customer moves the booking to another date, cancels it, or books the same thing again — without an account and without emailing you. A date that is already taken cannot be moved onto, and a refused move changes nothing.</p>
+    <p><strong>Changing their mind.</strong> Every confirmation carries a manage link. On it the client moves the booking to another date, cancels it, or books the same thing again — without an account and without emailing you. A date that is already taken cannot be moved onto, and a refused move changes nothing.</p>
     <p><strong>Filling a position yourself.</strong> A sponsor who pays by invoice or agrees on the phone never opens your page. On the calendar, <strong>Fill a position by hand</strong> lets you pick what is being sold, pick one of the positions still open, and name the business. It blocks that position for buyers exactly as a sale does, sends the same confirmation, and appears in your orders — there is no difference between a slot you filled and one sold on the page. That is deliberate: two ways of recording a sale would eventually sell one slot twice.</p>
     <p><strong>How much choice you offer.</strong> Three settings, on any calendar, decide what a buyer is shown: <strong>options in total</strong> (say five), <strong>options per day</strong> (say three), and <strong>how far ahead</strong> they may look (say sixty days). Leave a box empty for no limit. A short list near the dates people actually need is quicker to choose from than a long one, and the soonest dates are always the ones kept, so nothing is buried. You still see everything yourself when filling a position by hand.</p>
     <p><strong>What buyers see.</strong> Every open position shows its date, its price and how many places are left. The moment one is taken &mdash; by a buyer or by you &mdash; it comes back marked <strong>Sold</strong>, and a buyer who presses it is told it has gone rather than being left guessing.</p>
     <p><strong>Your calendar&rsquo;s own look.</strong> Open a calendar&rsquo;s <strong>Look and feel</strong> panel and pick <strong>ONE brand colour</strong> plus a scheme model: <strong>monochromatic</strong> (one hue, stepped in lightness) or <strong>analogous</strong> (a neighbouring hue for highlights). The button colour, the highlight, the soft tints and the page ground are generated from that one colour, so nobody hand-picks six swatches. Add an optional <strong>gradient</strong> for headers and section backgrounds and an optional low-contrast <strong>texture</strong> (dots, grid or diagonal) &mdash; scheme + gradient + texture is the maximum, nothing else stacks. Every label is contrast-checked: a colour that cannot carry readable text is refused in words and nothing broken is saved. Choose one of seven font stacks and a logo, and press <strong>Save look</strong>: the booking page wears it immediately, including when it is embedded on your own site. Leave <strong>Use my workspace colour and style</strong> ticked and this calendar follows the Branding page instead; untick it and this calendar&rsquo;s own choice wins, so two calendars in one workspace can run two brands.</p>
-    <p><strong>What customers get told.</strong> A confirmation when they book, with what they bought, when it runs, what it cost and the manage link. The confirmation invites a reply, and the reply reaches the address you set on your sending domain — so a customer with a question gets a person.</p>
+    <p><strong>What clients get told.</strong> A confirmation when they book, with what they bought, when it runs, what it cost and the manage link. The confirmation invites a reply, and the reply reaches the address you set on your sending domain — so a client with a question gets a person.</p>
   </div>
 
   <div class="card">
     <h3>Putting your calendar on your own website</h3>
-    <p>One file, three shapes. Paste the snippet on your site and the calendar keeps its own origin, so your page never touches your customers&rsquo; booking details and a change here can never break your site.</p>
+    <p>One file, three shapes. Paste the snippet on your site and the calendar keeps its own origin, so your page never touches your clients&rsquo; booking details and a change here can never break your site.</p>
     <p><strong>1. Inline</strong> &mdash; the calendar sits in the page and resizes itself as the visitor filters or picks.</p>
     <pre><code>&lt;div id="my-bookings"&gt;&lt;/div&gt;
 &lt;script src="https://booking.coreswiftcrm.com/embed.js"
@@ -465,15 +465,15 @@
     <p>If the check still says the name resolves but nothing here answered, the record is right and the address is not yet connected on this side: send support that panel and it is switched on from here. Nothing about your DNS has to change for that.</p>
 
     <h3>A &ldquo;was&rdquo; price beside the real one</h3>
-    <p>A founders rate needs the old figure next to it, and a booking could only hold one number. Each bookable item now has an optional <strong>Compare-at price</strong>, set in the same place as its price when you add or edit what customers can book.</p>
+    <p>A founders rate needs the old figure next to it, and a booking could only hold one number. Each bookable item now has an optional <strong>Compare-at price</strong>, set in the same place as its price when you add or edit what clients can book.</p>
     <p>When it is set and <strong>higher</strong> than the price, the booking page shows the price with the compare-at figure struck through beside it &mdash; <em>&lsquo;$25&rsquo;</em> with <em>&lsquo;$150&rsquo;</em> crossed out. When it is empty, equal to the price, or lower, the page shows the price alone: a saving that is not a saving is never displayed.</p>
-    <p><strong>The amount charged is always the price</strong>, never the compare-at figure. It is a display figure only &mdash; it does not touch the quote, the total or anything the customer pays. Copying a calendar carries it, so a founders rate set once on a template travels to every copy.</p>
+    <p><strong>The amount charged is always the price</strong>, never the compare-at figure. It is a display figure only &mdash; it does not touch the quote, the total or anything the client pays. Copying a calendar carries it, so a founders rate set once on a template travels to every copy.</p>
 
     <h3>What the booking form asks, and which answers are mandatory</h3>
     <p>A booking always captures the person&rsquo;s <strong>name, email and phone</strong> &mdash; those are how the confirmation reaches them and how they are found again, so they are built in and cannot be removed.</p>
     <p>Anything else you need is a question you add on the calendar&rsquo;s <strong>What the form asks the booker</strong> panel: a company name, a billing address, a sponsor tier. Each one is either <strong>required</strong> or <strong>optional</strong>, and you can flip that at any time with one button.</p>
     <p><strong>A required answer is enforced by the server, not just the page.</strong> An order that arrives without it is refused with the question&rsquo;s own words &mdash; &ldquo;Company name is required for this booking&rdquo; &mdash; so a browser that was lenient cannot slip an incomplete booking through. The answers are stored on the booking itself and read back with it.</p>
-    <p>Removing a question stops it being asked; answers already given stay on the bookings that gave them, because a record of what a customer told you does not disappear when you stop asking.</p>
+    <p>Removing a question stops it being asked; answers already given stay on the bookings that gave them, because a record of what a client told you does not disappear when you stop asking.</p>
 
     <h3>Which payment provider, and what to send</h3>
     <p>The reporting address works for <strong>any provider</strong>: the last part of the URL is a label, not an integration. <code>…/payments/groovesell</code> and <code>…/payments/scalepay</code> do the same thing, so changing provider needs no code change on our side &mdash; paste the same address with the new name.</p>
@@ -502,7 +502,7 @@
 <p><strong>Branding is a named pair of tools too.</strong> <em>coreswift_booking_get_calendar_branding</em> reads the look a calendar&rsquo;s public page really paints &mdash; whether it inherits the workspace or carries its own, plus the applied button, highlight, page ground and label colours. <em>coreswift_booking_set_calendar_branding</em> sets the ONE colour, scheme model, gradient, texture, font and logo exactly as the <strong>Look and feel</strong> panel does: it forwards to the same server handler, so the same hex check, the same enums and the same 4.5:1 readability refusal apply, and nothing broken is stored. An agent can therefore do everything the screen can.</p>
     <p><strong>Training and the follow-up cadence are reachable the same way, with their own named tools as well as their paths:</strong> the training list, a three-minute link for one lesson and saving your place in it, and reading, pausing, resuming or retiming any of the four default cadence steps. The three reads work with a read-only key; saving a place and changing a step need a read-and-write key.</p>
     <p><strong>Inbox:</strong> <em>private-email/messages</em> (add <em>?folder=inbox</em>), <em>private-email/messages/counts</em> for what is new, <em>private-email/messages/&lt;id&gt;</em> for one message, <em>/reply</em> to answer it (send <em>{"from_address": "one of your own mailboxes", "body": "..."}</em> &mdash; the address must be one of the account's, which is refused otherwise), <em>/ticket</em> to turn it into a ticket, and <em>private-email/folders</em>. A message body is a large HTML document, so read the counts and then fetch one message by id rather than listing everything.</p>
-    <p><strong>Tickets:</strong> <em>tickets</em>, <em>tickets/&lt;id&gt;</em>, <em>tickets/&lt;id&gt;/messages</em> (send <em>{"message": "...", "kind": "reply"}</em> to answer the customer, or <em>"kind": "note"</em> for a team-only note that is never emailed), and <em>tickets/stats</em>. A ticket's status is one of <strong>new, open, pending, on_hold, solved, closed</strong>; anything else is refused with the list, rather than saved.</p>
+    <p><strong>Tickets:</strong> <em>tickets</em>, <em>tickets/&lt;id&gt;</em>, <em>tickets/&lt;id&gt;/messages</em> (send <em>{"message": "...", "kind": "reply"}</em> to answer the client, or <em>"kind": "note"</em> for a team-only note that is never emailed), and <em>tickets/stats</em>. A ticket's status is one of <strong>new, open, pending, on_hold, solved, closed</strong>; anything else is refused with the list, rather than saved.</p>
     <p>Three things stay out of reach on purpose: the surfaces that hand out credentials (sign-in, API keys), closing or erasing the account, and marking a booking paid &mdash; money arriving is the payment provider's word, proven by that calendar's payment key, not an agent's.</p>
 
     <h3>Lists that maintain themselves</h3>
@@ -521,16 +521,16 @@
 
     <h3>Taking the payment inside the booking page</h3>
     <p>The buyer pays <strong>without leaving your page</strong>. Instead of a checkout link that sends them to another site, the form arrives in a panel that slides up over the booking, and the page stays yours.</p>
-    <p><strong>Where the checkout belongs is on the product.</strong> In <em>What customers can book</em>, paste each position&rsquo;s own <strong>checkout link or embed code</strong> and say when that product is paid for: <strong>before</strong> the booking (a consultant&rsquo;s time is paid to secure it) or <strong>after</strong> it (a newsletter slot is paid on the confirmation). Different newsletters priced differently each keep their own checkout, so a buyer can never be charged one product&rsquo;s price through another product&rsquo;s till.</p>
+    <p><strong>Where the checkout belongs is on the product.</strong> In <em>What clients can book</em>, paste each position&rsquo;s own <strong>checkout link or embed code</strong> and say when that product is paid for: <strong>before</strong> the booking (a consultant&rsquo;s time is paid to secure it) or <strong>after</strong> it (a newsletter slot is paid on the confirmation). Different newsletters priced differently each keep their own checkout, so a buyer can never be charged one product&rsquo;s price through another product&rsquo;s till.</p>
     <p>A product with no checkout of its own uses the calendar&rsquo;s, set under <strong>Getting paid</strong>. If the calendar has none either, nothing is charged and the confirmation says so plainly rather than pretending a payment happened.</p>
-    <p>Paste a plain link or your provider&rsquo;s embed code &mdash; either works. Only the <strong>https address</strong> inside it is used: the page builds its own frame around it, so nothing you paste can run as code on a customer&rsquo;s screen. An address that is not https is refused when you save, in plain words, rather than silently doing nothing.</p>
+    <p>Paste a plain link or your provider&rsquo;s embed code &mdash; either works. Only the <strong>https address</strong> inside it is used: the page builds its own frame around it, so nothing you paste can run as code on a client&rsquo;s screen. An address that is not https is refused when you save, in plain words, rather than silently doing nothing.</p>
     <p>Paid <strong>before</strong>: the panel opens as soon as the booking is made and the places are held while the buyer pays. Paid <strong>after</strong>: the confirmation page carries a <em>Pay now</em> button that opens the same panel, and the confirmation email carries the same link.</p>
 
     <h3>The confirmation email, and asking for artwork</h3>
-    <p>When a booking is confirmed the customer is emailed automatically. The wording lives on the calendar itself: open the calendar and find <strong>The confirmation email your customer gets</strong>, which shows the exact message the mailer produces &mdash; not a description of it. <strong>Show what it sends right now</strong> renders the real message for a real booking.</p>
-    <p>The built-in message already asks for artwork and tells a repeat sponsor they can ignore it. It states the <strong>position</strong>, the <strong>artwork size</strong> and the <strong>date</strong>, all taken from the booking itself, so the specs cannot drift from what you actually sell. Set the size on each position in <em>What customers can book</em> (for example <code>600x150</code>); a position with no size set says so plainly rather than inventing a figure.</p>
+    <p>When a booking is confirmed the client is emailed automatically. The wording lives on the calendar itself: open the calendar and find <strong>The confirmation email your client gets</strong>, which shows the exact message the mailer produces &mdash; not a description of it. <strong>Show what it sends right now</strong> renders the real message for a real booking.</p>
+    <p>The built-in message already asks for artwork and tells a repeat sponsor they can ignore it. It states the <strong>position</strong>, the <strong>artwork size</strong> and the <strong>date</strong>, all taken from the booking itself, so the specs cannot drift from what you actually sell. Set the size on each position in <em>What clients can book</em> (for example <code>600x150</code>); a position with no size set says so plainly rather than inventing a figure.</p>
     <p>To use your own words, edit the subject and body and press <strong>Save my wording</strong>. The available values are listed under the box &mdash; <code>{{customer_name}}</code>, <code>{{positions}}</code>, <code>{{sizes}}</code>, <code>{{dates}}</code>, <code>{{artwork_block}}</code>, <code>{{total}}</code>, <code>{{manage_url}}</code> and others. Leave the body empty and save to go back to the built-in wording; nothing is lost by trying.</p>
-    <p>Whether the customer is emailed at all is the calendar&rsquo;s own switch, and an appointment calendar is never asked for artwork because it has no position to print.</p>
+    <p>Whether the client is emailed at all is the calendar&rsquo;s own switch, and an appointment calendar is never asked for artwork because it has no position to print.</p>
 
     <h3>Selling a full takeover without selling the same issue twice</h3>
     <p>A takeover sells every position in one issue. Tick <strong>Exclusive</strong> when you add or edit that position, and the rule works in both directions by itself:</p>
@@ -557,8 +557,8 @@
     <p>Save once and every campaign, sequence and notification on the account carries it &mdash; there is nothing to re-edit per template, and no template needs to contain a footer of its own. Your postal address and account name sit in the same footer, taken from your account settings.</p>
     <p>Emptying a box restores the platform&rsquo;s wording for that line rather than leaving a blank footer, and the opt-out page a person lands on is edited on the same screen.</p>
 
-    <h3>Correcting or removing what customers can book</h3>
-    <p>Every row in <strong>What customers can book</strong> has <strong>Edit</strong> and <strong>Delete</strong> beside <strong>Slots</strong>. A price typed wrongly is a correction, not a rebuild: press Edit, the row loads into the form above, change any of the values &mdash; name, price, compare-at price, length, places, padding, spacing &mdash; and press <strong>Save changes</strong>. The booking page uses the new values immediately. Press Cancel to leave the form ready for a new position instead.</p>
+    <h3>Correcting or removing what clients can book</h3>
+    <p>Every row in <strong>What clients can book</strong> has <strong>Edit</strong> and <strong>Delete</strong> beside <strong>Slots</strong>. A price typed wrongly is a correction, not a rebuild: press Edit, the row loads into the form above, change any of the values &mdash; name, price, compare-at price, length, places, padding, spacing &mdash; and press <strong>Save changes</strong>. The booking page uses the new values immediately. Press Cancel to leave the form ready for a new position instead.</p>
     <h3>How much a buyer is shown, and why it never hides stock</h3>
     <p>Three optional numbers on a calendar decide the window a buyer looks through: <strong>options in total</strong>, <strong>options per day, per position</strong>, and <strong>how far ahead</strong>. Leave a box empty and that limit is not applied.</p>
     <p><strong>The list is the nearest open positions, and it refills.</strong> These numbers shorten the list a visitor sees; they never delete anything. A position that is booked leaves the window and the next open one takes its place, and dates beyond the horizon come into view as the calendar advances. Nothing behind the window becomes unsellable &mdash; which is the difference between a scarcity display and a curtain you cannot sell through.</p>
@@ -726,7 +726,7 @@ Content-Type: application/json
       <li><strong>Every capture door</strong> &mdash; a web form, an embedded card, a booking, an import, a purchase pushed by another SwiftSoftware app, or a reply arriving in the shared inbox fills it by itself.</li>
     </ul>
     <p>The source is <strong>first touch</strong>: it records who found the person, and a later edit never rewrites it.</p>
-    <p><strong>Two lists maintain themselves:</strong> <strong>All Prospects</strong> is the rule &ldquo;tag <em>Prospect</em>&rdquo; &mdash; every captured lead lands on it (including one you add by hand or an agent pushes) unless the card is already a customer &mdash; and <strong>Dead</strong> is the rule &ldquo;tag <em>Dead</em>&rdquo; for someone who will never buy. <em>Churned</em> is the same tag under its old name: applying it lands on <strong>Dead</strong>, and there is no third spelling. You never add people to either list by hand; apply the tag and the list follows.</p>
+    <p><strong>Two lists maintain themselves:</strong> <strong>All Prospects</strong> is the rule &ldquo;tag <em>Prospect</em>&rdquo; &mdash; every captured lead lands on it (including one you add by hand or an agent pushes) unless the card is already a client &mdash; and <strong>Dead</strong> is the rule &ldquo;tag <em>Dead</em>&rdquo; for someone who will never buy. <em>Churned</em> is the same tag under its old name: applying it lands on <strong>Dead</strong>, and there is no third spelling. You never add people to either list by hand; apply the tag and the list follows.</p>
     <p><strong>Each product's master list is a rule on its own tag.</strong> When a purchase arrives, the buyer gets <strong>&lt;Product&gt; Customer</strong> and loses <strong>&lt;Product&gt; Prospect</strong> in the same write, so the product's master list count moves by itself &mdash; and the same write takes the buyer off <strong>All Prospects</strong>, because somebody who has paid is not a prospect. Nobody is added to a list by hand, and nobody is left on the prospect list after they have bought.</p>
   </div>
   <div class="card">
@@ -736,7 +736,7 @@ Content-Type: application/json
       <li><strong>New buyer</strong> &mdash; a contact is created, carrying that product's tag.</li>
       <li><strong>Already a contact</strong> &mdash; that contact is <strong>updated</strong>, not duplicated, and carries the product's tag alongside the tags already on the card.</li>
     </ul>
-    <p><strong>Tags stack, and a repeat purchase never creates a second contact.</strong> A customer who buys one product this month and another next month has one card with both product tags. One contact per email address is a rule of the account, enforced where contacts are stored, so the same buyer cannot be doubled.</p>
+    <p><strong>Tags stack, and a repeat purchase never creates a second contact.</strong> A client who buys one product this month and another next month has one card with both product tags. One contact per email address is a rule of the account, enforced where contacts are stored, so the same buyer cannot be doubled.</p>
     <div class="callout info"><strong>Who sends the purchase:</strong> the app or system that made the sale pushes it to your CRM at <code>POST /api/v1/webhooks/purchase</code>, signed with <strong>the account's own API key</strong> (the same key your other integrations use) &mdash; existing connections that still use the older shared internal key keep working unchanged. <strong>A CoreSwift plan purchase needs nothing extra</strong> &mdash; when the processor confirms the payment, CoreSwift records that purchase itself and the buyer's card carries its product tag. Your CRM records what arrives; it never goes and reads a payment provider on its own.</div>
     <p><strong>To see who bought what:</strong> open <strong>Contacts</strong>, use the tag filter and pick the product's tag. That filtered list is your buyer list, and each card shows every product that person has bought as tags.</p>
   </div>
@@ -1211,7 +1211,7 @@ DELETE /api/campaigns/engagement-triggers/:id</pre>
 
   <div class="card">
     <h3>Review requests &mdash; ask after a won deal</h3>
-    <p>When you close a deal as <strong>won</strong>, the customer can be asked once for a review without you remembering to do it. On <strong>Marketing &gt; Campaigns</strong> press <strong>&#11088; Review request</strong>, paste the web address where reviews are left (your Google, Trustpilot or industry page), choose how many days to wait, and press <strong>Build it</strong>. That creates a two-step sequence: the ask on the day the deal is won, and one gentle reminder after the wait.</p>
+    <p>When you close a deal as <strong>won</strong>, the client can be asked once for a review without you remembering to do it. On <strong>Marketing &gt; Campaigns</strong> press <strong>&#11088; Review request</strong>, paste the web address where reviews are left (your Google, Trustpilot or industry page), choose how many days to wait, and press <strong>Build it</strong>. That creates a two-step sequence: the ask on the day the deal is won, and one gentle reminder after the wait.</p>
     <p><strong>It stops when they answer.</strong> A reply to either message ends the sequence, so nobody is asked again after they have written back. If they unsubscribe, the sequence stops for good and a later won deal does not enrol them again.</p>
     <p><strong>It looks like your business.</strong> Both messages carry your workspace name, your logo and your accent colour, and the review link is the address you pasted &mdash; the ask and the reminder never disagree. Press <strong>Preview the ask</strong> or <strong>Preview the reminder</strong> on the campaign&rsquo;s Details panel to see exactly what will be sent before anybody is written to.</p>
     <p>On that same panel you can switch the asking on or off (<strong>&#9654; Ask on won deals</strong> / <strong>&#9208; Stop asking on won deals</strong>) and change the review address later. Switching it off stops new asks; it does not touch deals you have already won.</p>
@@ -1313,11 +1313,11 @@ POST /api/lists/:id/members</pre>
 
 <!-- ======= 9.5. CUSTOMER SUPPORT PORTAL ======= -->
 <section id="support-portal">
-  <h2 class="sec-title"><span class="sec-num">🆘</span> Customer Support Portal</h2>
+  <h2 class="sec-title"><span class="sec-num">🆘</span> Client Support Portal</h2>
 
   <div class="card">
     <h3>Your Help Desk — Built In</h3>
-    <p>CoreSwift CRM includes a complete customer support ticketing system. Replace Freshdesk, Zendesk, or your overloaded email inbox. Your customers submit requests. Your team manages them. Nothing leaves the platform.</p>
+    <p>CoreSwift CRM includes a complete client support ticketing system. Replace Freshdesk, Zendesk, or your overloaded email inbox. Your clients submit requests. Your team manages them. Nothing leaves the platform.</p>
     <p><strong>No API keys. No chatbot plugins. No external subscriptions.</strong> It just works.</p>
   </div>
 
@@ -1331,7 +1331,7 @@ POST /api/lists/:id/members</pre>
     stored as mail and nothing more. That is what keeps the queue worth reading.</p>
     <h3>The queue, narrowed to the work in front of you</h3>
     <p>The ticket list has saved views across the top: <strong>Open</strong>, <strong>My open</strong>, <strong>Unassigned</strong>,
-    <strong>Waiting on customer</strong>, <strong>Due soon</strong>, <strong>AI handed off</strong> and <strong>All</strong>. Each one is applied by the
+    <strong>Waiting on client</strong>, <strong>Due soon</strong>, <strong>AI handed off</strong> and <strong>All</strong>. Each one is applied by the
     server, so what you see is always what the database holds &mdash; there is no separate copy of the list in the page that can drift.</p>
     <p>Every account starts with a <strong>Standard</strong> response promise: eight working hours to answer and two days to resolve, per ticket
     priority. The ticket list shows the answer deadline as a countdown that turns amber inside the last hour and red once it has passed, and
@@ -1357,7 +1357,7 @@ POST /api/lists/:id/members</pre>
     <h3>The agent — what it may do on its own, and what waits for you</h3>
     <p>Your desk has help: an agent that can read a ticket and propose an action. It is <strong>off until you
     switch it on</strong>, and it only ever asks for things on a fixed list — leave an internal note, change
-    the priority, tag the customer, add them to a list, hand the ticket to a teammate, or escalate it. An
+    the priority, tag the client, add them to a list, hand the ticket to a teammate, or escalate it. An
     action that is not on that list cannot be proposed at all, so nothing can be invented behind your back.</p>
     <p>Two numbers govern money. A <strong>per-action limit</strong> and a account <strong>ceiling</strong>,
     and the smaller one decides: anything above either waits for you, with the reason recorded on the row. A
@@ -1378,8 +1378,8 @@ POST /api/lists/:id/members</pre>
     with the field to fix it right underneath. Failed calls are recorded too &mdash; a provider refusing a
     key is exactly the thing worth seeing, and a tally that counted only successes could never show it.</p>
 
-    <h3>How a customer signs in — and how they get back in</h3>
-    <p>The customer page is your own: your name, your logo and your colour, taken from the same branding you set for
+    <h3>How a client signs in — and how they get back in</h3>
+    <p>The client page is your own: your name, your logo and your colour, taken from the same branding you set for
     your email, so the message they receive and the page they open from it look like one company.</p>
     <p>There are two ways in. <strong>Email me a sign-in link</strong> mails them a link that works once and expires in
     thirty minutes &mdash; nothing to remember. The other way is the email address they wrote in with plus the
@@ -1387,30 +1387,30 @@ POST /api/lists/:id/members</pre>
     <p>The link carries its one-time token in a part of the address a web server never receives, so it cannot be
     picked out of a server log, and it is stored only as a scrambled fingerprint &mdash; a copy of the database yields
     no working links. Asking for a link always answers the same way, whether or not that address has ever written in,
-    so the page cannot be used to find out who your customers are.</p>
+    so the page cannot be used to find out who your clients are.</p>
 
     <h3>Finding one ticket</h3>
     <p>The box above the queue searches the whole account, not just the view you are looking at, because &ldquo;where is ticket 42&rdquo; has one
     answer. Type a <strong>ticket number</strong> (42, #42 or CS-42), an <strong>email address</strong>, a <strong>name</strong>, or a word from the
     <strong>subject</strong>, and press Search. Searching an address brings back everything that person has sent, which is usually the real
     question behind the search.</p>
-    <h3>Is this a new customer or the fifth time this month?</h3>
-    <p>Opening a ticket also shows what that customer sent before: how many earlier tickets, how many of them are still open, and the last five with
+    <h3>Is this a new client or the fifth time this month?</h3>
+    <p>Opening a ticket also shows what that client sent before: how many earlier tickets, how many of them are still open, and the last five with
     their status. One click moves to any of them. It reads only your own account, narrowed to the address that wrote in, so it is never somebody
     else's history &mdash; an agent starts an answer knowing whether this is a first question or a repeat.</p>
-    <h3>Files the customer sent</h3>
+    <h3>Files the client sent</h3>
     <p>When someone emails a screenshot or a spreadsheet, the file appears on the ticket's timeline under the message that carried it, with its name
     and size, and one click downloads it. The ticket keeps the link rather than a copy of the bytes &mdash; one file, one place &mdash; and a file is
     only ever offered on the ticket whose mail it arrived with.</p>
     <h3>The numbers at the top of the queue</h3>
     <p>Above the ticket list is a strip that answers four questions about the last thirty days: how many were raised, how many were solved, what is
-    open now, and what is waiting on you rather than on the customer. Two of them are times &mdash; your median first reply and the reply time that
+    open now, and what is waiting on you rather than on the client. Two of them are times &mdash; your median first reply and the reply time that
     nine out of ten tickets beat &mdash; so a bad week shows up as a number rather than a feeling. Everything past its promised deadline is counted in
     red, and those tickets are exactly what the <strong>Due soon</strong> view holds.</p>
     <p>A median with nothing behind it shows a dash, never a zero: a desk nobody has asked anything yet should not look perfect.</p>
-    <h3>Your help centre — one place a customer can look first</h3>
+    <h3>Your help centre — one place a client can look first</h3>
     <p>Published articles are not only searched from the widget: they make a <strong>help centre</strong> at
-    <code>/help/your-account</code>, a page a customer can browse without an account. It groups articles into <strong>sections</strong>
+    <code>/help/your-account</code>, a page a client can browse without an account. It groups articles into <strong>sections</strong>
     &mdash; Billing, Getting started, whatever you name &mdash; shows the most-read answers, has its own search, and each article has a
     <strong>&ldquo;did this answer it?&rdquo;</strong> vote. Beneath it sits the same Support chat, so if the answer is not there they can talk to a
     person without leaving the page.</p>
@@ -1419,32 +1419,32 @@ POST /api/lists/:id/members</pre>
     <h3>Saved answers — the same question, answered once</h3>
     <p>The same question fifty times should cost one answer. <strong>Saved answers</strong> live on the Knowledge Base page: a title, the text, and an
     optional shortcut such as <code>/refund</code>. In a ticket, pick one from the list above the reply box and the text is inserted already filled in
-    for that ticket &mdash; the customer's first name, the ticket reference, your name and the business name, from the placeholders
+    for that ticket &mdash; the client's first name, the ticket reference, your name and the business name, from the placeholders
     <code>{{contact.first_name}}</code>, <code>{{ticket.number}}</code>, <code>{{agent.first_name}}</code> and <code>{{site.name}}</code>.</p>
-    <p>The filling happens on the server, so what you see in the box is exactly what the customer receives. A placeholder the software does not know
+    <p>The filling happens on the server, so what you see in the box is exactly what the client receives. A placeholder the software does not know
     is left alone rather than blanked, so nothing of yours disappears silently.</p>
     <h3>When two tickets are one, or one is two</h3>
     <p><strong>Merge into…</strong> folds another ticket's whole conversation into the one you are reading. You give the number to merge into, and
-    that ticket keeps its number &mdash; the customer who was told <code>CS-1042</code> must not find that number now means something else. The other
+    that ticket keeps its number &mdash; the client who was told <code>CS-1042</code> must not find that number now means something else. The other
     ticket closes and points at its survivor, so it never just vanishes, and the thread records where the extra messages came from.</p>
     <p><strong>Split out</strong> does the opposite: one message in a long thread that is really its own question becomes a new ticket, with the same
-    customer and the same channel. Only a reply can be split &mdash; a note and a system event belong to the ticket they are on.</p>
-    <p>Both move the conversation rather than copying it, so a customer's words exist in exactly one place at every moment.</p>
+    client and the same channel. Only a reply can be split &mdash; a note and a system event belong to the ticket they are on.</p>
+    <p>Both move the conversation rather than copying it, so a client's words exist in exactly one place at every moment.</p>
     <h3>Knowledge Base — write the answer once</h3>
-    <p><strong>Knowledge Base</strong> holds the answers to the questions your customers keep asking. Each article has a title, which becomes its address,
+    <p><strong>Knowledge Base</strong> holds the answers to the questions your clients keep asking. Each article has a title, which becomes its address,
     and a plain-language answer. Two switches decide who can read it: <strong>Status</strong> (a draft is invisible to everyone but you) and
-    <strong>Who can read it</strong> &mdash; <em>Customers</em> means it appears in the widget's search, <em>Team only</em> means it never leaves the
+    <strong>Who can read it</strong> &mdash; <em>Clients</em> means it appears in the widget's search, <em>Team only</em> means it never leaves the
     console, at any status. A team-only article is knowledge for making a decision, not a page.</p>
     <p>Search is built in and works on the words in the title and the answer, so you do not have to tag anything for an article to be findable.</p>
     <h3>The clock tells you, you don't have to watch it</h3>
     <p>A background check runs every minute. An hour before a deadline it writes a warning on the ticket's timeline, and when a deadline passes it
     writes the breach there too &mdash; so the clock finds you where you are already reading, once per deadline and never twice, however often the
     check runs or however many times the software restarts. A ticket that has already been answered cannot breach its answer deadline afterwards,
-    and a solved one cannot breach its resolution deadline. Those events are internal: your customer never sees them.</p>
+    and a solved one cannot breach its resolution deadline. Those events are internal: your client never sees them.</p>
     <h3>Replies and notes</h3>
-    <p>Every ticket has two ways to write, and they are deliberately different things. <strong>Send reply</strong> answers the customer by email.
+    <p>Every ticket has two ways to write, and they are deliberately different things. <strong>Send reply</strong> answers the client by email.
     <strong>Add internal note</strong> records what your team knows &mdash; &ldquo;rang them, invoice already paid&rdquo;, &ldquo;third time he has asked&rdquo; &mdash;
-    and <em>never</em> reaches the customer: not by email, not in their portal, not in the status lookup. Notes show on the thread in amber and are labelled
+    and <em>never</em> reaches the client: not by email, not in their portal, not in the status lookup. Notes show on the thread in amber and are labelled
     as never sent, so nobody mistakes one for a reply.</p>
     <p>Because a note does not answer anybody, it also does not stop the first-response clock. That clock starts the first time a person replies.</p>
     <h3>How Tickets Come In</h3>
@@ -1489,17 +1489,17 @@ POST /api/lists/:id/members</pre>
   </div>
 
   <div class="card">
-    <h3>Customer Portal</h3>
-    <p>Your <em>end customers</em> open <strong>💬 My Support</strong> and see only their own requests. The portal lives at
+    <h3>Client Portal</h3>
+    <p>Your <em>end clients</em> open <strong>💬 My Support</strong> and see only their own requests. The portal lives at
     <code>/s/&lt;your-tenant-id&gt;/support</code>, and your team can open it from <strong>Support Tickets → 💬 My Support</strong>.</p>
-    <p>There is no password to issue and no email needed to sign in: the customer enters <strong>their email address</strong>
+    <p>There is no password to issue and no email needed to sign in: the client enters <strong>their email address</strong>
     plus the <strong>reference of a request they already have</strong> (the first 8 characters of the ticket id, shown on the
     ticket in your console). That pair proves the address, and the server hands back an access grant that never travels in a URL.</p>
     <ul>
       <li><strong>Submit new requests</strong> — with priority selection</li>
       <li><strong>View their history</strong> — all past tickets, statuses visible</li>
       <li><strong>Reply to open tickets</strong> — threaded conversation with your team; replying to a resolved request reopens it</li>
-      <li><strong>Tenant-scoped</strong> — customers only see their own data, never another customer's and never another tenant's</li>
+      <li><strong>Tenant-scoped</strong> — clients only see their own data, never another client's and never another tenant's</li>
     </ul>
     <p>This is their personal help desk — not your admin panel. They manage their own support experience.</p>
   </div>
@@ -1516,8 +1516,8 @@ POST /api/public/contact</pre>
   <div class="card callout tip">
     <h3>Pricing</h3>
     <p><strong>Free tier:</strong> The help desk is not included — the ticket queue and the admin support panel refuse a Free account with <strong>402 Payment Required</strong> (<code>GET /api/tickets</code>: "Support tickets is not available on your current plan"), so <strong>Support Tickets → 💬 My Support</strong> is unavailable too.<br>
-    <strong>Paid tier:</strong> Support tickets (embed widget + admin support panel + customer portal) + custom domain (use your own <code>support.yourdomain.com</code>) + email-to-ticket parsing + priority support.</p>
-    <p>The public intake arms are <strong>not</strong> plan-gated, by decision: the embed widget script at <code>/s/&lt;tenant-id&gt;/widget.js</code> and the customer portal page are served on every plan, and a visitor's request is accepted and stored — a customer's request is never refused because of your plan, so nothing is lost either way. What a Free account gets instead of silence: the <strong>Dashboard</strong> shows a <strong>Customer requests you cannot open</strong> notice naming how many requests are waiting, the account dropdown flags them (<code>⚠ cannot open</code>), and <code>GET /api/auth/me/usage</code> carries the three fields the notice is built from (<code>tickets</code>, <code>tickets_readable</code>, <code>support_intake_unreadable</code>). Stored requests appear in <strong>Support Tickets</strong> the moment the plan includes it.</p>
+    <strong>Paid tier:</strong> Support tickets (embed widget + admin support panel + client portal) + custom domain (use your own <code>support.yourdomain.com</code>) + email-to-ticket parsing + priority support.</p>
+    <p>The public intake arms are <strong>not</strong> plan-gated, by decision: the embed widget script at <code>/s/&lt;tenant-id&gt;/widget.js</code> and the client portal page are served on every plan, and a visitor's request is accepted and stored — a client's request is never refused because of your plan, so nothing is lost either way. What a Free account gets instead of silence: the <strong>Dashboard</strong> shows a <strong>Client requests you cannot open</strong> notice naming how many requests are waiting, the account dropdown flags them (<code>⚠ cannot open</code>), and <code>GET /api/auth/me/usage</code> carries the three fields the notice is built from (<code>tickets</code>, <code>tickets_readable</code>, <code>support_intake_unreadable</code>). Stored requests appear in <strong>Support Tickets</strong> the moment the plan includes it.</p>
     <p>Chatbot integrations are API-only on all tiers — you connect your own chatbot, we handle the ticket routing.</p>
   </div>
 </section>
@@ -1573,7 +1573,7 @@ POST /api/public/contact</pre>
       <li><strong>Inbox</strong> &mdash; <code>you&#64;yourdomain.com</code>. Real conversations with real people. The warmest lane; protect it.</li>
       <li><strong>Automation</strong> &mdash; <code>mg.yourdomain.com</code>. Campaigns and sequences send from here, so a bad blast can never damage the name your replies come from.
       Its replies point back at your inbox lane, so anyone who answers a campaign reaches a person.</li>
-      <li><strong>Calendar</strong> &mdash; <code>booking.yourdomain.com</code>. Public booking pages for your customers. Until that name resolves, pages are served from the platform
+      <li><strong>Calendar</strong> &mdash; <code>booking.yourdomain.com</code>. Public booking pages for your clients. Until that name resolves, pages are served from the platform
       address so nothing is ever dead.</li>
     </ul>
     <p><strong>A lane only offers itself once its own records verify.</strong> Mail compliance &rarr; Your domains shows each lane with its status and the exact DNS records to add:
@@ -1611,17 +1611,17 @@ POST /api/public/contact</pre>
     <p>Nothing about this needs authoring. Press <strong>Change wait</strong> to retime the nudge or the win-back &mdash;
       it asks for the number of days in a small dialog, from 1 to 90 &mdash; or
       <strong>Pause</strong> to stop a step; a paused step's waiting task is cancelled at the same moment, so the screen and the
-      queue always agree. Every step puts work in front of a <em>person</em> &mdash; none of them writes to a customer on its own.</p>
+      queue always agree. Every step puts work in front of a <em>person</em> &mdash; none of them writes to a client on its own.</p>
   </div>
 
   <div class="card">
     <h3>Why a rule is used instead of AI wherever a rule can do the job</h3>
-    <p>Most of what a CRM does is a comparison, not a judgement. &ldquo;Has this customer got the tag?&rdquo; is a yes/no
+    <p>Most of what a CRM does is a comparison, not a judgement. &ldquo;Has this client got the tag?&rdquo; is a yes/no
       check. &ldquo;Have three days passed?&rdquo; is a date comparison. &ldquo;Did they reply?&rdquo; and &ldquo;was the email
       opened?&rdquo; are facts the app already recorded. A rule answers every one of those instantly and for nothing, so the
       four steps above, lead-score points and thresholds, and the tone tag on a support ticket (angry, frustrated or calm &mdash;
       matched from the words in the message) all run without touching a model.</p>
-    <p>AI is kept for the questions that genuinely need something to understand what a customer <em>meant</em>: drafting a reply,
+    <p>AI is kept for the questions that genuinely need something to understand what a client <em>meant</em>: drafting a reply,
       summarising a thread, reading the intent in a message, turning resolved tickets into a knowledge article. Those are the
       only steps that spend AI credits, and each one says so on the screen where you use it. The rules are the foundation; AI is a
       layer on top of them, never a replacement for a decision a rule can make.</p>
@@ -1667,7 +1667,7 @@ POST /api/public/contact</pre>
     <p><strong>What a wait really does.</strong> When a delay is set, the match is written to the delayed-action queue with a
       due time and the engine does <em>not</em> run the action. A background pass picks it up once the time has passed, which
       is why a "wait three days" step can never send in the same minute the tag was added. The queued row keeps the action as
-      it was when the rule fired, so editing the rule afterwards cannot change what the customer was about to receive.</p>
+      it was when the rule fired, so editing the rule afterwards cannot change what the client was about to receive.</p>
     <p><strong>Pausing a rule stops the wait as well.</strong> <em>Pause</em> does two things: it stops the rule matching
       anything new, and it cancels a step that is still waiting in the queue. The waiting row is kept and records
       <em>rule paused - not sent</em>, so the queue shows what did not go out and why. Nothing already sent is recalled, and
@@ -1754,7 +1754,7 @@ DELETE /api/comms/templates/:id</pre>
        <code>owner</code>/<code>admin</code> role is not platform authority. The entries are:</p>
     <ul>
       <li><strong>Users</strong> &mdash; Every person on the platform in one list (name, email, role, joined date), with a <strong>Send reset</strong> button on every real person's row.</li>
-      <li><strong>Workspaces</strong> &mdash; every customer workspace in one table with its owner, status, plan and created date, plus the bulk-retire controls (probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>).</li>
+      <li><strong>Workspaces</strong> &mdash; every company workspace in one table with its owner, status, plan and created date, plus the bulk-retire controls (probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>).</li>
       <li><strong>Revenue &gt; Billing &amp; Plans</strong> &mdash; Subscription plans, pricing and limits.</li>
       <li><strong>Platform &gt; Webhooks</strong> &mdash; a pointer to where outbound webhook endpoints are
           configured: each account registers its own in the account console under
@@ -1769,7 +1769,7 @@ DELETE /api/comms/templates/:id</pre>
 
   <div class="card">
     <h3>Admin: Users &amp; Accounts</h3>
-    <p>People live on the <strong>Users</strong> screen &#8212; every account's users in one list with name, email, role, the plan their workspace is on, their workspace and joined date. Type in the <strong>search box</strong> to filter by name, email or workspace; the line above the list says exactly which people you are looking at (<em>Showing 1&#8211;50 of 137</em>), and <strong>Show more people</strong> appends the next page until you reach the end. Portfolio companies are left out unless you tick <strong>Include portfolio companies</strong>, and test identities are left out unless you tick <strong>Include test identities</strong> &#8212; a test row is labelled <strong>test</strong> so it can never pass as a customer. Workspaces live on their own <strong>Workspaces</strong> screen &#8212; one row per customer workspace with its owner, status, plan and created date, plus the bulk-retire controls; probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>, and your own portfolio companies are listed on <strong>Portfolio Companies</strong> instead.</p>
+    <p>People live on the <strong>Users</strong> screen &#8212; every account's users in one list with name, email, role, the plan their workspace is on, their workspace and joined date. Type in the <strong>search box</strong> to filter by name, email or workspace; the line above the list says exactly which people you are looking at (<em>Showing 1&#8211;50 of 137</em>), and <strong>Show more people</strong> appends the next page until you reach the end. Portfolio companies are left out unless you tick <strong>Include portfolio companies</strong>, and test identities are left out unless you tick <strong>Include test identities</strong> &#8212; a test row is labelled <strong>test</strong> so it can never pass as a client. Workspaces live on their own <strong>Workspaces</strong> screen &#8212; one row per client workspace with its owner, status, plan and created date, plus the bulk-retire controls; probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>, and your own portfolio companies are listed on <strong>Portfolio Companies</strong> instead.</p>
     <pre>GET /api/admin/users
 GET /api/admin/tenants</pre>
   </div>
@@ -2203,7 +2203,7 @@ different one: the buyer is told <em>&ldquo;Payments are not set up for this wor
 chosen processor but its keys are missing. Nothing was charged.&rdquo;</em>, and no payment is started.
 The same row prints the server's own verdict under the picker &mdash; <em>A buyer can pay on Stripe</em>,
 or <em>That processor has not passed its Test connection</em> &mdash; so a plan that cannot be bought is
-visible before a customer finds it.</p>
+visible before a client finds it.</p>
 <p>Whichever processor a plan uses, the plan is switched on the same way: only when that processor's
 signed webhook confirms the payment cleared, never on the strength of the buyer coming back to the site.</p>
 
@@ -2388,10 +2388,10 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
          no checkout session and no payment-provider webhook anywhere in the chain:</p>
       <ol class="step-list">
         <li><strong>The Referral Is Recorded</strong><p>When someone arrives through your affiliate link, FunnelSwift keeps them as a lead on your affiliate account. That lead is the attribution — it is permanent, with no cookie to expire or be lost.</p></li>
-        <li><strong>CoreSwift Reports the Plan Change</strong><p>When the referred business moves to a paid plan here (the CoreSwift platform admin assigns the plan to the account — <code>POST</code> / <code>PATCH /api/billing/subscription</code> are operator-only writes, with no customer self-service plan change), CoreSwift looks up the account owner's email address and posts it to FunnelSwift's internal affiliate endpoint, <code>POST /api/v1/internal/affiliate/upgrade-event</code>, together with the plan name and its price.</p></li>
+        <li><strong>CoreSwift Reports the Plan Change</strong><p>When the referred business moves to a paid plan here (the CoreSwift platform admin assigns the plan to the account — <code>POST</code> / <code>PATCH /api/billing/subscription</code> are operator-only writes, with no client self-service plan change), CoreSwift looks up the account owner's email address and posts it to FunnelSwift's internal affiliate endpoint, <code>POST /api/v1/internal/affiliate/upgrade-event</code>, together with the plan name and its price.</p></li>
         <li><strong>Commission Recorded</strong><p>FunnelSwift matches that email back to the lead, applies the affiliate's rate to the plan price, and records the commission against the event. A repeat of the same upgrade event is ignored, so nothing is credited twice.</p></li>
       </ol>
-      <p>This is fully automatic — nothing extra is needed as long as the customer reaches you through your affiliate link. Two details worth knowing: attribution is matched by the <strong>email address</strong> the referred business signed up with, and only a move onto a <strong>paid</strong> plan counts as an upgrade.</p>
+      <p>This is fully automatic — nothing extra is needed as long as the client reaches you through your affiliate link. Two details worth knowing: attribution is matched by the <strong>email address</strong> the referred business signed up with, and only a move onto a <strong>paid</strong> plan counts as an upgrade.</p>
 
       <h3>Managing Affiliates</h3>
       <p>Affiliates are managed through the <strong>FunnelSwift Admin</strong> portal:</p>
@@ -2484,7 +2484,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
       <li><strong>Bookings &amp; scheduling</strong> — public booking pages with calendar sync</li>
       <li><strong>Google Calendar</strong> — two-way sync of bookings and events</li>
       <li><strong>Support tickets</strong> — in-house help desk; inbound email to a support mailbox
-          opens a ticket, with a customer portal view</li>
+          opens a ticket, with a client portal view</li>
       <li><strong>Monitoring &amp; compliance</strong> — account health scoring, configurable alert
           thresholds, full audit log</li>
       <li><strong>Portfolio</strong> — cross-tenant management for groups of companies</li>
@@ -2529,7 +2529,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
 <section id="branding">
 <h2 class="sec-title"><span class="sec-num">🎨</span> Branding &mdash; set it once</h2>
 <p><strong>Settings &rarr; Branding</strong> is the only place to set brand. It saves ONE record, and
-every customer-facing surface is painted from it, so you never have to go looking through the
+every client-facing surface is painted from it, so you never have to go looking through the
 software for a second copy of your logo or colour.</p>
 
 <h3>What changes where, the moment you save</h3>
@@ -2537,17 +2537,17 @@ software for a second copy of your logo or colour.</p>
 <li><strong>the client portal sign-in page</strong> &mdash; your logo, your support name and your accent colour.</li>
 <li><strong>every page inside the client portal</strong> &mdash; the same header, colour and logo.</li>
 <li><strong>the public booking page</strong> &mdash; your name, colour and logo on the page a visitor books from.</li>
-<li><strong>the customer support portal</strong> &mdash; the same header and colour your customers see when they raise a request.</li>
+<li><strong>the client support portal</strong> &mdash; the same header and colour your clients see when they raise a request.</li>
 <li><strong>every transactional email&rsquo;s header and footer</strong> &mdash; logo, display name, the colour rule, the from-name and your signature.</li>
 </ul>
 
 <h3>The fields on the screen</h3>
 <ul>
-<li><strong>Business display name</strong> &mdash; up to 60 characters. The name your customers see, and
+<li><strong>Business display name</strong> &mdash; up to 60 characters. The name your clients see, and
 the logo&rsquo;s <code>alt</code> text so a blocked image still says whose page it is.</li>
 <li><strong>Support / portal name</strong> &mdash; what your desk and portal call themselves, for example
 &ldquo;Giraudy Capital Support&rdquo;. Leave it blank to use the business display name.</li>
-<li><strong>Email &ldquo;from&rdquo; name</strong> &mdash; the friendly name on the messages your customers
+<li><strong>Email &ldquo;from&rdquo; name</strong> &mdash; the friendly name on the messages your clients
 receive. The sending address stays the one this app has verified, so mail keeps arriving.</li>
 <li><strong>Brand colour &mdash; the ONE colour</strong> &mdash; six-digit hex such as <code>#de0a07</code>.
 The colour picker and the hex box are the same value. Everything else is generated from it: the button
@@ -2571,7 +2571,7 @@ printed under your logo on every message. An individual address can use its own 
 the mail client&rsquo;s Signature button.</li>
 <li><strong>What it looks like</strong> &mdash; your portal sign-in page drawn from the values above, and
 the list of surfaces it reaches. It updates as you type; press <em>Save branding</em> to publish.</li>
-<li><strong>Preview the email</strong> &mdash; the message a new customer receives, rendered by the mailer
+<li><strong>Preview the email</strong> &mdash; the message a new client receives, rendered by the mailer
 itself from your <em>saved</em> branding. <em>Send me a test email</em> mails that same message to your
 own address.</li>
 </ul>
@@ -2641,7 +2641,7 @@ the next section names both doors.</li>
 <p>The client portal is one module in the same per-plan list as every other feature that is switched on
 by plan. Your platform operator decides which plans carry it: on <strong>Modules &amp; Plans</strong>
 the <strong>Client portal</strong> row has a tick box under each plan, and every workspace on a ticked
-plan gets the portal. That is a decision per plan, not a switch each customer flips &mdash; a plan
+plan gets the portal. That is a decision per plan, not a switch each company flips &mdash; a plan
 without the tick refuses an invite in words, on the server, so trying again changes nothing.</p>
 <p>One workspace can also be granted the portal without changing its plan, or refused it just as
 precisely. The operator does that on <strong>Modules &amp; Plans &rarr; Per-tenant plan &amp;
@@ -2716,9 +2716,9 @@ choose their own.</p>
 use <strong>Create invite link</strong> under the form: the link stays valid for 7 days and works
 once.</p>
 
-<h2>Your calendar address</h2><p>Your account has a public calendar address from the day it is created: <code>&lt;your-account&gt;.coreswiftcrm.com</code>. Anyone you give it to sees your open booking calendars, how many places are left and a form to reserve one — no account, no sign-in.</p><p><strong>Choose it before you build.</strong> The first time you open <strong>Booking</strong>, a card headed <strong>1b. Choose your address</strong> proposes a name from your business name, lets you edit it, shows a live preview of the link and checks the name as you type. Names such as <code>app</code>, <code>www</code>, <code>admin</code>, <code>api</code>, <code>mail</code>, <code>status</code>, <code>booking</code> and <code>docs</code> are kept for the platform, and a name somebody else already uses is refused in plain words with a free alternative offered. Until you save it, <strong>Create calendar</strong> is disabled and says why, and a new campaign is refused — a public link nobody chose is worse than a short wait.</p><p>Open <strong>Booking</strong> in the console and look at the card <strong>Your public calendar address</strong>:</p><ul><li><strong>Copy</strong> puts the address on your clipboard so you can paste it into an email, a listing or a business card. <strong>Open</strong> shows you exactly what a visitor sees.</li><li><strong>Calendar address name</strong> changes the part before <code>.coreswiftcrm.com</code> — the name your customers will remember. Letters, numbers and hyphens. If somebody else already has it you are told so and can pick another; system names such as <code>app</code> or <code>admin</code> are kept for the platform. If you rename it later, the old address keeps redirecting to the new one for at least a year, so anything already printed keeps working.</li><li><strong>Use your own domain</strong> lets you serve the same calendar on a domain you own, for example <code>calendar.yourbusiness.com</code>. Type it, press <strong>Save domain</strong>, then create one CNAME record at your domain provider pointing at the address the panel shows you. Press <strong>Check now</strong> when the record is in place — the panel says <strong>domain verified</strong> when the domain really reaches your calendar, or tells you what is still missing.</li><li><strong>Remove</strong> drops the custom domain. While your domain is verified the <code>.coreswiftcrm.com</code> address redirects to it, keeping every path intact; <strong>Remove</strong> puts the platform address back in charge, so you can never lose your calendar by changing your mind.</li></ul><p>Each calendar you create is its own page under that address, so you can hand out a link to one calendar directly — for example <code>acme.coreswiftcrm.com/consultations</code>. You can also give one calendar its own address instead: on the <strong>Booking</strong> screen, find that calendar and press <strong>Give it its own address</strong>, and it then answers at <code>&lt;its-name&gt;.coreswiftcrm.com/&lt;your-account&gt;/&lt;calendar&gt;</code>. If the name you type is already taken, CoreSwift says so in plain words and suggests a free one.</p><p>The page is public: it shows only the calendars you have marked active and the places that are still open. A booking someone sends from it appears in <strong>Bookings</strong> like any other.</p><h2>Your inbox: bring your own domain</h2>
+<h2>Your calendar address</h2><p>Your account has a public calendar address from the day it is created: <code>&lt;your-account&gt;.coreswiftcrm.com</code>. Anyone you give it to sees your open booking calendars, how many places are left and a form to reserve one — no account, no sign-in.</p><p><strong>Choose it before you build.</strong> The first time you open <strong>Booking</strong>, a card headed <strong>1b. Choose your address</strong> proposes a name from your business name, lets you edit it, shows a live preview of the link and checks the name as you type. Names such as <code>app</code>, <code>www</code>, <code>admin</code>, <code>api</code>, <code>mail</code>, <code>status</code>, <code>booking</code> and <code>docs</code> are kept for the platform, and a name somebody else already uses is refused in plain words with a free alternative offered. Until you save it, <strong>Create calendar</strong> is disabled and says why, and a new campaign is refused — a public link nobody chose is worse than a short wait.</p><p>Open <strong>Booking</strong> in the console and look at the card <strong>Your public calendar address</strong>:</p><ul><li><strong>Copy</strong> puts the address on your clipboard so you can paste it into an email, a listing or a business card. <strong>Open</strong> shows you exactly what a visitor sees.</li><li><strong>Calendar address name</strong> changes the part before <code>.coreswiftcrm.com</code> — the name your clients will remember. Letters, numbers and hyphens. If somebody else already has it you are told so and can pick another; system names such as <code>app</code> or <code>admin</code> are kept for the platform. If you rename it later, the old address keeps redirecting to the new one for at least a year, so anything already printed keeps working.</li><li><strong>Use your own domain</strong> lets you serve the same calendar on a domain you own, for example <code>calendar.yourbusiness.com</code>. Type it, press <strong>Save domain</strong>, then create one CNAME record at your domain provider pointing at the address the panel shows you. Press <strong>Check now</strong> when the record is in place — the panel says <strong>domain verified</strong> when the domain really reaches your calendar, or tells you what is still missing.</li><li><strong>Remove</strong> drops the custom domain. While your domain is verified the <code>.coreswiftcrm.com</code> address redirects to it, keeping every path intact; <strong>Remove</strong> puts the platform address back in charge, so you can never lose your calendar by changing your mind.</li></ul><p>Each calendar you create is its own page under that address, so you can hand out a link to one calendar directly — for example <code>acme.coreswiftcrm.com/consultations</code>. You can also give one calendar its own address instead: on the <strong>Booking</strong> screen, find that calendar and press <strong>Give it its own address</strong>, and it then answers at <code>&lt;its-name&gt;.coreswiftcrm.com/&lt;your-account&gt;/&lt;calendar&gt;</code>. If the name you type is already taken, CoreSwift says so in plain words and suggests a free one.</p><p>The page is public: it shows only the calendars you have marked active and the places that are still open. A booking someone sends from it appears in <strong>Bookings</strong> like any other.</p><h2>Your inbox: bring your own domain</h2>
 <p><strong>CoreSwift does not give out an address on our domain.</strong> You keep the domain you already own (for example <code>yourbusiness.com</code>) and your own Mailgun account, and your mail is delivered straight to you. Open the <strong>Shared Inbox</strong> tab in the console: the setup page is the onboarding, in three plain steps, with a copy button beside every value.</p>
-<p><strong>Machine mail is stored, not turned into a customer.</strong> Bounce reports, disposable or temporary mailboxes, our own notification robots and bulk advertising that carries an unsubscribe link all land in the inbox like any other message, but no contact is created for them. A person writing in still becomes a contact, and any message can become a ticket with <strong>Turn into a ticket</strong>.</p>
+<p><strong>Machine mail is stored, not turned into a client.</strong> Bounce reports, disposable or temporary mailboxes, our own notification robots and bulk advertising that carries an unsubscribe link all land in the inbox like any other message, but no contact is created for them. A person writing in still becomes a contact, and any message can become a ticket with <strong>Turn into a ticket</strong>.</p>
 <ol>
 <li><strong>Add your domain and make two choices.</strong> Type the domain, choose <strong>how it sends</strong> and <strong>how it receives</strong>, and paste only the keys those choices need. Both keys are stored sealed and used only for your own mail.</li>
 <li><strong>Add the records at your own DNS host</strong> (Cloudflare, or your registrar). Three groups: <strong>MX</strong> &mdash; <code>mxa.mailgun.org</code> and <code>mxb.mailgun.org</code>, where mail is delivered; <strong>SPF and DKIM</strong> &mdash; <code>v=spf1 include:mailgun.org ~all</code> plus the DKIM value your own Mailgun mints, which prove the mail is really from you; and one <strong>CNAME</strong> &mdash; <code>inbox</code> &rarr; <code>inbox.coreswiftcrm.com</code>, which makes <code>inbox.yourbusiness.com</code> open your mail. Every row carries a copy button, one sentence saying what it does, and a live <strong>Active</strong> / <strong>Waiting</strong> / <strong>Needs attention</strong> badge. Press <strong>Check again</strong> after adding them.</li>
@@ -2740,7 +2740,7 @@ once.</p>
 <li><strong>Receiving</strong> can come through <strong>Mailgun</strong> or <strong>SendGrid</strong>, or nowhere at all if the domain only sends.</li>
 </ul>
 <p><strong>Mixing them is normal.</strong> Sending through Amazon SES while receiving through Mailgun &mdash; or sending through Mailgun and receiving through SendGrid &mdash; is a supported setup, and it is the one that lets you keep whatever already sends your mail. Changing one never changes the other.</p>
-<p><strong>Automated mail leaves from its own address, never your main one.</strong> Auto-responders, email sequences and automation-rule emails are sent from <code>mg.yourbusiness.com</code> &mdash; a subdomain CoreSwift derives automatically from the domain you added, so there is nothing extra to set up. That keeps a complaint about an automated blast away from the address your real conversations arrive on. Replies still reach you: every automated message is sent with your own inbox as the reply address, so a customer who answers lands back in your inbox.</p>
+<p><strong>Automated mail leaves from its own address, never your main one.</strong> Auto-responders, email sequences and automation-rule emails are sent from <code>mg.yourbusiness.com</code> &mdash; a subdomain CoreSwift derives automatically from the domain you added, so there is nothing extra to set up. That keeps a complaint about an automated blast away from the address your real conversations arrive on. Replies still reach you: every automated message is sent with your own inbox as the reply address, so a client who answers lands back in your inbox.</p>
 <h3>Receiving through SendGrid</h3>
 <ol>
 <li>Add the domain on the setup page and choose <strong>Receiving: SendGrid</strong>. No SendGrid key is needed: SendGrid posts each message to an address we give you.</li>
@@ -2780,16 +2780,16 @@ once.</p>
 <p><strong>What it is.</strong> The mail service makes its own judgement about junk: a message it scores as spam is filed in <strong>Spam</strong>, and machine mail &mdash; bounces, server reports, newsletters &mdash; arrives without opening a ticket. Those defaults are not always right for your business, so the account can add its own rules: block an address or a whole domain that keeps getting through, or always allow an address or a domain the service scored as spam.</p>
 <p><strong>Blocking from the message itself.</strong> Open any message in the inbox and press <strong>Block sender</strong>. That creates a real rule for your account: every future message from that address goes straight to <strong>Spam</strong>. The message already in front of you is not moved by the button &mdash; the rule applies to what arrives next. A blocked message is never deleted: it is stored in Spam and can be read, moved back to the Inbox or deleted like any other mail.</p>
 <p><strong>The list, and removing a rule.</strong> <strong>Mail &rarr; Spam rules</strong> lists every rule on the account, adds one by hand (a full address, or a domain such as <code>example.com</code>) and removes any of them. Removing a rule restores the ordinary behaviour from the next delivery: the service&rsquo;s own spam judgement and nothing else. Only an account owner or admin can add or remove rules; a member can read the list.</p>
-<p><strong>Allow beats block, and beats the service.</strong> An <strong>always allow</strong> rule wins over both a block rule and the service&rsquo;s spam verdict, which is how you rescue a customer whose mail keeps landing in Spam. Because it wins, an allow rule is the strongest thing on the list &mdash; add one deliberately, and remove it when the sender no longer needs it.</p>
+<p><strong>Allow beats block, and beats the service.</strong> An <strong>always allow</strong> rule wins over both a block rule and the service&rsquo;s spam verdict, which is how you rescue a client whose mail keeps landing in Spam. Because it wins, an allow rule is the strongest thing on the list &mdash; add one deliberately, and remove it when the sender no longer needs it.</p>
 <p><strong>Rules are per account.</strong> Another account&rsquo;s rules never change your mail, and your rules never change theirs.</p>
 <section id="products-and-lifetime-value">
-<h2>What a customer is worth: products, purchases and lifetime value</h2>
+<h2>What a client is worth: products, purchases and lifetime value</h2>
 <p><strong>Why a tag is not enough.</strong> A tag can say someone bought "Starter Package" &mdash; it cannot say what that was worth. So the account keeps a <strong>product list</strong> with a price on each item, and a <strong>purchase record</strong> for every sale, always attached to a contact. That is what makes a lifetime value possible.</p>
 <p><strong>Products.</strong> <strong>Products &amp; Purchases</strong> lists what you sell: a name, a price, and whether it is a one-off or recurring (monthly, quarterly or yearly). Retiring a product hides it from the list but never rewrites history &mdash; a purchase keeps the name it was sold under.</p>
 <p><strong>Recording a purchase.</strong> Open the contact, choose the product (or type a one-off service), enter the amount, and choose the state: <em>paid</em>, <em>unpaid</em> or <em>refunded</em>. Only <em>paid</em> counts toward lifetime value. Bookings that took money and deals you won feed the same ledger, so one number answers for everything instead of three screens disagreeing.</p>
-<p><strong>A sale has to name a person.</strong> Every figure on this page is built from ONE customer&rsquo;s purchases, so a sale with nobody on it cannot appear in any of them. That is why the booking screen now asks who the customer was when you mark a booking paid, and records nothing until it has an answer &mdash; and why a deal cannot be closed as won until its contact is on it. It also happens on its own: an order or slot booking whose email address (or, when that matches nobody, whose phone number) belongs to exactly one contact on the account is linked to that person, and the record keeps which of the two matched and when. Where two contacts share the number nothing is linked and you are told so, because a guess would put one customer&rsquo;s money on another customer&rsquo;s card. A sale that still names nobody is counted on this page beside the figure &mdash; <em>&ldquo;also holds 2 sales recorded without a contact&rdquo;</em> &mdash; instead of being quietly left out of it.</p>
+<p><strong>A sale has to name a person.</strong> Every figure on this page is built from ONE client&rsquo;s purchases, so a sale with nobody on it cannot appear in any of them. That is why the booking screen now asks who the client was when you mark a booking paid, and records nothing until it has an answer &mdash; and why a deal cannot be closed as won until its contact is on it. It also happens on its own: an order or slot booking whose email address (or, when that matches nobody, whose phone number) belongs to exactly one contact on the account is linked to that person, and the record keeps which of the two matched and when. Where two contacts share the number nothing is linked and you are told so, because a guess would put one client&rsquo;s money on another client&rsquo;s card. A sale that still names nobody is counted on this page beside the figure &mdash; <em>&ldquo;also holds 2 sales recorded without a contact&rdquo;</em> &mdash; instead of being quietly left out of it.</p>
 <p><strong>Lifetime value, and why it is computed.</strong> The figure on the contact is worked out each time it is read: paid one-offs count once, recurring purchases accrue by the periods elapsed since they were paid, and refunds and unpaid rows are excluded &mdash; but they are <em>reported beside it</em>, so you can see why the number is what it is. Nothing is stored as a total, which means it cannot drift out of date.</p>
-<p><strong>Which account a contact belongs to.</strong> A contact can be marked as representing an account of yours. That is how a business that sells software sees a customer's recurring subscription beside their one-off spend &mdash; without either side being copied into the other.</p>
+<p><strong>Which account a contact belongs to.</strong> A contact can be marked as representing an account of yours. That is how a business that sells software sees a client's recurring subscription beside their one-off spend &mdash; without either side being copied into the other.</p>
 <p><strong>Everything is per account.</strong> Another account's products, purchases and lifetime values never appear in yours, and yours never appear in theirs.</p>
 </section>
 <section id="ai-assistant-mail">
@@ -2802,8 +2802,8 @@ once.</p>
       DeepSeek, Kimi, Gemini, Grok, Mistral, Groq, OpenRouter, Together, Perplexity, or your own local model &mdash; and add it there; plans that include AI helpers carry the assistant with them. Without a key on the account the tab says so in one plain sentence &mdash; and nothing is sent to any provider, so a missing key never costs you anything. What the assistant and the other AI helpers cost is listed under the AI usage figures, call by call.</p>
   <p><strong>Your mail stays yours.</strong> The assistant only ever reads the account you are signed in to. A message belonging to another account cannot be opened through it, and mail is never sent out by it.</p>
 </section>
-<h2>Your logo, colour and signature on everything a customer sees</h2>
-<p><strong>One place, one record.</strong> Open <strong>Branding</strong> in the account menu. That screen is the only place to set brand, and what you save there paints every customer-facing surface: the client portal sign-in page, every page inside the portal, your public booking page, the header and footer of every email you send, and your invoices.</p>
+<h2>Your logo, colour and signature on everything a client sees</h2>
+<p><strong>One place, one record.</strong> Open <strong>Branding</strong> in the account menu. That screen is the only place to set brand, and what you save there paints every client-facing surface: the client portal sign-in page, every page inside the portal, your public booking page, the header and footer of every email you send, and your invoices.</p>
 <p><strong>What you fill in.</strong> The business display name (up to 60 characters), the support or portal name (what your desk and portal call themselves), the email &ldquo;from&rdquo; name, the ONE brand colour (a six-digit hex such as <code>#de0a07</code> &mdash; the picker and the hex box are the same value), the scheme model (monochromatic or analogous), an optional gradient and texture, the logo, your portal address and the signature. The app generates the button colour, highlight, tints and page ground from your one colour and shows them as swatches, so you never hand-pick six shades. Press <strong>Save branding</strong> once; the screen&rsquo;s <strong>What it looks like</strong> card draws your portal sign-in page from the values you typed.</p>
 <p><strong>You never size the logo.</strong> Any PNG, JPEG, GIF or WebP is accepted &mdash; a large one is shrunk in your browser before it is sent &mdash; and the app resizes it for email and for the page, so it looks sharp in Gmail, Outlook and Apple Mail on a phone as well as on a desktop. SVG is refused because it can run code. With no logo set, every page falls back to your name in plain text &mdash; never a broken image. Removing the logo keeps the name and the colour.</p>
 <p><strong>The colour is checked for shape AND readability.</strong> A value that is not a six-digit hex is refused when you save, and ignored when a page draws it &mdash; so a stray rule can never become a broken page. A colour that cannot carry a readable label, or a text colour too close to its background, is also refused in words (with the measured contrast) before anything is stored: this is a booking page, and an unreadable button is a lost sale, not a style choice.</p>
@@ -2891,7 +2891,7 @@ the feature that needs it stops and tells you why — it does not fail quietly.<
 <ul>
 <li><strong>Ordinary mail</strong> — receipts, invitations, password resets, and your replies. It leaves as
 <code>noreply@yourdomain</code>. Until you verify your own domain it uses the shared platform identity, which
-means your customer sees our name rather than yours.</li>
+means your client sees our name rather than yours.</li>
 <li><strong>Automation mail</strong> — anything a rule, a sequence or a campaign sends. It leaves as
 <code>mg.yourdomain</code>, kept separate on purpose so a large send cannot damage the reputation of the address
 your receipts use. It cannot send at all until your domain is verified, because there is no base domain to build
@@ -2919,29 +2919,29 @@ for inbound mail is on the same page.</p>
 and nothing is sent or queued while it is stopped. Once the lane is ready the feature opens normally.</p>
 
 <h2 id="booking-ready">Is your booking page actually bookable?</h2>
-<p>The list of calendars answers it at a glance: a <strong>Can customers book?</strong> column says <strong>Bookable now</strong> or <strong>Not bookable</strong> and names what is missing, so a page that offers nothing is visible without opening each one.</p>
-<p>Open the calendar and the top of the screen answers one question: <strong>can a customer book this now?</strong>
+<p>The list of calendars answers it at a glance: a <strong>Can clients book?</strong> column says <strong>Bookable now</strong> or <strong>Not bookable</strong> and names what is missing, so a page that offers nothing is visible without opening each one.</p>
+<p>Open the calendar and the top of the screen answers one question: <strong>can a client book this now?</strong>
 When the answer is no it lists, in order, exactly what is missing and what to press:</p>
 <ul>
-<li><strong>A bookable resource</strong> — a position a customer can pick. With none, the public page opens and offers
+<li><strong>A bookable resource</strong> — a position a client can pick. With none, the public page opens and offers
 nothing, which looks to a visitor like a broken site.</li>
 <li><strong>Opening hours</strong> (appointment calendars) or <strong>open positions ahead</strong> (dated-slot and
 date-range calendars) — otherwise the calendar offers no times at all.</li>
 <li><strong>A tag or a list on confirm</strong> — optional for selling, but this is what lets a booking reach your
 automations. Without it the booking is recorded and nothing else happens.</li>
 </ul>
-<p>When all three are satisfied the card reads <strong>"A customer can book this now"</strong>, and the public link
+<p>When all three are satisfied the card reads <strong>"A client can book this now"</strong>, and the public link
 below it is the one to publish or embed.</p>
 
 <!-- guide-2026-11-21 -->
 
-<h2 id="bookings-taken">The bookings your customers made</h2>
+<h2 id="bookings-taken">The bookings your clients made</h2>
 <p>Under <strong>Settings &rarr; Bookings taken</strong> (right beside <em>Booking</em>) is the list of real
 bookings, not the calendar setup: who booked, for which dates, on which calendar, in what state, and what they
 paid. <strong>Cancel</strong> on a row puts the slot back on the calendar.</p>
 <p>A booking is already <strong>confirmed the moment it is made</strong> — the public page takes the slot and
 holds it, so there is no separate "accept" step and no button for one. The state column reads
-<em>confirmed</em> or <em>cancelled</em>, and a cancelled booking frees its place for the next customer.</p>
+<em>confirmed</em> or <em>cancelled</em>, and a cancelled booking frees its place for the next client.</p>
 <p>If the list is empty, no one has booked yet: share the calendar link from
 <strong>Settings &rarr; Booking</strong> and the first booking appears here.</p>
 <p><strong>Did they turn up?</strong> Open an order and use <strong>Mark attended</strong> or
@@ -3062,7 +3062,7 @@ on.</li>
 <p>Nothing here fails silently. When a feature is missing something it needs, the screen says so in a sentence and offers the control beside it &mdash; create the missing list there, or pick one from what already exists. The same list appears in the inline guide (the <strong>?</strong> on every screen) under <em>What this needs first</em>.</p>
 <ul>
 <li><strong>Shared inbox</strong> &mdash; a domain or subdomain you control, with its DNS records. Until then it can neither receive a reply nor send one, and the screen names the record that is missing.</li>
-<li><strong>Tickets</strong> &mdash; a list for tickets to land on (choose it, or create it, in the same place), and inbound mail if customers should raise them by email.</li>
+<li><strong>Tickets</strong> &mdash; a list for tickets to land on (choose it, or create it, in the same place), and inbound mail if clients should raise them by email.</li>
 <li><strong>Booking capture</strong> &mdash; at least one tag, tag category or list selected on the calendar. Otherwise the booking happens and writes nothing.</li>
 <li><strong>Bookings and calendars</strong> &mdash; a position with a price, and opening hours; with no hours, no time is ever offered.</li>
 <li><strong>Campaigns</strong> &mdash; a list to send to and a verified sending domain.</li>
@@ -3072,7 +3072,7 @@ on.</li>
 <p><strong>The setup order that works</strong> — the whole account from empty to sending, in the sequence that avoids going back and forth — is inside your account: sign in and open <a href="onboarding.html"><strong>The setup order that works</strong></a> (in the sidebar, under User Guide). Lists and tags come first, because every other screen points at them.</p>
 
 <h2 id="booking-capture">What a booking does to your CRM &mdash; several tags, whole categories, several lists</h2>
-<p>A purchase is not one fact. It is the product the person bought, the city they came from, and how warm the lead is &mdash; three tags on one contact &mdash; and that person then belongs on more than one list, because a nurture list and a customer list are different lists for the same person.</p>
+<p>A purchase is not one fact. It is the product the person bought, the city they came from, and how warm the lead is &mdash; three tags on one contact &mdash; and that person then belongs on more than one list, because a nurture list and a client list are different lists for the same person.</p>
 <p>Open any calendar and press <strong>Edit capture settings</strong> beside its name and address. There are three arms, and each one is a row you can see and correct:</p>
 <ul>
 <li><strong>Tags.</strong> Type the tag names a booking should apply. They may contain <em>{product}</em> (the position the buyer booked), <em>{city}</em> (when the form asks for one) and <em>{calendar}</em>. A template whose placeholder has no value is skipped rather than half-applied &mdash; a tag called &ldquo;&nbsp;&ndash;&nbsp;booking&rdquo; would match nothing.</li>
@@ -3086,7 +3086,7 @@ on.</li>
 <p>A booking has to exist in exactly one place, or the same ten o'clock slot gets sold twice: once on your booking page, once by phone. So <strong>CoreSwift is the record</strong>. A connected Google Calendar is a <em>mirror</em>, in both directions, and it never owns the truth.</p>
 <p>Open a booking calendar (Booking tab &rarr; open a calendar). The last card is <strong>Connected calendar</strong> and it says what the mirror is doing right now:</p>
 <ul>
-<li><strong>Out.</strong> Every booking on that calendar becomes <em>one</em> timed event in your Google Calendar &mdash; the customer's name, the position they booked, the exact start and end, and how the booking arrived. Rescheduling <em>moves that same event</em>; cancelling removes it. It never writes a second event for the same booking, so your calendar does not fill with duplicates after a change.</li>
+<li><strong>Out.</strong> Every booking on that calendar becomes <em>one</em> timed event in your Google Calendar &mdash; the client's name, the position they booked, the exact start and end, and how the booking arrived. Rescheduling <em>moves that same event</em>; cancelling removes it. It never writes a second event for the same booking, so your calendar does not fill with duplicates after a change.</li>
 <li><strong>In.</strong> Your Google Calendar's own events &mdash; the dentist, the school run, a meeting booked by someone else &mdash; are read back and taken out of what the booking page offers. The card lists each blocked window with the event's own title, so a slot that is missing has a visible reason instead of looking like a bug. Busy time is re-read every couple of minutes; <strong>Sync now</strong> reads it immediately.</li>
 <li><strong>Not connected yet?</strong> The card says so. Bookings are still taken and still sold correctly on CoreSwift &mdash; they are simply not mirrored out, and your outside appointments are not subtracted until you connect.</li>
 </ul>
@@ -3108,7 +3108,7 @@ Authorization: Bearer &lt;your workspace API key&gt;
 <ul>
 <li><strong>external_ref is the dedupe key.</strong> It is the calling app's own id for the booking (its call id, its order id). Sending the same reference again answers the booking that already exists and creates nothing &mdash; so a timeout and a retry cannot double-book.</li>
 <li><strong>calendar</strong> is the calendar's web address (or its id). <strong>starts_at</strong> is the exact slot: either a UTC time (<code>2026-12-10T15:00:00Z</code>) or a local time in the calendar's own time zone (<code>2026-12-10 15:00</code>). If the time is not one this calendar offers &mdash; outside your hours, already taken, or blocked by an outside event &mdash; the call is refused with a sentence saying so, and nothing is booked.</li>
-<li><strong>customer.email</strong> is what turns the caller into a CRM contact. Without an email the booking still lands, but no contact is invented: a phone-only booking gets a reserved placeholder address and the answer says plainly that no contact was captured.</li>
+<li><strong>client.email</strong> is what turns the caller into a CRM contact. Without an email the booking still lands, but no contact is invented: a phone-only booking gets a reserved placeholder address and the answer says plainly that no contact was captured.</li>
 <li><strong>source</strong> is optional and defaults to <code>external_api</code>. Use <code>missed_call</code> for a phone booking so attribution is honest.</li>
 <li>The key is a workspace API key (Settings &rarr; API keys). A read-only key is refused, because booking is a write.</li>
 </ul>
@@ -3120,7 +3120,7 @@ Authorization: Bearer &lt;your workspace API key&gt;
 <li>The new tag is put in place <strong>before</strong> the old one is removed, so a contact is never left with no temperature at all.</li>
 <li>The rule lives in the database, not in one screen &mdash; so the same thing happens no matter which door the change came through.</li>
 </ul>
-<p>The other half of the same need is already in automations: when a tag is applied you can also <strong>remove another tag</strong> from that contact, <strong>add them to a list</strong>, or <strong>take them off a list</strong> &mdash; which is how you move somebody from a nurture list to a customer list in one step.</p>
+<p>The other half of the same need is already in automations: when a tag is applied you can also <strong>remove another tag</strong> from that contact, <strong>add them to a list</strong>, or <strong>take them off a list</strong> &mdash; which is how you move somebody from a nurture list to a client list in one step.</p>
 
 <h2 id="account-vs-workspace">An account and a workspace are not the same thing</h2>
 <p>An <strong>account</strong> is the business — it is what you signed up for, what your plan belongs to, and what
@@ -3191,7 +3191,7 @@ hover, instead of failing when you press it.</li>
     <ul>
       <li><strong>Hand work to a person from an automation.</strong> A rule can now raise a real task with an assignee and a due date, instead of only notifying.</li>
       <li><strong>What to do next with a deal.</strong> The deal's own state &mdash; last touch, days in the stage, email opens, link clicks, lead score, open tasks &mdash; produces the next action in words, with the numbers shown.</li>
-      <li><strong>Keyword reply triggers.</strong> A word in a customer's reply (for example &ldquo;reply SAMPLE&rdquo;) applies a tag, moves their open deal and returns the copy you wrote; matching is case-insensitive.</li>
+      <li><strong>Keyword reply triggers.</strong> A word in a client's reply (for example &ldquo;reply SAMPLE&rdquo;) applies a tag, moves their open deal and returns the copy you wrote; matching is case-insensitive.</li>
       <li><strong>Lead enrichment on capture.</strong> A new lead's empty website and industry are filled from its email domain and your own company record. A value someone typed is never overwritten, and the screen reports what was kept.</li>
       <li><strong>Fit scoring.</strong> Free text and capture answers (budget, urgency, decision-maker title, size, industry, a refusal) move the existing lead score, and the reason is shown.</li>
       <li><strong>Drafted outreach.</strong> A first touch and an onboarding sequence are drafted from the contact and company record; nothing is sent until a person approves it.</li>
