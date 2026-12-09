@@ -1155,7 +1155,7 @@ GET /api/external/tags
 
   <div class="card">
     <h3>Marketing Group Overview</h3>
-    <p>Contains <strong>Campaigns</strong>, <strong>Templates</strong>, <strong>Lists</strong> and <strong>Analytics</strong>. Expand it by clicking <strong>Marketing</strong> in the sidebar.</p>
+    <p>Contains <strong>Campaigns</strong>, <strong>Templates</strong>, <strong>Playbooks</strong>, <strong>Broadcast</strong>, <strong>Lists</strong> and <strong>Analytics</strong>. Expand it by clicking <strong>Marketing</strong> in the sidebar.</p>
   </div>
 
   <div class="card">
@@ -1173,12 +1173,13 @@ POST /api/campaigns/:id/pause</pre>
     <h3>Templates, playbooks and the event inbox</h3>
     <p><strong>Marketing &gt; Templates</strong> (also reached from Automation) is your library: 27 lifecycle sequences, from a new lead&rsquo;s welcome to a 90-day win-back, grouped into category rows you can rename. Every template has a stable code (MKT-01 &hellip; MKT-27) and an editable name, category and steps. Your plan decides what you can install: a brand-new account arrives with its plan&rsquo;s templates already installed as <strong>drafts</strong> &mdash; nothing is armed and nothing is sent until you activate a sequence yourself. A template from a higher tier is refused with the pack and your plan named, and the screen shows &ldquo;X of Y used&rdquo; because sequence count is part of the plan (paused and archived sequences do not count).</p>
     <p>A <strong>[AMBER: &hellip;]</strong> field is a place only you can fill in (your city, an offer end date). A sequence that still carries one cannot be activated; the refusal names the marker and the step it sits in. Merge tokens such as <code>{{contact.first_name}}</code> are different: a field the product knows renders its fallback when it is empty, and a token it does not know never reaches the mail.</p>
-    <p><strong>Playbooks</strong> are versioned definitions of a sequence &mdash; goal, audience rule, the step graph with delays, conditions and split tests, the mandatory stop conditions, variants and learnings. Every save adds a version, and a graph that loops back on itself is refused at save with the loop named.</p>
+    <p><strong>Playbooks</strong> have their own screen, <strong>Marketing &gt; Playbooks</strong>. A playbook is a versioned definition of a sequence &mdash; the goal, who it applies to, the steps in order (send, wait, check a condition, A/B test, end) with a delay and where each one goes next, and the mandatory stop conditions. <strong>+ New playbook</strong> writes one: name it, say the goal in one sentence, say in your own words who it applies to, add the steps in order and at least one reason to stop (they replied, they opted out). <strong>Open</strong> shows the steps, the stop conditions and every version the playbook has had; <strong>Save a new version</strong> adds one and never overwrites the old, so a run can always be read against the plan it used. A graph that loops back on itself is refused at save with the loop named (s1 &rarr; s2 &rarr; s1), a name already used is refused by that name, and your plan decides how many playbooks you can keep.</p>
     <p><strong>The event inbox</strong> takes one canonical event through three doors: a paste-in snippet for your site (click an element marked <code>data-cs-event</code>), a native integration (a provider&rsquo;s order or cart event is mapped for you), and a server-side call with your API key. A purchase stops every active sequence for that person; an event can also start a sequence whose trigger names it. The panel lists the recent events and has a test button for each door.</p>
     <pre>GET  /api/templates
 POST /api/templates/:id/install
 PATCH /api/templates/:id
 GET  /api/playbooks
+POST /api/playbooks
 POST /api/playbooks/:id/versions
 GET  /api/sequence-events
 POST /api/v1/sequence-events   (your API key, with an Idempotency-Key)</pre>
