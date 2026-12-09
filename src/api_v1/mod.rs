@@ -105,7 +105,8 @@ async fn key_or_session(
             iss: Some("coreswift".into()),
         }
     } else {
-        crate::auth::middleware::authenticate_bearer(&state, &token).await?
+        crate::tenant_context::service(crate::auth::middleware::authenticate_bearer(&state, &token))
+            .await?
     };
     let tenant = Uuid::parse_str(&claims.aid).ok();
     req.extensions_mut().insert(claims);

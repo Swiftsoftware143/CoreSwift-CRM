@@ -226,11 +226,19 @@ fn db_err(e: sqlx::Error) -> AuthError {
 #[async_trait::async_trait]
 impl CredentialResolver for Resolver {
     async fn resolve(&self, bearer: &str) -> Result<Caller, AuthError> {
-        if bearer.starts_with("csk_") {
-            self.resolve_key(bearer).await
-        } else {
-            self.resolve_session(bearer).await
-        }
+        // THE CREDENTIAL CHECK IS CROSS-TENANT BY NATURE (kanban t_522c1af9): it reads
+        // `personal_api_keys` and `users` by id/hash, and an impersonation session names ANOTHER
+        // tenant in `aid` while its user row belongs to the operator's own. Resolving under the
+        // request's data scope answered 401 to every operator session, so the resolution runs in
+        // the SERVICE scope; the TOOLS still run in the scope the request carries.
+        crate::tenant_context::service(async {
+            if bearer.starts_with("csk_") {
+                self.resolve_key(bearer).await
+            } else {
+                self.resolve_session(bearer).await
+            }
+        })
+        .await
     }
 }
 

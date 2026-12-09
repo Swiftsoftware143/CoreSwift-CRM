@@ -41,7 +41,12 @@ pub async fn auth_middleware(
         .strip_prefix("Bearer ")
         .ok_or(AppError::Unauthorized)?;
 
-    let claims = authenticate_bearer(&state, token).await?;
+    // THE IDENTITY CHECK IS CROSS-TENANT BY NATURE, so it runs in the SERVICE scope: it looks the
+    // session's workspace up by `aid` and its USER up by `sub`, and an impersonation session
+    // (`aid` = the customer, `sub` = the operator) would find no user row under the customer's
+    // scope and be answered 401 (measured live on this deploy, t_522c1af9). The claims this returns
+    // are the caller's own; the request itself still runs in the scope decided below.
+    let claims = crate::tenant_context::service(authenticate_bearer(&state, token)).await?;
 
     // M7: the request carries its workspace from here on, fail-closed (no claims => no context).
     // A PLATFORM ADMIN operates ON tenants — the revenue roll-up, the plan ladder, the mailbox
@@ -191,7 +196,7 @@ pub async fn session_claims_if_present(
         .and_then(|h| h.strip_prefix("Bearer "));
     let mut tenant = None;
     if let Some(token) = token {
-        match authenticate_bearer(&state, token).await {
+        match crate::tenant_context::service(authenticate_bearer(&state, token)).await {
             Ok(claims) => {
                 tenant = Uuid::parse_str(&claims.aid).ok();
                 req.extensions_mut().insert(claims);
