@@ -178,6 +178,35 @@ async function loadBrandingTab() {
     '</div>',
     '<button class="btn btn-primary" data-ops="branding-save" onclick="saveBranding()">Save branding</button>'
   ) + card(
+    // The BUSINESS PROFILE's UI door (kanban t_59a1d612 / t_f88afff0). /api/business-profile shipped
+    // with an API, a token catalogue and an MCP door but no console: the ONE record every signature,
+    // email, broadcast, automation and AI draft reads for company/address/phone/website was only
+    // writable by curl. Editing the phone here changes it everywhere, because every send path renders
+    // {{business.*}} from this record at send time.
+    '<span class="card-title">Business profile</span>' +
+      '<span class="badge badge-muted" id="bizProfBadge">&#8230;</span>',
+    '<div class="form-hint" style="margin-bottom:12px">One record per workspace: the name, address, phone and website your emails, signatures, broadcasts and automations print. Change the phone once here and every message that uses the <strong>{{business.phone}}</strong> token shows the new number.</div>' +
+    '<div id="bizProfNotice" class="form-hint" style="margin-bottom:10px"></div>' +
+    '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">' +
+      '<div class="form-group" style="margin:0"><label>Business name</label><input type="text" id="bpTradingName" maxlength="120" placeholder="e.g. Acme Capital"></div>' +
+      '<div class="form-group" style="margin:0"><label>Legal name</label><input type="text" id="bpLegalName" maxlength="120" placeholder="e.g. Acme Capital LLC"></div>' +
+      '<div class="form-group" style="margin:0"><label>Phone</label><input type="text" id="bpPhone" maxlength="40" placeholder="e.g. +1 305 555 0100"></div>' +
+      '<div class="form-group" style="margin:0"><label>Website</label><input type="text" id="bpWebsite" maxlength="200" placeholder="e.g. https://acme.com"></div>' +
+      '<div class="form-group" style="margin:0;grid-column:1 / -1"><label>Address line 1</label><input type="text" id="bpAddr1" maxlength="200" placeholder="e.g. 100 Biscayne Blvd"></div>' +
+      '<div class="form-group" style="margin:0;grid-column:1 / -1"><label>Address line 2</label><input type="text" id="bpAddr2" maxlength="200" placeholder="Suite, floor (optional)"></div>' +
+      '<div class="form-group" style="margin:0"><label>City</label><input type="text" id="bpCity" maxlength="120" placeholder="e.g. Miami"></div>' +
+      '<div class="form-group" style="margin:0"><label>State or region</label><input type="text" id="bpRegion" maxlength="120" placeholder="e.g. FL"></div>' +
+      '<div class="form-group" style="margin:0"><label>Postal code</label><input type="text" id="bpPostal" maxlength="30" placeholder="e.g. 33132"></div>' +
+      '<div class="form-group" style="margin:0"><label>Country</label><input type="text" id="bpCountry" maxlength="120" placeholder="e.g. United States"></div>' +
+      '<div class="form-group" style="margin:0"><label>Support email</label><input type="text" id="bpSupportEmail" maxlength="200" placeholder="e.g. support@acme.com"></div>' +
+      '<div class="form-group" style="margin:0"><label>Review link</label><input type="text" id="bpReviewLink" maxlength="200" placeholder="e.g. https://g.page/acme"></div>' +
+      '<div class="form-group" style="margin:0"><label>Sender name</label><input type="text" id="bpSenderName" maxlength="120" placeholder="e.g. Dana Reed"></div>' +
+      '<div class="form-group" style="margin:0"><label>Sender title</label><input type="text" id="bpSenderTitle" maxlength="120" placeholder="e.g. Owner"></div>' +
+      '<div class="form-group" style="margin:0;grid-column:1 / -1"><label>Calendar link</label><input type="text" id="bpCalendarLink" maxlength="200" placeholder="e.g. https://cal.com/acme"></div>' +
+    '</div>' +
+    '<div class="form-hint" style="margin-top:8px">Optional lines that are left empty simply disappear from a signature &mdash; they never print the word undefined.</div>' +
+    '<div style="margin-top:14px"><button class="btn btn-primary btn-sm" data-ops="bizprof-save" onclick="saveBusinessProfile()">Save business profile</button></div>'
+  ) + card(
     '<span class="card-title">Company signature</span>' +
       '<span class="badge ' + ((sig.full_name || sig.company) ? 'badge-success' : 'badge-muted') + '">' + ((sig.full_name || sig.company) ? 'set' : 'not set') + '</span>',
     '<div class="form-hint" style="margin-bottom:12px">Five plain fields that print under your logo on every message this workspace sends. Each mailbox can use this default, write its own, or send without one.</div>' +
@@ -230,6 +259,7 @@ async function loadBrandingTab() {
   });
   loadBrandPreview();
   loadSignatureLibrary();
+  loadBusinessProfile();
   const file = document.getElementById('brandLogoFile');
   if (file) file.addEventListener('change', uploadBrandingLogo);
 }
@@ -482,6 +512,77 @@ async function sigLibPreview() {
     }
   } catch (e) {
     if (note) { note.textContent = 'Could not render the preview: ' + ((e && e.message) || e); note.style.color = '#991b1b'; }
+  }
+}
+
+// ── Business profile (kanban t_59a1d612 / t_f88afff0) ─────────────────────────────────────────────
+// GET|PUT /api/business-profile. The ONE record every {{business.*}} / {{sender.*}} token reads, so
+// the screen that edits it is what makes the merge tokens fillable by a human instead of by curl.
+async function loadBusinessProfile() {
+  const badge = document.getElementById('bizProfBadge');
+  const notice = document.getElementById('bizProfNotice');
+  try {
+    const d = await API.get('/business-profile');
+    const p = (d && d.profile) || {};
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v || ''; };
+    set('bpTradingName', p.trading_name);
+    set('bpLegalName', p.legal_name);
+    set('bpPhone', p.phone);
+    set('bpWebsite', p.website);
+    set('bpAddr1', p.address_line1);
+    set('bpAddr2', p.address_line2);
+    set('bpCity', p.city);
+    set('bpRegion', p.region);
+    set('bpPostal', p.postal_code);
+    set('bpCountry', p.country);
+    set('bpSupportEmail', p.support_email);
+    set('bpReviewLink', p.review_link);
+    set('bpSenderName', p.sender_name);
+    set('bpSenderTitle', p.sender_title);
+    set('bpCalendarLink', p.calendar_link);
+    const missing = (d && d.missing_required) || [];
+    if (badge) {
+      badge.textContent = missing.length ? (missing.length + ' required missing') : 'complete';
+      badge.className = 'badge ' + (missing.length ? 'badge-muted' : 'badge-success');
+    }
+    if (notice) {
+      notice.style.color = '';
+      notice.textContent = (d && d.note) || '';
+    }
+  } catch (e) {
+    if (badge) { badge.textContent = 'unreadable'; badge.className = 'badge badge-muted'; }
+    if (notice) {
+      notice.style.color = '#991b1b';
+      notice.textContent = 'Could not read the business profile, so the fields below may be blank. Reload the page before saving \u2014 nothing has been changed.';
+    }
+  }
+}
+
+async function saveBusinessProfile() {
+  const val = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  const payload = {
+    trading_name: val('bpTradingName'),
+    legal_name: val('bpLegalName'),
+    phone: val('bpPhone'),
+    website: val('bpWebsite'),
+    address_line1: val('bpAddr1'),
+    address_line2: val('bpAddr2'),
+    city: val('bpCity'),
+    region: val('bpRegion'),
+    postal_code: val('bpPostal'),
+    country: val('bpCountry'),
+    support_email: val('bpSupportEmail'),
+    review_link: val('bpReviewLink'),
+    sender_name: val('bpSenderName'),
+    sender_title: val('bpSenderTitle'),
+    calendar_link: val('bpCalendarLink')
+  };
+  try {
+    await API.call('PUT', '/business-profile', payload);
+    toast('Business profile saved \u2014 every message that uses these tokens now shows the new details', 'success');
+    await loadBusinessProfile();
+  } catch (e) {
+    toast('Business profile not saved: ' + ((e && e.message) || e), 'error');
   }
 }
 
