@@ -153,7 +153,7 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM information_schema.columns
                         WHERE table_schema = 'public' AND table_name = m.child
                           AND column_name = 'tenant_id') THEN
-            EXECUTE format('ALTER TABLE public.%I ADD COLUMN tenant_id uuid', m.child);
+            EXECUTE format('ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS tenant_id uuid', m.child);
             RAISE NOTICE 'rls: % gained a tenant_id column', m.child;
         END IF;
     END LOOP;
@@ -203,7 +203,7 @@ BEGIN
         IF NOT EXISTS (SELECT 1 FROM information_schema.columns
                         WHERE table_schema = 'public' AND table_name = 'account_erasures'
                           AND column_name = 'tenant_id') THEN
-            ALTER TABLE public.account_erasures ADD COLUMN tenant_id uuid;
+            ALTER TABLE public.account_erasures ADD COLUMN IF NOT EXISTS tenant_id uuid;
         END IF;
         UPDATE public.account_erasures
            SET tenant_id = erased_tenant_id
