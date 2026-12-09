@@ -1233,7 +1233,7 @@ pub async fn mark_attendance(
 
     if value == "no_show" {
         let pool2 = pool.clone();
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             super::notify::on_attendance_no_show(&pool2, id).await;
         });
     }
@@ -1252,7 +1252,9 @@ pub async fn confirm_order(
     // the booking is committed; the mail is a courtesy that must never fail it
     let pool2 = pool.clone();
     let oid = res.order.id;
-    tokio::spawn(async move { super::notify::on_confirmed(&pool2, oid).await });
+    crate::tenant_context::spawn_scoped(
+        async move { super::notify::on_confirmed(&pool2, oid).await },
+    );
     Ok(Json(res))
 }
 
@@ -1264,7 +1266,9 @@ pub async fn cancel_order(
     let res = service::cancel_order(&pool, id, Some(t.0)).await?;
     let pool2 = pool.clone();
     let oid = res.order.id;
-    tokio::spawn(async move { super::notify::on_cancelled(&pool2, oid).await });
+    crate::tenant_context::spawn_scoped(
+        async move { super::notify::on_cancelled(&pool2, oid).await },
+    );
     Ok(Json(res))
 }
 
@@ -1293,7 +1297,9 @@ pub async fn cancel_booking(
     let res = service::cancel_order(&pool, order_id, Some(t.0)).await?;
     let pool2 = pool.clone();
     let oid = order_id;
-    tokio::spawn(async move { super::notify::on_cancelled(&pool2, oid).await });
+    crate::tenant_context::spawn_scoped(
+        async move { super::notify::on_cancelled(&pool2, oid).await },
+    );
     Ok(Json(res))
 }
 
@@ -1531,7 +1537,9 @@ pub async fn public_create_order(
             Ok(mut confirmed) => {
                 let pool2 = pool.clone();
                 let oid = confirmed.order.id;
-                tokio::spawn(async move { super::notify::on_confirmed(&pool2, oid).await });
+                crate::tenant_context::spawn_scoped(async move {
+                    super::notify::on_confirmed(&pool2, oid).await
+                });
                 confirmed.order.status = "confirmed".to_string();
                 return Ok((StatusCode::CREATED, Json(confirmed)));
             }
@@ -1547,7 +1555,9 @@ pub async fn public_create_order(
     if created.order.status != "confirmed" {
         let pool2 = pool.clone();
         let oid = created.order.id;
-        tokio::spawn(async move { super::notify::on_held(&pool2, oid).await });
+        crate::tenant_context::spawn_scoped(
+            async move { super::notify::on_held(&pool2, oid).await },
+        );
     }
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -1724,7 +1734,9 @@ pub async fn manage_cancel(
     // event the tag exists to record.
     let pool2 = pool.clone();
     let oid = res.order.id;
-    tokio::spawn(async move { super::notify::on_cancelled(&pool2, oid).await });
+    crate::tenant_context::spawn_scoped(
+        async move { super::notify::on_cancelled(&pool2, oid).await },
+    );
     Ok(Json(
         json!({ "ok": true, "order": res.order, "bookings": res.bookings }),
     ))
@@ -1750,7 +1762,9 @@ pub async fn manage_reschedule(
     // after the transaction committed, like every other notify arm in this module.
     let pool2 = pool.clone();
     let oid = res.order.id;
-    tokio::spawn(async move { super::notify::on_rescheduled(&pool2, oid).await });
+    crate::tenant_context::spawn_scoped(
+        async move { super::notify::on_rescheduled(&pool2, oid).await },
+    );
     Ok(Json(
         json!({ "ok": true, "order": res.order, "bookings": res.bookings }),
     ))
@@ -1768,7 +1782,7 @@ pub async fn manage_rebook(
     let pool2 = pool.clone();
     let oid = res.order.id;
     let free = res.order.total_cents == 0;
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         if free {
             match super::service::confirm_order(&pool2, oid, None, None).await {
                 Ok(_) => super::notify::on_confirmed(&pool2, oid).await,
@@ -2064,7 +2078,9 @@ pub async fn admin_create_booking(
     .await?;
     let pool2 = pool.clone();
     let oid = res.order.id;
-    tokio::spawn(async move { super::notify::on_confirmed(&pool2, oid).await });
+    crate::tenant_context::spawn_scoped(
+        async move { super::notify::on_confirmed(&pool2, oid).await },
+    );
     Ok((StatusCode::CREATED, Json(res)))
 }
 

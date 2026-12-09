@@ -244,7 +244,7 @@ async fn execute_action(
                     "config": action_config,
                 });
                 let url_owned = url.to_string();
-                tokio::spawn(async move {
+                crate::tenant_context::spawn_scoped(async move {
                     let client = reqwest::Client::new();
                     let _ = client
                         .post(&url_owned)

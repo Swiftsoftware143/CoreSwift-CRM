@@ -558,7 +558,7 @@ pub async fn prequal_submit(
     // score rule that keys on a city tag sees the tag this submission applied.
     {
         let score_db = state.db.clone();
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             if let Err(e) = crate::scoring::engine::calculate_score(
                 &score_db,
                 tenant,

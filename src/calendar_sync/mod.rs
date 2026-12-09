@@ -773,7 +773,7 @@ pub async fn run_tick(db: &PgPool) {
 /// Push/pull this calendar right after a booking changed, so the mirror is current within a second
 /// instead of within a tick. Best effort by design: a booking must never fail because Google is down.
 pub fn nudge(db: PgPool, tenant: Uuid, calendar_id: Uuid) {
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         let Ok(Some(conn)) = connection(&db, tenant, calendar_id).await else {
             return;
         };

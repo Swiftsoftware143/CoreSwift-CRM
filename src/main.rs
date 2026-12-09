@@ -233,6 +233,11 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
 
+    // The OWNER pool (MIGRATION_DATABASE_URL, falling back to DATABASE_URL). `sqlx::migrate!` and
+    // the boot repair passes run as the role that owns the tables; the request/worker pool above
+    // runs as the non-owner app role so FORCE ROW LEVEL SECURITY actually binds it (t_522c1af9).
+    let owner_db = db::connect_owner(4).await?;
+
     // Run database migrations. A failure here is NOT benign and must never be reported as one.
     //
     // `sqlx::migrate!` resolves ONE file per version and compares its checksum with the applied row,
@@ -250,7 +255,7 @@ async fn main() -> anyhow::Result<()> {
     // state is the process itself: the container crash-loops and the docker healthcheck / fleet
     // watchdog trip. `MIGRATIONS_FATAL=0` is the single documented escape hatch (boot anyway, still
     // ERROR, and the health payload reports it). There is deliberately no silent mode.
-    match sqlx::migrate!("./migrations").run(&db).await {
+    match sqlx::migrate!("./migrations").run(&owner_db).await {
         Ok(_) => tracing::info!("Database migrations completed successfully"),
         Err(e) => {
             let kind = migration_error_kind(&e);
@@ -274,10 +279,24 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // ── TENANCY BOOT GATE (kanban t_522c1af9) ────────────────────────────────────────────────
+    // Read the posture of the role this process actually connected as, and prove FAIL-CLOSED
+    // against real rows: with no scope on this task, the app role must see ZERO tenants while the
+    // owner sees them. An app pointed at a superuser (or at the table owner) has row-level security
+    // that does NOTHING, and this is the line that says so in the log of the boot that did it.
+    match db::tenancy_posture(&db).await {
+        Ok(_) => {}
+        Err(e) => tracing::error!(error = %e, "tenancy posture could not be read"),
+    }
+    match db::verify_fail_closed(&db, &owner_db).await {
+        Ok(()) => {}
+        Err(e) => tracing::error!(error = %e, "tenancy fail-closed proof could not run"),
+    }
+
     // Seal any provider key still stored in plaintext (CS-21). Idempotent and non-fatal: every read
     // path passes through `secret_box::open`, which understands both forms, so a failure here cannot
     // take the app down or lose a credential.
-    match crate::secret_box::backfill_provider_keys(&db).await {
+    match crate::secret_box::backfill_provider_keys(&owner_db).await {
         Ok(n) => tracing::info!(sealed = n, "provider keys at rest are encrypted"),
         Err(e) => tracing::warn!(error = %e, "provider key backfill skipped"),
     }
@@ -285,7 +304,7 @@ async fn main() -> anyhow::Result<()> {
     // Kanban t_7863696b: every workspace that exists today holds a key it can view. One-time (a
     // `fleet_data_backfills` marker gates it) so a customer who revoked every key is never re-minted
     // behind their back; a tenant already holding an active key is skipped.
-    match crate::personal_api_keys::backfill_missing_keys(&db).await {
+    match crate::personal_api_keys::backfill_missing_keys(&owner_db).await {
         Ok((minted, unrecoverable)) => tracing::info!(
             minted,
             unrecoverable,
@@ -297,7 +316,7 @@ async fn main() -> anyhow::Result<()> {
     // The storage guard (`migrations/075_…`) is armed NOT VALID so it could be added to a table that
     // still held legacy rows; now that the backfill has sealed every row there is nothing to exempt,
     // so validating it makes the constraint fully enforced. Best-effort: a missing constraint warns.
-    match crate::secret_box::validate_provider_key_guard(&db).await {
+    match crate::secret_box::validate_provider_key_guard(&owner_db).await {
         Ok(true) => tracing::info!("provider key storage guard validated (every row sealed)"),
         Ok(false) => tracing::warn!("provider key storage guard stays NOT VALID"),
         Err(e) => tracing::warn!(error = %e, "provider key storage guard not validated"),
@@ -306,7 +325,7 @@ async fn main() -> anyhow::Result<()> {
     // t_6718dc86: the same posture for the outbound webhook signing secret (`migrations/078`). The
     // table held no rows when the guard was armed, so nothing is exempt and the constraint can be
     // fully enforced; a plaintext row still in there keeps it NOT VALID and says so at every boot.
-    match crate::secret_box::validate_webhook_guard(&db).await {
+    match crate::secret_box::validate_webhook_guard(&owner_db).await {
         Ok(true) => {
             tracing::info!("webhook endpoint storage guard validated (every secret sealed)")
         }
@@ -319,11 +338,11 @@ async fn main() -> anyhow::Result<()> {
     // CoreSwift), so it gets both halves every other credential has: a backfill for rows written
     // before the fix, and the boot validate that makes `migrations/079`'s guard enforced instead of
     // an armed-but-unasserted NOT VALID constraint.
-    match crate::secret_box::backfill_booking_calendar_tokens(&db).await {
+    match crate::secret_box::backfill_booking_calendar_tokens(&owner_db).await {
         Ok(n) => tracing::info!(sealed = n, "booking calendar grant backfill complete"),
         Err(e) => tracing::warn!(error = %e, "booking calendar grant backfill skipped"),
     }
-    match crate::secret_box::validate_booking_calendar_guard(&db).await {
+    match crate::secret_box::validate_booking_calendar_guard(&owner_db).await {
         Ok(true) => {
             tracing::info!("booking calendar storage guard validated (every grant sealed)")
         }
@@ -336,14 +355,14 @@ async fn main() -> anyhow::Result<()> {
     // credential column has and this one was missing — a backfill so a row written before the fix is
     // sealed rather than left in the clear beside sealed ones, and the boot validate that turns
     // `migrations/077`'s armed-`NOT VALID` constraint into a fully enforced one.
-    match crate::secret_box::backfill_integration_target_keys(&db).await {
+    match crate::secret_box::backfill_integration_target_keys(&owner_db).await {
         Ok(n) => tracing::info!(
             sealed = n,
             "integration target credential backfill complete"
         ),
         Err(e) => tracing::warn!(error = %e, "integration target credential backfill skipped"),
     }
-    match crate::secret_box::validate_integration_target_guard(&db).await {
+    match crate::secret_box::validate_integration_target_guard(&owner_db).await {
         Ok(true) => {
             tracing::info!("integration target storage guard validated (every credential sealed)")
         }
@@ -356,14 +375,14 @@ async fn main() -> anyhow::Result<()> {
     // (`native_apps::credentials`), its own boot backfill for the rows written before the fix, and
     // its own boot validate for `migrations/131`'s guard. Same posture as the four halves above:
     // best-effort, never fatal, and it never rewrites a row it cannot read.
-    match crate::native_apps::credentials::backfill_app_connection_credentials(&db).await {
+    match crate::native_apps::credentials::backfill_app_connection_credentials(&owner_db).await {
         Ok(n) => tracing::info!(
             sealed = n,
             "app connection credentials at rest are encrypted"
         ),
         Err(e) => tracing::warn!(error = %e, "app connection credential backfill skipped"),
     }
-    match crate::native_apps::credentials::validate_app_connection_guard(&db).await {
+    match crate::native_apps::credentials::validate_app_connection_guard(&owner_db).await {
         Ok(true) => {
             tracing::info!("app connection storage guard validated (every credential sealed)")
         }
@@ -378,7 +397,7 @@ async fn main() -> anyhow::Result<()> {
     // — and this row is the transport every workspace WITHOUT its own SMTP sends through. Same rule
     // as the four halves above: seal what is plaintext, re-key onto the configured key, leave what
     // cannot be opened, and never fail the boot over it.
-    match crate::communications::platform_mail_config::seal_legacy_config_secrets(&db).await {
+    match crate::communications::platform_mail_config::seal_legacy_config_secrets(&owner_db).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(rows = n, "platform mail credential sealed at rest"),
         Err(e) => tracing::warn!(error = %e, "platform mail credential backfill skipped"),
@@ -390,7 +409,7 @@ async fn main() -> anyhow::Result<()> {
     // that prints the findings and exits non-zero, so the live container can be audited without a
     // restart.
     let audit_requested = std::env::var("CORESWIFT_SECRET_AUDIT").is_ok();
-    match crate::secret_box::audit_plaintext_secrets(&db).await {
+    match crate::secret_box::audit_plaintext_secrets(&owner_db).await {
         Ok(audit) => {
             // A credential the app cannot open is not a leak, but it IS broken (rotated
             // CORESWIFT_SECRET, or a row written by another deployment) — warn, don't cry wolf.
@@ -490,7 +509,7 @@ async fn main() -> anyhow::Result<()> {
     // row (and at most one object in the bucket). Swept hourly — a reservation that was never completed
     // is not a file, and its object must not outlive the intent to upload it.
     let state_for_portal_sweep = state.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_service(async move {
         tracing::info!("client portal upload sweep started (hourly)");
         loop {
             match crate::client_portal::sweep_stale_pending(&state_for_portal_sweep).await {
@@ -607,7 +626,7 @@ async fn main() -> anyhow::Result<()> {
     // hands each retrieved message to the SAME `ingest_inbound` the webhook uses, and that
     // function needs `AppState`. Cloning is cheap — the pool and the connection manager are Arc-like.
     let state_for_worker = state.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_service(async move {
         if let Err(e) = worker::start_worker(state_for_worker).await {
             tracing::error!(error = %e, "Failed to start background worker");
         }
@@ -616,7 +635,7 @@ async fn main() -> anyhow::Result<()> {
     // Booking reminders: a fixed tick, its own ledger (`booking_reminder_sends`), so a restart or a
     // second instance cannot repeat one.
     let db_for_reminders = state.db.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_service(async move {
         // It announces itself: a background task that dies silently is indistinguishable from one
         // whose work is simply never due, and that ambiguity already cost a debugging round.
         tracing::info!("booking reminder tick started");
@@ -630,7 +649,7 @@ async fn main() -> anyhow::Result<()> {
     // refresh its busy cache. Its own tick, its own announcements — a task that dies silently is
     // indistinguishable from one whose work is never due.
     let db_for_mirror = state.db.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_service(async move {
         tracing::info!("booking calendar mirror tick started");
         loop {
             crate::calendar_sync::run_tick(&db_for_mirror).await;
@@ -644,7 +663,7 @@ async fn main() -> anyhow::Result<()> {
     // Its own rule set lives in `campaigns::runner`: a campaign opt-out is honoured before a message is
     // even built, and the account-wide gate (suppression, allowance, watchdog, footer) still applies.
     let db_for_campaigns = state.db.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_service(async move {
         tracing::info!("campaign runner tick started");
         loop {
             let report = crate::campaigns::runner::run_due(&db_for_campaigns).await;
@@ -669,7 +688,7 @@ async fn main() -> anyhow::Result<()> {
     // work is simply never due.
     let db_for_sla = state.db.clone();
     let sync_key_for_tick = state.config.internal_sync_key.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_service(async move {
         tracing::info!(
             every_secs = crate::helpdesk::sla::tick_interval().as_secs(),
             "helpdesk SLA tick started"
@@ -711,13 +730,14 @@ async fn mint_key_mode() {
         std::process::exit(2);
     };
 
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(u) => u,
-        Err(_) => {
-            eprintln!("mint-key: DATABASE_URL is not set");
-            std::process::exit(2);
-        }
-    };
+    let url =
+        match std::env::var("MIGRATION_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL")) {
+            Ok(u) => u,
+            Err(_) => {
+                eprintln!("mint-key: neither MIGRATION_DATABASE_URL nor DATABASE_URL is set");
+                std::process::exit(2);
+            }
+        };
     let db = match db::connect(&url, 1, 2).await {
         Ok(d) => d,
         Err(e) => {
@@ -796,13 +816,16 @@ async fn apply_site_settings_mode() {
         .and_then(|i| args.get(i + 1))
         .cloned();
 
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(u) => u,
-        Err(_) => {
-            eprintln!("apply-site-settings: DATABASE_URL is not set");
-            std::process::exit(2);
-        }
-    };
+    let url =
+        match std::env::var("MIGRATION_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL")) {
+            Ok(u) => u,
+            Err(_) => {
+                eprintln!(
+                    "apply-site-settings: neither MIGRATION_DATABASE_URL nor DATABASE_URL is set"
+                );
+                std::process::exit(2);
+            }
+        };
 
     let db = match db::connect(&url, 1, 4).await {
         Ok(d) => d,
@@ -1092,13 +1115,14 @@ async fn shutdown_signal() {
 
 /// `crm-swift sweep-keys` — one pass of the keyless-workspace repair (the worker's job 3c).
 async fn sweep_keys_mode() {
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(u) => u,
-        Err(_) => {
-            eprintln!("sweep-keys: DATABASE_URL is not set");
-            std::process::exit(2);
-        }
-    };
+    let url =
+        match std::env::var("MIGRATION_DATABASE_URL").or_else(|_| std::env::var("DATABASE_URL")) {
+            Ok(u) => u,
+            Err(_) => {
+                eprintln!("sweep-keys: neither MIGRATION_DATABASE_URL nor DATABASE_URL is set");
+                std::process::exit(2);
+            }
+        };
     let db = match db::connect(&url, 1, 2).await {
         Ok(d) => d,
         Err(e) => {
@@ -1923,6 +1947,15 @@ pub fn build_router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::client_portal::refuse_non_portal_paths,
+        ))
+        // THE TENANT SCOPE OF EVERY REQUEST (kanban t_522c1af9). Mounted OUTERMOST (last layer =
+        // first to run) so the scope is decided before routing and every inner layer inherits it:
+        // a session/issued key scopes the request to its workspace, the public and internal doors
+        // run in the service scope, and a credential naming no tenant reads nothing. See
+        // `src/auth/db_scope.rs`.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::auth::db_scope::db_scope_middleware,
         ))
         .layer(CorsLayer::permissive())
         .with_state(state)

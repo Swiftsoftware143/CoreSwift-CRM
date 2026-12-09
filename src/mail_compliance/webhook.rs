@@ -311,7 +311,7 @@ pub async fn mailgun_events(
                 "link_clicked"
             };
             let score_addr = addr.to_string();
-            tokio::spawn(async move {
+            crate::tenant_context::spawn_scoped(async move {
                 let found: Option<uuid::Uuid> = sqlx::query_scalar(
                     "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
                 )
@@ -346,7 +346,7 @@ pub async fn mailgun_events(
     // lists in the account and fire-and-forget, so the provider still gets its 200 promptly.
     if matches!(event.as_str(), "opened" | "clicked" | "delivered") {
         let list_db = state.db.clone();
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             crate::lists::evaluator::refresh_dynamic_lists(&list_db, tenant_id).await;
         });
     }

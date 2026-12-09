@@ -170,6 +170,12 @@ pub fn router(state: AppState) -> Router<AppState> {
         // tenant user (`role='owner'`, 38 of 47 production users): /site, /portfolio-sync,
         // /chat-action, /chat-action/intents, /stop-impersonation and the private-email admin
         // surfaces (kanban t_d5cf6cad).
+        // INNERMOST, so it runs AFTER the platform-admin gate above: being here at all is the
+        // authority to see every tenant's rows. The admin console lists tenants, users, plans and
+        // the delivery log BY DESIGN, so it runs in the service scope (kanban t_522c1af9).
+        .layer(axum::middleware::from_fn(
+            crate::auth::db_scope::admin_service_scope,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,

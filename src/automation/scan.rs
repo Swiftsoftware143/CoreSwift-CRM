@@ -157,7 +157,7 @@ async fn evaluate_rule(db: &PgPool, rule: &AutomationRule) -> Result<usize, AppE
 /// the other one would silently never fire. Fire-and-forget: contact creation must never wait on a
 /// rule query, and a failure here must not fail the create.
 pub fn contact_created(db: PgPool, tenant_id: Uuid, contact_id: Uuid) {
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         for label in ["contact.created", "ContactCreated"] {
             crate::events::dispatcher::dispatch_rule_event(
                 &db,

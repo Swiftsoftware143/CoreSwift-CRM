@@ -14,6 +14,18 @@ use uuid::Uuid;
 // Import AI engine for intelligent decision-making
 use crate::ai::engine;
 
+/// Wrap a scheduler job body in the SERVICE scope (kanban t_522c1af9).
+///
+/// Every job here is cross-tenant system work by definition (a tick scans every workspace), and a
+/// tokio task-local is NOT inherited into the scheduler's task — without this wrap a job would run
+/// fail-closed and quietly see zero rows.
+fn svc<F>(future: F) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    Box::pin(crate::tenant_context::service(future))
+}
+
 /// Start the background worker scheduler.
 /// Call this once during server startup.
 pub async fn start_worker(
@@ -26,7 +38,7 @@ pub async fn start_worker(
     let db1 = db.clone();
     let job1 = Job::new_async("0/60 * * * * *", move |_uuid, _lock| {
         let db = db1.clone();
-        Box::pin(async move {
+        svc(async move {
             evaluate_pending_delayed_actions(&db).await;
         })
     })?;
@@ -38,7 +50,7 @@ pub async fn start_worker(
     let dbf = db.clone();
     let job_f = Job::new_async("15/60 * * * * *", move |_uuid, _lock| {
         let db = dbf.clone();
-        Box::pin(async move {
+        svc(async move {
             process_followup_queue(&db).await;
         })
     })?;
@@ -55,7 +67,7 @@ pub async fn start_worker(
     let db_imap = state.clone();
     let job_imap = Job::new_async("10/60 * * * * *", move |_uuid, _lock| {
         let state = db_imap.clone();
-        Box::pin(async move {
+        svc(async move {
             crate::private_email::imap::poll_all(&state).await;
         })
     })?;
@@ -67,7 +79,7 @@ pub async fn start_worker(
     let db_outbox = state.clone();
     let job_outbox = Job::new_async("14/60 * * * * *", move |_uuid, _lock| {
         let state = db_outbox.clone();
-        Box::pin(async move {
+        svc(async move {
             match crate::outbox::reap(&state.db).await {
                 Ok(0) => {}
                 Ok(n) => tracing::warn!(
@@ -89,7 +101,7 @@ pub async fn start_worker(
     let dbh = db.clone();
     let job_holds = Job::new_async("30 * * * * *", move |_uuid, _lock| {
         let db = dbh.clone();
-        Box::pin(async move {
+        svc(async move {
             release_expired_holds(&db).await;
         })
     })?;
@@ -97,7 +109,7 @@ pub async fn start_worker(
 
     let job2 = Job::new_async("0 */5 * * * *", move |_uuid, _lock| {
         let db = db2.clone();
-        Box::pin(async move {
+        svc(async move {
             check_inactive_trials(&db).await;
         })
     })?;
@@ -112,7 +124,7 @@ pub async fn start_worker(
     let dbscan = db.clone();
     let job_scan = Job::new_async("0 */15 * * * *", move |_uuid, _lock| {
         let db = dbscan.clone();
-        Box::pin(async move {
+        svc(async move {
             crate::automation::scan::run_scan_triggers(&db).await;
         })
     })?;
@@ -124,7 +136,7 @@ pub async fn start_worker(
     let dbtpl = db.clone();
     let job_tpl = Job::new_async("40 */10 * * * *", move |_uuid, _lock| {
         let db = dbtpl.clone();
-        Box::pin(async move {
+        svc(async move {
             crate::growth::handlers::run_due_templates(&db).await;
         })
     })?;
@@ -138,7 +150,7 @@ pub async fn start_worker(
     let dbsilence = db.clone();
     let job_silence = Job::new_async("0 3/10 * * * *", move |_uuid, _lock| {
         let db = dbsilence.clone();
-        Box::pin(async move {
+        svc(async move {
             match crate::campaigns::branch::scan_silence_triggers(&db).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(
@@ -155,7 +167,7 @@ pub async fn start_worker(
     let db3 = db.clone();
     let job3 = Job::new_async("0 0 * * * *", move |_uuid, _lock| {
         let db = db3.clone();
-        Box::pin(async move {
+        svc(async move {
             recalculate_health_scores(&db).await;
         })
     })?;
@@ -169,7 +181,7 @@ pub async fn start_worker(
     let db3b = db.clone();
     let job3b = Job::new_async("0 2/10 * * * *", move |_uuid, _lock| {
         let db = db3b.clone();
-        Box::pin(async move {
+        svc(async move {
             match crate::calendar_host::ensure_all(&db).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(created = n, "calendar hosts: minted missing addresses"),
@@ -189,7 +201,7 @@ pub async fn start_worker(
     let db3c = db.clone();
     let job3c = Job::new_async("0 5/10 * * * *", move |_uuid, _lock| {
         let db = db3c.clone();
-        Box::pin(async move {
+        svc(async move {
             match crate::personal_api_keys::sweep_missing_account_keys(&db).await {
                 Ok(sweep) if sweep.minted == 0 => {}
                 Ok(sweep) => tracing::info!(
@@ -206,7 +218,7 @@ pub async fn start_worker(
     let db4 = db.clone();
     let job4 = Job::new_async("0 */5 * * * *", move |_uuid, _lock| {
         let db = db4.clone();
-        Box::pin(async move {
+        svc(async move {
             check_abandoned_directory_signups(&db).await;
         })
     })?;
@@ -218,7 +230,7 @@ pub async fn start_worker(
     let _job5 = Job::new_async("0/30 * * * * *", move |_uuid, _lock| {
         let db = db5.clone();
         let link_secret = link_secret5.clone();
-        Box::pin(async move {
+        svc(async move {
             deliver_queued_messages(&db, &link_secret).await;
         })
     })?;
@@ -227,7 +239,7 @@ pub async fn start_worker(
     let db6 = db.clone();
     let job6 = Job::new_async("0/30 * * * * *", move |_uuid, _lock| {
         let db = db6.clone();
-        Box::pin(async move {
+        svc(async move {
             process_notification_queue(&db).await;
         })
     })?;
@@ -237,7 +249,7 @@ pub async fn start_worker(
     let db7 = db.clone();
     let job7 = Job::new_async("0 0 3 * * *", move |_uuid, _lock| {
         let db = db7.clone();
-        Box::pin(async move {
+        svc(async move {
             let summary = crate::private_email::purge::purge_expired_emails(&db, None).await;
             tracing::info!(
                 tenants_checked = summary.tenants_checked,
@@ -264,7 +276,7 @@ pub async fn start_worker(
     let db8 = db.clone();
     let job8 = Job::new_async("0 7 * * * *", move |_uuid, _lock| {
         let db = db8.clone();
-        Box::pin(async move {
+        svc(async move {
             match crate::private_email::trial::expire_trials(&db).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(
@@ -284,7 +296,7 @@ pub async fn start_worker(
     let db9 = db.clone();
     let job9 = Job::new_async("13 */10 * * * *", move |_uuid, _lock| {
         let db = db9.clone();
-        Box::pin(async move {
+        svc(async move {
             let queued = crate::private_email::storage::sweep(&db).await;
             if queued > 0 {
                 tracing::info!(queued, "storage sweep queued reminders to account owners");
@@ -298,7 +310,7 @@ pub async fn start_worker(
     // paths can run without touching a mailbox twice or writing two audit rows.
     {
         let db0 = db.clone();
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_service(async move {
             match crate::private_email::trial::expire_trials(&db0).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(flipped = n, "boot sweep: free mailbox trials ended"),
@@ -315,7 +327,7 @@ pub async fn start_worker(
     let state_outbox = state.clone();
     let job_outbox = Job::new_async("5/30 * * * * *", move |_uuid, _lock| {
         let state = state_outbox.clone();
-        Box::pin(async move {
+        svc(async move {
             crate::outbox::run_tick(&state).await;
         })
     })?;

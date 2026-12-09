@@ -214,6 +214,25 @@ pub(crate) async fn issued_key_role(s: &AppState, key: &str) -> Option<String> {
     .flatten()
 }
 
+/// The TENANT an issued key belongs to, read WITHOUT metering and WITHOUT stamping `last_used_at`.
+///
+/// The request's database scope (`src/auth/db_scope.rs`) needs the tenant BEFORE any handler runs,
+/// and it must not consume the tenant's daily call allowance or touch the key row: the handler's
+/// own [`resolve_key`] remains the one metered resolution per request. `None` = not an active key
+/// (unknown hash, revoked row, or a bearer that is not a key at all); a database error also answers
+/// `None`, which fails CLOSED.
+pub(crate) async fn peek_key_tenant(s: &AppState, key: &str) -> Option<Uuid> {
+    let hash = key_hash(key);
+    sqlx::query_scalar::<_, Uuid>(
+        "SELECT tenant_id FROM personal_api_keys WHERE key_hash = $1 AND is_active = true",
+    )
+    .bind(&hash)
+    .fetch_optional(&s.db)
+    .await
+    .ok()
+    .flatten()
+}
+
 /// Known built-in contact columns we can map directly (lowercase key -> column).
 const BUILTIN_FIELDS: &[&str] = &[
     "email",

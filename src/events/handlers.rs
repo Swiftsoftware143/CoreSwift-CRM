@@ -76,7 +76,7 @@ pub async fn ingest(
     let ent_id = event.entity_id;
     let tid_clone = tid;
     let payload = event.payload.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         dispatcher::dispatch_automation(
             &db_clone,
             tid_clone,
@@ -95,7 +95,7 @@ pub async fn ingest(
     let wh_db = s.db.clone();
     let wh_event = event.event_type.clone();
     let wh_payload = event.payload.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         crate::integrations::webhook::dispatch_webhook(&wh_db, tid_clone, &wh_event, &wh_payload)
             .await;
     });
@@ -541,7 +541,7 @@ pub async fn schedule_delayed(
     let db_clone = s.db.clone();
     let da_id = action.id;
     let da_exec = action.execute_at;
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         let wait_ms = (da_exec - chrono::Utc::now()).num_milliseconds().max(0) as u64;
         tokio::time::sleep(tokio::time::Duration::from_millis(wait_ms)).await;
         dispatcher::evaluate_delayed_action(&db_clone, da_id).await;

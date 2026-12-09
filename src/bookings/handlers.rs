@@ -1015,7 +1015,7 @@ async fn insert_booking(
         crate::round_robin::engine::find_team_for_calendar(db, booking.calendar_id).await
     {
         let db: sqlx::PgPool = (*db).clone();
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             if let Err(e) = crate::round_robin::engine::assign_lead(
                 &db,
                 team_id,

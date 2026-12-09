@@ -312,7 +312,7 @@ pub async fn record_event(
     if event == "opened" {
         if let Some(addr) = address.map(normalise) {
             let db: sqlx::PgPool = (*db).clone();
-            tokio::spawn(async move {
+            crate::tenant_context::spawn_scoped(async move {
                 let contact: Option<Uuid> = sqlx::query_scalar(
                     "SELECT id FROM contacts
                       WHERE tenant_id = $1 AND lower(email) = lower($2) AND is_active

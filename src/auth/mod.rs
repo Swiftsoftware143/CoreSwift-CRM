@@ -5,6 +5,8 @@
 
 pub mod attempt_guard;
 pub mod boundary;
+/// The request's database tenant scope (kanban t_522c1af9) — see the module docs.
+pub mod db_scope;
 pub mod handlers;
 pub mod middleware;
 pub mod models;

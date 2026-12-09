@@ -187,7 +187,7 @@ pub async fn send(
     let to = r.to.clone();
     let subj = r.subject.clone();
     let body = r.body.clone();
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         deliver_message(&db_clone, msg_id, tid, &ch, &to, subj, &body).await;
     });
 

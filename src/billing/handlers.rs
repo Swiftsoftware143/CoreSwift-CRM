@@ -466,7 +466,7 @@ pub(crate) async fn notify_funnelswift_upgrade(
         "plan_price": plan_price,
         "event_id": event_id,
     });
-    tokio::spawn(async move {
+    crate::tenant_context::spawn_scoped(async move {
         let _ = reqwest::Client::new()
             .post(&url)
             .header("x-internal-key", key)

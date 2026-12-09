@@ -44,9 +44,19 @@ pub async fn auth_middleware(
     let claims = authenticate_bearer(&state, token).await?;
 
     // M7: the request carries its workspace from here on, fail-closed (no claims => no context).
-    // Nothing enforces it yet; a later RLS wave reads it, and it must already be set by then.
+    // A PLATFORM ADMIN operates ON tenants — the revenue roll-up, the plan ladder, the mailbox
+    // fleet — so their console reads across workspaces BY DESIGN and runs in the service scope.
+    // One indexed read. Never for an IMPERSONATION session (`role='impersonated'`): its whole
+    // point is to see exactly what the customer sees (t_522c1af9).
     let tenant = Uuid::parse_str(&claims.aid).ok();
+    let operator = claims.role != "impersonated"
+        && crate::auth::platform_admin::is_platform_admin(&state.db, &claims.sub)
+            .await
+            .unwrap_or(false);
     req.extensions_mut().insert(claims);
+    if operator {
+        return Ok(crate::tenant_context::service(next.run(req)).await);
+    }
     Ok(crate::tenant_context::scope(tenant, next.run(req)).await)
 }
 

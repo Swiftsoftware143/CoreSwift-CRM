@@ -887,7 +887,7 @@ pub async fn handle_provision_free_account(
         let tenant_name = account.tenant_name.clone();
         let email = email.clone();
         let name = full_name.clone();
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             signup::send_credentials_email(&db, tenant_id, &tenant_name, &email, &name, &password)
                 .await;
         });

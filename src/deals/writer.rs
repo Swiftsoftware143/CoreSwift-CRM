@@ -1640,7 +1640,7 @@ pub async fn upsert(
         }
         if let Some(contact_id) = deal.contact_id {
             let db = state.db.clone();
-            tokio::spawn(async move {
+            crate::tenant_context::spawn_scoped(async move {
                 if let Err(e) = crate::scoring::engine::calculate_score(
                     &db,
                     tenant_id,
@@ -1883,7 +1883,7 @@ pub async fn set_status(
     if (is_won || is_lost) && !(deal.is_won || deal.is_lost) {
         if let Some(contact_id) = updated.contact_id {
             let db = state.db.clone();
-            tokio::spawn(async move {
+            crate::tenant_context::spawn_scoped(async move {
                 if let Err(e) = crate::scoring::engine::calculate_score(
                     &db,
                     tenant_id,

@@ -913,7 +913,7 @@ pub(crate) async fn ingest_inbound(
     // inbound delivery — the provider sees the same 200 it always did.
     if message_created {
         let db = state.db.clone();
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             let rungs = crate::private_email::storage::evaluate_and_notify(&db, tenant_id).await;
             if !rungs.is_empty() {
                 tracing::info!(tenant = %tenant_id, rungs = ?rungs, "storage reminder queued after an inbound delivery");
@@ -1151,7 +1151,7 @@ pub(crate) async fn ingest_inbound(
         // to press Evaluate. Fire-and-forget: the receiver still acknowledges the provider on time.
         {
             let list_db = state.db.clone();
-            tokio::spawn(async move {
+            crate::tenant_context::spawn_scoped(async move {
                 crate::lists::evaluator::refresh_dynamic_lists(&list_db, tenant_id).await;
             });
         }

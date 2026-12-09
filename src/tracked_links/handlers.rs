@@ -366,12 +366,12 @@ pub async fn redirect_tracked_link(
 
             let list_db = s.db.clone();
             let list_tenant = link.tenant_id;
-            tokio::spawn(async move {
+            crate::tenant_context::spawn_scoped(async move {
                 crate::lists::evaluator::refresh_dynamic_lists(&list_db, list_tenant).await;
             });
             let score_db = s.db.clone();
             let score_tenant = link.tenant_id;
-            tokio::spawn(async move {
+            crate::tenant_context::spawn_scoped(async move {
                 if let Err(e) = crate::scoring::engine::calculate_score(
                     &score_db,
                     score_tenant,
@@ -487,13 +487,13 @@ pub async fn redirect_signed(
         // The same two consumers the hand-shared redirect feeds: dynamic lists and lead score.
         let list_db = s.db.clone();
         let list_tenant = payload.t;
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             crate::lists::evaluator::refresh_dynamic_lists(&list_db, list_tenant).await;
         });
         let score_db = s.db.clone();
         let score_tenant = payload.t;
         let contact = payload.c;
-        tokio::spawn(async move {
+        crate::tenant_context::spawn_scoped(async move {
             if let Err(e) = crate::scoring::engine::calculate_score(
                 &score_db,
                 score_tenant,
