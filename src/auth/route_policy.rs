@@ -765,6 +765,10 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // WHICH WORKSPACE IS THIS KEY? (kanban t_7006ae48.) A spoke's BYOK translation: the workspace
     // its own key belongs to, answered from the key. GET, key-scoped, writes nothing.
     "/api/external/whoami",
+    // WHICH CALENDARS THIS WORKSPACE BOOKS INTO (kanban t_70fd9e01). A GET, tenant-scoped by the key,
+    // that answers id/name/slug/duration/timezone/booking_url for a picker. Read-only: it writes
+    // nothing, so a `read_only` key may read it like every other catalogue on this surface.
+    "/api/external/calendars",
     // The DEAL WRITER (kanban t_2df68850): an outside system creates/updates a deal by its
     // external reference, moves its stage, and sets won/lost. The key resolves the workspace and
     // `external_ref` is unique per workspace, so a re-send updates rather than duplicating.
@@ -2340,14 +2344,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            734,
+            735,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 712,
+            api, 713,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus
