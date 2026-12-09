@@ -148,14 +148,75 @@ async function loadRevenueCard() {
   }
 }
 
+// ── How a buyer pays: the operator's own words (2026-12-09) ────────────────────────────────────
+// `GET/PUT /api/admin/billing-settings` (src/admin_actions/billing_settings.rs) shipped with NO
+// caller anywhere in this console, so the ONE door that lets this install take money while no card
+// processor is connected could not be opened from any screen: readiness answered
+// `payment_path: "none"`, `can_sell: false`, and the dashboard warned "Buyers cannot pay" with
+// nothing to click. The words written here are published on the public price list
+// (billing::public_list_plans) — and this card re-reads readiness after every save, so it states
+// the live fact instead of claiming success while buyers still see nothing.
+async function loadPaymentInstructionsCard() {
+  const el = document.getElementById('payInstrCard');
+  if (!el) return;
+  let d = {};
+  try {
+    d = await API.get('/admin/billing-settings');
+  } catch (e) {
+    el.innerHTML = card('How a buyer pays', '<p style="color:var(--text-secondary)">Could not read the saved payment words: ' + escapeHtml((e && e.message) || String(e)) + '</p>');
+    return;
+  }
+  let ready = null;
+  try { ready = await API.get('/billing/readiness'); } catch (_) {}
+  const written = !!(ready && ready.how_to_pay && ready.how_to_pay.written) || !!String(d.payment_instructions || '').trim();
+  const stateLine = written
+    ? '<strong>Buyers can pay.</strong> A visitor on the price list is shown the words below, so a plan can be sold even with no card processor connected.'
+    : '<strong>Buyers cannot pay yet.</strong> No card processor is connected and nothing is written below, so a visitor is shown no way to send the money.';
+  el.innerHTML = card('How a buyer pays',
+    '<p class="form-hint" data-pay-state>' + stateLine + '</p>' +
+    '<div class="form-group"><label for="payInstrText">Payment instructions shown to buyers</label>' +
+    '<textarea id="payInstrText" rows="6" maxlength="' + escapeHtml(String(d.max_length || 2000)) + '" data-pay-instr placeholder="For example: how to pay by bank transfer, invoice or PayPal, and who to contact.">' + escapeHtml(String(d.payment_instructions || '')) + '</textarea>' +
+    '<p class="form-hint">These exact words appear on the public price list beside every paid plan. Leave them empty to show nothing.</p></div>' +
+    '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+    '<button class="btn btn-primary btn-sm" id="payInstrSave">Save payment words</button>' +
+    '<button class="btn btn-ghost btn-sm" id="payInstrClear">Clear</button>' +
+    '<span class="form-hint" id="payInstrStatus" data-pay-status></span></div>');
+  const ta = document.getElementById('payInstrText');
+  const st = document.getElementById('payInstrStatus');
+  const save = async (val) => {
+    if (st) st.textContent = 'Saving...';
+    try {
+      const r = await API.put('/admin/billing-settings', { payment_instructions: val });
+      const set = !!(r && r.payment_instructions_set);
+      let live = null;
+      try { live = await API.get('/billing/readiness'); } catch (_) {}
+      const canPay = !!(live && live.can_sell);
+      if (st) {
+        st.textContent = set
+          ? (canPay ? 'Saved — buyers can pay: the price list now shows these words.' : 'Saved, but readiness still reports buyers cannot pay — check the words are not blank.')
+          : 'Cleared — buyers are shown no payment instructions.';
+      }
+      toast(set ? (canPay ? 'Buyers can pay now' : 'Payment words saved') : 'Payment words cleared', set && canPay ? 'success' : 'info');
+    } catch (e) {
+      if (st) st.textContent = 'Could not save: ' + escapeHtml((e && e.message) || String(e));
+    }
+  };
+  const saveBtn = document.getElementById('payInstrSave');
+  const clearBtn = document.getElementById('payInstrClear');
+  if (saveBtn) saveBtn.onclick = () => save(String((ta && ta.value) || ''));
+  if (clearBtn) clearBtn.onclick = () => { if (ta) ta.value = ''; save(''); };
+}
+
 TAB_RENDERERS['billing'] = () => {
     return pageHeader('Billing & Plans', 'Manage subscription plans and pricing') +
     '<div id="revCard"><div class="loading-wrap"><div class="spinner"></div> Reading the recurring figure...</div></div>' +
+    '<div id="payInstrCard"><div class="loading-wrap"><div class="spinner"></div> Reading how a buyer pays...</div></div>' +
     '<div id="plansContent"><div class="loading-wrap"><div class="spinner"></div> Loading plans...</div></div>';
   };
 
 TAB_LOADERS['billing'] = async () => {
     await loadRevenueCard();
+    await loadPaymentInstructionsCard();
     const plansContentEl = document.getElementById('plansContent');
     if (!plansContentEl) return;
     try {
