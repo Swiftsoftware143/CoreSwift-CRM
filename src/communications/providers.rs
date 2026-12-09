@@ -621,6 +621,64 @@ fn refuse_reserved_destination(to: &str) -> Option<DeliveryOutcome> {
     )))
 }
 
+/// The ROOT of this deployment's own mail domain, read from the configured platform From identity:
+/// `CoreSwift CRM Help Desk <no-reply@mail.coreswiftcrm.com>` -> `coreswiftcrm.com`.
+///
+/// One leading `mail.` label is stripped because that is the SENDING-ONLY subdomain (`domain_of`
+/// names the same name for the transport panel), and the root is the domain whose reputation a
+/// bounce is charged against.
+pub fn own_mail_domain(from: Option<&str>) -> Option<String> {
+    let from = from?.trim();
+    let domain = from.rsplit_once('@')?.1;
+    let domain = domain
+        .trim()
+        .trim_matches(|c: char| c == '.' || c == '<' || c == '>' || c.is_whitespace())
+        .to_ascii_lowercase();
+    if domain.is_empty() || !domain.contains('.') {
+        return None;
+    }
+    let root = domain.strip_prefix("mail.").unwrap_or(&domain).to_string();
+    (!root.is_empty()).then_some(root)
+}
+
+/// Refuse a destination on THIS deployment's own domain — the app provisions no mailbox there.
+///
+/// MEASURED 2026-12-09 on this app's own transport (Mailgun events, mail.coreswiftcrm.com): a probe
+/// booked appointments for invented addresses at the app's own root domain
+/// (`lead.contract.qa.<epoch>@coreswiftcrm.com`) and **7 of 7 were dispatched and hard-bounced
+/// `550 5.0.1 Recipient rejected`** — permanent bounces charged to the same sending domain that
+/// carries every customer's welcome mail, in an 18-event window. That is the exact shape the
+/// reserved-name arm above exists to prevent, one domain over: the address is not RFC-reserved, it
+/// is OUR name, and no mailbox is provisioned on it, so no provider can ever deliver there.
+///
+/// The refusal is `cannot_exist` (recorded `suppressed`, never `failed`): no provider was asked, and
+/// blaming a provider that was never contacted would be a false delivery failure on the row.
+pub fn refuse_own_domain_destination_with(to: &str, from: Option<&str>) -> Option<DeliveryOutcome> {
+    let own = own_mail_domain(from)?;
+    let domain = to
+        .rsplit_once('@')?
+        .1
+        .trim()
+        .trim_matches(|c: char| c == '.' || c == '<' || c == '>' || c.is_whitespace())
+        .to_ascii_lowercase();
+    if domain != own && !domain.ends_with(&format!(".{own}")) {
+        return None;
+    }
+    Some(DeliveryOutcome::cannot_exist(format!(
+        "destination '{to}' is on this deployment's own mail domain ('{own}'), where the app \
+         provisions no mailbox: this name is used to SEND, never to receive, so a message addressed \
+         to it can only hard-bounce and that bounce counts against the same sending domain every \
+         customer's mail leaves from. Not dispatched — the address is suppressed outbound. Use a \
+         real customer address or a reserved test domain (@example.invalid) for test mail."
+    )))
+}
+
+/// [`refuse_own_domain_destination_with`] bound to the live platform From identity (`EMAIL_FROM`,
+/// the same string the transport panel displays).
+fn refuse_own_domain_destination(to: &str) -> Option<DeliveryOutcome> {
+    refuse_own_domain_destination_with(to, platform_from().as_deref())
+}
+
 /// Attempt delivery via the configured provider chain.
 ///
 /// EVERY email in this app passes through here — the worker's poll and its retry poll, the manual
@@ -852,6 +910,19 @@ async fn deliver_email(cfg: &DeliveryConfig, headers: &[(String, String)]) -> De
              reserved test domain (for example @example.invalid) for test mail.",
             cfg.to, stem
         ));
+    }
+    // ── THIS DEPLOYMENT'S OWN DOMAIN IS NOT A MAILBOX (2026-12-09) ─────────────────────────────
+    // Measured on this app's own transport: 7 of 7 sends to invented addresses at the app's own
+    // root domain were dispatched and hard-bounced `550 5.0.1 Recipient rejected`. Same class as the
+    // two arms above — the address cannot receive — but the name is OURS, not RFC-reserved, so only
+    // this arm catches it. Nothing is dispatched; the row records a permanent suppression.
+    if let Some(refusal) = refuse_own_domain_destination(&cfg.to) {
+        tracing::error!(
+            msg = %cfg.msg_id,
+            to = %cfg.to,
+            "refused to dispatch to this deployment's own mail domain (permanent, nothing sent to the provider)"
+        );
+        return refusal;
     }
     match cfg.email_provider.as_str() {
         "mailgun" => deliver_via_mailgun(cfg, headers).await,
@@ -2372,6 +2443,51 @@ mod tests {
             reserved_domain("a@x.example.invalid").as_deref(),
             Some("x.example.invalid")
         );
+    }
+
+    #[test]
+    fn a_destination_on_this_deployments_own_domain_is_never_dispatched() {
+        // MEASURED 2026-12-09 (live, mail.coreswiftcrm.com events): seven probe bookings to invented
+        // addresses at the app's own root domain were dispatched and hard-bounced 550 5.0.1, all
+        // charged to the sending domain every customer's mail leaves from.
+        const FROM: Option<&str> = Some("CoreSwift CRM Help Desk <no-reply@mail.coreswiftcrm.com>");
+        assert_eq!(
+            own_mail_domain(FROM).as_deref(),
+            Some("coreswiftcrm.com"),
+            "the sending subdomain's root is the domain a bounce is charged to"
+        );
+        for addr in [
+            "lead.contract.qa.1796734710@coreswiftcrm.com",
+            "someone@mail.coreswiftcrm.com",
+            "Someone@CoreSwiftCRM.com",
+            "a@eu.coreswiftcrm.com",
+        ] {
+            let refusal = refuse_own_domain_destination_with(addr, FROM)
+                .unwrap_or_else(|| panic!("{addr} must be refused, not dispatched"));
+            assert!(refusal.permanent && !refusal.ok, "{addr}");
+            assert!(
+                refusal.suppressed,
+                "{addr} must be recorded suppressed: no provider was asked"
+            );
+            let msg = refusal.error.expect("a refusal always carries its reason");
+            assert!(
+                msg.contains(addr) && msg.contains("coreswiftcrm.com"),
+                "{msg}"
+            );
+        }
+        // A real customer address, and a domain that merely ENDS with our letters, are untouched.
+        for addr in [
+            "customer@albert-tire.com",
+            "someone@notcoreswiftcrm.com",
+            "someone@coreswiftcrm.com.example.invalid",
+        ] {
+            assert!(
+                refuse_own_domain_destination_with(addr, FROM).is_none(),
+                "{addr} must still be dispatched (the reserved arm owns .invalid, not this one)"
+            );
+        }
+        // No configured From identity means no opinion — the arm stays inert rather than guessing.
+        assert!(refuse_own_domain_destination_with("a@coreswiftcrm.com", None).is_none());
     }
 
     #[test]
