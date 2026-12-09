@@ -408,7 +408,13 @@ pub async fn create(
     // WHERE THIS PERSON CAME FROM (kanban t_7da77ddf): one vocabulary, `Source: <Label>` in the
     // column and as a tag. A contact typed in here with no source named is `Manual` — the console is
     // a capture door too, and "no source" was the hole the owner asked to close.
-    crate::contacts::source::record(
+    //
+    // It is a LEAD capture, not merely an attribution (kanban t_63ea8a37): the card also carries
+    // `Prospect` unless it is already a customer, which is what puts a hand-added (or agent-pushed)
+    // lead on the rule-driven `All Prospects` list without anybody dragging it there. Before this,
+    // the console/MCP door stamped the source and left the card off the prospect list — so the list
+    // only ever showed leads that had arrived through another app.
+    crate::contacts::source::record_lead_capture(
         &state.db,
         account_id,
         contact.id,

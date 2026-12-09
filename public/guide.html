@@ -717,6 +717,19 @@ Content-Type: application/json
     </div>
   </div>
   <div class="card">
+    <h3 id="lead-source">Where the lead came from &mdash; one vocabulary, and the lists that follow it</h3>
+    <p>Every door that captures a person records the channel in <strong>one</strong> vocabulary, never free text: <strong>Facebook, Instagram, Google, LinkedIn, TikTok, YouTube, QR, Web-to-Lead, Import, Inbound Email, Booking, Purchase, Referral, Manual, API, Other</strong>. The contact stores it as its source &mdash; shown on the contact's edit panel as <em>Came from</em> &mdash; and carries the matching <strong>Source: Facebook</strong> tag, so &ldquo;who came from Facebook&rdquo; is a list rule you can act on, not a report you have to read.</p>
+    <ul>
+      <li><strong>The console</strong> &mdash; <strong>Add Contact</strong> carries a <strong>Source</strong> picker with that same list (it starts on <em>Manual</em>, because a person typed the contact in).</li>
+      <li><strong>The API</strong> &mdash; <code>POST /api/contacts</code> takes <code>"source": "Facebook"</code>; any spelling (<em>fb</em>, <em>Facebook page</em>) is normalised, an unknown one becomes <em>Other</em>.</li>
+      <li><strong>MCP</strong> &mdash; <code>coreswift_create_contact</code> takes the same <code>source</code>, so an agent pushing a Facebook lead records it the same way a person does.</li>
+      <li><strong>Every capture door</strong> &mdash; a web form, an embedded card, a booking, an import, a purchase pushed by another SwiftSoftware app, or a reply arriving in the shared inbox fills it by itself.</li>
+    </ul>
+    <p>The source is <strong>first touch</strong>: it records who found the person, and a later edit never rewrites it.</p>
+    <p><strong>Two lists maintain themselves:</strong> <strong>All Prospects</strong> is the rule &ldquo;tag <em>Prospect</em>&rdquo; &mdash; every captured lead lands on it (including one you add by hand or an agent pushes) unless the card is already a customer &mdash; and <strong>Dead</strong> is the rule &ldquo;tag <em>Dead</em>&rdquo; for someone who will never buy. <em>Churned</em> is the same tag under its old name: applying it lands on <strong>Dead</strong>, and there is no third spelling. You never add people to either list by hand; apply the tag and the list follows.</p>
+    <p><strong>Each product's master list is a rule on its own tag.</strong> When a purchase arrives, the buyer gets <strong>&lt;Product&gt; Customer</strong> and loses <strong>&lt;Product&gt; Prospect</strong> in the same write, so the product's master list count moves by itself &mdash; and the same write takes the buyer off <strong>All Prospects</strong>, because somebody who has paid is not a prospect. Nobody is added to a list by hand, and nobody is left on the prospect list after they have bought.</p>
+  </div>
+  <div class="card">
     <h3>Buying a product tags the buyer &mdash; once, not twice</h3>
     <p>When a purchase is sent to your CRM &mdash; from a funnel or card, a connected app, a paid booking, or your own system through the Contacts API &mdash; the buyer is matched by <strong>email address</strong> inside this account:</p>
     <ul>

@@ -448,6 +448,25 @@ pub async fn sync_purchase(
         crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
     }
 
+    // ── AND THE CARD LEAVES THE GENERAL PROSPECT LIST (kanban t_63ea8a37) ──────────────────────
+    // `All Prospects` is the rule "tag Prospect", and it means what it says: a buyer is no longer a
+    // prospect of this business. The console/MCP capture door now tags every new lead on that list,
+    // so the purchase is where the card leaves it — in the same write, not on a later sweep. A card
+    // that was never a prospect is unaffected (zero rows).
+    let left_prospects = sqlx::query(
+        "DELETE FROM tag_assignments ta USING tags t \
+          WHERE ta.tag_id = t.id AND ta.tenant_id = $1 AND t.tenant_id = $1 \
+            AND ta.entity_type = 'contact' AND ta.entity_id = $2 \
+            AND lower(t.name) = 'prospect'",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .execute(db)
+    .await?;
+    if left_prospects.rows_affected() > 0 {
+        crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+    }
+
     // ── WHERE THE BUYER CAME FROM (kanban t_7da77ddf) ─────────────────────────────────────────
     // Only a card THIS purchase created is attributed to the sale (`Source: Purchase`). A card that
     // already existed keeps its first touch: a purchase must not rewrite "came from Facebook" and

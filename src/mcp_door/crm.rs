@@ -146,7 +146,33 @@ fn id_arg(args: &Value, key: &str) -> Result<String, ToolError> {
 
 /// The contact fields the console's create form sends. `first_name` and `last_name` are required by
 /// the handler itself, so requiring them here answers in the tool's own words instead of a 400.
-const CONTACT_FIELDS: [&str; 15] = [
+///
+/// `source` is here because the MCP door is a CAPTURE door (kanban t_63ea8a37): an agent that pushes
+/// a lead from a Facebook page must be able to say so, or the one capture vocabulary
+/// (`contacts::source`) would be complete everywhere except the door agents actually use. The server
+/// normalises any spelling, so a tool call can say "facebook", "FB page" or "Source: Facebook".
+const CONTACT_FIELDS: [&str; 16] = [
+    "first_name",
+    "last_name",
+    "email",
+    "phone",
+    "title",
+    "company",
+    "company_id",
+    "address_line1",
+    "address_line2",
+    "city",
+    "state",
+    "postal_code",
+    "country",
+    "notes",
+    "metadata",
+    "source",
+];
+
+/// `source` is FIRST TOUCH (`contacts::source::record` keeps the first value), so the update tool
+/// deliberately does not offer it: a later edit must not rewrite where a person came from.
+const CONTACT_UPDATE_FIELDS: [&str; 15] = [
     "first_name",
     "last_name",
     "email",
@@ -520,7 +546,12 @@ fn create_contact_spec() -> ToolSpec {
         "coreswift_create_contact",
         "WRITE. Add one person to this workspace. First and last name are required; everything else \
          is optional, and an email that matches an existing contact is answered by the app's own \
-         duplicate rules rather than silently creating a second one. Scoped to your account, audited.",
+         duplicate rules rather than silently creating a second one. `source` says WHERE the person \
+         came from (Facebook, Instagram, Google, LinkedIn, TikTok, YouTube, QR, Web-to-Lead, Import, \
+         Inbound Email, Booking, Purchase, Referral, Manual, API, Other; any other spelling becomes \
+         Other and an omitted one is Manual) and is stored as the card's source plus its \
+         `Source: <name>` tag, which is what puts a captured lead on the Prospect list. Scoped to \
+         your account, audited.",
     )
     .schema(json!({
         "type": "object",
@@ -534,7 +565,14 @@ fn create_contact_spec() -> ToolSpec {
             "city": { "type": "string" },
             "state": { "type": "string" },
             "country": { "type": "string" },
-            "notes": { "type": "string" }
+            "notes": { "type": "string" },
+            "source": {
+                "type": "string",
+                "description": "Where this person came from: Facebook, Instagram, Google, LinkedIn, \
+                                TikTok, YouTube, QR, Web-to-Lead, Import, Inbound Email, Booking, \
+                                Purchase, Referral, Manual, API or Other. Recorded once (first touch) \
+                                and tagged `Source: <name>`."
+            }
         },
         "required": ["first_name", "last_name"],
         "additionalProperties": false
@@ -553,7 +591,8 @@ fn update_contact_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_update_contact",
         "WRITE. Change fields on one contact of this workspace. Only the fields you send change; a \
-         field you omit keeps its stored value. A contact in another workspace answers not_found.",
+         field you omit keeps its stored value. A contact in another workspace answers not_found. \
+         Where the person came from (`source`) is recorded once at capture and is not changed here.",
     )
     .schema(json!({
         "type": "object",
@@ -578,7 +617,7 @@ fn update_contact_spec() -> ToolSpec {
 
 async fn update_contact(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     let id = id_arg(args, "id")?;
-    let mut fields = CONTACT_FIELDS.to_vec();
+    let mut fields = CONTACT_UPDATE_FIELDS.to_vec();
     fields.push("id");
     let body = body(args, &fields);
     if body.len() < 2 {
