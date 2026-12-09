@@ -446,11 +446,11 @@ function cadenceByokHtml(c) {
     ? 'This workspace already has its own AI key: AI steps run on your key and your provider bills you directly.'
     : 'This workspace has no AI key of its own yet, so ' + escapeHtml(ai.no_key_sentence || 'AI features need an AI provider key on this account.');
   return card('Bring your own AI key — we do not mark up or resell credits',
-    '<p style="color:var(--text-secondary);margin:0 0 10px">Add your own AI key under <strong>Integration Center &rarr; Provider keys</strong>. We do not resell AI credits and we add no markup: ' +
+    '<p style="color:var(--text-secondary);margin:0 0 10px">Add your own AI key under <strong>Settings &rarr; AI</strong>. We do not resell AI credits and we add no markup: ' +
     'when a step uses AI it runs on <strong>your</strong> key, at your provider&rsquo;s price, and you can see every call — its tokens and which key paid — on the <strong>AI usage</strong> panel of the AI Assistant screen. ' +
     'That is why the cheap path stays cheap: the rules cost nothing, and the few steps that do need AI cost you what they cost.</p>' +
     '<p style="margin:0 0 12px">' + state + '</p>' +
-    '<button class="btn btn-secondary btn-sm" onclick="switchTab(\'integrations\')">Open provider keys</button> ' +
+    '<button class="btn btn-secondary btn-sm" onclick="switchTab(\'ai-settings\')">Open AI providers</button> ' +
     '<button class="btn btn-ghost btn-sm" onclick="switchTab(\'ai-assistant\')">See AI usage</button>', '');
 }
 
