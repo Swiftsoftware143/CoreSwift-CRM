@@ -348,6 +348,25 @@ pub async fn doors(
             .bind(t)
             .fetch_one(&s.db)
             .await?;
+    // A workspace minted after the migration starts without a token; mint it here, once, rather than
+    // refusing the screen. It is not a password: it can only WRITE an event into this workspace.
+    let token = match token {
+        Some(tok) => Some(tok),
+        None => sqlx::query_scalar(
+            "UPDATE tenants SET event_ingest_token = md5(id::text || clock_timestamp()::text)
+              WHERE id = $1 AND event_ingest_token IS NULL
+              RETURNING event_ingest_token",
+        )
+        .bind(t)
+        .fetch_optional(&s.db)
+        .await?
+        .or(
+            sqlx::query_scalar("SELECT event_ingest_token FROM tenants WHERE id = $1")
+                .bind(t)
+                .fetch_one(&s.db)
+                .await?,
+        ),
+    };
     let token = token.ok_or_else(|| {
         AppError::ServiceUnavailable(
             "This workspace has no event token yet; reload the page and it will be minted.".into(),

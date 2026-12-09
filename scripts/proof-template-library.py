@@ -335,6 +335,17 @@ def main() -> int:
                "AND template_data->>'campaign_id'='%s' LIMIT 1" % (TENANT, journey))
     check("F5 the sequence wrote a REAL message row", msg_count == "1" and "Probe" in subj,
           f"rows={msg_count} subject={subj!r}")
+    # HONEST NOTE: this probe workspace has no verified sending domain, so the transport refuses the
+    # message permanently and the runner stops the enrolment with that reason (the product's own
+    # rule, not a defect of this card). The message row above is the real built message. Reset the
+    # SAME enrolment to active so the purchase rule can be exercised on it.
+    refused = run("SELECT status||'|'||coalesce(stop_reason,'') FROM email_campaign_enrollments "
+                  "WHERE campaign_id='%s'" % journey)
+    check("F5b the transport refusal is recorded on the enrolment (no verified domain)",
+          refused.startswith("stopped|"), refused[:80])
+    run("UPDATE email_campaign_enrollments SET status='active', stop_reason=NULL, "
+        "completed_at=NULL, next_send_at=now()+interval '3 days' WHERE campaign_id='%s'"
+        % journey)
 
     st, pur = http("POST", "/api/v1/sequence-events",
                    {"event": "purchase", "email": email}, token=API_KEY)

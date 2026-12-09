@@ -219,7 +219,7 @@ pub async fn automation_performance(
                 count(*) FILTER (WHERE o.channel = 'email' AND o.clicked_at IS NOT NULL)::bigint AS clicks,
                 count(*) FILTER (WHERE o.channel = 'sms')::bigint AS sms_sent
            FROM outbound_messages o
-          WHERE o.tenant_id = $1 AND o.template_data ? 'campaign_id'
+          WHERE o.tenant_id = $1 AND jsonb_exists(o.template_data, 'campaign_id')
           GROUP BY 1",
     )
     .bind(t)
@@ -247,7 +247,7 @@ pub async fn automation_performance(
         "SELECT payload->>'campaign_id' AS cid, count(*)::bigint AS n
            FROM sequence_events
           WHERE tenant_id = $1 AND event_name IN ('sms.reply', 'sms.replied', 'reply.sms')
-            AND payload ? 'campaign_id'
+            AND jsonb_exists(payload, 'campaign_id')
           GROUP BY 1",
     )
     .bind(t)
