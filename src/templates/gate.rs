@@ -36,6 +36,24 @@ pub fn plan_label(rank: i32) -> &'static str {
     }
 }
 
+/// The name of the plan a workspace is actually ON, for a sentence a person reads ("your workspace
+/// is on Agency"). `plan_label` names a RANK — the packs a template belongs to — and Agency shares
+/// rank 3 with Enterprise, so a rank label in "Your plan" told six paying Agency workspaces they
+/// were on "Enterprise" (measured live 2026-12-09 on the Templates screen). Unknown slugs fall back
+/// to their rank's name, so a plan added to the table without a code change still reads as a tier.
+pub fn plan_name(slug: &str) -> &'static str {
+    match slug {
+        "free" => "Free",
+        "inbox" => "Inbox",
+        "starter" => "Starter",
+        "pro" => "Pro",
+        "professional" => "Professional",
+        "enterprise" => "Enterprise",
+        "agency" => "Agency",
+        other => plan_label(rank_of_plan(other)),
+    }
+}
+
 /// `(max_sequences, max_playbooks)` for a plan. A slug with no row gets ZERO, not unlimited: the
 /// refusal is a sentence, and an accidental `0` is a bug an operator can see.
 pub fn capacity_of_plan(slug: &str) -> (i32, i32) {
@@ -102,7 +120,7 @@ pub async fn ensure_sequence_capacity(
 /// Refuse an install from a template this plan does not include, naming the pack and the plan.
 pub fn plan_refusal(min_rank: i32, plan_slug: &str) -> AppError {
     let want = plan_label(min_rank);
-    let have = crate::templates::gate::plan_label(rank_of_plan(plan_slug));
+    let have = plan_name(plan_slug);
     AppError::UpgradeRequired(format!(
         "This template is part of the {want} pack, and your workspace is on {have}. Upgrade to \
          {want} to install it."
@@ -164,4 +182,34 @@ pub async fn ensure_no_amber(
         named.join("; "),
         if named.len() == 1 { "it" } else { "them" },
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_workspace_reads_its_own_plan_name_not_its_rank() {
+        assert_eq!(plan_name("agency"), "Agency");
+        assert_eq!(plan_name("professional"), "Professional");
+        assert_eq!(plan_name("pro"), "Pro");
+        assert_eq!(plan_name("enterprise"), "Enterprise");
+        assert_eq!(plan_name("free"), "Free");
+        // A slug this build has never heard of must still read as a tier, never as a raw slug.
+        assert_eq!(plan_name("some-new-plan"), "Free");
+    }
+
+    #[test]
+    fn the_upgrade_sentence_names_the_plan_the_workspace_is_on() {
+        let err = plan_refusal(2, "agency");
+        let sentence = format!("{err:?}");
+        assert!(
+            sentence.contains("your workspace is on Agency"),
+            "the refusal must name Agency, not the rank label: {sentence}"
+        );
+        assert!(
+            !sentence.contains("on Enterprise"),
+            "the refusal must never tell an Agency workspace it is on Enterprise: {sentence}"
+        );
+    }
 }

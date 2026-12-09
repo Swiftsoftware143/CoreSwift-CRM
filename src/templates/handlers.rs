@@ -157,7 +157,7 @@ pub async fn list(
     Ok(Json(json!({
         "categories": grouped,
         "capacity": {"used": used, "limit": limit, "plan": plan,
-                     "plan_label": gate::plan_label(gate::rank_of_plan(&plan))},
+                     "plan_label": gate::plan_name(&plan)},
         "count": rows.len(),
     })))
 }
@@ -180,7 +180,7 @@ pub async fn capacity(
         "sequences": {"used": used, "limit": seq_limit},
         "playbooks": {"used": playbooks, "limit": pb_limit},
         "plan": plan,
-        "plan_label": gate::plan_label(gate::rank_of_plan(&plan)),
+        "plan_label": gate::plan_name(&plan),
     })))
 }
 
