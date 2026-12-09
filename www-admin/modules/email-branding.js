@@ -191,6 +191,32 @@ async function loadBrandingTab() {
     // The button lives in the BODY, not the card footer: the footer is right-aligned and lands under
     // the floating Feedback button, which swallowed the click (hit-tested live 2026-11-15).
     '<div style="margin-top:14px"><button class="btn btn-primary btn-sm" data-ops="branding-signature-save" onclick="saveWorkspaceSignature()">Save signature</button></div>'
+  ) + card(
+    // The SIGNATURE LIBRARY's UI door (kanban t_59a1d612 / t_f88afff0). /api/signatures shipped
+    // with an API and an MCP door but no console: the pane above can write ONE legacy workspace
+    // signature while the library — several signatures, logo, P.S. block, per-automation and
+    // per-campaign assignment — was unreachable from the screen an operator actually uses.
+    '<span class="card-title">Signature library</span>' +
+      '<span class="badge badge-muted" id="sigLibCount">&#8230;</span>',
+    '<div class="form-hint" style="margin-bottom:12px">Reusable signatures: text, your logo and an optional P.S. block, with merge tokens filled per recipient at send time. An automation or campaign can name its own signature; everything else uses the workspace default.</div>' +
+    '<div id="sigLibRows"><div class="loading-wrap"><div class="spinner"></div> Loading signatures...</div></div>' +
+    '<div id="sigLibEditor" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">' +
+      '<div style="font-weight:600;margin-bottom:8px" id="sigLibEditorTitle">New signature</div>' +
+      '<div class="form-group"><label>Name</label><input type="text" id="sigLibName" maxlength="120" placeholder="e.g. Booking desk"></div>' +
+      '<div class="form-group"><label>Signature text</label><textarea id="sigLibBody" rows="6" maxlength="6000" placeholder="Dana Reed&#10;Owner, Acme Capital&#10;{{business_phone}}"></textarea>' +
+        '<div class="form-hint">Tokens such as {{business_name}}, {{business_address}}, {{business_phone}} and {{sender_name}} are filled from the business profile for each recipient. A line whose token is empty disappears entirely &mdash; it never prints the word undefined.</div></div>' +
+      '<div class="form-group"><label>P.S. line (optional)</label><input type="text" id="sigLibPs" maxlength="500" placeholder="P.S. Book a call: https://...">' +
+        '<div class="form-hint">Links in the P.S. are rewritten per recipient, so a click can tag the contact and start the tag-driven automation.</div></div>' +
+      '<label style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="sigLibLogo" checked> Show my workspace logo above the text</label>' +
+      '<label style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="sigLibDefault"> Use as the workspace default</label>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button class="btn btn-primary btn-sm" data-ops="siglib-save" onclick="sigLibSave()">Save signature</button>' +
+        '<button class="btn btn-secondary btn-sm" data-ops="siglib-new" onclick="sigLibNew()">New / clear</button>' +
+        '<button class="btn btn-secondary btn-sm" data-ops="siglib-preview" onclick="sigLibPreview()">Preview</button>' +
+      '</div>' +
+      '<div id="sigLibPreviewNote" class="form-hint" style="margin-top:8px"></div>' +
+      '<iframe id="sigLibPreviewFrame" sandbox="" title="Signature preview" style="width:100%;max-width:560px;height:210px;border:1px solid var(--border);border-radius:12px;background:#fff;margin-top:8px"></iframe>' +
+    '</div>'
   );
   const picker = document.getElementById('brandColorPicker');
   const hex = document.getElementById('brandColor');
@@ -203,6 +229,7 @@ async function loadBrandingTab() {
     if (el) el.addEventListener('input', markBrandingUnsaved);
   });
   loadBrandPreview();
+  loadSignatureLibrary();
   const file = document.getElementById('brandLogoFile');
   if (file) file.addEventListener('change', uploadBrandingLogo);
 }
@@ -280,6 +307,184 @@ async function removeBrandingLogo() {
     loadBrandingTab();
   } catch(e) { toast('Remove failed: ' + e.message, 'error'); }
 }
+// ── SIGNATURE LIBRARY (kanban t_59a1d612) ────────────────────────────────────────────────────
+// GET|POST /api/signatures, PUT|DELETE /api/signatures/:id, POST /api/signatures/:id/default and
+// POST /api/signatures/preview. Every call is tenant-scoped by the JWT claim on the server; the
+// screen never sends a tenant id. The four doors rule: this was the missing UI door.
+let SIG_LIB = { rows: [], default_id: null };
+let SIG_EDIT_ID = null;
+
+async function loadSignatureLibrary() {
+  const box = document.getElementById('sigLibRows');
+  if (!box) return;
+  try {
+    const d = await API.get('/signatures');
+    SIG_LIB = {
+      rows: (d && d.signatures) || [],
+      default_id: (d && d.default_id) || null,
+    };
+    renderSignatureLibrary();
+  } catch (e) {
+    box.innerHTML = '<div class="form-hint" style="color:#991b1b">Could not read the signature library: ' +
+      escapeHtml((e && e.message) || String(e)) + '</div>';
+  }
+}
+
+function sigLibText(s) {
+  return String(s || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function renderSignatureLibrary() {
+  const box = document.getElementById('sigLibRows');
+  if (!box) return;
+  const cnt = document.getElementById('sigLibCount');
+  if (cnt) {
+    cnt.textContent = SIG_LIB.rows.length + (SIG_LIB.rows.length === 1 ? ' signature' : ' signatures');
+    cnt.className = 'badge ' + (SIG_LIB.rows.length ? 'badge-success' : 'badge-muted');
+  }
+  if (!SIG_LIB.rows.length) {
+    box.innerHTML = '<div class="form-hint">No signatures yet. Build one below &mdash; the first one becomes the workspace default automatically.</div>';
+    return;
+  }
+  box.innerHTML = SIG_LIB.rows.map(function (r) {
+    const isDef = r.is_default || r.id === SIG_LIB.default_id;
+    const snippet = sigLibText(r.body_html).slice(0, 110);
+    const q = "'" + r.id + "'";
+    return '<div data-sig-id="' + escapeHtmlAttr(r.id) + '" style="display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border)">' +
+        '<div style="flex:1;min-width:0">' +
+          '<div style="font-weight:600">' + escapeHtml(r.name) +
+            (isDef ? ' <span class="badge badge-success">default</span>' : '') +
+            (r.show_logo ? ' <span class="badge badge-muted">logo</span>' : '') +
+            (r.ps_text ? ' <span class="badge badge-muted">P.S.</span>' : '') +
+          '</div>' +
+          '<div class="form-hint" style="margin:2px 0 0">' + (escapeHtml(snippet) || 'No text yet') + '</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">' +
+          '<button class="btn btn-secondary btn-sm" data-ops="siglib-edit" onclick="sigLibEdit(' + q + ')">Edit</button>' +
+          (isDef ? '' : '<button class="btn btn-secondary btn-sm" onclick="sigLibDefault(' + q + ')">Make default</button>') +
+          '<button class="btn btn-secondary btn-sm" onclick="sigLibDelete(' + q + ')">Delete</button>' +
+        '</div>' +
+      '</div>';
+  }).join('');
+}
+
+function sigLibField(id) {
+  return (document.getElementById(id) || {}).value || '';
+}
+
+function sigLibNew() {
+  SIG_EDIT_ID = null;
+  ['sigLibName', 'sigLibBody', 'sigLibPs'].forEach(function (id) {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const logo = document.getElementById('sigLibLogo');
+  if (logo) logo.checked = true;
+  const def = document.getElementById('sigLibDefault');
+  if (def) def.checked = false;
+  const title = document.getElementById('sigLibEditorTitle');
+  if (title) title.textContent = 'New signature';
+  sigLibClearPreview();
+}
+
+function sigLibEdit(id) {
+  const row = SIG_LIB.rows.find(function (r) { return r.id === id; });
+  if (!row) return;
+  SIG_EDIT_ID = id;
+  const set = function (fid, v) { const el = document.getElementById(fid); if (el) el.value = v; };
+  set('sigLibName', row.name || '');
+  set('sigLibBody', row.body_html || '');
+  set('sigLibPs', row.ps_text || '');
+  const logo = document.getElementById('sigLibLogo');
+  if (logo) logo.checked = !!row.show_logo;
+  const def = document.getElementById('sigLibDefault');
+  if (def) def.checked = !!(row.is_default || row.id === SIG_LIB.default_id);
+  const title = document.getElementById('sigLibEditorTitle');
+  if (title) title.textContent = 'Editing: ' + (row.name || 'signature');
+  sigLibClearPreview();
+  const ed = document.getElementById('sigLibEditor');
+  if (ed && ed.scrollIntoView) ed.scrollIntoView({ block: 'nearest' });
+}
+
+function sigLibClearPreview() {
+  const note = document.getElementById('sigLibPreviewNote');
+  if (note) note.textContent = '';
+  const frame = document.getElementById('sigLibPreviewFrame');
+  if (frame) frame.srcdoc = '';
+}
+
+async function sigLibSave() {
+  const name = sigLibField('sigLibName').trim();
+  if (!name) { toast('Give the signature a name so it can be chosen later.', 'error'); return; }
+  const payload = {
+    name: name,
+    body_html: sigLibField('sigLibBody').trim(),
+    ps_text: sigLibField('sigLibPs').trim(),
+    show_logo: !!(document.getElementById('sigLibLogo') || {}).checked,
+    is_default: !!(document.getElementById('sigLibDefault') || {}).checked,
+  };
+  try {
+    const d = SIG_EDIT_ID
+      ? await API.call('PUT', '/signatures/' + SIG_EDIT_ID, payload)
+      : await API.post('/signatures', payload);
+    toast((d && d.detail) || (SIG_EDIT_ID ? 'Signature saved' : 'Signature created'), 'success');
+    sigLibNew();
+    if (d && d.id) SIG_EDIT_ID = null;
+    loadSignatureLibrary();
+  } catch (e) {
+    toast('Signature not saved: ' + ((e && e.message) || e), 'error');
+  }
+}
+
+async function sigLibDefault(id) {
+  try {
+    const d = await API.post('/signatures/' + id + '/default', {});
+    toast((d && d.detail) || 'That signature is now the workspace default', 'success');
+    loadSignatureLibrary();
+  } catch (e) { toast('Could not set the default: ' + ((e && e.message) || e), 'error'); }
+}
+
+async function sigLibDelete(id) {
+  const row = SIG_LIB.rows.find(function (r) { return r.id === id; });
+  const label = (row && row.name) || 'this signature';
+  if (!confirm('Delete ' + label + '? A message already sent keeps what it carried — only future sends change.')) return;
+  try {
+    const d = await API.del('/signatures/' + id);
+    toast((d && d.detail) || 'Signature deleted', 'success');
+    if (SIG_EDIT_ID === id) sigLibNew();
+    loadSignatureLibrary();
+  } catch (e) { toast('Could not delete: ' + ((e && e.message) || e), 'error'); }
+}
+
+// POST /api/signatures/preview renders the DRAFT through the same merge-token renderer the send
+// path uses, so the tokens on screen are the tokens a recipient gets — including which ones could
+// not be filled from the business profile.
+async function sigLibPreview() {
+  const note = document.getElementById('sigLibPreviewNote');
+  const frame = document.getElementById('sigLibPreviewFrame');
+  const payload = {
+    body_html: sigLibField('sigLibBody'),
+    ps_text: sigLibField('sigLibPs'),
+    show_logo: !!(document.getElementById('sigLibLogo') || {}).checked,
+  };
+  if (SIG_EDIT_ID && !payload.body_html.trim()) payload.id = SIG_EDIT_ID;
+  try {
+    const d = await API.post('/signatures/preview', payload);
+    if (frame) frame.srcdoc = '<!doctype html><meta charset="utf-8">' +
+      '<body style="margin:0;padding:14px;background:#fff;font:13.5px/1.5 -apple-system,\'Segoe UI\',Roboto,Helvetica,Arial,sans-serif;color:#111827">' +
+      (d.html || ('<pre style="white-space:pre-wrap;margin:0">' + escapeHtml(d.text || '') + '</pre>')) + '</body>';
+    if (note) {
+      const miss = (d.unresolved && d.unresolved.length)
+        ? ' Not filled: ' + d.unresolved.join(', ') + ' — add it to the business profile above.'
+        : '';
+      note.textContent = 'Rendered with your business profile' + miss;
+      note.style.color = (d.unresolved && d.unresolved.length) ? '#92400e' : '#166534';
+    }
+  } catch (e) {
+    if (note) { note.textContent = 'Could not render the preview: ' + ((e && e.message) || e); note.style.color = '#991b1b'; }
+  }
+}
+
 TAB_RENDERERS['email-branding'] = () => {
     return pageHeader('Email Branding', 'Your logo and name on the transactional email sent for your account') +
     '<div id="brandPane" data-ops="email-branding-pane"><div class="loading-wrap"><div class="spinner"></div> Loading branding...</div></div>';
