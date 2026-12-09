@@ -510,9 +510,6 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("{e}");
     }
 
-    // Request ID middleware — adds X-Request-Id to every response
-    let request_id_middleware = axum::middleware::from_fn(request_id_middleware_fn);
-
     // Body-read deadline (kanban t_59745689): how long a request body may take to ARRIVE before the
     // request is answered 408 and its task, connection and partial body buffer are released. In the
     // boot log for the same reason the migration posture above is — the bound an operator relies on
@@ -521,8 +518,6 @@ async fn main() -> anyhow::Result<()> {
         "Request body-read deadline: {:?} on every route that reads a body, 408 above that (BODY_READ_DEADLINE_SECS)",
         body_deadline::BodyReadDeadline::from_secs(config.body_read_deadline_secs).duration()
     );
-    let body_read_deadline =
-        body_deadline::BodyReadDeadline::from_secs(config.body_read_deadline_secs);
 
     // Telnyx webhook verification posture (kanban t_fd5000e1; the operator-row fallback is
     // t_e2017eb0), in the boot log for the same reason the body deadline is above: whether the two
@@ -565,8 +560,580 @@ async fn main() -> anyhow::Result<()> {
         config.auth_rate_limit_per_minute
     );
 
-    // Build the complete router
-    let app = Router::new()
+    // -- DEPLOY GATE: prove the ROUTER GRAPH without serving (kanban t_6b91f406) --------------
+    //   crm-swift check-routes
+    //
+    // An overlapping mount compiles clean and panics while axum CONSTRUCTS the router
+    // ("Overlapping method route. Handler for PATCH /api/v1/templates/:id already exists") -- the
+    // container then restart-loops and answers 502 with every cargo gate green. This mode builds
+    // the exact graph the server would serve and exits: no listener, no background worker, no
+    // outbound tick. bin/deploy-app.sh step 0f runs it against the artifact about to be baked and
+    // REFUSES the deploy when it does not print ROUTES-OK, so the class cannot reach a container.
+    // It runs after the pool/redis are connected (the graph carries that state) and after the
+    // migrations above -- the same boot prefix the server it is proofing would run. The only
+    // background task that can start before this return is the hourly client-portal upload sweep,
+    // which the real boot runs on the same database anyway, and no listener is ever bound.
+    if std::env::args().nth(1).as_deref() == Some("check-routes") {
+        // POSITIVE CONTROL, on demand: mount the same path+method TWICE in a throwaway router and
+        // let axum refuse it. `rules/bootproof/<app>.sh` runs this first and requires a NON-ZERO
+        // exit: if axum ever stopped panicking on an overlap, the real-graph check below would be a
+        // vacuous green and the deploy would be trusting an instrument that cannot fire. Nothing
+        // reaches here without the explicit flag, so the server path is untouched.
+        if std::env::args().any(|a| a == "--self-test-overlap") {
+            let _overlap = Router::<AppState>::new()
+                .route(
+                    "/bootproof-selftest/:id",
+                    axum::routing::patch(|| async { "a" }),
+                )
+                .route(
+                    "/bootproof-selftest/:id",
+                    axum::routing::patch(|| async { "b" }),
+                );
+            println!("SELFTEST-DID-NOT-PANIC");
+            return Ok(());
+        }
+        let _graph = build_router(state.clone());
+        println!("ROUTES-OK");
+        return Ok(());
+    }
+
+    // kanban t_6b91f406: the graph is built by `build_router` (a pure function) so a deploy can
+    // construct it WITHOUT serving -- `crm-swift check-routes` -- and refuse an overlapping mount
+    // before the container is recreated. See the function's doc comment.
+    let app = build_router(state.clone());
+
+    // Start background worker for delayed actions, inactive trials, health recalculation
+    // The worker takes the whole state, not only the pool (kanban t_19c299dd): the IMAP poller
+    // hands each retrieved message to the SAME `ingest_inbound` the webhook uses, and that
+    // function needs `AppState`. Cloning is cheap — the pool and the connection manager are Arc-like.
+    let state_for_worker = state.clone();
+    tokio::spawn(async move {
+        if let Err(e) = worker::start_worker(state_for_worker).await {
+            tracing::error!(error = %e, "Failed to start background worker");
+        }
+    });
+
+    // Booking reminders: a fixed tick, its own ledger (`booking_reminder_sends`), so a restart or a
+    // second instance cannot repeat one.
+    let db_for_reminders = state.db.clone();
+    tokio::spawn(async move {
+        // It announces itself: a background task that dies silently is indistinguishable from one
+        // whose work is simply never due, and that ambiguity already cost a debugging round.
+        tracing::info!("booking reminder tick started");
+        loop {
+            crate::booking::notify::run_reminders(&db_for_reminders).await;
+            tokio::time::sleep(crate::booking::notify::REMINDER_TICK).await;
+        }
+    });
+
+    // Booking mirror (kanban t_49566d49): push changed bookings into the connected calendar and
+    // refresh its busy cache. Its own tick, its own announcements — a task that dies silently is
+    // indistinguishable from one whose work is never due.
+    let db_for_mirror = state.db.clone();
+    tokio::spawn(async move {
+        tracing::info!("booking calendar mirror tick started");
+        loop {
+            crate::calendar_sync::run_tick(&db_for_mirror).await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+
+    // Campaign runner: a fixed tick that sends whatever campaign step is due. It announces itself for
+    // the same reason the reminders above do — a task that dies silently looks exactly like a task
+    // whose work is never due, and that ambiguity is what let campaigns sit unsent with no symptom.
+    // Its own rule set lives in `campaigns::runner`: a campaign opt-out is honoured before a message is
+    // even built, and the account-wide gate (suppression, allowance, watchdog, footer) still applies.
+    let db_for_campaigns = state.db.clone();
+    tokio::spawn(async move {
+        tracing::info!("campaign runner tick started");
+        loop {
+            let report = crate::campaigns::runner::run_due(&db_for_campaigns).await;
+            if report.processed > 0 {
+                tracing::info!(
+                    processed = report.processed,
+                    sent = report.sent,
+                    opted_out = report.opted_out,
+                    completed = report.completed,
+                    refused = report.refused,
+                    stopped = report.stopped,
+                    "campaign runner tick"
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+
+    // Helpdesk response clocks: a fixed tick that records a warning before a deadline and a breach after
+    // it, once each, on the ticket's own timeline. Same posture as the booking reminders above — it
+    // announces itself, because a background task that dies silently is indistinguishable from one whose
+    // work is simply never due.
+    let db_for_sla = state.db.clone();
+    let sync_key_for_tick = state.config.internal_sync_key.clone();
+    tokio::spawn(async move {
+        tracing::info!(
+            every_secs = crate::helpdesk::sla::tick_interval().as_secs(),
+            "helpdesk SLA tick started"
+        );
+        loop {
+            crate::helpdesk::sla::run_once(&db_for_sla).await;
+            // the same tick harvests what was solved: an answer that helped one customer becomes a draft the
+            // next customer may find
+            crate::helpdesk::learn::run_once(&db_for_sla).await;
+            // a portfolio company created by SQL, a migration or a script provisions every app through here
+            crate::portfolio::outbox::drain(&db_for_sla, &sync_key_for_tick, 5).await;
+            // a refused send must reach a person, not sit in a failed row (see src/alerts/send_failures.rs)
+            crate::alerts::send_failures::run_once(&db_for_sla).await;
+            tokio::time::sleep(crate::helpdesk::sla::tick_interval()).await;
+        }
+    });
+
+    let addr = format!("{}:{}", config.host, config.port);
+    tracing::info!("Starting CRM Swift server on {}", addr);
+
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+
+    // Graceful shutdown with CTRL+C
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+
+    Ok(())
+}
+
+async fn mint_key_mode() {
+    let args: Vec<String> = std::env::args().collect();
+    let (Some(tenant_arg), Some(name)) = (args.get(2), args.get(3)) else {
+        eprintln!("usage: crm-swift mint-key <tenant_uuid> \"<key name>\"");
+        std::process::exit(2);
+    };
+    let Ok(tenant_id) = uuid::Uuid::parse_str(tenant_arg) else {
+        eprintln!("mint-key: '{tenant_arg}' is not a uuid");
+        std::process::exit(2);
+    };
+
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(u) => u,
+        Err(_) => {
+            eprintln!("mint-key: DATABASE_URL is not set");
+            std::process::exit(2);
+        }
+    };
+    let db = match db::connect(&url, 1, 2).await {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("mint-key: cannot connect to the database: {e}");
+            std::process::exit(1);
+        }
+    };
+
+    // Refuse a tenant that does not exist: a key minted for a uuid nothing owns would be an
+    // unresolvable credential, and the FK would fail anyway with a message that reads like a bug.
+    let tenant_name: Option<String> =
+        match sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&db)
+            .await
+        {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("mint-key: cannot read the tenant: {e}");
+                std::process::exit(1);
+            }
+        };
+    let Some(tenant_name) = tenant_name else {
+        eprintln!("mint-key: no tenant with id {tenant_id}");
+        std::process::exit(1);
+    };
+
+    let mut tx = match db.begin().await {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mint-key: cannot open a transaction: {e}");
+            std::process::exit(1);
+        }
+    };
+    let minted = match crate::personal_api_keys::mint_on(&mut tx, tenant_id, None, name).await {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("mint-key: mint failed: {e:?}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = tx.commit().await {
+        eprintln!("mint-key: commit failed: {e}");
+        std::process::exit(1);
+    }
+
+    // stderr carries the non-secret facts; stdout is the key and nothing else.
+    eprintln!(
+        "mint-key: minted for tenant {tenant_id} ({tenant_name}) id={} prefix={}",
+        minted.id, minted.prefix
+    );
+    println!("{}", minted.key);
+}
+
+/// The host-side applier (`crm-swift apply-site-settings`, driven by /opt/swift/bin/cs-site-apply.sh
+/// from cron */5). It is the ONLY writer of /opt/swift/nginx/www/coreswift/*.
+///
+/// It prints one machine-readable summary line — `site artifacts: written=N skipped=M` — and one
+/// line per file it touched or deliberately left alone, so the cron log and the card's proof can
+/// both read what happened without a second probe.
+///
+/// `--check` renders and reports `state=unchanged|would-write` with both sha256s but writes
+/// NOTHING, which is the instrument a reconciliation uses BEFORE the first real apply: the appliers
+/// are idempotent only once the DB and the served bytes agree, so a row holding code defaults where
+/// the page holds authored copy would rewrite the live homepage on the first run (the near-miss
+/// caught on ADASwift, card t_1f427190). `--emit DIR` drops the rendered bytes elsewhere for a
+/// byte-for-byte diff.
+async fn apply_site_settings_mode() {
+    use sha2::{Digest, Sha256};
+
+    let args: Vec<String> = std::env::args().collect();
+    let check = args.iter().any(|a| a == "--check");
+    let emit_dir = args
+        .iter()
+        .position(|a| a == "--emit")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
+
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(u) => u,
+        Err(_) => {
+            eprintln!("apply-site-settings: DATABASE_URL is not set");
+            std::process::exit(2);
+        }
+    };
+
+    let db = match db::connect(&url, 1, 4).await {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("apply-site-settings: cannot connect to the database: {}", e);
+            std::process::exit(1);
+        }
+    };
+
+    let settings = match crate::admin_actions::site_handler::load_settings(&db).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!(
+                "apply-site-settings: cannot read the site settings row: {:?}",
+                e
+            );
+            std::process::exit(1);
+        }
+    };
+
+    let (targets, skipped) = crate::admin_actions::site_handler::plan(&settings);
+
+    // --emit: drop the rendered bytes somewhere else so they can be compared byte-for-byte with the
+    // served file WITHOUT this process writing anything under SITE_ROOT.
+    if let Some(dir) = emit_dir {
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!(
+                "apply-site-settings: cannot create --emit dir {}: {}",
+                dir, e
+            );
+            std::process::exit(1);
+        }
+        for (path, rendered) in &targets {
+            let name = std::path::Path::new(path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "rendered".to_string());
+            let dest = std::path::Path::new(&dir).join(name);
+            if let Err(e) = std::fs::write(&dest, rendered.as_bytes()) {
+                eprintln!(
+                    "apply-site-settings: cannot write {}: {}",
+                    dest.display(),
+                    e
+                );
+                std::process::exit(1);
+            }
+            println!("emit {} -> {}", path, dest.display());
+        }
+    }
+
+    if check {
+        for (path, reason) in &skipped {
+            println!("skip {} {}", path, reason);
+        }
+        for (path, rendered) in &targets {
+            let now = std::fs::read_to_string(path).unwrap_or_default();
+            let state = if now == *rendered {
+                "unchanged"
+            } else {
+                "would-write"
+            };
+            println!(
+                "check {} state={} sha256={} served_sha256={}",
+                path,
+                state,
+                hex::encode(Sha256::digest(rendered.as_bytes())),
+                hex::encode(Sha256::digest(now.as_bytes())),
+            );
+        }
+        println!(
+            "site artifacts (check, nothing written): targets={} skipped={}",
+            targets.len(),
+            skipped.len()
+        );
+        return;
+    }
+
+    let (written, skipped) = crate::admin_actions::site_handler::apply_to_disk(&settings);
+    for path in &written {
+        println!("write {} (the rendered bytes differ from the file)", path);
+    }
+    for (path, reason) in &skipped {
+        println!("skip {} {}", path, reason);
+    }
+    // Exactly one machine-readable line for the cron log.
+    println!(
+        "site artifacts: written={} skipped={}",
+        written.len(),
+        skipped.len()
+    );
+}
+
+/// Set when the boot migration run failed and `MIGRATIONS_FATAL=0` let this process boot anyway.
+/// Reported in the health payload so an "up, but the schema is behind the code" container is
+/// visible over HTTP and not only in its boot log (card t_10dd6fc7).
+static MIGRATION_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Whether a failed boot migration run should refuse to serve. Default is FATAL (anything other
+/// than `0`/`false`); `MIGRATIONS_FATAL=0` is the single documented escape hatch. Fleet convention:
+/// docs/fleet-migration-guard-convention-2026-09-21.md.
+fn migrations_fatal() -> bool {
+    std::env::var("MIGRATIONS_FATAL")
+        .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+        .unwrap_or(true)
+}
+
+/// The sqlx error VARIANT name only (`VersionMismatch`, `VersionMissing`, `Dirty`, …). `MigrateError`
+/// is `#[non_exhaustive]` and its Debug payload can be an entire `PgDatabaseError`, so the variant is
+/// taken from the derived Debug prefix instead of formatting the whole thing into the log line.
+fn migration_error_kind(e: &sqlx::migrate::MigrateError) -> String {
+    format!("{:?}", e)
+        .split('(')
+        .next()
+        .unwrap_or("MigrateError")
+        .trim()
+        .to_string()
+}
+
+/// Health check endpoint — returns 200 when the service is running
+async fn health_check(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> impl IntoResponse {
+    let mut body = serde_json::json!({
+        "status": "ok",
+        "service": "crm-swift",
+        "version": env!("CARGO_PKG_VERSION")
+    });
+    // STORED-AGGREGATE DRIFT, VISIBLE WITHOUT A HUMAN AUDIT (CEO, 2026-11-27). `lists.member_count`
+    // is a stored column, so a member row outliving its contact leaves an audience that says it is
+    // bigger than it is. Two numbers, fleet-wide: how many lists disagree with a live contact-joined
+    // count, and how many member rows point at no contact at all. Both should read 0; a non-zero is a
+    // report rather than a refusal, because a wrong count must never take the app down.
+    // PROVENANCE, so a deploy claim can be checked from outside (CEO, 2026-11-27). The values are
+    // compiled IN (build.rs reads the git checkout this binary was built from), so the answer travels
+    // with the artifact: a rollback ships the older binary and therefore reports the older commit.
+    // "unknown" is the honest answer when the build had no git - never a guess.
+    body["commit"] = serde_json::json!(option_env!("BUILD_COMMIT").unwrap_or("unknown"));
+    body["built_at"] = serde_json::json!(option_env!("BUILD_TIME").unwrap_or("unknown"));
+    if let Ok((drift, orphans)) = sqlx::query_as::<_, (i64, i64)>(
+        r#"SELECT
+             (SELECT count(*) FROM lists l
+               WHERE l.member_count <> (SELECT count(*) FROM list_members m
+                                           JOIN contacts c ON c.id = m.contact_id
+                                                          AND c.tenant_id = m.tenant_id
+                                          WHERE m.list_id = l.id)),
+             (SELECT count(*) FROM list_members m
+               WHERE NOT EXISTS (SELECT 1 FROM contacts c WHERE c.id = m.contact_id))"#,
+    )
+    .fetch_one(&state.db)
+    .await
+    {
+        body["list_member_count_drift"] = serde_json::json!(drift);
+        body["list_member_orphans"] = serde_json::json!(orphans);
+    }
+    // Present ONLY in the `MIGRATIONS_FATAL=0` case: the process is serving with migrations
+    // UNAPPLIED, and a bare `status: "ok"` would hide exactly the condition this card is about.
+    if let Some(error) = MIGRATION_FAILURE.get() {
+        body["migrations"] = serde_json::json!("failed");
+        body["migration_error"] = serde_json::json!(error);
+    }
+    (StatusCode::OK, axum::Json(body))
+}
+
+/// Readiness check endpoint — verifies database connectivity
+async fn ready_check(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> impl IntoResponse {
+    // Quick DB ping to verify connectivity
+    let db_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&state.db)
+        .await
+        .is_ok();
+
+    use redis::AsyncCommands;
+    let mut redis_conn = state.redis.clone();
+    let redis_ok: bool = redis_conn
+        .set::<&str, &str, String>("healthcheck", "ok")
+        .await
+        .is_ok();
+
+    if db_ok && redis_ok {
+        (
+            StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "status": "ready",
+                "database": "connected",
+                "redis": "connected",
+            })),
+        )
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "status": "not_ready",
+                "database": db_ok,
+                "redis": redis_ok,
+            })),
+        )
+    }
+}
+
+/// Request ID middleware — generates and attaches a UUID to each request
+async fn request_id_middleware_fn(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> impl IntoResponse {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    req.extensions_mut().insert(RequestId(request_id.clone()));
+
+    tracing::Span::current().record("request_id", request_id.as_str());
+
+    let mut response = next.run(req).await;
+    response.headers_mut().insert(
+        "X-Request-Id",
+        HeaderValue::from_str(&request_id).unwrap_or_else(|_| HeaderValue::from_static("unknown")),
+    );
+    response
+}
+
+/// Request ID wrapper for extension storage
+#[derive(Clone, Debug)]
+pub struct RequestId(pub String);
+
+/// Security headers middleware (Helmet-like)
+async fn security_headers_middleware(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> impl IntoResponse {
+    let mut response = next.run(req).await;
+
+    // Security headers
+    response.headers_mut().insert(
+        "X-Content-Type-Options",
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+        .headers_mut()
+        .insert("X-Frame-Options", HeaderValue::from_static("DENY"));
+    response.headers_mut().insert(
+        "X-XSS-Protection",
+        HeaderValue::from_static("1; mode=block"),
+    );
+    response.headers_mut().insert(
+        "Referrer-Policy",
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    response.headers_mut().insert(
+        "Permissions-Policy",
+        HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
+    );
+
+    response
+}
+
+/// Graceful shutdown handler — listens for SIGTERM/SIGINT
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c()
+            .await
+            .expect("failed to install Ctrl+C handler");
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to install signal handler")
+            .recv()
+            .await;
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {
+            tracing::info!("Ctrl+C received, starting graceful shutdown");
+        }
+        _ = terminate => {
+            tracing::info!("SIGTERM received, starting graceful shutdown");
+        }
+    }
+
+    // Give in-flight requests time to complete
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    tracing::info!("Server shutdown complete");
+}
+
+/// `crm-swift sweep-keys` — one pass of the keyless-workspace repair (the worker's job 3c).
+async fn sweep_keys_mode() {
+    let url = match std::env::var("DATABASE_URL") {
+        Ok(u) => u,
+        Err(_) => {
+            eprintln!("sweep-keys: DATABASE_URL is not set");
+            std::process::exit(2);
+        }
+    };
+    let db = match db::connect(&url, 1, 2).await {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("sweep-keys: cannot connect to the database: {e}");
+            std::process::exit(1);
+        }
+    };
+    match crate::personal_api_keys::sweep_missing_account_keys(&db).await {
+        Ok(sweep) => println!(
+            "sweep-keys: minted={} skipped_no_active_user={}",
+            sweep.minted, sweep.skipped_no_active_user
+        ),
+        Err(e) => {
+            eprintln!("sweep-keys: the sweep failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// THE COMPLETE ROUTER GRAPH -- the ONE place every mount is registered (kanban t_6b91f406).
+///
+/// WHY THIS IS A FUNCTION AND NOT AN INLINE CHAIN: a duplicate mount (the same path+method nested
+/// twice, e.g. the templates/playbooks/sequence-events routers reachable at both `/api/...` and
+/// `/api/v1/...`) COMPILES clean and PANICS during router construction. Measured 2026-12-09: the
+/// container restart-looped for ~11 minutes and answered 502 while `cargo check`, `clippy` and
+/// `fmt` were all green, because no cargo gate ever constructs the graph. Built from the state and
+/// nothing else, it can be constructed without serving: `crm-swift check-routes` calls this and
+/// exits, which is what the deploy's boot-proof step (bin/deploy-app.sh step 0f) refuses an image
+/// on. Keep every mount in HERE -- a mount added anywhere else is a mount the proof cannot see.
+pub fn build_router(state: AppState) -> Router {
+    // Request ID middleware — adds X-Request-Id to every response
+    let request_id_middleware = axum::middleware::from_fn(request_id_middleware_fn);
+    let body_read_deadline =
+        body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs);
+    Router::new()
         // Health check (no auth required)
         .route("/api/health", get(health_check))
         .route("/api/ready", get(ready_check))
@@ -1358,520 +1925,5 @@ async fn main() -> anyhow::Result<()> {
             crate::client_portal::refuse_non_portal_paths,
         ))
         .layer(CorsLayer::permissive())
-        .with_state(state.clone());
-
-    // Start background worker for delayed actions, inactive trials, health recalculation
-    // The worker takes the whole state, not only the pool (kanban t_19c299dd): the IMAP poller
-    // hands each retrieved message to the SAME `ingest_inbound` the webhook uses, and that
-    // function needs `AppState`. Cloning is cheap — the pool and the connection manager are Arc-like.
-    let state_for_worker = state.clone();
-    tokio::spawn(async move {
-        if let Err(e) = worker::start_worker(state_for_worker).await {
-            tracing::error!(error = %e, "Failed to start background worker");
-        }
-    });
-
-    // Booking reminders: a fixed tick, its own ledger (`booking_reminder_sends`), so a restart or a
-    // second instance cannot repeat one.
-    let db_for_reminders = state.db.clone();
-    tokio::spawn(async move {
-        // It announces itself: a background task that dies silently is indistinguishable from one
-        // whose work is simply never due, and that ambiguity already cost a debugging round.
-        tracing::info!("booking reminder tick started");
-        loop {
-            crate::booking::notify::run_reminders(&db_for_reminders).await;
-            tokio::time::sleep(crate::booking::notify::REMINDER_TICK).await;
-        }
-    });
-
-    // Booking mirror (kanban t_49566d49): push changed bookings into the connected calendar and
-    // refresh its busy cache. Its own tick, its own announcements — a task that dies silently is
-    // indistinguishable from one whose work is never due.
-    let db_for_mirror = state.db.clone();
-    tokio::spawn(async move {
-        tracing::info!("booking calendar mirror tick started");
-        loop {
-            crate::calendar_sync::run_tick(&db_for_mirror).await;
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        }
-    });
-
-    // Campaign runner: a fixed tick that sends whatever campaign step is due. It announces itself for
-    // the same reason the reminders above do — a task that dies silently looks exactly like a task
-    // whose work is never due, and that ambiguity is what let campaigns sit unsent with no symptom.
-    // Its own rule set lives in `campaigns::runner`: a campaign opt-out is honoured before a message is
-    // even built, and the account-wide gate (suppression, allowance, watchdog, footer) still applies.
-    let db_for_campaigns = state.db.clone();
-    tokio::spawn(async move {
-        tracing::info!("campaign runner tick started");
-        loop {
-            let report = crate::campaigns::runner::run_due(&db_for_campaigns).await;
-            if report.processed > 0 {
-                tracing::info!(
-                    processed = report.processed,
-                    sent = report.sent,
-                    opted_out = report.opted_out,
-                    completed = report.completed,
-                    refused = report.refused,
-                    stopped = report.stopped,
-                    "campaign runner tick"
-                );
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-        }
-    });
-
-    // Helpdesk response clocks: a fixed tick that records a warning before a deadline and a breach after
-    // it, once each, on the ticket's own timeline. Same posture as the booking reminders above — it
-    // announces itself, because a background task that dies silently is indistinguishable from one whose
-    // work is simply never due.
-    let db_for_sla = state.db.clone();
-    let sync_key_for_tick = state.config.internal_sync_key.clone();
-    tokio::spawn(async move {
-        tracing::info!(
-            every_secs = crate::helpdesk::sla::tick_interval().as_secs(),
-            "helpdesk SLA tick started"
-        );
-        loop {
-            crate::helpdesk::sla::run_once(&db_for_sla).await;
-            // the same tick harvests what was solved: an answer that helped one customer becomes a draft the
-            // next customer may find
-            crate::helpdesk::learn::run_once(&db_for_sla).await;
-            // a portfolio company created by SQL, a migration or a script provisions every app through here
-            crate::portfolio::outbox::drain(&db_for_sla, &sync_key_for_tick, 5).await;
-            // a refused send must reach a person, not sit in a failed row (see src/alerts/send_failures.rs)
-            crate::alerts::send_failures::run_once(&db_for_sla).await;
-            tokio::time::sleep(crate::helpdesk::sla::tick_interval()).await;
-        }
-    });
-
-    let addr = format!("{}:{}", config.host, config.port);
-    tracing::info!("Starting CRM Swift server on {}", addr);
-
-    let listener = tokio::net::TcpListener::bind(&addr).await?;
-
-    // Graceful shutdown with CTRL+C
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-
-    Ok(())
-}
-
-async fn mint_key_mode() {
-    let args: Vec<String> = std::env::args().collect();
-    let (Some(tenant_arg), Some(name)) = (args.get(2), args.get(3)) else {
-        eprintln!("usage: crm-swift mint-key <tenant_uuid> \"<key name>\"");
-        std::process::exit(2);
-    };
-    let Ok(tenant_id) = uuid::Uuid::parse_str(tenant_arg) else {
-        eprintln!("mint-key: '{tenant_arg}' is not a uuid");
-        std::process::exit(2);
-    };
-
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(u) => u,
-        Err(_) => {
-            eprintln!("mint-key: DATABASE_URL is not set");
-            std::process::exit(2);
-        }
-    };
-    let db = match db::connect(&url, 1, 2).await {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("mint-key: cannot connect to the database: {e}");
-            std::process::exit(1);
-        }
-    };
-
-    // Refuse a tenant that does not exist: a key minted for a uuid nothing owns would be an
-    // unresolvable credential, and the FK would fail anyway with a message that reads like a bug.
-    let tenant_name: Option<String> =
-        match sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
-            .bind(tenant_id)
-            .fetch_optional(&db)
-            .await
-        {
-            Ok(n) => n,
-            Err(e) => {
-                eprintln!("mint-key: cannot read the tenant: {e}");
-                std::process::exit(1);
-            }
-        };
-    let Some(tenant_name) = tenant_name else {
-        eprintln!("mint-key: no tenant with id {tenant_id}");
-        std::process::exit(1);
-    };
-
-    let mut tx = match db.begin().await {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("mint-key: cannot open a transaction: {e}");
-            std::process::exit(1);
-        }
-    };
-    let minted = match crate::personal_api_keys::mint_on(&mut tx, tenant_id, None, name).await {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("mint-key: mint failed: {e:?}");
-            std::process::exit(1);
-        }
-    };
-    if let Err(e) = tx.commit().await {
-        eprintln!("mint-key: commit failed: {e}");
-        std::process::exit(1);
-    }
-
-    // stderr carries the non-secret facts; stdout is the key and nothing else.
-    eprintln!(
-        "mint-key: minted for tenant {tenant_id} ({tenant_name}) id={} prefix={}",
-        minted.id, minted.prefix
-    );
-    println!("{}", minted.key);
-}
-
-/// The host-side applier (`crm-swift apply-site-settings`, driven by /opt/swift/bin/cs-site-apply.sh
-/// from cron */5). It is the ONLY writer of /opt/swift/nginx/www/coreswift/*.
-///
-/// It prints one machine-readable summary line — `site artifacts: written=N skipped=M` — and one
-/// line per file it touched or deliberately left alone, so the cron log and the card's proof can
-/// both read what happened without a second probe.
-///
-/// `--check` renders and reports `state=unchanged|would-write` with both sha256s but writes
-/// NOTHING, which is the instrument a reconciliation uses BEFORE the first real apply: the appliers
-/// are idempotent only once the DB and the served bytes agree, so a row holding code defaults where
-/// the page holds authored copy would rewrite the live homepage on the first run (the near-miss
-/// caught on ADASwift, card t_1f427190). `--emit DIR` drops the rendered bytes elsewhere for a
-/// byte-for-byte diff.
-async fn apply_site_settings_mode() {
-    use sha2::{Digest, Sha256};
-
-    let args: Vec<String> = std::env::args().collect();
-    let check = args.iter().any(|a| a == "--check");
-    let emit_dir = args
-        .iter()
-        .position(|a| a == "--emit")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
-
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(u) => u,
-        Err(_) => {
-            eprintln!("apply-site-settings: DATABASE_URL is not set");
-            std::process::exit(2);
-        }
-    };
-
-    let db = match db::connect(&url, 1, 4).await {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("apply-site-settings: cannot connect to the database: {}", e);
-            std::process::exit(1);
-        }
-    };
-
-    let settings = match crate::admin_actions::site_handler::load_settings(&db).await {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!(
-                "apply-site-settings: cannot read the site settings row: {:?}",
-                e
-            );
-            std::process::exit(1);
-        }
-    };
-
-    let (targets, skipped) = crate::admin_actions::site_handler::plan(&settings);
-
-    // --emit: drop the rendered bytes somewhere else so they can be compared byte-for-byte with the
-    // served file WITHOUT this process writing anything under SITE_ROOT.
-    if let Some(dir) = emit_dir {
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            eprintln!(
-                "apply-site-settings: cannot create --emit dir {}: {}",
-                dir, e
-            );
-            std::process::exit(1);
-        }
-        for (path, rendered) in &targets {
-            let name = std::path::Path::new(path)
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| "rendered".to_string());
-            let dest = std::path::Path::new(&dir).join(name);
-            if let Err(e) = std::fs::write(&dest, rendered.as_bytes()) {
-                eprintln!(
-                    "apply-site-settings: cannot write {}: {}",
-                    dest.display(),
-                    e
-                );
-                std::process::exit(1);
-            }
-            println!("emit {} -> {}", path, dest.display());
-        }
-    }
-
-    if check {
-        for (path, reason) in &skipped {
-            println!("skip {} {}", path, reason);
-        }
-        for (path, rendered) in &targets {
-            let now = std::fs::read_to_string(path).unwrap_or_default();
-            let state = if now == *rendered {
-                "unchanged"
-            } else {
-                "would-write"
-            };
-            println!(
-                "check {} state={} sha256={} served_sha256={}",
-                path,
-                state,
-                hex::encode(Sha256::digest(rendered.as_bytes())),
-                hex::encode(Sha256::digest(now.as_bytes())),
-            );
-        }
-        println!(
-            "site artifacts (check, nothing written): targets={} skipped={}",
-            targets.len(),
-            skipped.len()
-        );
-        return;
-    }
-
-    let (written, skipped) = crate::admin_actions::site_handler::apply_to_disk(&settings);
-    for path in &written {
-        println!("write {} (the rendered bytes differ from the file)", path);
-    }
-    for (path, reason) in &skipped {
-        println!("skip {} {}", path, reason);
-    }
-    // Exactly one machine-readable line for the cron log.
-    println!(
-        "site artifacts: written={} skipped={}",
-        written.len(),
-        skipped.len()
-    );
-}
-
-/// Set when the boot migration run failed and `MIGRATIONS_FATAL=0` let this process boot anyway.
-/// Reported in the health payload so an "up, but the schema is behind the code" container is
-/// visible over HTTP and not only in its boot log (card t_10dd6fc7).
-static MIGRATION_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Whether a failed boot migration run should refuse to serve. Default is FATAL (anything other
-/// than `0`/`false`); `MIGRATIONS_FATAL=0` is the single documented escape hatch. Fleet convention:
-/// docs/fleet-migration-guard-convention-2026-09-21.md.
-fn migrations_fatal() -> bool {
-    std::env::var("MIGRATIONS_FATAL")
-        .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-        .unwrap_or(true)
-}
-
-/// The sqlx error VARIANT name only (`VersionMismatch`, `VersionMissing`, `Dirty`, …). `MigrateError`
-/// is `#[non_exhaustive]` and its Debug payload can be an entire `PgDatabaseError`, so the variant is
-/// taken from the derived Debug prefix instead of formatting the whole thing into the log line.
-fn migration_error_kind(e: &sqlx::migrate::MigrateError) -> String {
-    format!("{:?}", e)
-        .split('(')
-        .next()
-        .unwrap_or("MigrateError")
-        .trim()
-        .to_string()
-}
-
-/// Health check endpoint — returns 200 when the service is running
-async fn health_check(
-    axum::extract::State(state): axum::extract::State<AppState>,
-) -> impl IntoResponse {
-    let mut body = serde_json::json!({
-        "status": "ok",
-        "service": "crm-swift",
-        "version": env!("CARGO_PKG_VERSION")
-    });
-    // STORED-AGGREGATE DRIFT, VISIBLE WITHOUT A HUMAN AUDIT (CEO, 2026-11-27). `lists.member_count`
-    // is a stored column, so a member row outliving its contact leaves an audience that says it is
-    // bigger than it is. Two numbers, fleet-wide: how many lists disagree with a live contact-joined
-    // count, and how many member rows point at no contact at all. Both should read 0; a non-zero is a
-    // report rather than a refusal, because a wrong count must never take the app down.
-    // PROVENANCE, so a deploy claim can be checked from outside (CEO, 2026-11-27). The values are
-    // compiled IN (build.rs reads the git checkout this binary was built from), so the answer travels
-    // with the artifact: a rollback ships the older binary and therefore reports the older commit.
-    // "unknown" is the honest answer when the build had no git - never a guess.
-    body["commit"] = serde_json::json!(option_env!("BUILD_COMMIT").unwrap_or("unknown"));
-    body["built_at"] = serde_json::json!(option_env!("BUILD_TIME").unwrap_or("unknown"));
-    if let Ok((drift, orphans)) = sqlx::query_as::<_, (i64, i64)>(
-        r#"SELECT
-             (SELECT count(*) FROM lists l
-               WHERE l.member_count <> (SELECT count(*) FROM list_members m
-                                           JOIN contacts c ON c.id = m.contact_id
-                                                          AND c.tenant_id = m.tenant_id
-                                          WHERE m.list_id = l.id)),
-             (SELECT count(*) FROM list_members m
-               WHERE NOT EXISTS (SELECT 1 FROM contacts c WHERE c.id = m.contact_id))"#,
-    )
-    .fetch_one(&state.db)
-    .await
-    {
-        body["list_member_count_drift"] = serde_json::json!(drift);
-        body["list_member_orphans"] = serde_json::json!(orphans);
-    }
-    // Present ONLY in the `MIGRATIONS_FATAL=0` case: the process is serving with migrations
-    // UNAPPLIED, and a bare `status: "ok"` would hide exactly the condition this card is about.
-    if let Some(error) = MIGRATION_FAILURE.get() {
-        body["migrations"] = serde_json::json!("failed");
-        body["migration_error"] = serde_json::json!(error);
-    }
-    (StatusCode::OK, axum::Json(body))
-}
-
-/// Readiness check endpoint — verifies database connectivity
-async fn ready_check(
-    axum::extract::State(state): axum::extract::State<AppState>,
-) -> impl IntoResponse {
-    // Quick DB ping to verify connectivity
-    let db_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&state.db)
-        .await
-        .is_ok();
-
-    use redis::AsyncCommands;
-    let mut redis_conn = state.redis.clone();
-    let redis_ok: bool = redis_conn
-        .set::<&str, &str, String>("healthcheck", "ok")
-        .await
-        .is_ok();
-
-    if db_ok && redis_ok {
-        (
-            StatusCode::OK,
-            axum::Json(serde_json::json!({
-                "status": "ready",
-                "database": "connected",
-                "redis": "connected",
-            })),
-        )
-    } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            axum::Json(serde_json::json!({
-                "status": "not_ready",
-                "database": db_ok,
-                "redis": redis_ok,
-            })),
-        )
-    }
-}
-
-/// Request ID middleware — generates and attaches a UUID to each request
-async fn request_id_middleware_fn(
-    mut req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> impl IntoResponse {
-    let request_id = uuid::Uuid::new_v4().to_string();
-    req.extensions_mut().insert(RequestId(request_id.clone()));
-
-    tracing::Span::current().record("request_id", request_id.as_str());
-
-    let mut response = next.run(req).await;
-    response.headers_mut().insert(
-        "X-Request-Id",
-        HeaderValue::from_str(&request_id).unwrap_or_else(|_| HeaderValue::from_static("unknown")),
-    );
-    response
-}
-
-/// Request ID wrapper for extension storage
-#[derive(Clone, Debug)]
-pub struct RequestId(pub String);
-
-/// Security headers middleware (Helmet-like)
-async fn security_headers_middleware(
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> impl IntoResponse {
-    let mut response = next.run(req).await;
-
-    // Security headers
-    response.headers_mut().insert(
-        "X-Content-Type-Options",
-        HeaderValue::from_static("nosniff"),
-    );
-    response
-        .headers_mut()
-        .insert("X-Frame-Options", HeaderValue::from_static("DENY"));
-    response.headers_mut().insert(
-        "X-XSS-Protection",
-        HeaderValue::from_static("1; mode=block"),
-    );
-    response.headers_mut().insert(
-        "Referrer-Policy",
-        HeaderValue::from_static("strict-origin-when-cross-origin"),
-    );
-    response.headers_mut().insert(
-        "Permissions-Policy",
-        HeaderValue::from_static("geolocation=(), microphone=(), camera=()"),
-    );
-
-    response
-}
-
-/// Graceful shutdown handler — listens for SIGTERM/SIGINT
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        signal::ctrl_c()
-            .await
-            .expect("failed to install Ctrl+C handler");
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {
-            tracing::info!("Ctrl+C received, starting graceful shutdown");
-        }
-        _ = terminate => {
-            tracing::info!("SIGTERM received, starting graceful shutdown");
-        }
-    }
-
-    // Give in-flight requests time to complete
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    tracing::info!("Server shutdown complete");
-}
-
-/// `crm-swift sweep-keys` — one pass of the keyless-workspace repair (the worker's job 3c).
-async fn sweep_keys_mode() {
-    let url = match std::env::var("DATABASE_URL") {
-        Ok(u) => u,
-        Err(_) => {
-            eprintln!("sweep-keys: DATABASE_URL is not set");
-            std::process::exit(2);
-        }
-    };
-    let db = match db::connect(&url, 1, 2).await {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("sweep-keys: cannot connect to the database: {e}");
-            std::process::exit(1);
-        }
-    };
-    match crate::personal_api_keys::sweep_missing_account_keys(&db).await {
-        Ok(sweep) => println!(
-            "sweep-keys: minted={} skipped_no_active_user={}",
-            sweep.minted, sweep.skipped_no_active_user
-        ),
-        Err(e) => {
-            eprintln!("sweep-keys: the sweep failed: {e}");
-            std::process::exit(1);
-        }
-    }
+        .with_state(state)
 }

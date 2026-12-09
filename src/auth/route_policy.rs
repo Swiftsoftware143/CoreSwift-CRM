@@ -1734,10 +1734,17 @@ mod tests {
     /// the same block the nest map above was read from, so a route added there moves the census too.
     fn main_own_routes() -> Vec<String> {
         const MAIN: &str = include_str!("../main.rs");
-        let start = MAIN.find("let app = Router::new()").unwrap_or(0);
+        // kanban t_6b91f406: the mount table moved out of `main()` into `build_router(state)` so a
+        // deploy can construct the graph without serving (`crm-swift check-routes`). The census
+        // reads the SAME block from its new home. A missing marker is a BROKEN extractor, not an
+        // empty file: `.expect` fails the census instead of quietly counting the whole source.
+        let start = MAIN
+            .find("pub fn build_router(state: AppState) -> Router {")
+            .expect("the mount table moved again: point main_own_routes at it (kanban t_6b91f406)");
         let end = MAIN
-            .find(".with_state(state.clone())")
-            .unwrap_or(MAIN.len());
+            .find(".with_state(state)\n}")
+            .expect("the mount table's end marker moved: point main_own_routes at it (kanban t_6b91f406)")
+            .max(start);
         route_literals(&MAIN[start..end])
             .into_iter()
             .map(|p| {
