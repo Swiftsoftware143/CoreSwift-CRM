@@ -208,7 +208,36 @@ pub async fn account_setup(
     let team_detail = team_step_detail(people, seat_ceiling, seat_unlock.as_deref());
     let team_tab = team_step_tab(people, seat_ceiling);
 
+    // 10. The business profile — the identity every signature, email and broadcast carries. The
+    //     record's own rule is that name, street address, phone and website are the details a
+    //     business cannot trade or be verified without (`business_profile::missing_required`), yet
+    //     this list never asked for them: measured 2026-12-08, all eight live workspaces had an
+    //     EMPTY profile, so every message they sent carried no address at all. The step reads the
+    //     same record the Business Profile screen writes, so it cannot drift from it.
+    let profile = crate::business_profile::load(db, tid).await;
+    let profile_missing = profile.missing_required();
+    let profile_detail = if profile_missing.is_empty() {
+        "Name, address, phone and website are on file.".to_string()
+    } else {
+        let head: Vec<&str> = profile_missing.iter().take(4).copied().collect();
+        let rest = profile_missing.len().saturating_sub(head.len());
+        if rest > 0 {
+            format!("Still to fill in: {} and {} more.", head.join(", "), rest)
+        } else {
+            format!("Still to fill in: {}.", head.join(", "))
+        }
+    };
+
     let steps = vec![
+        Step {
+            key: "business_profile",
+            title: "Fill in your business profile",
+            why: "Every signature, email and broadcast carries these details, and a commercial \
+                  message with no physical address is what mail providers treat as spam.",
+            tab: "business-profile",
+            done: profile_missing.is_empty(),
+            detail: profile_detail,
+        },
         Step {
             key: "sending_domain",
             title: "Add and verify a sending domain",

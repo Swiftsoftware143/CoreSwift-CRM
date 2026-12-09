@@ -166,7 +166,7 @@ TAB_LOADERS['dashboard'] = async () => {
         box.innerHTML = '<div class="card" data-setup-card="done" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:10px;align-items:center">' +
           '<span style="font-size:18px">&#9989;</span>' +
           '<div style="flex:1"><div style="font-weight:600">Everything is set up</div>' +
-          '<div style="color:var(--text-secondary);font-size:12px">All ' + s.total + ' checks pass: sending domain, inbox, booking, tags, automation, pipeline, contacts, API key and team.</div></div></div></div>';
+          '<div style="color:var(--text-secondary);font-size:12px">All ' + s.total + ' checks pass: business profile, sending domain, inbox, booking, tags, automation, pipeline, contacts, API key and team.</div></div></div></div>';
         return;
       }
       if (localStorage.getItem(HIDDEN_KEY) === '1') {
