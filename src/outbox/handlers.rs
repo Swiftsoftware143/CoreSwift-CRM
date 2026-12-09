@@ -52,6 +52,11 @@ pub async fn list_jobs(
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
 
+    // RLS: the policy reads `app.tenant_id`, so this read must run under the tenant's identity or it returns
+    // nothing at all. `begin_tenant` sets it for THIS transaction only.
+    let mut tx = crate::outbox::begin_tenant(&s.db, tid)
+        .await
+        .map_err(AppError::Database)?;
     let rows = sqlx::query(
         r#"SELECT id, job_type, destination, status, attempt_count, max_attempts,
                   last_error, last_status_code, created_at, updated_at, completed_at
@@ -63,7 +68,7 @@ pub async fn list_jobs(
     .bind(tid)
     .bind(&status)
     .bind(limit)
-    .fetch_all(&s.db)
+    .fetch_all(&mut *tx)
     .await
     .map_err(AppError::Database)?;
 
@@ -91,9 +96,10 @@ pub async fn list_jobs(
         "SELECT count(*) FROM delivery_job WHERE tenant_id = $1 AND status = 'dead'",
     )
     .bind(tid)
-    .fetch_one(&s.db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(AppError::Database)?;
+    tx.commit().await.map_err(AppError::Database)?;
 
     let empty_reason = if jobs.is_empty() {
         Some(if dead_total == 0 && status == "dead" {
@@ -130,10 +136,13 @@ pub async fn retry_job(
         ));
     }
 
+    let mut tx = crate::outbox::begin_tenant(&s.db, tid)
+        .await
+        .map_err(AppError::Database)?;
     let row = sqlx::query("SELECT status FROM delivery_job WHERE id = $1 AND tenant_id = $2")
         .bind(id)
         .bind(tid)
-        .fetch_optional(&s.db)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(AppError::Database)?
         .ok_or_else(|| AppError::NotFound("Delivery not found".into()))?;
@@ -159,9 +168,10 @@ pub async fn retry_job(
     )
     .bind(id)
     .bind(tid)
-    .execute(&s.db)
+    .execute(&mut *tx)
     .await
     .map_err(AppError::Database)?;
+    tx.commit().await.map_err(AppError::Database)?;
 
     Ok(Json(json!({"message": "queued again", "id": id})))
 }

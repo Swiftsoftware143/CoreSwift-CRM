@@ -111,23 +111,37 @@ pub async fn enqueue(
     }
 }
 
+/// Begin a transaction with `app.tenant_id` set for THAT transaction only.
+///
+/// The RLS policy on `delivery_job` reads this setting; `SET LOCAL` means it dies with the transaction, so a
+/// pooled connection cannot carry one tenant's identity into the next request — the failure mode that makes
+/// session-level `SET` worse than no RLS at all. With the GUC unset the policy matches nothing, so any path
+/// that forgets this helper reads zero rows instead of another tenant's.
+pub async fn begin_tenant(
+    db: &PgPool,
+    tenant_id: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT set_config('app.tenant_id', $1, true)")
+        .bind(tenant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// Claim up to `limit` due jobs for this worker, using the standard's `FOR UPDATE SKIP LOCKED` contract so
 /// two workers never take the same row.
 pub async fn claim(db: &PgPool, worker: &str, limit: i64) -> Result<Vec<ClaimedJob>, sqlx::Error> {
+    // FLEET-WIDE BY DESIGN: one worker serves every tenant, so this cannot be tenant-scoped. It runs through
+    // the `delivery_job_claim` SECURITY DEFINER function, which is the sanctioned way to touch rows of every
+    // tenant - an explicit, auditable path instead of a permissive policy. Calling the UPDATE directly here
+    // would return zero rows for every tenant and look like "no work to do".
     let rows = sqlx::query(
-        r#"UPDATE delivery_job j
-              SET status = 'in_flight', locked_at = now(), locked_by = $1, updated_at = now()
-            WHERE j.id IN (
-                  SELECT id FROM delivery_job
-                   WHERE status = 'pending' AND run_after <= now()
-                   ORDER BY run_after, id
-                   LIMIT $2
-                   FOR UPDATE SKIP LOCKED)
-            RETURNING j.id, j.tenant_id, j.job_type, j.destination, j.payload,
-                      j.attempt_count, j.max_attempts"#,
+        r#"SELECT id, tenant_id, job_type, destination, payload, attempt_count, max_attempts
+             FROM delivery_job_claim($1, $2)"#,
     )
     .bind(worker)
-    .bind(limit)
+    .bind(limit as i32)
     .fetch_all(db)
     .await?;
 
@@ -146,7 +160,14 @@ pub async fn claim(db: &PgPool, worker: &str, limit: i64) -> Result<Vec<ClaimedJ
 }
 
 /// Record a successful attempt.
-pub async fn succeed(db: &PgPool, id: Uuid, status_code: Option<i32>) -> Result<(), sqlx::Error> {
+pub async fn succeed(
+    db: &PgPool,
+    tenant_id: Uuid,
+    id: Uuid,
+    status_code: Option<i32>,
+) -> Result<(), sqlx::Error> {
+    // The RLS policy applies to this UPDATE, so the job's own tenant must be the active identity for it.
+    let mut tx = begin_tenant(db, tenant_id).await?;
     sqlx::query(
         r#"UPDATE delivery_job
               SET status = 'succeeded', completed_at = now(), updated_at = now(),
@@ -157,8 +178,9 @@ pub async fn succeed(db: &PgPool, id: Uuid, status_code: Option<i32>) -> Result<
     )
     .bind(id)
     .bind(status_code)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -167,10 +189,12 @@ pub async fn succeed(db: &PgPool, id: Uuid, status_code: Option<i32>) -> Result<
 /// instead of being swallowed by whoever attempted the send.
 pub async fn fail(
     db: &PgPool,
+    tenant_id: Uuid,
     id: Uuid,
     error: &str,
     status_code: Option<i32>,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = begin_tenant(db, tenant_id).await?;
     sqlx::query(
         r#"UPDATE delivery_job
               SET attempt_count = attempt_count + 1,
@@ -188,8 +212,9 @@ pub async fn fail(
     .bind(id)
     .bind(error)
     .bind(status_code)
-    .execute(db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -262,7 +287,7 @@ pub async fn run_tick(state: &crate::AppState) -> TickSummary {
         match outcome {
             Ok(status) => {
                 summary.succeeded += 1;
-                if let Err(e) = succeed(db, job.id, Some(status)).await {
+                if let Err(e) = succeed(db, job.tenant_id, job.id, Some(status)).await {
                     tracing::warn!(error = %e, job = %job.id, "outbox: delivered but could not record it");
                 }
             }
@@ -276,7 +301,7 @@ pub async fn run_tick(state: &crate::AppState) -> TickSummary {
                     error = %reason,
                     "outbox: delivery attempt failed"
                 );
-                if let Err(e) = fail(db, job.id, &reason, code).await {
+                if let Err(e) = fail(db, job.tenant_id, job.id, &reason, code).await {
                     tracing::warn!(error = %e, job = %job.id, "outbox: could not record the failure");
                 }
             }
