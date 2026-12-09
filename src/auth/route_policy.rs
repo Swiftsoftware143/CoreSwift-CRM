@@ -273,6 +273,18 @@
 //!        now resolves 652 mounted `.route(..)` calls / 635 on /api** (652 = 635 /api + the 17
 //!        root-level mounts), which is what `the_census_shape_is_what_the_docs_say` pins.
 //!
+//!   +2 mounts (2026-12-09), SIGN OUT OF ALL DEVICES: `POST
+//!        /api/auth/logout-all` and its fleet-contract alias `/api/v1/auth/logout-all` (the whole
+//!        auth router is mounted at both prefixes, so one new route adds TWO mounts), on the auth
+//!        router's GUARDED group — session only, the caller's own account read from the verified
+//!        bearer, so there is no path id to spoof. It moves the account's existing session line
+//!        (`users.sessions_valid_from`, the column `auth_middleware` already judges every credential
+//!        against), so it is a control on the one mechanism, not a second one; it joins no allowlist
+//!        and no API_KEY/INTERNAL arm. RE-MEASURED at the time of this entry: `mounted_routes()`
+//!        resolved 755 mounted `.route(..)` calls / 733 on /api** (755 = 733 /api + the 22
+//!        root-level mounts); the pin has moved since as later routes landed, and the census test's
+//!        newest entry carries the current total.
+//!
 //!   live, with NO credential, against 127.0.0.1:8084:
 //!   324 of the 347 /api mounts THAT EXISTED WHEN THIS CENSUS WAS TAKEN answered 401 (or 405) —
 //!        the per-module gate was doing its job. The two /api routes added since (kanban
