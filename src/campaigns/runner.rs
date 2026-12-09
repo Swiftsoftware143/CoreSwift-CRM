@@ -345,6 +345,20 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         // appended at SEND time (kanban t_f88afff0) — never written into the stored step copy.
         let contact_vars =
             crate::merge_tokens::ContactVars::load(db, d.tenant_id, d.entity_id).await;
+        // THE SUBJECT carries the same vocabulary as the body (kanban t_cf475ea4): a library template
+        // says `{{contact.first_name}}`, and `finish_message` below merges the BODY. Rendering the
+        // subject with the same catalogue is what stops a sent message arriving with a raw token in
+        // its subject line — a known field falls back, an unknown one does not survive.
+        let subject_text = {
+            let vars = crate::merge_tokens::build_vars(
+                db,
+                d.tenant_id,
+                contact_vars.as_ref(),
+                &serde_json::json!({}),
+            )
+            .await;
+            crate::merge_tokens::render(&subject_text, &vars.to_value()).0
+        };
         let (body_text, body_html) = super::render::finish_message(
             db,
             d.tenant_id,

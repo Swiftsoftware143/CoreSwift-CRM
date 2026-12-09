@@ -64,6 +64,9 @@ def run(sql: str) -> str:
 
 def http(method: str, path: str, body=None, token: str | None = None,
          headers: dict | None = None, base: str | None = None):
+    # Console routes live under /api; the public and v1 doors already spell it.
+    if not path.startswith("/api"):
+        path = "/api" + path
     url = (base or BASE) + path
     data = None
     hdrs = {"Accept": "application/json"}
@@ -92,7 +95,7 @@ def http(method: str, path: str, body=None, token: str | None = None,
 
 def sentence(body) -> str:
     if isinstance(body, dict):
-        return str(body.get("error") or body.get("message") or body)
+        return str(body.get("message") or body.get("error") or body)
     return str(body)
 
 
@@ -168,7 +171,7 @@ def main() -> int:
     status, body = http("POST", f"/templates/{tpl27['id']}/install", {}, token=SESSION)
     text = sentence(body)
     check("A9 a lower tier is refused with a sentence naming the pack and the plan",
-          status == 402 and "Enterprise" in text and "Free" in text, f"HTTP {status} {text[:120]}")
+          status == 402 and "Enterprise" in text and "Free" in text, f"HTTP {status} {text[:160]}")
 
     # ── B. the paid pack installs, then rename + recategorise persist ───────────────────────────
     run("UPDATE tenant_plans SET plan_id=(SELECT id FROM plans WHERE slug='starter') "
@@ -208,7 +211,7 @@ def main() -> int:
                    "AND status NOT IN ('paused','archived')" % TENANT))
     while used < 8:
         status, made = http("POST", "/campaigns", {"name": f"Probe filler {used}"}, token=SESSION)
-        if status != 200:
+        if status not in (200, 201):
             break
         used += 1
     status, cap2 = http("GET", "/templates/capacity", token=SESSION)
@@ -219,7 +222,11 @@ def main() -> int:
           f"HTTP {status} {text[:140]}")
     http("POST", f"/campaigns/{campaign}/pause", {}, token=SESSION)
     status, again = http("POST", "/campaigns", {"name": "Probe after pause"}, token=SESSION)
-    check("C2 a paused sequence does not count", status == 200, f"HTTP {status}")
+    check("C2 a paused sequence does not count", status in (200, 201), f"HTTP {status}")
+
+    # Restore the Starter plan that the capacity leg downgraded (the journey needs room).
+    run("UPDATE tenant_plans SET plan_id=(SELECT id FROM plans WHERE slug='starter') "
+        "WHERE tenant_id='%s'" % TENANT)
 
     # ── D. playbook store: versioned, cycles refused ────────────────────────────────────────────
     cyc = {"goal": "prove the loop guard", "audience_rule": {"all": True},
@@ -259,7 +266,8 @@ def main() -> int:
                             {"first_name": "Probe", "last_name": "Person", "email": email},
                             token=SESSION)
     contact_id = (contact.get("contact") or contact).get("id") if isinstance(contact, dict) else None
-    check("E2 a probe contact exists", cstatus == 200 and bool(contact_id), f"HTTP {cstatus}")
+    check("E2 a probe contact exists", cstatus in (200, 201) and bool(contact_id),
+          f"HTTP {cstatus}")
 
     status, snip = http("POST", f"/api/public/sequence-events/snippet?t={token}",
                         {"event": "page.viewed", "email": email, "payload": {"page": "/probe"}})
@@ -303,9 +311,9 @@ def main() -> int:
                    "subject": "Second touch {{contact.first_name}}",
                    "body": "Still here.", "delay_days": 3}],
     }, token=SESSION)
-    journey = cj.get("id") if isinstance(cj, dict) else None
-    check("F1 the trigger-event journey is created as a draft", status == 200 and bool(journey),
-          f"HTTP {status}")
+    journey = ((cj.get("campaign") or cj).get("id")) if isinstance(cj, dict) else None
+    check("F1 the trigger-event journey is created as a draft",
+          status in (200, 201) and bool(journey), f"HTTP {status} {sentence(cj)[:120]}")
     st, act = http("POST", f"/campaigns/{journey}/activate", {}, token=SESSION)
     check("F2 the journey activates (no unresolved field)", st == 200, f"HTTP {st} {sentence(act)[:90]}")
     st, prev = http("GET", f"/campaigns/{journey}/preview?step=1&contact_id={contact_id}",
