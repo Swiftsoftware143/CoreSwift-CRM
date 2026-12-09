@@ -703,6 +703,13 @@ const MENU = [
     // TEMPLATES (kanban t_cf475ea4): the lifecycle library and the canonical event inbox. Its own
     // tab because it is a library, not one campaign; reached from Automation too.
     { id:'templates', icon:'🗂️', label:'Templates' },
+    // PLAYBOOKS (measured 2026-12-09): `src/playbooks/` shipped a complete, plan-gated, versioned
+    // definition store — list, read, create, append-a-version, a cycle check that refuses a loop by
+    // naming it — and NOTHING in this console ever called it (GET /api/playbooks answered an empty
+    // list for the operator's own workspace, and there was no way for a customer to write one). A
+    // backend route with no UI is a defect. The tab sits beside Templates because both are libraries
+    // a campaign is built from.
+    { id:'playbooks', icon:'📘', label:'Playbooks' },
     // The entry MUST carry an icon: the sidebar paints `<span class="nav-icon">${it.icon}</span>`
     // for every entry, so a child without one rendered the literal word `undefined` beside
     // "Broadcast" on every customer's console (measured live 2026-11-27).
