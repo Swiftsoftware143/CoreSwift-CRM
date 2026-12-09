@@ -1109,6 +1109,108 @@ pub async fn external_whoami(
     })))
 }
 
+/// GET /api/external/calendars — the workspace's calendars, for another app's picker (kanban
+/// t_70fd9e01).
+///
+/// WHY: a business has several services, each with its own calendar and its own hours, so a campaign,
+/// a phone system or a light booking form has to point at ONE calendar — not at "the workspace" and
+/// not at a hardcoded slug. This answers the catalogue a dropdown needs: the id to store, the name to
+/// show, the slug and the booking URL the customer can be sent to, plus the calendar's own duration
+/// and timezone. The workspace comes from the KEY (never from the caller), so one workspace's key can
+/// never list another's calendars.
+///
+/// `external_calendar_connected` says whether this calendar mirrors a Google/Outlook calendar; when it
+/// is true, callers should treat a slot as provisional while that calendar's sync is stale (the
+/// public availability answers `synced:false` in that case).
+pub async fn external_list_calendars(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+    type Row = (
+        Uuid,
+        String,
+        String,
+        String,
+        String,
+        bool,
+        String,
+        Option<i64>,
+        i64,
+        bool,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        r#"SELECT bc.id, bc.name, bc.slug, bc.kind::text AS kind, bc.timezone, bc.is_active,
+                  bc.currency,
+                  (SELECT min(r.duration_min)::bigint FROM booking_resources r
+                    WHERE r.calendar_id = bc.id AND r.active) AS duration_min,
+                  (SELECT count(*)::bigint FROM booking_resources r
+                    WHERE r.calendar_id = bc.id AND r.active) AS positions,
+                  (bc.google_refresh_token IS NOT NULL) AS external_connected
+             FROM booking_calendars bc
+            WHERE bc.tenant_id = $1
+            ORDER BY bc.is_active DESC, bc.name"#,
+    )
+    .bind(tenant_id)
+    .fetch_all(&s.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    // The tenant's own slug travels in every booking link: several workspaces publish booking pages
+    // on one host, so the link has to say which workspace it belongs to or a duplicate calendar name
+    // could open the wrong company's page.
+    let tenant_slug: String = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_one(&s.db)
+        .await
+        .map_err(AppError::Database)?;
+
+    let calendars: Vec<Value> = rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                name,
+                slug,
+                kind,
+                timezone,
+                is_active,
+                currency,
+                duration_min,
+                positions,
+                connected,
+            )| {
+                json!({
+                    "id": id.to_string(),
+                    "name": name,
+                    "slug": slug,
+                    "kind": kind,
+                    "timezone": timezone,
+                    "is_active": is_active,
+                    "currency": currency,
+                    "duration_min": duration_min,
+                    "positions": positions,
+                    "external_calendar_connected": connected,
+                    // the one link a customer can be handed; built the same way the confirmation
+                    // mail and campaign tokens build it (campaigns::render::BOOKING_PUBLIC_BASE)
+                    "booking_url": format!(
+                        "{}/book/{}?w={}",
+                        crate::campaigns::render::BOOKING_PUBLIC_BASE,
+                        slug,
+                        tenant_slug
+                    ),
+                })
+            },
+        )
+        .collect();
+    let count = calendars.len();
+    Ok(Json(json!({
+        "workspace": tenant_slug,
+        "count": count,
+        "calendars": calendars,
+    })))
+}
+
 /// POST /api/external/contacts — upsert contact + list + tags + field mapping.
 ///
 /// Body:
@@ -1483,6 +1585,9 @@ pub fn router() -> axum::Router<AppState> {
         // different company in each app), so it asks this instead of the shared-key lookup. Reads
         // the workspace from the key; metered once like every keyed call.
         .route("/whoami", get(external_whoami))
+        // THE CALENDAR CATALOGUE (kanban t_70fd9e01): which calendars this workspace books into,
+        // with each one's booking URL, so another app can offer a picker instead of guessing a slug.
+        .route("/calendars", get(external_list_calendars))
         .route(
             "/deals",
             get(external_list_deals).post(external_upsert_deal),

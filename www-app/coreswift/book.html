@@ -264,9 +264,15 @@
     // two segments: /b/<workspace>/<name> — the shared address, where a name may repeat
     var two = p.match(/\/b\/([^/]+)\/([^/]+)$/);
     if (two) return { ws: decodeURIComponent(two[1]), name: decodeURIComponent(two[2]) };
-    // one segment: /book/<name> or /b/<name> — the workspace is implied by the host
+    // one segment: /book/<name> or /b/<name> — the workspace is implied by the host, unless the link
+    // names it explicitly. THE INTEGRATION CATALOGUE (kanban t_70fd9e01) hands out
+    // /book/<name>?w=<workspace>: several workspaces publish on this one host, so a link has to say
+    // which company's calendar it opens or a repeated name could resolve to the wrong one.
     var one = p.match(/\/(?:book|b)\/([^/]+)$/);
-    if (one) return { ws: '', name: decodeURIComponent(one[1]) };
+    if (one) {
+      var w = new URLSearchParams(location.search).get('w');
+      return { ws: w ? w.trim() : '', name: decodeURIComponent(one[1]) };
+    }
     var q = new URLSearchParams(location.search).get('c');
     return { ws: '', name: q ? q.trim() : '' };
   }
@@ -276,6 +282,8 @@
   var WSQ = ADDR.ws ? ('w=' + encodeURIComponent(ADDR.ws)) : '';
   var STATE = {
     form: [], cal: null, avail: [], picked: {}, quote: null, filter: 'all', busy: false, limits: null,
+    // the last availability read's verdict on the owner's connected calendar (see paintNote)
+    sync: null,
     // HOW MANY DAYS OF POSITIONS ARE PAINTED AT ONCE (measured live 2026-12-08: a 60-day window
     // published 1,395 positions and the page painted every one — 221,810 px tall on a phone before
     // the visitor had picked a date). Three days is ~78 tiles, the first screenful of times; the
@@ -741,6 +749,11 @@
     return api('/c/' + encodeURIComponent(SLUG) + '/availability?from=' + from + '&to=' + to + (WSQ ? '&' + WSQ : ''))
       .then(function (rows) {
         STATE.avail = Array.isArray(rows) ? rows : (rows.availability || []);
+        // THE MIRROR'S OWN VERDICT (kanban t_70fd9e01). The availability call also says whether the
+        // owner's own connected calendar could be read (`synced`). When it could not — never synced,
+        // a read error, or a read older than the staleness window — the times below cannot be
+        // verified against it, so the page warns instead of promising a slot that may already be gone.
+        STATE.sync = Array.isArray(rows) ? null : (rows.sync || null);
         // a picked slot that no longer exists must not stay in the cart
         Object.keys(STATE.picked).forEach(function (k) {
           if (!STATE.avail.some(function (a) { return keyOf(a) === k && a.remaining > 0; })) delete STATE.picked[k];
@@ -908,11 +921,19 @@
   function paintNote() {
     var box = document.getElementById('bookNote');
     if (!box) return;
+    // THE SYNC WARNING STAYS WHILE IT IS TRUE (kanban t_70fd9e01): it is a fact about the times on
+    // screen — the owner's own calendar could not be read — not a transient acknowledgement, so a
+    // re-render or a note timeout must not remove it. It clears itself on the next availability read
+    // that answers synced:true.
+    var warn = (STATE.sync && STATE.sync.synced === false)
+      ? '<div class="note bad">Live calendar sync is unavailable right now, so the times below may ' +
+        'already be taken. Pick a time and we will confirm it by email.</div>'
+      : '';
     if (PENDING_NOTE && Date.now() < PENDING_NOTE.until) {
-      box.innerHTML = '<div class="note ' + (PENDING_NOTE.ok === false ? 'bad' : 'good') + '">' +
+      box.innerHTML = warn + '<div class="note ' + (PENDING_NOTE.ok === false ? 'bad' : 'good') + '">' +
         PENDING_NOTE.html + '</div>';
     } else {
-      box.innerHTML = '';
+      box.innerHTML = warn;
       PENDING_NOTE = null;
     }
   }

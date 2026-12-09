@@ -111,6 +111,126 @@ pub async fn connection(
     ))
 }
 
+// ──────────────────────────────────────────────── is the mirror trustworthy right now?
+
+/// How old a successful pull may be before availability stops being promised on it (kanban
+/// t_70fd9e01). The worker refreshes every connected calendar on its 60-second tick and the pull
+/// itself caches for [`BUSY_CACHE_SECS`], so a healthy mirror's `last_pull_at` is never more than a
+/// couple of minutes old. Fifteen minutes therefore means the tick died or every pull has failed for
+/// a quarter of an hour — long enough for a slot to have been taken elsewhere.
+pub const SYNC_STALE_MINUTES: i64 = 15;
+
+/// What a caller may believe about this calendar's external mirror, in one object (kanban
+/// t_70fd9e01).
+///
+/// `synced=false` does NOT mean "this calendar is broken": it means availability here cannot be
+/// verified against the owner's own calendar right now — never pulled, the last pull failed, or the
+/// last pull is older than [`SYNC_STALE_MINUTES`]. A caller that gets `synced=false` must warn or
+/// fall back rather than promise a time. A calendar with no external calendar connected is
+/// `synced=true`: there is nothing outside this app that could be missing from its busy set.
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncState {
+    pub connected: bool,
+    pub synced: bool,
+    pub stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_pull_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_pull_error: Option<String>,
+    pub stale_after_minutes: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The verdict, as pure arithmetic so it can be tested without a database.
+///
+/// Returns `(synced, stale, reason)`. `connected=false` always means "nothing to verify" — the
+/// calendar's busy set is this app's own rows.
+pub fn verdict(
+    connected: bool,
+    last_pull_at: Option<DateTime<Utc>>,
+    last_pull_error: Option<&str>,
+    now: DateTime<Utc>,
+) -> (bool, bool, Option<String>) {
+    if !connected {
+        return (true, false, None);
+    }
+    if let Some(err) = last_pull_error.filter(|e| !e.trim().is_empty()) {
+        // A recorded failure is the truth even if an older successful pull is still inside the
+        // window: the busy cache was not refreshed, so anything the owner added since is missing.
+        return (
+            false,
+            true,
+            Some(format!("The connected calendar could not be read: {err}")),
+        );
+    }
+    match last_pull_at {
+        None => (
+            false,
+            true,
+            Some(
+                "The connected calendar has not been read yet, so availability cannot be verified."
+                    .to_string(),
+            ),
+        ),
+        Some(at) => {
+            let age = (now - at).num_minutes();
+            if age > SYNC_STALE_MINUTES {
+                (
+                    false,
+                    true,
+                    Some(format!(
+                        "Calendar sync is stale: the last successful read was {age} minutes ago."
+                    )),
+                )
+            } else {
+                (true, false, None)
+            }
+        }
+    }
+}
+
+/// Read the mirror's freshness for one calendar. Tenancy is proved by [`connection`] — it answers
+/// only for a calendar the tenant owns — so a foreign calendar id can never read another workspace's
+/// sync state.
+pub async fn sync_state(
+    db: &PgPool,
+    tenant: Uuid,
+    calendar_id: Uuid,
+) -> Result<SyncState, sqlx::Error> {
+    if connection(db, tenant, calendar_id).await?.is_none() {
+        // Nothing connected: availability is computed entirely from this app's own rows, so there is
+        // no outside fact that could make an offered slot wrong.
+        return Ok(SyncState {
+            connected: false,
+            synced: true,
+            stale: false,
+            last_pull_at: None,
+            last_pull_error: None,
+            stale_after_minutes: SYNC_STALE_MINUTES,
+            reason: None,
+        });
+    }
+    let row: Option<(Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+        "SELECT last_pull_at, last_pull_error FROM booking_calendar_sync WHERE calendar_id = $1",
+    )
+    .bind(calendar_id)
+    .fetch_optional(db)
+    .await?;
+    let (last_pull_at, last_pull_error) = row.unwrap_or((None, None));
+    let (synced, stale, reason) =
+        verdict(true, last_pull_at, last_pull_error.as_deref(), Utc::now());
+    Ok(SyncState {
+        connected: true,
+        synced,
+        stale,
+        last_pull_at,
+        last_pull_error,
+        stale_after_minutes: SYNC_STALE_MINUTES,
+        reason,
+    })
+}
+
 // ─────────────────────────────────────────────────────────────── push (CoreSwift → calendar)
 
 #[derive(Debug, Default, Serialize)]
@@ -842,6 +962,44 @@ pub async fn sync_now(db: &PgPool, tenant: Uuid, calendar_id: Uuid) -> ApiResult
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_calendar_with_nothing_connected_is_never_reported_unsynced() {
+        // Nothing outside the app to miss: the offered times are the app's own rows.
+        let (synced, stale, reason) = verdict(false, None, Some("old failure"), Utc::now());
+        assert!(synced);
+        assert!(!stale);
+        assert!(reason.is_none());
+    }
+
+    #[test]
+    fn a_connected_calendar_never_pulled_or_failed_is_unsynced_with_its_reason() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+        let (synced, stale, reason) = verdict(true, None, None, now);
+        assert!(!synced && stale);
+        assert!(reason.unwrap().contains("has not been read yet"));
+
+        let (synced, stale, reason) =
+            verdict(true, Some(now), Some("invalid_grant: token expired"), now);
+        assert!(!synced && stale);
+        assert!(reason.unwrap().contains("invalid_grant"));
+    }
+
+    #[test]
+    fn a_fresh_pull_is_trusted_and_an_old_one_is_not() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+        let fresh = now - Duration::minutes(SYNC_STALE_MINUTES);
+        let (synced, stale, _) = verdict(true, Some(fresh), None, now);
+        assert!(
+            synced && !stale,
+            "a pull exactly at the window is still trusted"
+        );
+
+        let old = now - Duration::minutes(SYNC_STALE_MINUTES + 1);
+        let (synced, stale, reason) = verdict(true, Some(old), None, now);
+        assert!(!synced && stale);
+        assert!(reason.unwrap().contains("stale"));
+    }
 
     #[test]
     fn the_source_vocabulary_is_closed_and_aliases_resolve() {

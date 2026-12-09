@@ -1470,19 +1470,36 @@ pub async fn public_limits(
     })))
 }
 
+/// `GET /api/public/booking/c/:slug/availability` — the times this calendar can actually sell.
+///
+/// THE BODY IS AN OBJECT, NOT A BARE ARRAY (kanban t_70fd9e01). It carries two things:
+/// `availability` (the openings, unchanged in shape) and `sync` — whether availability here could be
+/// verified against the owner's own connected calendar. A calendar with nothing connected answers
+/// `synced: true`; one whose external calendar has never been read, whose last read failed, or whose
+/// last read is older than [`crate::calendar_sync::SYNC_STALE_MINUTES`] answers `synced: false` with
+/// the reason, so a caller warns or falls back instead of promising a time nobody can verify.
+/// Both in-repo screens already read `rows.availability || rows`, so the array reader keeps working.
 pub async fn public_availability(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
     Query(q): Query<RangeQuery>,
     headers: axum::http::HeaderMap,
-) -> Result<Json<Vec<Opening>>> {
+) -> Result<Json<Value>> {
     let mut c = pool.acquire().await?;
     let cal =
         calendar_for_public_link(&mut c, &slug, &WsQuery { w: q.w.clone() }, &headers).await?;
     // a buyer sees the owner's limits; the operator does not (see admin_availability)
-    Ok(Json(
-        service::availability(&mut c, &cal, q.from, q.to, true).await?,
-    ))
+    let openings = service::availability(&mut c, &cal, q.from, q.to, true).await?;
+    let sync = crate::calendar_sync::sync_state(&pool, cal.tenant_id, cal.id).await?;
+    let synced = sync.synced;
+    let reason = sync.reason.clone();
+    Ok(Json(json!({
+        "availability": openings,
+        // the one boolean a caller gates on, lifted to the top level so it cannot be missed
+        "synced": synced,
+        "warning": reason,
+        "sync": sync,
+    })))
 }
 
 pub async fn public_quote(
