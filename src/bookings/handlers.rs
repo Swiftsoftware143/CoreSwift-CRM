@@ -212,6 +212,11 @@ pub async fn create_calendar(
     Json(body): Json<CreateCalendarRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    // BEFORE THE FIRST CALENDAR, CHOOSE THE ADDRESS (David, 2026-12-09). A calendar's public link
+    // hangs off the account's address, so building one while that address is still an unchosen
+    // placeholder means printing a link nobody picked. The refusal names the step; the console
+    // disables the button with the same sentence.
+    crate::calendar_host::require_address(&s.db, tid).await?;
     // Calendar ceiling (`limit_bookings`, migration 114). The MODULE stays open on every plan — the
     // plan table says everyone can book — so the tier difference is the NUMBER of calendars a
     // workspace may own. Enforced on this ADD path only, never on a read/update/delete: a GET that

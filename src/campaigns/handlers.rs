@@ -91,6 +91,12 @@ pub async fn create(
     let tid = parse_tenant(&c)?;
     let uid = parse_user(&c);
 
+    // BEFORE THE FIRST CAMPAIGN, CHOOSE THE ADDRESS (David, 2026-12-09): a campaign sends people to
+    // the account's public address, so it cannot be built while that address is an unchosen
+    // placeholder. Same guard on the builder door below; the console shows the sentence instead of
+    // a dead button.
+    crate::calendar_host::require_address(&s.db, tid).await?;
+
     // A campaign name is a single line rendered in a list row and a document title: NUL stripped,
     // blank refused, other control characters refused BY NAME rather than surfacing as a raw 500.
     r.name = crate::security::free_text::single_line(&r.name, "Campaign name", 200)?;
@@ -885,6 +891,8 @@ pub async fn build_campaign(
 ) -> ApiResult<impl IntoResponse> {
     let tid = parse_tenant(&c)?;
     let uid = parse_user(&c);
+
+    crate::calendar_host::require_address(&s.db, tid).await?;
 
     r.name = crate::security::free_text::single_line(&r.name, "Campaign name", 200)?;
     r.description = crate::security::free_text::nul_free(r.description);

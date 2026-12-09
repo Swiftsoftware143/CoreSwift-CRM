@@ -36,12 +36,15 @@ async function loadCalendarHost() {
   try {
     CALHOST = await API.get('/calendar-host');
     calHostRender();
+    // The booking panel's create button is gated on `confirmed`; repaint it with the answer.
+    if (document.getElementById('bkWrap') && typeof bkRender === 'function' && typeof BK !== 'undefined') bkRender();
   } catch (e) {
     el.innerHTML = icErr('Could not read your calendar address', e.message);
   }
 }
 
 function calHostBadge(status) {
+  // (unchanged for the custom-domain state; the address-chosen state is a separate badge below)
   if (status === 'verified') return '<span class="badge badge-success">domain verified</span>';
   if (status === 'pending') return '<span class="badge badge-warning">waiting for DNS</span>';
   return '<span class="badge badge-muted">system address only</span>';
@@ -76,7 +79,9 @@ function calHostRender() {
         ? 'Anyone with this address sees your open booking calendars and can reserve a place.'
         : (h.custom_domain && h.custom_domain_status === 'pending'
             ? 'This is the address that works today. Your own domain becomes your calendar address once it is verified below.'
-            : 'Anyone with this address sees your open booking calendars and can reserve a place. It works right away — no setup.')) +
+            : (h.confirmed === false
+                ? 'This is a placeholder name nobody chose. Pick your address below — calendars and campaigns cannot be created until you do.'
+                : 'Anyone with this address sees your open booking calendars and can reserve a place. It works right away — no setup.'))) +
       '</span></div>' +
     '<div class="form-group"><label for="calHostSub">Calendar address name</label>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
@@ -96,7 +101,10 @@ function calHostRender() {
           ' <button class="btn btn-ghost btn-sm" onclick="calHostRemoveDomain()">Remove</button>' : '') +
       '</div>' +
       '<span class="form-hint">Point a CNAME record for your domain at <code>' + escapeHtml(h.custom_domain_target || '') + '</code>, then press Check now. Your address above keeps working either way.</span></div>' +
-    '<div style="margin-top:4px">' + calHostBadge(h.custom_domain_status) +
+    '<div style="margin-top:4px">' +
+      (h.confirmed ? '<span class="badge badge-success">address chosen</span> '
+                   : '<span class="badge badge-warning">address not chosen yet</span> ') +
+      calHostBadge(h.custom_domain_status) +
       (h.custom_domain && h.custom_domain_status === 'verified'
         ? ' <span style="color:var(--text-muted);font-size:.85rem">Your customers reach this calendar at <strong>' + escapeHtml(h.custom_domain) + '</strong>.</span>'
         : '') +
@@ -108,6 +116,89 @@ function calHostRender() {
 
   el.innerHTML = card('🔗 Your public calendar address', rows) +
     '<div style="height:14px"></div>';
+}
+
+// ── ONBOARDING STEP 1b: CHOOSE THE ADDRESS (David, 2026-12-09) ────────────────────────────────
+// The name is proposed from the business name, editable, checked live while the owner types, and
+// REQUIRED: a calendar cannot be created until it is chosen (the server refuses too, with the same
+// sentence, so a script that ignores this screen still cannot skip it).
+let ADDR = { timer: null, available: null };
+
+function addrCardHtml() {
+  if (!CALHOST || CALHOST.confirmed) return '';
+  const proposed = CALHOST.proposal || CALHOST.subdomain || '';
+  const sys = CALHOST.system_domain || '';
+  return '<div class="card" id="addrCard" style="margin-bottom:18px;border:2px solid var(--accent,#2563eb)">' +
+    '<h3 style="margin-top:0">1b. Choose your address</h3>' +
+    '<p class="muted" style="margin-top:-6px">This is the name your customers will see and remember. ' +
+      'Everything you build — calendars, campaigns, pages — hangs off it, so it comes first.</p>' +
+    '<label for="addrName">Your address name</label>' +
+    '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">' +
+      '<input id="addrName" value="' + escapeHtmlAttr(proposed) + '" oninput="addrPreview()" ' +
+        'style="max-width:260px" autocomplete="off" spellcheck="false">' +
+      '<span class="muted">.' + escapeHtml(sys) + '</span>' +
+    '</div>' +
+    '<div class="muted" id="addrLive" style="margin:8px 0">Your booking link will be ' +
+      '<code>https://' + escapeHtml(proposed) + '.' + escapeHtml(sys) + '</code></div>' +
+    '<div id="addrVerdict" style="margin:6px 0" class="muted">Checking that name…</div>' +
+    '<button class="btn btn-primary" id="addrSave" onclick="addrSave()" disabled>Use this address</button>' +
+    '<span class="bk-flash" id="addrFlash"></span>' +
+    '<div class="muted" style="margin-top:8px;font-size:.85rem">Letters, numbers and hyphens. ' +
+      'System names such as app, www, admin, api, mail, status, booking and docs are kept for the platform.</div>' +
+  '</div>';
+}
+
+function addrPreview() {
+  const inp = document.getElementById('addrName');
+  if (!inp || !CALHOST) return;
+  const name = (inp.value || '').trim().toLowerCase();
+  const sys = CALHOST.system_domain || '';
+  const live = document.getElementById('addrLive');
+  if (live) live.innerHTML = 'Your booking link will be <code>https://' + escapeHtml(name) + '.' + escapeHtml(sys) + '</code>';
+  const verdict = document.getElementById('addrVerdict');
+  const save = document.getElementById('addrSave');
+  if (save) save.disabled = true;
+  ADDR.available = null;
+  if (!name) { if (verdict) { verdict.textContent = 'Type the name you want.'; verdict.style.color = ''; } return; }
+  if (verdict) { verdict.textContent = 'Checking that name…'; verdict.style.color = ''; }
+  clearTimeout(ADDR.timer);
+  ADDR.timer = setTimeout(async function () {
+    try {
+      const r = await API.get('/calendar-host/check?subdomain=' + encodeURIComponent(name));
+      // The field may have moved on while the answer was in flight: only apply the answer to the
+      // name it was asked about, or a slow reply paints a verdict on a different name.
+      const now = (document.getElementById('addrName') || {}).value || '';
+      if (now.trim().toLowerCase() !== name) return;
+      ADDR.available = !!r.available;
+      if (verdict) {
+        verdict.textContent = r.available
+          ? 'That name is free — your booking link will be ' + r.url
+          : (r.reason || 'That name cannot be used. Pick a different one.');
+        verdict.style.color = r.available ? '#059669' : '#b42318';
+      }
+      if (save) save.disabled = !r.available;
+    } catch (e) {
+      if (verdict) { verdict.textContent = 'Could not check that name: ' + e.message; verdict.style.color = '#b42318'; }
+    }
+  }, 350);
+}
+
+async function addrSave() {
+  const inp = document.getElementById('addrName');
+  const flash = document.getElementById('addrFlash');
+  if (!inp) return;
+  const name = (inp.value || '').trim().toLowerCase();
+  const btn = document.getElementById('addrSave');
+  if (btn) btn.disabled = true;
+  try {
+    CALHOST = await API.patch('/calendar-host/subdomain', { subdomain: name });
+    toast('Your address is saved.', 'success');
+    if (document.getElementById('bkWrap')) bkRender(); else calHostRender();
+    if (document.getElementById('calHost')) calHostRender();
+  } catch (e) {
+    if (flash) flash.textContent = e.message;
+    if (btn) btn.disabled = false;
+  }
 }
 
 function calHostSay(text, bad) {
@@ -560,6 +651,11 @@ function bkFlash(msg, ok) {
 
 async function bkInit() {
   try {
+    // The address gate below is decided by CALHOST.confirmed; load it before the first paint so a
+    // brand-new account sees "choose your address" instead of a create button that will refuse.
+    if (!CALHOST) {
+      try { CALHOST = await API.get('/calendar-host'); } catch (_) { /* the gate is simply not shown */ }
+    }
     if (!window.BK_WS) {
       try {
         // The caller's OWN workspace slug. This asked for `GET /account/profile`, a route that
@@ -596,7 +692,9 @@ async function bkInit() {
 function bkRender() {
   const wrap = document.getElementById('bkWrap');
   if (!wrap) return;
-  wrap.innerHTML = bkCreatePanel() + (BK.current ? bkDetailPanel() : bkListPanel());
+  wrap.innerHTML = addrCardHtml() + bkCreatePanel() + (BK.current ? bkDetailPanel() : bkListPanel());
+  // Fill the live verdict for the proposed name without waiting for a keystroke.
+  if (document.getElementById('addrName')) addrPreview();
 }
 
 function bkCreatePanel() {
@@ -609,6 +707,9 @@ function bkCreatePanel() {
       (on ? '<span class="bk-tick">✓</span>' : '') +
       '</button>';
   }).join('');
+  // THE ADDRESS COMES FIRST (David, 2026-12-09). Until it is chosen this button is disabled AND
+  // says why, instead of failing after the form has been filled in.
+  const needsAddress = !!(CALHOST && CALHOST.confirmed === false);
   return '' +
     '<div class="card" style="margin-bottom:18px">' +
       '<h3 style="margin-top:0">New calendar</h3>' +
@@ -620,7 +721,8 @@ function bkCreatePanel() {
         '<label>Time zone<input id="bkTz" value="America/New_York"></label>' +
         '<label>Hold for (minutes)<input id="bkHold" type="number" value="30" min="1" max="240"></label>' +
       '</div>' +
-      '<button class="btn btn-primary" onclick="bkCreate()">Create calendar</button>' +
+      '<button class="btn btn-primary"' + (needsAddress ? ' disabled title="Choose your address first"' : ' onclick="bkCreate()"') + '>Create calendar</button>' +
+      (needsAddress ? '<div class="muted" style="margin-top:6px">Choose your address above first — a calendar needs a public link you are happy to hand out.</div>' : '') +
       '<span class="bk-flash" id="bkFlash"></span>' +
     '</div>';
 }

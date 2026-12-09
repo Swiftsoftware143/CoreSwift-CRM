@@ -7,18 +7,19 @@ use crate::bookings::models::CreateBookingRequest;
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
 use axum::{
-    extract::{Extension, Json, Path, State},
+    extract::{Extension, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
+    Json,
 };
 use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
 use super::{
-    ensure_for_tenant, host_only, is_reserved, is_system_domain, is_unique_violation,
-    normalise_domain, public_url, resolve_calendar_subdomain, resolve_host, suggest_subdomain,
-    system_domain, taken_message_with_suggestion, valid_domain, valid_subdomain, CalendarHost,
+    ensure_for_tenant, host_only, is_system_domain, is_unique_violation, normalise_domain,
+    public_url, resolve_calendar_subdomain, resolve_host, suggest_subdomain, system_domain,
+    taken_message_with_suggestion, valid_domain, CalendarHost,
 };
 
 /// Both `PATCH /api/calendar-host/subdomain` and the console's own save button are the ACCOUNT's
@@ -38,15 +39,51 @@ pub(crate) fn require_account_admin(c: &Claims) -> Result<Uuid, AppError> {
 
 fn host_payload(host: &CalendarHost, system: &str) -> serde_json::Value {
     let url = public_url(&host.subdomain, None, system);
+    let platform_host = format!("{}.{}", host.subdomain, system);
+    // The records a customer pastes into their DNS provider. CNAME is preferred; A is the fallback
+    // for an apex that will not take a CNAME; the TXT is the ownership proof the panel can look up
+    // without waiting for the domain to answer at all.
+    let txt_name = match host.custom_domain.as_deref() {
+        Some(d) => format!("_coreswift.{d}"),
+        None => format!("_coreswift.{platform_host}"),
+    };
+    let dns_records = json!([
+        {
+            "type": "CNAME",
+            "name": host.custom_domain.clone().unwrap_or_else(|| "@".to_string()),
+            "value": platform_host,
+            "ttl": "Auto",
+            "why": "Preferred. Point your domain here and keep it proxied (orange cloud)."
+        },
+        {
+            "type": "A",
+            "name": host.custom_domain.clone().unwrap_or_else(|| "@".to_string()),
+            "value": "209.222.97.179",
+            "ttl": "Auto",
+            "why": "Only if your provider refuses a CNAME on that name (usually the apex)."
+        },
+        {
+            "type": "TXT",
+            "name": txt_name,
+            "value": format!("coreswift-verify={}", host.tenant_id),
+            "ttl": "Auto",
+            "why": "Proof that the domain is yours to point here. It proves ownership; the live check proves the calendar is actually reached."
+        }
+    ]);
     json!({
         "subdomain": host.subdomain,
         "system_domain": system,
         "calendar_url": url,
+        // THE ONBOARDING STATE (2026-12-09): false until the owner CHOOSES the name, and the build
+        // surfaces refuse while it is false. Existing addresses were grandfathered by migration 276.
+        "confirmed": host.confirmed_at.is_some(),
+        "confirmed_at": host.confirmed_at,
         "custom_domain": host.custom_domain,
         "custom_domain_status": host.custom_domain_status,
         "custom_domain_checked_at": host.custom_domain_checked_at,
         "custom_domain_last_error": host.custom_domain_last_error,
-        "custom_domain_target": format!("{}.{}", host.subdomain, system),
+        "custom_domain_target": platform_host,
+        "dns_records": dns_records,
         "public_url": public_url(&host.subdomain, host.custom_domain.as_deref(), system),
         "is_active": host.is_active,
     })
@@ -80,10 +117,15 @@ pub async fn get_host(
     .fetch_one(&s.db)
     .await?;
     let mut payload = host_payload(&host, &system);
+    // STEP 1b's starting point: the business name, slugified and made free. The owner edits it; the
+    // preview (`GET /check`) tells them whether what they typed is usable.
+    let proposal = super::proposed_subdomain(&s.db, tenant_id).await?;
     if let Some(map) = payload.as_object_mut() {
         map.insert("active_calendars".into(), json!(calendars));
         map.insert("active_bookings".into(), json!(bookings));
         map.insert("account_slug".into(), json!(account_slug));
+        map.insert("proposal".into(), json!(proposal));
+        map.insert("reserved_words".into(), json!(super::RESERVED_SUBDOMAINS));
     }
     Ok(Json(payload))
 }
@@ -93,8 +135,16 @@ pub struct SubdomainRequest {
     pub subdomain: String,
 }
 
-/// `PATCH /api/calendar-host/subdomain` — claim a different system subdomain. Uniqueness is the
-/// database's call (a 23505 is answered as "already in use"), not a check-then-write race.
+#[derive(Deserialize)]
+pub struct AddressCheckQuery {
+    pub subdomain: Option<String>,
+}
+
+/// `PATCH /api/calendar-host/subdomain` — CLAIM (or rename) the account's address. This is the
+/// "choose your address" action from onboarding: saving it sets `confirmed_at`, which is what opens
+/// the calendar/campaign doors. Uniqueness is the database's call (a 23505 is answered as "already
+/// in use"), not a check-then-write race; the pre-check runs first so the owner gets the sentence
+/// while typing, on the same rules the preview uses.
 pub async fn set_subdomain(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -103,45 +153,29 @@ pub async fn set_subdomain(
     let tenant_id = require_account_admin(&c)?;
     let system = system_domain(&s);
     let requested = body.subdomain.trim().to_lowercase();
-    if requested.is_empty() {
-        return Err(AppError::Validation(
-            "Type the address you want to use".into(),
-        ));
+    let verdict = super::check_address(&s.db, tenant_id, &requested).await?;
+    if !verdict.available {
+        let reason = verdict
+            .reason
+            .unwrap_or_else(|| "That address cannot be used. Pick a different name.".into());
+        // A taken name is a conflict; a malformed or reserved one is a validation refusal. The
+        // console prints the sentence either way.
+        return Err(
+            if verdict.suggestion.is_some() || reason.contains("already") {
+                AppError::Conflict(reason)
+            } else {
+                AppError::Validation(reason)
+            },
+        );
     }
-    if !valid_subdomain(&requested) {
-        return Err(AppError::Validation(
-            "A calendar address uses 3 to 63 letters, numbers and hyphens, and starts and ends with a letter or number. Example: acme-roofing".into(),
-        ));
-    }
-    if is_reserved(&requested) {
-        return Err(AppError::Validation(format!(
-            "'{requested}' is reserved for the platform. Pick a different name."
-        )));
-    }
-    ensure_for_tenant(&s.db, tenant_id)
+    let current = ensure_for_tenant(&s.db, tenant_id)
         .await?
         .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
-
-    // A workspace address must not collide with a calendar's own subdomain either (kanban
-    // t_d4ac5433) — the wildcard vhost serves both namespaces from the same address space.
-    let calendar_owner: Option<Uuid> = sqlx::query_scalar(
-        "SELECT cs.calendar_id FROM calendar_subdomains cs WHERE lower(cs.subdomain) = $1",
-    )
-    .bind(&requested)
-    .fetch_optional(&s.db)
-    .await?;
-    if calendar_owner.is_some() {
-        let suggestion: Option<String> = suggest_subdomain(&s.db, &requested)
-            .await
-            .map(|s| format!("{s}.{system}"));
-        return Err(AppError::Conflict(taken_message_with_suggestion(
-            &format!("{requested}.{system}"),
-            suggestion.as_deref(),
-        )));
-    }
+    let previous = current.subdomain.clone();
 
     let update = sqlx::query(
-        "UPDATE calendar_hosts SET subdomain = $1, updated_at = now() WHERE tenant_id = $2",
+        "UPDATE calendar_hosts SET subdomain = $1, confirmed_at = COALESCE(confirmed_at, now()), \
+                updated_at = now() WHERE tenant_id = $2",
     )
     .bind(&requested)
     .bind(tenant_id)
@@ -161,10 +195,52 @@ pub async fn set_subdomain(
         return Err(AppError::Database(e));
     }
 
+    // RENAME: the address that was already printed keeps working — nginx answers it with a 301 to
+    // the new one, path preserved, for at least twelve months. A rename must never turn old material
+    // into a 404.
+    if let Err(e) = super::keep_old_address_redirect(&s.db, tenant_id, &previous, &requested).await
+    {
+        tracing::warn!(error = %e, "could not keep the old calendar address redirecting after a rename");
+    }
+    if current.custom_domain_status == "verified" {
+        if let Err(e) = super::point_system_address_at_custom(
+            &s.db,
+            tenant_id,
+            &requested,
+            current.custom_domain.as_deref(),
+            true,
+        )
+        .await
+        {
+            tracing::warn!(error = %e, "could not point the renamed system address at the custom domain");
+        }
+    }
+    crate::domain_redirects::apply_hook().await;
+
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
         .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
     Ok(Json(host_payload(&host, &system)))
+}
+
+/// `GET /api/calendar-host/check?subdomain=…` — the live preview behind the onboarding field: is
+/// this name free, and what will the link look like? It never writes, so the console can call it on
+/// every keystroke (debounced) and the answer cannot reserve a name somebody else wanted.
+pub async fn check_subdomain(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Query(q): Query<AddressCheckQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let asked = q.subdomain.as_deref().unwrap_or("").trim().to_lowercase();
+    let verdict = super::check_address(&s.db, tenant_id, &asked).await?;
+    Ok(Json(json!({
+        "subdomain": asked,
+        "available": verdict.available,
+        "reason": verdict.reason,
+        "suggestion": verdict.suggestion,
+        "url": verdict.url,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -236,6 +312,14 @@ pub async fn set_custom_domain(
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
         .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+    // A domain that is merely SAVED is not the address yet: clear any redirect left by a previous
+    // verified domain so the system address keeps serving the calendar while DNS is being pointed.
+    if let Err(e) =
+        super::point_system_address_at_custom(&s.db, tenant_id, &host.subdomain, None, false).await
+    {
+        tracing::warn!(error = %e, "could not clear the old system-address redirect");
+    }
+    crate::domain_redirects::apply_hook().await;
     Ok(Json(host_payload(&host, &system)))
 }
 
@@ -247,7 +331,7 @@ pub async fn clear_custom_domain(
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = require_account_admin(&c)?;
     let system = system_domain(&s);
-    ensure_for_tenant(&s.db, tenant_id)
+    let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
         .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
     sqlx::query(
@@ -262,6 +346,15 @@ pub async fn clear_custom_domain(
     .bind(tenant_id)
     .execute(&s.db)
     .await?;
+    // Removing the domain puts the system address back in charge of serving the calendar: the
+    // redirect that sent visitors to the verified domain has to go, or the calendar becomes
+    // unreachable at the address the owner still owns.
+    if let Err(e) =
+        super::point_system_address_at_custom(&s.db, tenant_id, &host.subdomain, None, false).await
+    {
+        tracing::warn!(error = %e, "could not clear the system-address redirect");
+    }
+    crate::domain_redirects::apply_hook().await;
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
         .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
@@ -373,11 +466,78 @@ pub async fn check_custom_domain(
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
         .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+
+    // VERIFIED means the system address now sends visitors to the customer's own domain, with the
+    // path preserved (nginx answers it). While it is pending the system address keeps serving the
+    // calendar itself, so a half-finished DNS change can never make the calendar dead.
+    let domain_now = host.custom_domain.clone().unwrap_or(domain.clone());
+    if let Err(e) = super::point_system_address_at_custom(
+        &s.db,
+        tenant_id,
+        &host.subdomain,
+        if status == "verified" {
+            Some(domain_now.as_str())
+        } else {
+            None
+        },
+        status == "verified",
+    )
+    .await
+    {
+        tracing::warn!(error = %e, "could not update the system-address redirect after the domain check");
+    }
+    crate::domain_redirects::apply_hook().await;
+
     let mut payload = host_payload(&host, &system);
+    let txt = txt_verification(&domain_now, tenant_id).await;
     if let Some(map) = payload.as_object_mut() {
         map.insert("verified".into(), json!(status == "verified"));
+        map.insert("txt".into(), txt);
     }
     Ok(Json(payload))
+}
+
+/// Look the ownership TXT record up over DNS-over-HTTPS. This is a SECOND, independent proof: a
+/// domain can answer the calendar fetch only once its DNS and edge are right, while the TXT answers
+/// "is this domain really yours to point here" even before any web request lands. Neither proof
+/// alone is enough to call a domain verified, so the panel prints both.
+async fn txt_verification(domain: &str, tenant_id: Uuid) -> serde_json::Value {
+    let name = format!("_coreswift.{domain}");
+    let expected = format!("coreswift-verify={tenant_id}");
+    let url = format!("https://cloudflare-dns.com/dns-query?name={name}&type=TXT");
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            return json!({"name": name, "value": expected, "present": false, "checked": false})
+        }
+    };
+    let found = match client
+        .get(&url)
+        .header(header::ACCEPT.as_str(), "application/dns-json")
+        .send()
+        .await
+    {
+        Ok(resp) => match resp.json::<serde_json::Value>().await {
+            Ok(body) => body
+                .get("Answer")
+                .and_then(|a| a.as_array())
+                .map(|rows| {
+                    rows.iter().any(|r| {
+                        r.get("data")
+                            .and_then(|d| d.as_str())
+                            .map(|d| d.trim_matches('"').trim() == expected)
+                            .unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false),
+            Err(_) => false,
+        },
+        Err(_) => false,
+    };
+    json!({"name": name, "value": expected, "present": found, "checked": true})
 }
 
 // ── The hosted page's own data ───────────────────────────────────────────────────────────────────

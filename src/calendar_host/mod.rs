@@ -135,6 +135,9 @@ pub struct CalendarHost {
     pub custom_domain_checked_at: Option<chrono::DateTime<chrono::Utc>>,
     pub custom_domain_last_error: Option<String>,
     pub is_active: bool,
+    /// When the OWNER chose this address (onboarding or a later rename). `None` = minted placeholder
+    /// nobody has looked at; the buildable surfaces refuse until it is set.
+    pub confirmed_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -318,7 +321,7 @@ pub async fn ensure_for_tenant(
                VALUES ($1, $2)
                ON CONFLICT (tenant_id) DO NOTHING
                RETURNING id, tenant_id, subdomain, custom_domain, custom_domain_status,
-                         custom_domain_checked_at, custom_domain_last_error, is_active"#,
+                         custom_domain_checked_at, custom_domain_last_error, is_active, confirmed_at"#,
         )
         .bind(tenant_id)
         .bind(&candidate)
@@ -342,7 +345,7 @@ pub async fn get_by_tenant(
 ) -> Result<Option<CalendarHost>, sqlx::Error> {
     sqlx::query_as::<_, CalendarHost>(
         r#"SELECT id, tenant_id, subdomain, custom_domain, custom_domain_status,
-                  custom_domain_checked_at, custom_domain_last_error, is_active
+                  custom_domain_checked_at, custom_domain_last_error, is_active, confirmed_at
            FROM calendar_hosts WHERE tenant_id = $1"#,
     )
     .bind(tenant_id)
@@ -370,6 +373,237 @@ pub async fn ensure_all(db: &PgPool) -> Result<usize, sqlx::Error> {
         }
     }
     Ok(created)
+}
+
+/// The sentence a build surface answers with while the address is still a placeholder nobody chose
+/// (David, 2026-12-09: the subdomain is REQUIRED at onboarding). One string, so the console's
+/// disabled button, the API refusal and the guide cannot say different things.
+pub const ADDRESS_REQUIRED_SENTENCE: &str = "Choose your public address first — open Booking and pick your address at the top of the page. Calendars, campaigns and pages need it before they can be created.";
+
+/// Has the OWNER chosen this account's address? A minted placeholder answers false, which is what
+/// blocks the first calendar/campaign.
+pub async fn address_confirmed(db: &PgPool, tenant_id: Uuid) -> Result<bool, sqlx::Error> {
+    let row: Option<Option<chrono::DateTime<chrono::Utc>>> =
+        sqlx::query_scalar("SELECT confirmed_at FROM calendar_hosts WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(matches!(row, Some(Some(_))))
+}
+
+/// Refuse a build surface until the owner has chosen the address. `Validation` (400) carries the
+/// sentence the console shows, so a caller that ignores the disabled button still gets an
+/// explanation instead of a silent success.
+pub async fn require_address(db: &PgPool, tenant_id: Uuid) -> Result<(), AppError> {
+    if address_confirmed(db, tenant_id).await? {
+        return Ok(());
+    }
+    Err(AppError::Validation(ADDRESS_REQUIRED_SENTENCE.to_string()))
+}
+
+/// The name proposed at step 1b: the business name the owner typed at signup, slugified, and made
+/// free. A proposal that is already refused is not a proposal, so a taken or reserved base gets the
+/// next short suffix.
+pub async fn proposed_subdomain(
+    db: &PgPool,
+    tenant_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await?;
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let base = sanitise_base(&name);
+    let verdict = check_address(db, tenant_id, &base).await?;
+    if verdict.available {
+        return Ok(Some(base));
+    }
+    Ok(suggest_subdomain(db, &base).await.or(Some(base)))
+}
+
+/// One answer to "can this address be used", shared by the live preview and the save path so the two
+/// can never disagree. Uniqueness is still the DATABASE's call on the write (a 23505 is answered as
+/// "already in use"); this exists so the owner sees the refusal while typing, not after saving.
+pub struct AddressCheck {
+    pub available: bool,
+    pub reason: Option<String>,
+    pub suggestion: Option<String>,
+    pub url: String,
+}
+
+pub async fn check_address(
+    db: &PgPool,
+    tenant_id: Uuid,
+    requested: &str,
+) -> Result<AddressCheck, sqlx::Error> {
+    let system = system_domain_from_env();
+    let url = format!("https://{requested}.{system}");
+    let no = |reason: String| AddressCheck {
+        available: false,
+        reason: Some(reason),
+        suggestion: None,
+        url: url.clone(),
+    };
+    if requested.is_empty() {
+        return Ok(no("Type the address you want to use.".into()));
+    }
+    if !valid_subdomain(requested) {
+        return Ok(no(
+            "An address uses 3 to 63 letters, numbers and hyphens, and starts and ends with a letter or number. Example: acme-roofing"
+                .into(),
+        ));
+    }
+    if is_reserved(requested) {
+        return Ok(no(format!(
+            "'{requested}' is reserved for the platform. Pick a different name."
+        )));
+    }
+    // ONE WILDCARD VHOST SERVES ALL THREE NAMESPACES (account address, workspace address, calendar
+    // address). A name held in ANY of them shadows the one being claimed, so all three are checked —
+    // the old check looked only at the account and calendar tables and would have "saved" an address
+    // a workspace already answers on.
+    let workspace_owner: Option<String> = sqlx::query_scalar(
+        "SELECT w.name FROM workspace_hosts wh \
+           JOIN workspaces w ON w.id = wh.workspace_id \
+          WHERE lower(wh.subdomain) = $1 AND wh.tenant_id <> $2 LIMIT 1",
+    )
+    .bind(requested)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await?;
+    if let Some(owner) = workspace_owner {
+        let suggestion: Option<String> = suggest_subdomain(db, requested)
+            .await
+            .map(|s| format!("{s}.{system}"));
+        return Ok(AddressCheck {
+            available: false,
+            reason: Some(format!(
+                "That address is already used by the workspace '{owner}'. Pick a different name."
+            )),
+            suggestion,
+            url,
+        });
+    }
+    let account_taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM calendar_hosts WHERE lower(subdomain) = $1 AND tenant_id <> $2)",
+    )
+    .bind(requested)
+    .bind(tenant_id)
+    .fetch_one(db)
+    .await?;
+    let calendar_taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM calendar_subdomains WHERE lower(subdomain) = $1)",
+    )
+    .bind(requested)
+    .fetch_one(db)
+    .await?;
+    if account_taken || calendar_taken {
+        let suggestion: Option<String> = suggest_subdomain(db, requested)
+            .await
+            .map(|s| format!("{s}.{system}"));
+        return Ok(AddressCheck {
+            available: false,
+            reason: Some(taken_message_with_suggestion(
+                &format!("{requested}.{system}"),
+                suggestion.as_deref(),
+            )),
+            suggestion,
+            url,
+        });
+    }
+    Ok(AddressCheck {
+        available: true,
+        reason: None,
+        suggestion: None,
+        url,
+    })
+}
+
+/// The system domain without an `AppState` in hand. `CALENDAR_SYSTEM_DOMAIN` is the same override the
+/// running config reads; the default is the deployment's apex.
+fn system_domain_from_env() -> String {
+    std::env::var("CALENDAR_SYSTEM_DOMAIN")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "coreswiftcrm.com".to_string())
+}
+
+/// A renamed address keeps sending visitors to the new one, by nginx, with the path preserved — an
+/// address that was printed on a card must never start answering 404. Kept for at least twelve
+/// months after the rename (David, 2026-12-09); rows are never expired automatically, so "at least"
+/// holds by construction.
+pub async fn keep_old_address_redirect(
+    db: &PgPool,
+    tenant_id: Uuid,
+    old_subdomain: &str,
+    new_subdomain: &str,
+) -> Result<(), sqlx::Error> {
+    if old_subdomain.eq_ignore_ascii_case(new_subdomain) {
+        return Ok(());
+    }
+    let system = system_domain_from_env();
+    let host = format!("{old_subdomain}.{system}");
+    let target = format!("https://{new_subdomain}.{system}");
+    sqlx::query(
+        r#"INSERT INTO domain_redirects (tenant_id, host, target_url, status_code, note)
+           VALUES ($1, $2, $3, 301, 'previous calendar address — kept for at least 12 months after a rename')
+           ON CONFLICT (lower(host)) DO UPDATE
+              SET target_url = EXCLUDED.target_url, status_code = 301, is_active = true, updated_at = now()
+            WHERE domain_redirects.tenant_id = EXCLUDED.tenant_id"#,
+    )
+    .bind(tenant_id)
+    .bind(&host)
+    .bind(&target)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The system address follows a custom domain once it is VERIFIED (David, 2026-12-09: "the old
+/// subdomain 301s to the new domain preserving the path"). While the domain is pending the system
+/// address keeps serving the calendar itself, so a half-finished DNS change cannot hand a customer a
+/// dead link.
+pub async fn point_system_address_at_custom(
+    db: &PgPool,
+    tenant_id: Uuid,
+    subdomain: &str,
+    custom: Option<&str>,
+    verified: bool,
+) -> Result<(), sqlx::Error> {
+    let system = system_domain_from_env();
+    let host = format!("{subdomain}.{system}");
+    const NOTE: &str = "system address follows the verified custom domain";
+    match (custom, verified) {
+        (Some(domain), true) => {
+            let target = format!("https://{domain}");
+            sqlx::query(
+                r#"INSERT INTO domain_redirects (tenant_id, host, target_url, status_code, note)
+                   VALUES ($1, $2, $3, 301, $4)
+                   ON CONFLICT (lower(host)) DO UPDATE
+                      SET target_url = EXCLUDED.target_url, status_code = 301, is_active = true,
+                          note = EXCLUDED.note, updated_at = now()
+                    WHERE domain_redirects.tenant_id = EXCLUDED.tenant_id"#,
+            )
+            .bind(tenant_id)
+            .bind(&host)
+            .bind(&target)
+            .bind(NOTE)
+            .execute(db)
+            .await?;
+        }
+        _ => {
+            // Only OUR row is removed: a redirect the owner set by hand on this host stays theirs.
+            sqlx::query("DELETE FROM domain_redirects WHERE lower(host) = lower($1) AND tenant_id = $2 AND note = $3")
+                .bind(&host)
+                .bind(tenant_id)
+                .bind(NOTE)
+                .execute(db)
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// Resolve an incoming `Host` to the workspace whose calendar it names. Both arms are tried: the
@@ -511,6 +745,9 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/", get(handlers::get_host))
         .route("/subdomain", patch(handlers::set_subdomain))
+        // THE LIVE PREVIEW behind the onboarding field (2026-12-09): available / reason / suggestion
+        // for a candidate name, with no write. Literal segment, registered beside `/subdomain`.
+        .route("/check", get(handlers::check_subdomain))
         // ONE ADDRESS PER WORKSPACE (2026-11-23): an account with a calendar per newsletter needs an
         // address per newsletter, and each of those addresses lists only its own calendars.
         .route("/workspaces", get(workspace_hosts::list_workspace_hosts))

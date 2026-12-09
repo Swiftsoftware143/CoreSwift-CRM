@@ -2338,20 +2338,25 @@ mod tests {
     /// lookup. Read-only, key-scoped, on `API_KEY_ROUTES`. The purchase door moved from
     /// `INTERNAL_ROUTES` to the new `DUAL_CREDENTIAL_ROUTES` — no mount added or removed there, and
     /// the 22 root-level mounts are unchanged.
+
+    /// 736 mounted / 714 on `/api**` / 22 root-level (2026-12-09, ADDRESS AT ONBOARDING): +1 on
+    /// `/api**` — `GET /api/calendar-host/check` (kanban t_5cff4029), the live "is this name free"
+    /// preview behind onboarding step 1b. Session-only, scoped to the caller's own account, no
+    /// allowlist entry. The 22 root-level mounts are unchanged.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            735,
+            736,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 713,
+            api, 714,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

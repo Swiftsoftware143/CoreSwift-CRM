@@ -108,6 +108,27 @@ pub async fn account_setup(
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let db = &state.db;
 
+    // 0. THE ADDRESS (David, 2026-12-09: step 1b at onboarding, REQUIRED before anything is built).
+    //    Every other public surface hangs off it, so it is the first line of the list. Reading the
+    //    row also mints it for a brand-new account (the placeholder the owner is asked to replace).
+    let host = crate::calendar_host::ensure_for_tenant(db, tid).await?;
+    let address_confirmed = host
+        .as_ref()
+        .map(|h| h.confirmed_at.is_some())
+        .unwrap_or(false);
+    let address_detail = match host.as_ref() {
+        Some(h) if h.confirmed_at.is_some() => format!(
+            "Your calendar answers at {}.{}.",
+            h.subdomain,
+            state.config.calendar_system_domain
+        ),
+        Some(h) => format!(
+            "Not chosen yet — the placeholder is {}.{}. Pick the name your customers will see and remember.",
+            h.subdomain, state.config.calendar_system_domain
+        ),
+        None => "No address yet — choose the name your customers will see.".to_string(),
+    };
+
     // 1. A verified sending domain. Without one the account has no identity to send from, so every
     //    automation, campaign and receipt has to borrow the platform's.
     let verified_domains = scalar_i64(
@@ -229,6 +250,15 @@ pub async fn account_setup(
     };
 
     let steps = vec![
+        Step {
+            key: "address",
+            title: "Choose your public address",
+            why: "Your calendar, campaigns and pages all hang off this name. Pick it before you build, \
+                  so the first link you hand out is the one you want to keep.",
+            tab: "booking",
+            done: address_confirmed,
+            detail: address_detail,
+        },
         Step {
             key: "business_profile",
             title: "Fill in your business profile",
