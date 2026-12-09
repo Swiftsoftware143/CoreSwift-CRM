@@ -1107,6 +1107,32 @@ pub async fn send_support_request_operator_alert(
     subject_line: &str,
     message: &str,
 ) -> Result<SupportAlert, String> {
+    // PLATFORM MAIL IS CROSS-TENANT WORK BY DECLARATION (measured 2026-12-09). This row belongs to
+    // NO workspace (`tenant_id` NULL) and its recipient is the operator, so it must run in the
+    // SERVICE scope however the requester reached us. Every caller but the public/anonymous doors
+    // arrives on a signed-in console request, which `auth::db_scope` puts in the caller's TENANT
+    // scope — and there the policy `tenant_id = scope OR app.service = 'on'` refuses this insert
+    // (measured: `new row violates row-level security policy for table "outbound_messages"`), so a
+    // plan/support request filed from inside a console queued NO alert and the operator was never
+    // told. The identity gate two arms below had the mirror-image fault: its `users` read was
+    // RLS-blinded, so an operator filing from a workspace that is not his own never matched it.
+    crate::tenant_context::service(send_support_request_operator_alert_inner(
+        db,
+        who,
+        reply_to,
+        subject_line,
+        message,
+    ))
+    .await
+}
+
+async fn send_support_request_operator_alert_inner(
+    db: &PgPool,
+    who: &str,
+    reply_to: &str,
+    subject_line: &str,
+    message: &str,
+) -> Result<SupportAlert, String> {
     // ── A HARNESS MUST NEVER PAGE A HUMAN (kanban t_a27fd2a4, fleet parity t_f17b5802) ────────
     // The recipient of this alert is the OPERATOR whatever address the requester typed, so the
     // requester is the only thing that can tell a customer from a proof run. Measured on the
@@ -1331,6 +1357,29 @@ fn strip_reply_prefixes(mut subject: &str) -> &str {
 }
 
 pub async fn send_support_reply_to_requester(
+    db: &PgPool,
+    to: &str,
+    who: &str,
+    ticket_subject: &str,
+    reply: &str,
+    ticket_number: Option<i32>,
+) -> Result<(), String> {
+    // Same declaration as the operator alert above: the reply row carries NO workspace
+    // (`tenant_id` NULL), so it must run in the SERVICE scope whatever scope its caller holds —
+    // otherwise an operator answering from a tenant console cannot queue the reply at all (RLS
+    // refuses the insert) and the customer never hears back.
+    crate::tenant_context::service(send_support_reply_to_requester_inner(
+        db,
+        to,
+        who,
+        ticket_subject,
+        reply,
+        ticket_number,
+    ))
+    .await
+}
+
+async fn send_support_reply_to_requester_inner(
     db: &PgPool,
     to: &str,
     who: &str,
