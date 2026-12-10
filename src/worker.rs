@@ -231,6 +231,8 @@ pub async fn start_worker(
         let db = db5.clone();
         let link_secret = link_secret5.clone();
         svc(async move {
+            // First give back rows whose sender died mid-flight, so the same tick can retry them.
+            reap_stale_sending(&db).await;
             deliver_queued_messages(&db, &link_secret).await;
         })
     })?;
@@ -893,6 +895,83 @@ async fn check_abandoned_directory_signups(db: &PgPool) {
     }
 }
 
+/// How long a row may sit at `status = 'sending'` before its delivery is presumed dead.
+///
+/// A tick sends at most 10 messages and every provider call is bounded (15 s on the HTTP providers,
+/// 10 s on the SMTP dial), so a LIVE tick finishes inside ~3 minutes. 30 minutes is a ~10x margin:
+/// a row older than this cannot belong to a running tick.
+const STALE_SENDING_MINUTES: i32 = 30;
+
+/// Return rows stranded at `status = 'sending'` to the queue.
+///
+/// WHY (2026-12-10, the email lane's missing reap arm): `deliver_queued_messages` claims a row
+/// (`queued -> sending`) and sends it in the SAME tick. If the process dies mid-send — a deploy
+/// restart, an OOM kill, a cancelled future — nothing ever moves the row again: it is not `queued`
+/// (so no tick looks at it), not `failed` (so the console's "Failed email sends" panel does not list
+/// it), and it carries no reason. The message is silently lost. The `delivery_job` outbox already
+/// reaps its stale `in_flight` rows; this is the same arm for the email lane.
+///
+/// An interrupted attempt COUNTS as an attempt: the provider may already have accepted the message
+/// before the process died, so a free retry would both hide the interruption and risk an unbounded
+/// retry loop. At the attempt ceiling the row is retired as `failed` WITH the interruption in its
+/// reason, which puts it in front of a person in the console's failure panel (with its Retry).
+async fn reap_stale_sending(db: &PgPool) {
+    // At/over the attempt ceiling: retire it with a reason a person can act on.
+    let retired = sqlx::query(
+        r#"UPDATE outbound_messages
+              SET status = 'failed',
+                  claimed_at = NULL,
+                  scheduled_at = NULL,
+                  retry_count = COALESCE(retry_count, 0) + 1,
+                  error_message = 'interrupted: the send did not finish within ' ||
+                                  $1::text || ' minutes and no attempts remain - the provider may ' ||
+                                  'or may not have accepted the message'
+            WHERE status = 'sending'
+              AND COALESCE(claimed_at, created_at) < NOW() - make_interval(mins => $1)
+              AND COALESCE(retry_count, 0) + 1 >= COALESCE(max_retries, 3)
+          RETURNING id"#,
+    )
+    .bind(STALE_SENDING_MINUTES)
+    .fetch_all(db)
+    .await;
+
+    // Below the ceiling: back to the queue, counted, with the interruption kept as the reason.
+    let requeued = sqlx::query(
+        r#"UPDATE outbound_messages
+              SET status = 'queued',
+                  claimed_at = NULL,
+                  scheduled_at = NOW(),
+                  retry_count = COALESCE(retry_count, 0) + 1,
+                  error_message = 'interrupted: the send did not finish within ' ||
+                                  $1::text || ' minutes (attempt ' ||
+                                  (COALESCE(retry_count, 0) + 1)::text || ' of ' ||
+                                  COALESCE(max_retries, 3)::text || ') - retried; the provider may ' ||
+                                  'already have accepted the first attempt'
+            WHERE status = 'sending'
+              AND COALESCE(claimed_at, created_at) < NOW() - make_interval(mins => $1)
+              AND COALESCE(retry_count, 0) + 1 < COALESCE(max_retries, 3)
+          RETURNING id"#,
+    )
+    .bind(STALE_SENDING_MINUTES)
+    .fetch_all(db)
+    .await;
+
+    match (retired, requeued) {
+        (Ok(ret), Ok(req)) => {
+            if !ret.is_empty() || !req.is_empty() {
+                tracing::warn!(
+                    requeued = req.len(),
+                    retired = ret.len(),
+                    "outbound email: recovered rows stranded at 'sending' (a send was interrupted mid-flight)"
+                );
+            }
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::error!(error = %e, "outbound email: the stale-in-flight reap failed this tick");
+        }
+    }
+}
+
 /// Process queued email messages from outbound_messages table.
 ///
 /// Picks up rows that are `queued` AND due — `scheduled_at` is NULL on a fresh message and set to
@@ -966,9 +1045,11 @@ async fn deliver_queued_messages(db: &PgPool, link_secret: &str) {
             continue;
         };
 
-        // Claim it. Anything already moved on (another tick, the UI send path) is skipped.
+        // Claim it. Anything already moved on (another tick, the UI send path) is skipped. `claimed_at`
+        // is what lets `reap_stale_sending` tell a row being sent from one whose sender died mid-flight.
         let claimed = sqlx::query(
-            "UPDATE outbound_messages SET status = 'sending' WHERE id = $1 AND status = 'queued'",
+            "UPDATE outbound_messages SET status = 'sending', claimed_at = NOW() \
+              WHERE id = $1 AND status = 'queued'",
         )
         .bind(msg_id)
         .execute(db)

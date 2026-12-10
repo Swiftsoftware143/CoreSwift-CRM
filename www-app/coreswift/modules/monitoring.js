@@ -57,9 +57,12 @@ function monitoringShell() {
   'with the reason the mail provider gave. <strong>Retry now</strong> puts a failed email back at the start of ' +
   'the retry ladder. An address that can never receive mail (a misspelling, or an address on this app\'s own ' +
   'sending domain) is not re-queued — the panel says so and marks it withheld instead of failed. ' +
+  'A send interrupted mid-flight (for example by a restart) is put back in the queue and counted ' +
+  'as an attempt, so a message is never left silently undelivered. ' +
   'This list is empty when everything has been going out. ' +
   '<a href="#" onclick="showModal(\'Failed email sends\', \'<p class=&quot;config-desc&quot;>Every email this account sends is ' +
-  'written down before the provider is called, so a refusal or an outage cannot lose it. A send that fails keeps ' +
+  'written down before the provider is called, so a refusal or an outage cannot lose it, and a send ' +
+  'cut off mid-flight is recovered and retried. A send that fails keeps ' +
   'the provider sentence here. Pressing Retry now resets its attempts and the mailer tries again on its own ' +
   'schedule. If the reason names the address, correct the contact and send a new message instead — retrying a ' +
   'broken address only produces the same failure.</p>\'); return false;">How this works</a>' +
