@@ -244,8 +244,8 @@ pub async fn create_plan(
     let payment_processor = plan_processor_for_write(&s, r.payment_processor.as_deref()).await?;
 
     let plan = sqlx::query_as::<_, Plan>(
-        r#"INSERT INTO plans (id, name, slug, description, price_monthly, price_yearly, features, payment_processor, thank_you_url, price_type, billing_interval, billing_interval_count)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *"#
+        r#"INSERT INTO plans (id, name, slug, description, price_monthly, price_yearly, features, payment_processor, thank_you_url, price_type, billing_interval, billing_interval_count, is_active, sort_order)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, COALESCE($13, true), COALESCE($14, 0)) RETURNING *"#
     )
     .bind(Uuid::new_v4())
     .bind(&r.name)
@@ -259,6 +259,8 @@ pub async fn create_plan(
     .bind(&price_type)
     .bind(&interval)
     .bind(interval_count)
+    .bind(r.is_active)
+    .bind(r.sort_order)
     .fetch_one(&s.db)
     .await
     .map_err(|e| {
@@ -368,6 +370,7 @@ pub async fn update_plan(
             price_type = $10,
             billing_interval = $11,
             billing_interval_count = $12,
+            sort_order = COALESCE($13, sort_order),
             updated_at = NOW()
            WHERE id = $9 RETURNING *"#,
     )
@@ -383,6 +386,7 @@ pub async fn update_plan(
     .bind(&price_type)
     .bind(&interval)
     .bind(interval_count)
+    .bind(r.sort_order)
     .fetch_one(&s.db)
     .await?;
 

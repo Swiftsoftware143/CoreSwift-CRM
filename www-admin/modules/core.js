@@ -487,6 +487,10 @@ const ADMIN_MENU = [
   // operator may add one, so the screen lives behind the platform menu.
   { id:'training-admin', icon:'🎓', label:'Training library' },
   { id:'features-plans', icon:'🧩', label:'Modules & Plans' },
+  // The price list, editable (2026-12-10): the catalogue could only be READ from here, so a
+  // price, a tier's name or its on-sale switch was a SQL change. Backend routes existed since
+  // 2026-11-27; this is the screen.
+  { id:'price-list', icon:'🏷️', label:'Price List' },
   { type:'group', icon:'⚙️', label:'Admin Settings', children:[
     // HOW A CUSTOMER PAYS (kanban t_3f4c16a7). This install has no card till at all — a paid plan
     // is bought by asking — so the operator's own words are the only way a buyer learns where the

@@ -68,6 +68,15 @@ pub struct CreatePlanRequest {
     /// e.g. 3 with billing_interval="month" is quarterly.
     #[serde(default, alias = "intervalCount", alias = "billingIntervalCount")]
     pub billing_interval_count: Option<i32>,
+    /// Draft a tier OFF SALE (2026-12-10). A plan used to be created ON SALE, so a tier saved from
+    /// the console was already being offered to visitors on the public price list before anyone
+    /// had reviewed it. Omitted = on sale, i.e. the previous behaviour.
+    #[serde(default)]
+    pub is_active: Option<bool>,
+    /// The operator's PIN on the price list (cheapest-first is the tie-break). Neither write arm
+    /// accepted it, so a plan could only be ordered by SQL (kanban t_85e3eab3's successor).
+    #[serde(default)]
+    pub sort_order: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +106,9 @@ pub struct UpdatePlanRequest {
     pub billing_interval: Option<String>,
     #[serde(default, alias = "intervalCount", alias = "billingIntervalCount")]
     pub billing_interval_count: Option<i32>,
+    /// The operator's PIN on the price list. Absent = leave it alone.
+    #[serde(default)]
+    pub sort_order: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
