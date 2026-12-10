@@ -144,7 +144,8 @@ async function tkAssign(ticketId) {
     return;
   }
   const opts = active.map(function (m) {
-    const label = (m.name || m.email || m.id) + (m.role ? ' · ' + m.role : '');
+    // roleLabel, not the raw enum: the picker used to read "Swift Admin · agency_admin".
+    const label = (m.name || m.email || m.id) + (m.role ? ' · ' + roleLabel(m.role) : '');
     return '<option value="' + escapeHtmlAttr(String(m.id)) + '">' + escapeHtml(label) + '</option>';
   }).join('');
   showModal('Assign this ticket',
