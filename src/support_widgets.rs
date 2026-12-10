@@ -201,6 +201,44 @@ pub async fn list_widgets(
     Ok(Json(json!({ "widgets": widgets })))
 }
 
+/// GET /api/widgets/:id/embed — the install snippet for an ALREADY-created widget (2026-12-10).
+///
+/// WHY. `create_widget` is the only place the snippet used to exist: the tenant console discarded
+/// that response, and `GET /widgets` serves the widget ROW, which has no embed column. So a customer
+/// who closed the create modal — or who made the widget months ago — had no route back to the code
+/// that puts the bubble on their site: the feature could create widgets and never install one. This
+/// door answers the same three strings the create response carries, scoped to the caller's own
+/// workspace and derived from the row's own slug, so the console can offer "Get code" on every row.
+pub async fn widget_embed(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    let slug: Option<String> =
+        sqlx::query_scalar("SELECT slug FROM support_widgets WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tid)
+            .fetch_optional(&s.db)
+            .await?;
+    let Some(widget_slug) = slug else {
+        return Err(AppError::NotFound("Widget not found".into()));
+    };
+
+    let tenant_slug: String = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = $1")
+        .bind(tid)
+        .fetch_one(&s.db)
+        .await?;
+
+    let public_path = widget_public_path(&tenant_slug, &widget_slug);
+    Ok(Json(json!({
+        "embed_code": format!("<script src=\"{}{}/embed.js\" defer></script>", PUBLIC_WIDGET_BASE, public_path),
+        "embed_url": format!("{}{}/embed.js", PUBLIC_WIDGET_BASE, public_path),
+        "submit_url": format!("{}{}/submit", PUBLIC_WIDGET_BASE, public_path),
+    })))
+}
+
 /// POST /api/widgets — create a new widget
 pub async fn create_widget(
     State(s): State<AppState>,
@@ -757,6 +795,7 @@ pub fn router(state: AppState) -> axum::Router<AppState> {
     axum::Router::new()
         .route("/", get(list_widgets).post(create_widget))
         .route("/:id", patch(update_widget).delete(delete_widget))
+        .route("/:id/embed", get(widget_embed))
         .route("/inboxes", get(list_inboxes).post(create_inbox))
         .route("/inboxes/:id", patch(update_inbox).delete(delete_inbox))
         // Plan gating — the admin controls this module per plan

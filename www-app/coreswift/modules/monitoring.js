@@ -207,6 +207,7 @@ async function loadWidgetsTab() {
           const inb = inboxes.find(function (i) { return i.id === w.inbox_id; });
           return [fh(w.name), fh(w.slug), inb ? fh(inb.name) : '—', fh(w.position),
             w.is_active ? '<span class="badge badge-success">yes</span>' : '<span class="badge badge-muted">no</span>',
+            '<button class="btn btn-ghost btn-xs" onclick="wgShowEmbedFor(\'' + w.id + '\')">Get code</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="wgEditWidget(\'' + w.id + '\')">Edit</button>' +
             '<button class="btn btn-ghost btn-xs" onclick="wgDeleteWidget(\'' + w.id + '\')">Delete</button>'];
         }), 'No widgets yet.'), '');
@@ -306,15 +307,58 @@ function wgNewWidget() {
 async function wgCreateWidget() {
   const name = (document.getElementById('wgName').value || '').trim();
   if (!name) { toast('Widget name is required', 'error'); return; }
+  let res = null;
   try {
-    await API.post('/widgets', {
+    res = await API.post('/widgets', {
       name: name,
       theme_color: (document.getElementById('wgColor').value || '').trim() || null,
       greeting: (document.getElementById('wgGreeting').value || '').trim() || null,
       position: document.getElementById('wgPos').value
     });
-    closeModal(); toast('Widget created', 'success'); loadWidgetsTab();
-  } catch (e) { toast('Create failed: ' + e.message, 'error'); }
+    closeModal(); toast('Widget created', 'success'); await loadWidgetsTab();
+  } catch (e) { toast('Create failed: ' + e.message, 'error'); return; }
+  // The snippet is the whole point of making a widget, and it lives ONLY on the create response —
+  // GET /widgets serves the row, which has no embed column. The tenant console used to discard it,
+  // so a widget made here could never be installed. Shown at creation AND reachable later through
+  // GET /widgets/<id>/embed ("Get code" on the row).
+  if (res && res.embed_code) wgCodeModal(name, res.embed_code);
+}
+
+/** Show the install snippet with a Copy button. `code` is the ready-to-paste <script> tag. */
+function wgCodeModal(name, code) {
+  showModal('Embed code — ' + (name || 'widget'),
+    '<p style="color:var(--text-secondary);margin:0 0 8px">Paste this where the widget should appear ' +
+    'on your site (just before <code>&lt;/body&gt;</code>). It loads the bubble on every page it is on.</p>' +
+    '<textarea readonly id="wgEmbedCode" rows="3" style="width:100%;font-family:monospace;font-size:.8rem">' +
+    fh(code) + '</textarea>',
+    '<button class="btn btn-ghost" onclick="wgCopyCode()">Copy</button>' +
+    '<button class="btn btn-primary" onclick="closeModal()">Done</button>');
+}
+
+function wgSelectCopy(el, done) {
+  try { el.focus(); el.select(); document.execCommand('copy'); done(); }
+  catch (e) { toast('Select the code and copy it', 'error'); }
+}
+
+function wgCopyCode() {
+  const el = document.getElementById('wgEmbedCode');
+  if (!el) return;
+  const done = function () { toast('Embed code copied', 'success'); };
+  // Clipboard API needs a secure context; the select+execCommand path is the fallback for anything
+  // that refuses it. Both leave the textarea readable so the code can always be copied by hand.
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(el.value).then(done).catch(function () { wgSelectCopy(el, done); });
+  } else { wgSelectCopy(el, done); }
+}
+
+/** "Get code" on an existing widget row — the route the create modal alone never left behind. */
+async function wgShowEmbedFor(id) {
+  const w = (WGW.widgets || []).find(function (x) { return String(x.id) === String(id); });
+  try {
+    const res = await API.get('/widgets/' + encodeURIComponent(id) + '/embed');
+    if (!res || !res.embed_code) { toast('The server did not return an embed code', 'error'); return; }
+    wgCodeModal(w ? w.name : '', res.embed_code);
+  } catch (e) { toast('Could not load the embed code: ' + e.message, 'error'); }
 }
 function wgDeleteWidget(id) {
   confirmThen('Delete this widget?', function () {
