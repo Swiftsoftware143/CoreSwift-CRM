@@ -368,6 +368,34 @@ pub async fn post_json(raw_url: &str, payload: &Value) -> Result<OutboundRespons
     })
 }
 
+/// Refuse a tenant rule whose `Webhook` action points somewhere the outbound guard would refuse.
+///
+/// Automation rules are built in the console, so the same rule the console shows must answer a
+/// plain-English 400 here — otherwise the URL is stored, every firing is refused at send time, and
+/// the owner believes their automation is wired (`src/automation/actions.rs` logs the refusal, but
+/// the console is where it can actually be acted on).
+pub fn check_action_config_url(action_type: &str, config: &Value) -> Result<(), AppError> {
+    let is_webhook = action_type.eq_ignore_ascii_case("webhook");
+    if !is_webhook {
+        return Ok(());
+    }
+    let raw = config
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() {
+        return Err(AppError::Validation(
+            "A webhook action needs a webhook URL — that is where the event is sent.".into(),
+        ));
+    }
+    check_url(raw).map_err(|e| match e {
+        AppError::BadRequest(m) => AppError::Validation(m),
+        other => other,
+    })?;
+    Ok(())
+}
+
 /// Check every base URL a connector credential carries, before any connector dials it.
 ///
 /// The five native connectors read `base_url` (or the legacy `api_url`) out of the credential
@@ -449,6 +477,29 @@ mod tests {
         for good in ["8.8.8.8", "1.1.1.1", "203.0.114.10"] {
             assert!(!is_blocked(good.parse().unwrap()), "{good} must be allowed");
         }
+    }
+
+    #[test]
+    fn webhook_action_config_is_refused_at_the_console() {
+        // A stored Webhook rule is a tenant-supplied destination, so the console door must refuse
+        // the same shapes the sender does — with a validation error a form can show.
+        for bad in [
+            "https://127.0.0.1/hook",
+            "https://169.254.169.254/latest/meta-data/",
+            "http://example.com/hook",
+            "https://localhost/hook",
+        ] {
+            let cfg = serde_json::json!({ "url": bad });
+            let err = check_action_config_url("Webhook", &cfg).expect_err("should refuse");
+            assert!(matches!(err, AppError::Validation(_)), "{bad}: {err:?}");
+        }
+        let ok = serde_json::json!({ "url": "https://hooks.zapier.com/hooks/catch/1/abc" });
+        assert!(check_action_config_url("Webhook", &ok).is_ok());
+        // Non-webhook actions carry no URL and must not be blocked by this check.
+        let email = serde_json::json!({ "to": "a@example.com", "subject": "s", "body": "b" });
+        assert!(check_action_config_url("send_email", &email).is_ok());
+        // A webhook action with no URL is refused with its own sentence, not a silent no-op.
+        assert!(check_action_config_url("Webhook", &serde_json::json!({})).is_err());
     }
 
     #[test]

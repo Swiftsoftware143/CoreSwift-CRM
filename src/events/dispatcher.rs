@@ -245,13 +245,26 @@ async fn execute_action(
                 });
                 let url_owned = url.to_string();
                 crate::tenant_context::spawn_scoped(async move {
-                    let client = reqwest::Client::new();
-                    let _ = client
-                        .post(&url_owned)
-                        .json(&payload)
-                        .timeout(std::time::Duration::from_secs(10))
-                        .send()
-                        .await;
+                    // S7: this URL is TENANT-SUPPLIED (`automation_rules.action_config->>url`). The
+                    // one SSRF-safe client validates it, resolves it, refuses internal/metadata
+                    // addresses and pins the inspected address with redirects off. A refusal is
+                    // logged and skipped — never dialled.
+                    let (url, client) = match crate::security::ssrf::pinned_client(
+                        &url_owned,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            tracing::warn!(
+                                url = %url_owned, error = %e,
+                                "Automation webhook refused by the outbound guard; nothing was dialled"
+                            );
+                            return;
+                        }
+                    };
+                    let _ = client.post(url).json(&payload).send().await;
                 });
             }
         }

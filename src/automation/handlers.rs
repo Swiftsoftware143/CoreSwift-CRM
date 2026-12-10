@@ -140,6 +140,9 @@ pub async fn create_rule(
     let description = crate::security::free_text::nul_free(r.description);
     let trigger_config = crate::security::free_text::strip_nul_json(&r.trigger_config);
     let action_config = crate::security::free_text::strip_nul_json(&r.action_config);
+    // S7: a Webhook action's destination is tenant-supplied, so the rule is refused HERE with a
+    // sentence the console can show — not stored and refused on every firing.
+    crate::security::ssrf::check_action_config_url(&r.action_type, &action_config)?;
     let rule = sqlx::query_as::<_,AutomationRule>(concat!("INSERT INTO automation_rules(id,tenant_id,name,description,trigger_type,trigger_config,action_type,action_config,is_active) VALUES($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,true)) RETURNING ", rule_columns!()))
         .bind(Uuid::new_v4()).bind(t).bind(&name).bind(&description).bind(&r.trigger_type).bind(&trigger_config).bind(&r.action_type).bind(&action_config).bind(r.is_active).fetch_one(&s.db).await?;
     // Belt and braces (kanban t_b54589a3): a brand-new rule has no queue rows, so this is a no-op
@@ -201,6 +204,10 @@ pub async fn update_rule(
     let mut tx = s.db.begin().await?;
     let rule = sqlx::query_as::<_,AutomationRule>(concat!("UPDATE automation_rules SET name=COALESCE($1,name), description=COALESCE($2,description), trigger_type=COALESCE($3,trigger_type), trigger_config=COALESCE($4,trigger_config), action_type=COALESCE($5,action_type), action_config=COALESCE($6,action_config), is_active=COALESCE($7,is_active), updated_at=NOW() WHERE id=$8 AND tenant_id=$9 RETURNING ", rule_columns!()))
         .bind(&name).bind(&description).bind(&r.trigger_type).bind(&trigger_config).bind(&r.action_type).bind(&action_config).bind(r.is_active).bind(id).bind(t).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound(format!("Rule {id} not found")))?;
+    // S7: the rule as it will now STAND must pass the outbound guard — an edit can otherwise
+    // repoint a stored Webhook action at a loopback/metadata address. The transaction is dropped
+    // (rolled back) on the error, so the stored rule is unchanged.
+    crate::security::ssrf::check_action_config_url(&rule.action_type, &rule.action_config)?;
     let cancelled = if rule.is_active {
         0
     } else {

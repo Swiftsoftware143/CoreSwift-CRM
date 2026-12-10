@@ -226,10 +226,22 @@ async fn exec_webhook(
         "timestamp": chrono::Utc::now(),
     });
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .unwrap_or_default();
+    // S7: this URL is TENANT-SUPPLIED (`automation_rules.action_config->>url`). It goes through the
+    // one SSRF-safe client — https only, every resolved address checked and pinned, redirects off —
+    // so a rule cannot turn the app into a probe of the loopback network or the cloud metadata
+    // service. A refusal is logged and the fire is skipped, exactly as a failed delivery was before:
+    // an automation must never fail the customer request that triggered it.
+    let (url, client) =
+        match crate::security::ssrf::pinned_client(url, std::time::Duration::from_secs(10)).await {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    rule = %rule.id, url = %url, error = %e,
+                    "Webhook refused by the outbound guard; nothing was dialled"
+                );
+                return Ok(());
+            }
+        };
 
     let headers: std::collections::HashMap<String, String> = rule
         .action_config
@@ -237,7 +249,7 @@ async fn exec_webhook(
         .and_then(|h| serde_json::from_value(h.clone()).ok())
         .unwrap_or_default();
 
-    let mut req = client.post(url).json(&payload);
+    let mut req = client.post(url.clone()).json(&payload);
     for (k, v) in &headers {
         req = req.header(k.as_str(), v.as_str());
     }
