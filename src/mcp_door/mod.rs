@@ -183,6 +183,7 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
         ),
         state,
     );
+    let registry = crate::communications::mcp::register(registry, state);
     let resolver = Arc::new(Resolver {
         state: state.clone(),
     });
