@@ -102,7 +102,8 @@ async function loadWidgetsTab() {
       }), 'No inboxes yet — create one before adding a widget.'), '');
   h += '<br>' + card('Widgets (' + widgets.length + ')',
     '<p style="color:var(--text-secondary);margin:0">Paste a widget\'s embed snippet onto the site ' +
-    'you want it on; the snippet is shown when the widget is created.</p>' +
+    'you want it on — the snippet is shown when the widget is created and any time afterwards with ' +
+    '<strong>Get code</strong> on its row.</p>' +
     dataTable(['Name', 'Slug', 'Inbox', 'Position', 'Active', ''],
       widgets.map(function (w) {
         const inb = inboxById[w.inbox_id];
@@ -114,6 +115,7 @@ async function loadWidgetsTab() {
           w.is_active
             ? '<span class="badge badge-success">yes</span>'
             : '<span class="badge badge-muted">no</span>',
+          '<button class="btn btn-ghost btn-xs" onclick="wgShowEmbedFor(\'' + escapeHtmlAttr(w.id) + '\')">Get code</button>' +
           '<button class="btn btn-ghost btn-xs" onclick="wgEditWidget(\'' + escapeHtmlAttr(w.id) + '\')">Edit</button>' +
           '<button class="btn btn-ghost btn-xs" onclick="wgDeleteWidget(\'' + escapeHtmlAttr(w.id) + '\')">Delete</button>'
         ];
@@ -187,6 +189,38 @@ function wgDeleteInbox(id) {
   API.del('/widgets/inboxes/' + encodeURIComponent(id))
     .then(function () { toast('Inbox deleted', 'success'); loadWidgetsTab(); })
     .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+}
+
+/** "Get code" on an existing widget row — the snippet used to exist only on the create response,
+ *  so a widget whose modal was closed (or made months ago) could never be installed. GET
+ *  /widgets/<id>/embed answers the same three strings, tenant-scoped (2026-12-10). */
+async function wgShowEmbedFor(id) {
+  const w = (WGW.widgets || []).find(function (x) { return String(x.id) === String(id); });
+  let res = null;
+  try {
+    res = await API.get('/widgets/' + encodeURIComponent(id) + '/embed');
+  } catch (e) { toast('Could not load the embed code: ' + e.message, 'error'); return; }
+  if (!res || !res.embed_code) { toast('The server did not return an embed code', 'error'); return; }
+  showModal('Embed code — ' + escapeHtml((w && w.name) || 'widget'),
+    '<p style="color:var(--text-secondary);margin:0 0 8px">Paste this where the widget should appear ' +
+    'on your site (just before <code>&lt;/body&gt;</code>).</p>' +
+    '<textarea readonly id="wgEmbedCode" rows="3" style="width:100%;font-family:monospace;font-size:.8rem">' +
+    escapeHtml(res.embed_code) + '</textarea>',
+    '<button class="btn btn-ghost" onclick="wgCopyCode()">Copy</button>' +
+    '<button class="btn btn-primary" onclick="closeModal()">Done</button>');
+}
+
+function wgCopyCode() {
+  const el = document.getElementById('wgEmbedCode');
+  if (!el) return;
+  const done = function () { toast('Embed code copied', 'success'); };
+  const fallback = function () {
+    try { el.focus(); el.select(); document.execCommand('copy'); done(); }
+    catch (e) { toast('Select the code and copy it', 'error'); }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(el.value).then(done).catch(fallback);
+  } else { fallback(); }
 }
 
 function wgDeleteWidget(id) {
