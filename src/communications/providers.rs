@@ -699,9 +699,13 @@ fn refuse_own_domain_destination(to: &str) -> Option<DeliveryOutcome> {
 /// re-queued into a second identical failure. `None` means the static arms allow it — the
 /// account-level suppression list is a separate read (`mail_compliance::gate`), done by the caller.
 pub fn address_cannot_receive(to: &str) -> Option<String> {
-    refuse_reserved_destination(to)
-        .or_else(|| refuse_own_domain_destination(to))
-        .and_then(|outcome| outcome.error)
+    // The OWN-DOMAIN arm deliberately lives in `mail_compliance::gate` instead of here: answering it
+    // needs the mailbox table (`private_email_boxes`), and a static string test cannot see whether the
+    // address actually exists. Measured 2026-12-10: the blanket arm refused `info@coreswiftcrm.com`
+    // AFTER that mailbox had been created and was delivering, i.e. it turned a bounce fix into an
+    // outage for every internal address on our own domain. `gate` runs on the same send path
+    // (providers::deliver) and refuses only when there is no mailbox and no catch-all.
+    refuse_reserved_destination(to).and_then(|outcome| outcome.error)
 }
 
 /// Attempt delivery via the configured provider chain.
