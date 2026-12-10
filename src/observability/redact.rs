@@ -63,6 +63,17 @@ fn build_rules() -> Vec<Rule> {
             pattern: r(r"\bkey-[A-Za-z0-9_\-]{8,}"),
             replacement: "[redacted-key]",
         },
+        // The app's OWN issued workspace keys: `csk_` + 64 hex (personal_api_keys.rs). The
+        // provider rule above needs a `\b` before `sk`, so `csk_…` never matched it, and the
+        // generic `key=` rule only fires when the FIELD is named — a key quoted in prose, or a
+        // field named plainly `key`, would have passed. The threshold is 16, not 8: the console
+        // and the integration page deliberately SHOW the first 12 characters (`csk_` + 8) as a
+        // prefix so a person can tell two keys apart, and a redactor that eats the prefix is
+        // switched off. A full key is 68 characters, so nothing shorter needs hiding.
+        Rule {
+            pattern: r(r"\bcsk_[A-Za-z0-9]{16,}"),
+            replacement: "[redacted-key]",
+        },
         // `name=value` where the name says the value is a secret. Covers query strings
         // (`?invite_token=…`, `&access_token=…`), form bodies and key=value log fields.
         Rule {
@@ -195,6 +206,21 @@ mod tests {
                 "{raw} -> {out}"
             );
         }
+    }
+
+    #[test]
+    fn workspace_keys_are_redacted_but_their_prefix_survives() {
+        let full = format!(
+            "csk_{}{}",
+            "0123456789abcdef".repeat(4),
+            "fedcba9876543210".repeat(4)
+        );
+        let out = redact_line(&format!("issued key {full} to a workspace"));
+        assert!(!out.contains("0123456789abcdef"), "{out}");
+        assert!(out.contains("[redacted-key]"), "{out}");
+        // The console SHOWS this prefix (12 chars) on purpose; hiding it would make the
+        // redactor eat something that is not a secret and get switched off.
+        assert!(redact_line("key_prefix=csk_1a2b3c4d").contains("csk_1a2b3c4d"));
     }
 
     #[test]
