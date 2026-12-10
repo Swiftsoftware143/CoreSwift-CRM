@@ -628,17 +628,28 @@ fn refuse_reserved_destination(to: &str) -> Option<DeliveryOutcome> {
 /// names the same name for the transport panel), and the root is the domain whose reputation a
 /// bounce is charged against.
 pub fn own_mail_domain(from: Option<&str>) -> Option<String> {
+    platform_identity_domains(from).map(|(root, _)| root)
+}
+
+/// The deployment's own sending domains, as a pair: `(root, full)` — a platform From of
+/// `no-reply@mail.coreswiftcrm.com` answers `("coreswiftcrm.com", "mail.coreswiftcrm.com")`.
+///
+/// `root` is the domain whose reputation a bounce is charged against (one leading `mail.` label
+/// stripped); `full` is the exact Mailgun domain the endpoint sends through. Both are needed to ask
+/// "does this workspace own the app's own mail identity?" — a Private Email row may be recorded as
+/// either spelling (kanban t_ac5aac89).
+pub fn platform_identity_domains(from: Option<&str>) -> Option<(String, String)> {
     let from = from?.trim();
     let domain = from.rsplit_once('@')?.1;
-    let domain = domain
+    let full = domain
         .trim()
         .trim_matches(|c: char| c == '.' || c == '<' || c == '>' || c.is_whitespace())
         .to_ascii_lowercase();
-    if domain.is_empty() || !domain.contains('.') {
+    if full.is_empty() || !full.contains('.') {
         return None;
     }
-    let root = domain.strip_prefix("mail.").unwrap_or(&domain).to_string();
-    (!root.is_empty()).then_some(root)
+    let root = full.strip_prefix("mail.").unwrap_or(&full).to_string();
+    (!root.is_empty()).then_some((root, full))
 }
 
 /// Refuse a destination on THIS deployment's own domain — the app provisions no mailbox there.
@@ -1409,6 +1420,14 @@ pub fn resolve_email_byok(byok: ByokMailgun, tenant_from: Option<String>) -> Res
 /// (`*.example.com`, `provider_type='smtp'`, no key, `verified=f`) must keep resolving to the
 /// platform transport, or adding this layer becomes a regression for tenants that never
 /// configured anything.
+///
+/// WHICH ROW — the account's MAIN domain, i.e. its EARLIEST verified Mailgun row, the same
+/// definition `account_main_domain()` uses (kanban t_ac5aac89). This used to be the NEWEST row, so
+/// every domain an account added silently re-branded all of its platform mail: the SwiftSoftware
+/// workspace held sixteen (its own domains plus every product's), so adding `missedcallrespondr.com`
+/// moved CoreSwift's own mail onto another product's brand. A brand identity must be stable, and the
+/// first domain an account proves is the one it signs up with. A workspace that wants a DIFFERENT
+/// domain still says so explicitly by setting `mailgun_domain` + `mailgun_api_key` (layer 1).
 pub async fn private_mailgun_byok(db: &PgPool, tenant_id: Uuid) -> Option<ByokMailgun> {
     let row: Option<(String, String, String)> = sqlx::query_as(
         r#"SELECT domain, mailgun_api_key, mailgun_region
@@ -1417,7 +1436,7 @@ pub async fn private_mailgun_byok(db: &PgPool, tenant_id: Uuid) -> Option<ByokMa
               AND provider_type = 'mailgun'
               AND verified
               AND mailgun_api_key <> ''
-            ORDER BY created_at DESC
+            ORDER BY created_at ASC
             LIMIT 1"#,
     )
     .bind(tenant_id)
@@ -1447,6 +1466,57 @@ pub async fn private_mailgun_byok(db: &PgPool, tenant_id: Uuid) -> Option<ByokMa
         Some(region),
         ByokSource::PrivateEmail,
     )
+}
+
+/// Does this workspace hold THIS deployment's own sending domain among its verified domains?
+///
+/// That workspace is the app's operator: the domains it holds are the brands of ITS businesses (and
+/// of every sibling product), so none of them is CoreSwift's identity. Its mail leaves on the
+/// platform transport — `mail.coreswiftcrm.com` with the app's own From — which is what makes
+/// CoreSwift's own transactional mail branded CoreSwift (kanban t_ac5aac89). Any other workspace
+/// keeps its own verified domain; a workspace that wants a specific different domain says so with
+/// `mailgun_domain` + `mailgun_api_key` (layer 1), which is read before this rule.
+pub(crate) async fn owns_platform_identity(
+    db: &PgPool,
+    tenant_id: Uuid,
+    platform: Option<&PlatformMail>,
+) -> bool {
+    let Some((root, full)) = platform_identity_domains(platform.map(|p| p.from.as_str())) else {
+        return false;
+    };
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM private_email_domains \
+          WHERE tenant_id = $1 AND provider_type = 'mailgun' AND verified \
+            AND lower(domain) IN ($2, $3))",
+    )
+    .bind(tenant_id)
+    .bind(&root)
+    .bind(&full)
+    .fetch_one(db)
+    .await
+    .inspect_err(|e| tracing::warn!(error = %e, "platform-identity lookup failed — resolving the account's own domain"))
+    .unwrap_or(false)
+}
+
+/// Layer 2 as the SEND PATH resolves it: the account's main verified Mailgun domain, EXCEPT for the
+/// workspace that owns this deployment's own mail root — see `owns_platform_identity`.
+///
+/// One entry point so the delivery path and the provider panel (`GET /api/comms/providers`) cannot
+/// disagree about which transport this workspace's mail uses.
+pub async fn private_byok_for(
+    db: &PgPool,
+    tenant_id: Uuid,
+    platform: Option<&PlatformMail>,
+) -> Option<ByokMailgun> {
+    if owns_platform_identity(db, tenant_id, platform).await {
+        tracing::info!(
+            tenant = %tenant_id,
+            byok_source = ByokSource::PrivateEmail.as_str(),
+            "workspace holds this deployment's own mail domain — its platform mail carries the app's own sending identity, not one of its product domains"
+        );
+        return None;
+    }
+    private_mailgun_byok(db, tenant_id).await
 }
 
 /// Load delivery configuration, resolving WHICH transport this attempt uses (see `resolve_email`).
@@ -1499,10 +1569,16 @@ pub async fn load_delivery_config(
         None,
         ByokSource::Settings,
     );
+    // The platform transport is read ONCE: it is both this app's own sending identity (the
+    // ownership question layer 2 asks) and the fallback the last arm below sends through, so it must
+    // not be read twice and drift between the two reads (kanban t_ac5aac89).
+    let platform = super::platform_mail_config::resolved(db)
+        .await
+        .map(|t| t.mail());
     // Layer 2 is consulted only when the explicit provider settings hold no complete pair, so a
     // workspace that configured both halves keeps sending exactly as it did.
     let private_byok = if settings_byok.is_none() {
-        private_mailgun_byok(db, tenant_id).await
+        private_byok_for(db, tenant_id, platform.as_ref()).await
     } else {
         None
     };
@@ -1531,9 +1607,7 @@ pub async fn load_delivery_config(
             tenant_domain.clone(),
             tenant_key,
             tenant_from.clone(),
-            super::platform_mail_config::resolved(db)
-                .await
-                .map(|t| t.mail()),
+            platform,
         ),
     };
 
@@ -2084,6 +2158,42 @@ mod tests {
             whatsapp_phone_number_id: None,
             whatsapp_api_token: None,
         }
+    }
+
+    /// kanban t_ac5aac89 — the ownership question layer 2 asks is "does this workspace hold the
+    /// DEPLOYMENT's own sending domain". It must compare against both spellings a Private Email row
+    /// can carry (`coreswiftcrm.com`, `mail.coreswiftcrm.com`) and must not fire for another product's
+    /// domain (the bug: `missedcallrespondr.com` was picked because it was the newest row).
+    #[test]
+    fn the_deployment_identity_is_the_platform_from_domain_in_both_spellings() {
+        let (root, full) = platform_identity_domains(Some(
+            "CoreSwift CRM Help Desk <no-reply@mail.coreswiftcrm.com>",
+        ))
+        .expect("a platform From names its domain");
+        assert_eq!(root, "coreswiftcrm.com");
+        assert_eq!(full, "mail.coreswiftcrm.com");
+
+        // No `mail.` label → both are the same name; no stripping cascade.
+        let (root, full) =
+            platform_identity_domains(Some("no-reply@coreswiftcrm.com")).expect("plain domain");
+        assert_eq!(
+            (root.as_str(), full.as_str()),
+            ("coreswiftcrm.com", "coreswiftcrm.com")
+        );
+
+        // A workspace's own product domains are NOT the deployment's identity.
+        for other in [
+            "missedcallrespondr.com",
+            "incentiveswift.com",
+            "swiftsoftware.net",
+        ] {
+            assert_ne!(root, other);
+            assert_ne!(full, other);
+        }
+
+        // A From with no usable domain resolves nothing (never a guess).
+        assert!(platform_identity_domains(None).is_none());
+        assert!(platform_identity_domains(Some("no-reply@localhost")).is_none());
     }
 
     /// kanban t_12a8d509 — the operational half of the harness suppression. The credentials door

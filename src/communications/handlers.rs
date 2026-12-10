@@ -461,9 +461,15 @@ pub async fn get_providers(
         _ => None,
     };
     // Layer 2 — the Private Email tab's verified domain, resolved exactly as the send path does it
-    // (key unsealed there; a key this deployment cannot open is not an identity).
-    let private_byok = if settings_byok.is_none() {
-        providers::private_mailgun_byok(&s.db, tid)
+    // (key unsealed there; a key this deployment cannot open is not an identity), including the rule
+    // that the workspace holding CoreSwift's OWN mail domain sends as CoreSwift (kanban t_ac5aac89).
+    let platform = super::platform_mail_config::resolved(&s.db)
+        .await
+        .map(|t| t.mail());
+    let owns_platform = settings_byok.is_none()
+        && providers::owns_platform_identity(&s.db, tid, platform.as_ref()).await;
+    let private_byok = if settings_byok.is_none() && !owns_platform {
+        providers::private_byok_for(&s.db, tid, platform.as_ref())
             .await
             .map(|b| b.display())
     } else {
@@ -472,12 +478,17 @@ pub async fn get_providers(
     let byok = settings_byok.or(private_byok);
 
     let mut out = merged.as_object().cloned().unwrap_or_default();
-    out.insert(
-        "email_transport".to_string(),
-        // Resolved from the admin-editable platform row FIRST (then the environment), which is the
-        // order the delivery path uses — so this surface cannot name a store the send path ignores.
-        providers::email_transport_status_live(&s.db, byok.as_ref()).await,
-    );
+    // Resolved from the admin-editable platform row FIRST (then the environment), which is the
+    // order the delivery path uses — so this surface cannot name a store the send path ignores.
+    let mut email_transport = providers::email_transport_status_live(&s.db, byok.as_ref()).await;
+    if owns_platform {
+        // The panel must say WHY a workspace with sixteen verified domains sends as CoreSwift:
+        // otherwise "set a provider domain and key to send from your own domain" reads as a gap.
+        email_transport["note"] = json!(
+            "this workspace holds CoreSwift's own mail domain, so its mail sends from the platform identity — that is CoreSwift's own brand, not one of the workspace's product domains"
+        );
+    }
+    out.insert("email_transport".to_string(), email_transport);
     Ok(Json(Value::Object(out)))
 }
 
