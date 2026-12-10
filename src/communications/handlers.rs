@@ -725,7 +725,7 @@ pub async fn retry_message(
     // second later. A refusal is RECORDED (the row stops claiming to be a provider failure) and the
     // caller is told in words.
     if let Some(to) = to.as_deref().filter(|t| !t.trim().is_empty()) {
-        let mut refusal = providers::address_cannot_receive_for(&s.db, tid, to).await;
+        let mut refusal = providers::address_cannot_receive(to);
         if refusal.is_none() {
             let gate =
                 crate::mail_compliance::gate(&s.db, tid, to, crate::mail_compliance::CLASS_BULK)
