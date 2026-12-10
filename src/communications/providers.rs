@@ -749,7 +749,7 @@ pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) 
             to = %cfg.to,
             class = %mail_class,
             reason = %reason,
-            "not dispatched: this account has been asked not to mail this address in this class"
+            "not dispatched: the recipient gate refused this address (suppression or undeliverable)"
         );
         crate::mail_compliance::log_attempt(
             db,

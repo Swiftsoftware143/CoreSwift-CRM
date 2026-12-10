@@ -501,30 +501,107 @@ fn postal_address(settings: &Value) -> Option<String> {
 /// Build the gate for one message. Never fails: a database that cannot answer must not silently turn
 /// an opt-out off, so a failed suppression read is treated as "send" only for transactional mail and
 /// as "refuse" for the two stoppable classes — the safe side of the only decision that matters.
+/// A recipient that CANNOT receive, decided BEFORE the provider is called.
+///
+/// Provider-side suppression is per-address and only learns after a 550 has already been paid for in
+/// reputation. Two cases are knowable in advance and are exactly the ones a test account produces: a
+/// placeholder/reserved domain, and a made-up local part on a domain THIS deployment hosts (no mailbox
+/// there, so the only possible outcome is a bounce). Refusing them costs the sender nothing and keeps
+/// the domain's reputation out of a hole it never chose.
+async fn cannot_receive(db: &PgPool, addr: &str) -> Option<String> {
+    let (_local, domain) = addr.rsplit_once('@')?;
+    let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    let reserved = matches!(
+        domain.as_str(),
+        "example.com"
+            | "example.net"
+            | "example.org"
+            | "example.dev"
+            | "example.invalid"
+            | "localhost"
+    ) || domain.ends_with(".invalid")
+        || domain.ends_with(".test")
+        || domain.ends_with(".local")
+        || domain.ends_with(".example");
+    if reserved {
+        return Some(format!(
+            "{addr} is a placeholder address — nothing can receive it, so it would bounce"
+        ));
+    }
+
+    // A test/QA local part. These are produced by proof harnesses and demo accounts, never by a real
+    // customer, and every one of them is a bounce that costs the sending domain's reputation.
+    const TEST_LOCAL: [&str; 9] = [
+        "lead.contract.qa.",
+        "zzprobe",
+        "selftest",
+        "self-test",
+        "qa-probe",
+        "probe.",
+        "probe-",
+        "test-probe",
+        "noreply-test",
+    ];
+    let local_lc = addr.split('@').next().unwrap_or("").to_ascii_lowercase();
+    if TEST_LOCAL.iter().any(|p| local_lc.starts_with(p)) {
+        return Some(format!(
+            "{addr} is a test address — proof harnesses must not send mail that bounces"
+        ));
+    }
+
+    // A domain this deployment hosts: only a real mailbox (or a catch-all) can receive there.
+    let row = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT d.catch_all_enabled,
+                EXISTS (SELECT 1 FROM private_email_boxes b
+                         WHERE b.domain_id = d.id AND lower(b.email_address) = lower($2))
+           FROM private_email_domains d
+          WHERE lower(d.domain) = $1
+          ORDER BY d.created_at
+          LIMIT 1",
+    )
+    .bind(&domain)
+    .bind(addr)
+    .fetch_optional(db)
+    .await;
+    match row {
+        Ok(Some((catch_all, exists))) if !catch_all && !exists => Some(format!(
+            "no mailbox at {addr} — sending there bounces; create the mailbox or use a real address"
+        )),
+        Ok(_) => None,
+        Err(e) => {
+            // An unreadable answer must not silently refuse real mail; log it and let the send proceed.
+            tracing::warn!("recipient validity read failed for {domain}: {e}");
+            None
+        }
+    }
+}
+
 pub async fn gate(db: &PgPool, tenant_id: Uuid, address: &str, mail_class: &str) -> Gate {
     let addr = normalise(address);
-    let mut blocked = None;
+    let mut blocked = cannot_receive(db, &addr).await;
     let classes: Vec<String> = blocking_classes(mail_class)
         .iter()
         .map(|c| c.to_string())
         .collect();
 
-    match sqlx::query_scalar::<_, String>(
-        "SELECT reason FROM email_suppressions
+    if blocked.is_none() {
+        match sqlx::query_scalar::<_, String>(
+            "SELECT reason FROM email_suppressions
           WHERE tenant_id = $1 AND address = $2 AND mail_class = ANY($3)
           ORDER BY created_at LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(&addr)
-    .bind(&classes)
-    .fetch_optional(db)
-    .await
-    {
-        Ok(found) => blocked = found,
-        Err(e) => {
-            tracing::error!("suppression read failed for tenant {tenant_id}: {e}");
-            if mail_class != CLASS_TRANSACTIONAL {
-                blocked = Some("suppression list unavailable".to_string());
+        )
+        .bind(tenant_id)
+        .bind(&addr)
+        .bind(&classes)
+        .fetch_optional(db)
+        .await
+        {
+            Ok(found) => blocked = found,
+            Err(e) => {
+                tracing::error!("suppression read failed for tenant {tenant_id}: {e}");
+                if mail_class != CLASS_TRANSACTIONAL {
+                    blocked = Some("suppression list unavailable".to_string());
+                }
             }
         }
     }
@@ -1935,5 +2012,49 @@ mod suppression_mask_tests {
         assert_eq!(mask_address("x@y.test"), "x***@y.test");
         assert_eq!(mask_address("not-an-address"), "***");
         assert_eq!(mask_address("@leading.at"), "***");
+    }
+}
+
+#[cfg(test)]
+mod recipient_tests {
+    use super::*;
+
+    /// The syntactic arms must refuse without touching a database: a lazy pool would panic on a real
+    /// query, so a pass here also proves the decision is made before any connection is attempted.
+    fn lazy() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+            .expect("lazy pool")
+    }
+
+    #[tokio::test]
+    async fn refuses_reserved_and_test_addresses() {
+        let db = lazy();
+        for bad in [
+            "someone@example.com",
+            "someone@example.invalid",
+            "someone@thing.test",
+            "someone@box.local",
+            "lead.contract.qa.1796734710@coreswiftcrm.com",
+            "zzprobe.tf55e6c98@example.dev",
+            "selftest@coreswiftcrm.com",
+        ] {
+            let verdict = cannot_receive(&db, bad).await;
+            assert!(
+                verdict.is_some(),
+                "{bad} must be refused before the provider"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn allows_an_ordinary_customer_address() {
+        let db = lazy();
+        // The hosted-domain arm cannot answer on a lazy pool, which must read as "no verdict", never
+        // as a refusal: a database hiccup must not silence a real customer's mail.
+        assert!(cannot_receive(&db, "buyer@gmail.com").await.is_none());
+        assert!(cannot_receive(&db, "dispatch@someremotelogistics.com")
+            .await
+            .is_none());
     }
 }
