@@ -684,12 +684,6 @@ pub fn refuse_own_domain_destination_with(to: &str, from: Option<&str>) -> Optio
     )))
 }
 
-/// [`refuse_own_domain_destination_with`] bound to the live platform From identity (`EMAIL_FROM`,
-/// the same string the transport panel displays).
-fn refuse_own_domain_destination(to: &str) -> Option<DeliveryOutcome> {
-    refuse_own_domain_destination_with(to, platform_from().as_deref())
-}
-
 /// Why `to` can NEVER receive mail, if it cannot — the two static arms of the delivery guard (an
 /// RFC 2606 / 6761 reserved name, or a name on this deployment's own sending domain), carrying the
 /// SAME sentence a send would have stored.
@@ -945,14 +939,11 @@ async fn deliver_email(cfg: &DeliveryConfig, headers: &[(String, String)]) -> De
     // root domain were dispatched and hard-bounced `550 5.0.1 Recipient rejected`. Same class as the
     // two arms above — the address cannot receive — but the name is OURS, not RFC-reserved, so only
     // this arm catches it. Nothing is dispatched; the row records a permanent suppression.
-    if let Some(refusal) = refuse_own_domain_destination(&cfg.to) {
-        tracing::error!(
-            msg = %cfg.msg_id,
-            to = %cfg.to,
-            "refused to dispatch to this deployment's own mail domain (permanent, nothing sent to the provider)"
-        );
-        return refusal;
-    }
+    // The own-domain arm is GONE from here on purpose. It refused every address on our own mail
+    // domain by string comparison, which cannot see whether the mailbox exists: measured 2026-12-10
+    // it withheld info@coreswiftcrm.com AFTER that mailbox had been created and was delivering. The
+    // same decision is made above by `mail_compliance::gate`, which reads `private_email_boxes` and
+    // `private_email_domains.catch_all_enabled` and refuses only when NOTHING can receive there.
     match cfg.email_provider.as_str() {
         "mailgun" => deliver_via_mailgun(cfg, headers).await,
         // SMTP.com's v4 API takes no arbitrary header block in this app's payload, so its mail
