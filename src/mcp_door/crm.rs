@@ -996,7 +996,8 @@ async fn automation_performance(
 fn create_campaign_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_campaign",
-        "WRITE. Create an email campaign as a DRAFT in this workspace, with optional steps. Nothing is \
+        "WRITE. Create an email campaign as a DRAFT in this workspace, with optional steps. A step may \
+         be an email (the default) or a text message (SMS). Nothing is \
          sent and nobody is enrolled: activating a campaign is a person's click in the console and is \
          refused on this door.",
     )
@@ -1014,7 +1015,12 @@ fn create_campaign_spec() -> ToolSpec {
                         "template_name": { "type": "string" },
                         "subject": { "type": "string" },
                         "body": { "type": "string" },
-                        "delay_days": { "type": "integer", "minimum": 0 }
+                        "delay_days": { "type": "integer", "minimum": 0 },
+                        "channel": {
+                            "type": "string",
+                            "enum": ["email", "sms"],
+                            "description": "How this step is delivered. Omitted = email. sms sends body as a text to the contact's phone number; the subject is ignored."
+                        }
                     },
                     "required": ["template_name", "body", "delay_days"],
                     "additionalProperties": false

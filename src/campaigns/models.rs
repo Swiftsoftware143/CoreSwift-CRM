@@ -36,6 +36,9 @@ pub struct CampaignStep {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: i32,
+    /// How this step is delivered: `email` (the default every pre-existing step keeps) or `sms`.
+    /// An `sms` step sends `body` as the text to the contact's phone number; the subject is ignored.
+    pub channel: String,
     /// One-line purpose of this email, shown beside the internal title so the operator can see
     /// which email to write. NULL on steps created before the onboarding chain.
     pub purpose: Option<String>,
@@ -103,6 +106,10 @@ pub struct StepDefinition {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: i32,
+    /// `email` (default) or `sms`. Optional so every existing caller keeps working and a campaign
+    /// step that does not name a channel is an email, exactly as before.
+    #[serde(default)]
+    pub channel: Option<String>,
     /// One-line purpose; optional so every existing caller keeps working.
     #[serde(default)]
     pub purpose: Option<String>,
@@ -159,6 +166,8 @@ pub struct AddStepRequest {
     pub subject: Option<String>,
     pub body: String,
     pub delay_days: Option<i32>,
+    /// `email` (default) or `sms`. Omitted = email, so every existing caller is unchanged.
+    pub channel: Option<String>,
     /// One-line purpose of this email (shown beside its internal title).
     pub purpose: Option<String>,
     /// Set this step as a DECISION POINT: after it is sent, wait this long, then read what the person
@@ -173,6 +182,8 @@ pub struct UpdateStepRequest {
     pub body: Option<String>,
     pub delay_days: Option<i32>,
     pub step_order: Option<i32>,
+    /// `email` or `sms`; absent leaves the step's channel exactly as it was.
+    pub channel: Option<String>,
     /// One-line purpose; absent leaves it as it was.
     pub purpose: Option<String>,
     pub branch_wait_hours: Option<i32>,

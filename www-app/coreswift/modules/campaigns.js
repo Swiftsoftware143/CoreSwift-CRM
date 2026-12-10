@@ -187,13 +187,16 @@ async function cmDetails(id) {
     try { sigList = (await API.get('/signatures')).signatures || []; } catch (e) { sigList = []; }
     let h = card('📢 ' + fh(camp.name) + ' — steps',
       '<div style="margin-bottom:10px"><button class="btn btn-primary btn-sm" onclick="cmNewStep(\'' + id + '\')">Add step</button></div>' +
-      dataTable(['#', 'Template', 'Purpose', 'Copy', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
+      dataTable(['#', 'Template', 'Channel', 'Purpose', 'Copy', 'Subject', 'Delay (days)', 'Follow-up', 'Actions'],
         steps.map(function (s) {
           const written = (s.body || '').trim().length > 0;
           return [
             s.step_order,
             fh(s.template_name) +
               '<div style="margin-top:2px;font-size:11px;opacity:.65">' + fh(cmArmLabel(s.phase)) + '</div>',
+            s.channel === 'sms'
+              ? '<span class="badge badge-info">📱 Text</span>'
+              : '<span class="badge badge-muted">✉ Email</span>',
             fh(s.purpose),
             written
               ? '<span class="badge badge-success">written</span>'
@@ -383,10 +386,15 @@ function cmArmLabel(phase) {
 }
 async function cmEditStep(stepId) {
   const s = CM_STEPS[stepId] || {};
+  const isSms = s.channel === 'sms';
   showModal('Edit step — ' + fh(s.template_name || ''),
+    '<div class="form-group"><label>Send as</label>' +
+      '<select id="csChannel"><option value="email"' + (isSms ? '' : ' selected') + '>Email</option>' +
+      '<option value="sms"' + (isSms ? ' selected' : '') + '>Text message (SMS)</option></select>' +
+      '<div class="form-hint">A text sends the body to the contact\'s phone number; the subject is not used.</div></div>' +
     '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input type="text" id="csPurpose" value="' + escapeHtml(s.purpose || '') + '"></div>' +
-    '<div class="form-group"><label>Subject</label><input type="text" id="csSubject" value="' + escapeHtml(s.subject || '') + '"></div>' +
-    '<div class="form-group"><label>Body — the email itself</label>' +
+    '<div class="form-group"><label>Subject (email only)</label><input type="text" id="csSubject" value="' + escapeHtml(s.subject || '') + '"></div>' +
+    '<div class="form-group"><label>Body — the email itself, or the text message</label>' +
       '<textarea id="csBody" rows="14" style="width:100%;font-family:inherit;resize:vertical">' + escapeHtml(s.body || '') + '</textarea>' +
       '<div class="form-hint">Paste the copy here. {{first_name}} becomes the person\'s first name and {{demo_link}} becomes your booking link — both are filled in when the mail goes out. An empty body sends nothing: the sequence stops at that step instead of mailing a blank.</div></div>' +
     '<div class="form-group"><label>Delay (days)</label><input type="number" id="csDelay" value="' + (s.delay_days || 0) + '"></div>',
@@ -398,6 +406,7 @@ async function cmSaveStep(stepId) {
     // Empty strings are sent as they are, never folded into null: the server's UPDATE uses COALESCE,
     // so a null would KEEP the old value and a writer could add a subject but never clear one.
     await API.patch('/campaigns/steps/' + stepId, {
+      channel: document.getElementById('csChannel').value,
       purpose: (document.getElementById('csPurpose').value || '').trim(),
       subject: (document.getElementById('csSubject').value || '').trim(),
       body: document.getElementById('csBody').value || '',
@@ -660,11 +669,15 @@ async function cmSyncTagSubmit() {
 }
 // Add a step to a campaign: POST /api/campaigns/steps carries campaign_id in the body.
 function cmNewStep(cid) {
-  showModal('Add Email Step',
+  showModal('Add Step',
+    '<div class="form-group"><label>Send as</label>' +
+      '<select id="cnsChannel"><option value="email" selected>Email</option>' +
+      '<option value="sms">Text message (SMS)</option></select>' +
+      '<div class="form-hint">A text sends the body to the contact\'s phone number; the subject is not used.</div></div>' +
     '<div class="form-group"><label>Template name (internal title)</label><input id="cnsTemplate" value="step-' + Date.now() + '"></div>' +
     '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input id="cnsPurpose" placeholder="e.g. Welcome + demo link"></div>' +
-    '<div class="form-group"><label>Subject</label><input id="cnsSubject" placeholder="Welcome"></div>' +
-    '<div class="form-group"><label>Body</label><textarea id="cnsBody" rows="4"></textarea></div>' +
+    '<div class="form-group"><label>Subject (email only)</label><input id="cnsSubject" placeholder="Welcome"></div>' +
+    '<div class="form-group"><label>Body — the email itself, or the text message</label><textarea id="cnsBody" rows="4"></textarea></div>' +
     '<div class="form-group"><label>Delay (days)</label><input type="number" id="cnsDelay" value="0" min="0"></div>' +
     '<p class="form-hint">POST /api/campaigns/steps — steps must exist before a campaign can be activated.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
@@ -677,6 +690,7 @@ async function cmAddStep(cid) {
   try {
     await API.post('/campaigns/steps', {
       campaign_id: cid,
+      channel: document.getElementById('cnsChannel').value,
       template_name: template_name,
       purpose: (document.getElementById('cnsPurpose').value || '').trim() || null,
       subject: (document.getElementById('cnsSubject').value || '').trim() || null,

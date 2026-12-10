@@ -83,6 +83,20 @@ fn clean_step(step: &mut StepDefinition) {
     step.body = crate::security::free_text::strip_nul(&step.body);
 }
 
+/// The channel a step is delivered on: `email` (the default every pre-existing step keeps) or
+/// `sms`. A value outside the two is refused by name before anything is written, so a typo cannot
+/// silently become an email — which is exactly what "default" would do to `SMS` or `text`.
+fn step_channel(raw: Option<&str>) -> Result<String, AppError> {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("email") => Ok("email".to_string()),
+        Some("sms") => Ok("sms".to_string()),
+        Some(other) => Err(AppError::Validation(format!(
+            "channel must be 'email' or 'sms' (got '{}')",
+            other.chars().take(20).collect::<String>()
+        ))),
+    }
+}
+
 pub async fn create(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -104,6 +118,7 @@ pub async fn create(
     if let Some(steps) = r.steps.as_mut() {
         for step in steps.iter_mut() {
             clean_step(step);
+            step.channel = Some(step_channel(step.channel.as_deref())?);
         }
     }
 
@@ -138,12 +153,13 @@ pub async fn create(
     if let Some(steps) = &r.steps {
         for (i, step) in steps.iter().enumerate() {
             let s = sqlx::query_as::<_, CampaignStep>(
-                r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#
+                r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose, channel)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#
             )
             .bind(Uuid::new_v4()).bind(campaign.id).bind(i as i32 + 1)
             .bind(&step.template_name).bind(&step.subject).bind(&step.body).bind(step.delay_days)
             .bind(&step.purpose)
+            .bind(step.channel.as_deref().unwrap_or("email"))
             .fetch_one(&s.db).await?;
             created_steps.push(s);
         }
@@ -491,10 +507,13 @@ pub async fn add_step(
 
     let order = r.step_order.unwrap_or(max_order + 1);
 
+    // Refuse an unknown channel BEFORE the insert, so a typo is a named error and not a silent email.
+    let channel = step_channel(r.channel.as_deref())?;
+
     let step = sqlx::query_as::<_, CampaignStep>(
         r#"INSERT INTO email_campaign_steps
-             (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose, branch_wait_hours)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#,
+             (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose, branch_wait_hours, channel)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *"#,
     )
     .bind(Uuid::new_v4())
     .bind(r.campaign_id)
@@ -505,6 +524,7 @@ pub async fn add_step(
     .bind(r.delay_days.unwrap_or(0))
     .bind(crate::security::free_text::nul_free(r.purpose.clone()))
     .bind(r.branch_wait_hours.filter(|h| *h > 0))
+    .bind(&channel)
     .fetch_one(&s.db)
     .await?;
 
@@ -522,6 +542,11 @@ pub async fn update_step(
     r.template_name = crate::security::free_text::nul_free(r.template_name);
     r.subject = crate::security::free_text::nul_free(r.subject);
     r.body = crate::security::free_text::nul_free(r.body);
+    // An unknown channel is refused by name; absent leaves the step's channel untouched.
+    let channel = match r.channel.as_deref() {
+        Some(_) => Some(step_channel(r.channel.as_deref())?),
+        None => None,
+    };
 
     let step = sqlx::query_as::<_, CampaignStep>(
         r#"UPDATE email_campaign_steps SET
@@ -534,7 +559,8 @@ pub async fn update_step(
                 WHEN $9::int IS NULL THEN branch_wait_hours
                 WHEN $9::int <= 0 THEN NULL
                 ELSE $9::int END,
-            purpose = COALESCE($8, purpose)
+            purpose = COALESCE($8, purpose),
+            channel = COALESCE($10, channel)
            FROM email_campaigns
            WHERE email_campaign_steps.id = $6
              AND email_campaigns.id = email_campaign_steps.campaign_id
@@ -550,6 +576,7 @@ pub async fn update_step(
     .bind(tid)
     .bind(crate::security::free_text::nul_free(r.purpose.clone()))
     .bind(r.branch_wait_hours)
+    .bind(channel.as_deref())
     .fetch_optional(&s.db)
     .await?
     .ok_or(AppError::NotFound("Step not found".into()))?;
@@ -898,6 +925,7 @@ pub async fn build_campaign(
     r.description = crate::security::free_text::nul_free(r.description);
     for step in r.steps.iter_mut() {
         clean_step(step);
+        step.channel = Some(step_channel(step.channel.as_deref())?);
     }
 
     // Same guard as `create`: `tags.name` is varchar(100) and the tag is written AFTER the campaign
@@ -930,12 +958,13 @@ pub async fn build_campaign(
     let mut created_steps = Vec::new();
     for (i, step) in r.steps.iter().enumerate() {
         let s = sqlx::query_as::<_, CampaignStep>(
-            r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *"#
+            r#"INSERT INTO email_campaign_steps (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose, channel)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#
         )
         .bind(Uuid::new_v4()).bind(campaign.id).bind(i as i32 + 1)
         .bind(&step.template_name).bind(&step.subject).bind(&step.body).bind(step.delay_days)
         .bind(&step.purpose)
+        .bind(step.channel.as_deref().unwrap_or("email"))
         .fetch_one(&s.db).await?;
         created_steps.push(s);
     }

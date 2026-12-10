@@ -155,8 +155,16 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         if d.entity_type != "contact" {
             continue;
         }
-        let contact = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
-            "SELECT first_name, last_name, email FROM contacts WHERE id = $1 AND tenant_id = $2",
+        let contact = sqlx::query_as::<
+            _,
+            (
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            ),
+        >(
+            "SELECT first_name, last_name, email, phone FROM contacts WHERE id = $1 AND tenant_id = $2",
         )
         .bind(d.entity_id)
         .bind(d.tenant_id)
@@ -164,7 +172,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         .await
         .ok()
         .flatten();
-        let Some((first, last, email)) = contact else {
+        let Some((first, last, email, phone)) = contact else {
             // The contact was deleted: nothing to send, and the enrolment should not sit forever.
             let _ = sqlx::query(
                 "UPDATE email_campaign_enrollments
@@ -177,26 +185,28 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             report.completed += 1;
             continue;
         };
-        let Some(email) = email.filter(|e| e.contains('@')) else {
-            continue;
-        };
+        // An SMS step addresses the phone; an email step addresses the mailbox. Both are checked at
+        // the step, not here, so a contact that only has one of the two still gets the step that fits.
+        let email = email.filter(|e| e.contains('@'));
 
         // ── RULE 2: did this address ask to stop THIS campaign? Nothing is built if so.
-        if mail_compliance::campaign_opted_out(db, d.tenant_id, &email, d.campaign_id).await {
-            let _ = sqlx::query(
-                "UPDATE email_campaign_enrollments
+        if let Some(addr) = email.as_deref() {
+            if mail_compliance::campaign_opted_out(db, d.tenant_id, addr, d.campaign_id).await {
+                let _ = sqlx::query(
+                    "UPDATE email_campaign_enrollments
                     SET status = 'unsubscribed', completed_at = now(), branch_from_step = NULL
                   WHERE id = $1",
-            )
-            .bind(d.enrolment_id)
-            .execute(db)
-            .await;
-            report.opted_out += 1;
-            tracing::info!(
-                campaign = %d.campaign_name,
-                "campaign step skipped: the recipient opted out of this campaign"
-            );
-            continue;
+                )
+                .bind(d.enrolment_id)
+                .execute(db)
+                .await;
+                report.opted_out += 1;
+                tracing::info!(
+                    campaign = %d.campaign_name,
+                    "campaign step skipped: the recipient opted out of this campaign"
+                );
+                continue;
+            }
         }
 
         // ── FLAWLESS FOLLOW-UP: is this enrolment waiting on what the person DID?
@@ -264,9 +274,10 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                 Option<String>,
                 Option<i32>,
                 Option<i32>,
+                String,
             ),
         >(
-            "SELECT step_order, subject, body, delay_days, branch_wait_hours
+            "SELECT step_order, subject, body, delay_days, branch_wait_hours, channel
                FROM email_campaign_steps
               WHERE campaign_id = $1 AND phase = $2 AND step_order > $3
               ORDER BY step_order
@@ -280,7 +291,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         .ok()
         .flatten();
 
-        let Some((step_order, subject, body, delay_days, branch_wait_hours)) = step else {
+        let Some((step_order, subject, body, delay_days, branch_wait_hours, step_channel)) = step
+        else {
             let _ = sqlx::query(
                 "UPDATE email_campaign_enrollments
                     SET status = 'completed', completed_at = now(), branch_from_step = NULL
@@ -324,32 +336,45 @@ pub async fn run_due(db: &PgPool) -> TickReport {
 
         let first = first.unwrap_or_default();
         let last = last.unwrap_or_default();
-        // ── ONE RENDERER (kanban t_a43781bc) ────────────────────────────────────────────────────
-        // The workspace's own header, the review link and the merge fields are bound by
-        // `campaigns::render::compose`, the same function the campaign screen's preview calls, so
-        // what an operator previews is what the person receives.
-        let brand = super::render::branding_for(db, d.tenant_id).await;
-        let demo = super::render::demo_link(db, d.tenant_id).await;
-        let (subject_text, body_text, body_html) = super::render::compose(
-            subject.as_deref().unwrap_or(&d.campaign_name),
-            body.as_deref().unwrap_or(""),
-            &d.campaign_name,
-            &first,
-            &last,
-            &email,
-            d.review_url.as_deref(),
-            demo.as_deref(),
-            &brand,
-        );
-        // The sequence's OWN signature (or the workspace default) and the dotted token catalogue,
-        // appended at SEND time (kanban t_f88afff0) — never written into the stored step copy.
-        let contact_vars =
-            crate::merge_tokens::ContactVars::load(db, d.tenant_id, d.entity_id).await;
-        // THE SUBJECT carries the same vocabulary as the body (kanban t_cf475ea4): a library template
-        // says `{{contact.first_name}}`, and `finish_message` below merges the BODY. Rendering the
-        // subject with the same catalogue is what stops a sent message arriving with a raw token in
-        // its subject line — a known field falls back, an unknown one does not survive.
-        let subject_text = {
+        let is_sms = step_channel == "sms";
+
+        // ── WHO THIS STEP ADDRESSES. An email step needs a mailbox; an SMS step needs a number.
+        // A contact missing the right one is STOPPED with a plain-English reason on the enrolment
+        // rather than left due for ever (the old silent skip) or sent to the wrong field.
+        //
+        // Email goes through the ONE renderer (`campaigns::render::compose`, the same function the
+        // screen's preview calls). A text goes through the same merge-token vocabulary but without
+        // the branded header, the review link or the signature — those belong to mail, not to a
+        // 160-character message.
+        let (to_address, subject_text, body_text, body_html) = if is_sms {
+            let Some(number) = phone
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+            else {
+                let reason = "this contact has no phone number, so the text step cannot be sent";
+                let _ = sqlx::query(
+                    "UPDATE email_campaign_enrollments
+                        SET status = 'stopped', stop_reason = $2, completed_at = now(),
+                            branch_from_step = NULL
+                      WHERE id = $1",
+                )
+                .bind(d.enrolment_id)
+                .bind(reason)
+                .execute(db)
+                .await;
+                report.stopped += 1;
+                tracing::warn!(
+                    campaign = %d.campaign_name,
+                    enrolment = %d.enrolment_id,
+                    step = step_order,
+                    "campaign text step has no number to send to — the enrolment is stopped"
+                );
+                continue;
+            };
+            let contact_vars =
+                crate::merge_tokens::ContactVars::load(db, d.tenant_id, d.entity_id).await;
             let vars = crate::merge_tokens::build_vars(
                 db,
                 d.tenant_id,
@@ -357,17 +382,83 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                 &serde_json::json!({}),
             )
             .await;
-            crate::merge_tokens::render(&subject_text, &vars.to_value()).0
+            let text =
+                crate::merge_tokens::render(body.as_deref().unwrap_or(""), &vars.to_value()).0;
+            (number, None, text, None)
+        } else {
+            let Some(addr) = email.as_deref() else {
+                let reason = "this contact has no email address, so the email step cannot be sent";
+                let _ = sqlx::query(
+                    "UPDATE email_campaign_enrollments
+                        SET status = 'stopped', stop_reason = $2, completed_at = now(),
+                            branch_from_step = NULL
+                      WHERE id = $1",
+                )
+                .bind(d.enrolment_id)
+                .bind(reason)
+                .execute(db)
+                .await;
+                report.stopped += 1;
+                tracing::warn!(
+                    campaign = %d.campaign_name,
+                    enrolment = %d.enrolment_id,
+                    step = step_order,
+                    "campaign email step has no mailbox to send to — the enrolment is stopped"
+                );
+                continue;
+            };
+            // ── ONE RENDERER (kanban t_a43781bc) ────────────────────────────────────────────
+            // The workspace's own header, the review link and the merge fields are bound by
+            // `campaigns::render::compose`, the same function the campaign screen's preview calls, so
+            // what an operator previews is what the person receives.
+            let brand = super::render::branding_for(db, d.tenant_id).await;
+            let demo = super::render::demo_link(db, d.tenant_id).await;
+            let (subject_text, body_text, body_html) = super::render::compose(
+                subject.as_deref().unwrap_or(&d.campaign_name),
+                body.as_deref().unwrap_or(""),
+                &d.campaign_name,
+                &first,
+                &last,
+                addr,
+                d.review_url.as_deref(),
+                demo.as_deref(),
+                &brand,
+            );
+            // The sequence's OWN signature (or the workspace default) and the dotted token catalogue,
+            // appended at SEND time (kanban t_f88afff0) — never written into the stored step copy.
+            let contact_vars =
+                crate::merge_tokens::ContactVars::load(db, d.tenant_id, d.entity_id).await;
+            // THE SUBJECT carries the same vocabulary as the body (kanban t_cf475ea4): a library
+            // template says `{{contact.first_name}}`, and `finish_message` below merges the BODY.
+            // Rendering the subject with the same catalogue is what stops a sent message arriving
+            // with a raw token in its subject line — a known field falls back, an unknown one does
+            // not survive.
+            let subject_text = {
+                let vars = crate::merge_tokens::build_vars(
+                    db,
+                    d.tenant_id,
+                    contact_vars.as_ref(),
+                    &serde_json::json!({}),
+                )
+                .await;
+                crate::merge_tokens::render(&subject_text, &vars.to_value()).0
+            };
+            let (body_text, body_html) = super::render::finish_message(
+                db,
+                d.tenant_id,
+                d.campaign_id,
+                contact_vars.as_ref(),
+                body_text,
+                body_html,
+            )
+            .await;
+            (
+                addr.to_string(),
+                Some(subject_text),
+                body_text,
+                Some(body_html),
+            )
         };
-        let (body_text, body_html) = super::render::finish_message(
-            db,
-            d.tenant_id,
-            d.campaign_id,
-            contact_vars.as_ref(),
-            body_text,
-            body_html,
-        )
-        .await;
 
         // ── RULE 4: the account's own automation lane, or a recorded refusal.
         let automation_domain =
@@ -380,51 +471,67 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             "INSERT INTO outbound_messages
                 (id, tenant_id, contact_id, channel, to_address, subject, body, status,
                  automation_domain, template_data)
-             VALUES ($1, $2, $3, 'email', $4, $5, $6, 'queued', $7, $8)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9)",
         )
         .bind(msg_id)
         .bind(d.tenant_id)
         .bind(d.entity_id)
-        .bind(&email)
-        .bind(&subject_text)
+        .bind(if is_sms { "sms" } else { "email" })
+        .bind(&to_address)
+        .bind(subject_text.as_deref())
         .bind(&body_text)
         .bind(automation_domain.as_deref())
         .bind(serde_json::json!({
             "campaign_id": d.campaign_id,
             "campaign_name": d.campaign_name,
             "step_order": step_order,
+            "channel": if is_sms { "sms" } else { "email" },
         }) as Value)
         .execute(db)
         .await;
 
-        let outcome = match automation_domain.as_deref() {
-            Some(dom) => {
-                let mut cfg = crate::communications::providers::load_automation_delivery_config(
-                    db,
-                    msg_id,
-                    d.tenant_id,
-                    dom,
-                    &email,
-                    Some(subject_text.clone()),
-                    &body_text,
-                )
-                .await;
-                // ── THE HTML PART (kanban t_a43781bc) ───────────────────────────────────────────
-                // `body` stays the plain text the transport has always sent; the branded markup
-                // rides beside it as a real second part, the shape the operator support alert
-                // already uses. `deliver` appends the opt-out line to BOTH parts.
-                cfg.html = Some(body_html);
-                crate::communications::providers::deliver(
-                    db,
-                    &cfg,
-                    mail_compliance::CLASS_BULK,
-                )
-                .await
+        let outcome = if is_sms {
+            // THE EXISTING SMS PATH: `deliver` dispatches on the config's channel, and the sms arm
+            // already refuses a fiction number and a missing Telnyx credential with its own
+            // plain-English reasons. No mail lane, no html part, no automation domain.
+            let cfg = crate::communications::providers::load_delivery_config(
+                db,
+                msg_id,
+                d.tenant_id,
+                "sms",
+                &to_address,
+                None,
+                &body_text,
+            )
+            .await;
+            crate::communications::providers::deliver(db, &cfg, mail_compliance::CLASS_BULK).await
+        } else {
+            match automation_domain.as_deref() {
+                Some(dom) => {
+                    let mut cfg =
+                        crate::communications::providers::load_automation_delivery_config(
+                            db,
+                            msg_id,
+                            d.tenant_id,
+                            dom,
+                            &to_address,
+                            subject_text.clone(),
+                            &body_text,
+                        )
+                        .await;
+                    // ── THE HTML PART (kanban t_a43781bc) ───────────────────────────────────────
+                    // `body` stays the plain text the transport has always sent; the branded markup
+                    // rides beside it as a real second part, the shape the operator support alert
+                    // already uses. `deliver` appends the opt-out line to BOTH parts.
+                    cfg.html = body_html;
+                    crate::communications::providers::deliver(db, &cfg, mail_compliance::CLASS_BULK)
+                        .await
+                }
+                None => crate::communications::providers::DeliveryOutcome::permanent(
+                    "this account has no verified sending domain, so its automation lane \
+                     (mg.<domain>) has no identity to send a campaign from",
+                ),
             }
-            None => crate::communications::providers::DeliveryOutcome::permanent(
-                "this account has no verified sending domain, so its automation lane (mg.<domain>) \
-                 has no identity to send a campaign from",
-            ),
         };
         let _ = crate::communications::providers::record_attempt(db, msg_id, &outcome).await;
         if outcome.ok {
