@@ -555,30 +555,86 @@ pub async fn me(State(state): State<AppState>, request: Request) -> ApiResult<im
     // their own: apply BOTH here — the row must still exist and be enabled (kanban t_53fcb666)
     // and the session must not predate a password change (kanban t_80787a0f, measured live: this
     // handler answered 200 for a token the boundary had already refused on /api/tags).
-    middleware::refuse_revoked_session(&state.db, &claims).await?;
+    //
+    // THE IDENTITY CHECK IS CROSS-TENANT BY NATURE, so an IMPERSONATION session (`role =
+    // "impersonated"`, `sub` = the operator, `aid` = the customer) must run it in the SERVICE
+    // scope — exactly as `auth_middleware` authenticates its bearer. Measured live 2026-12-09:
+    // this handler answered 401 to a valid impersonation token because the operator's `users` row
+    // is invisible inside the customer's row-level-security scope, and the console reads a 401
+    // from HERE as a dead token (`reconcileSession` -> `logout(true)`), so "Switch business" and
+    // "Open portfolio company" dropped the operator at the sign-in screen.
+    let impersonation = claims.role == IMPERSONATION_ROLE;
 
-    let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
-
-    let user =
-        sqlx::query_as::<_, TeamMember>("SELECT * FROM users WHERE id = $1 AND is_active = true")
+    let (user, platform_admin) = if impersonation {
+        crate::tenant_context::service(async {
+            middleware::refuse_revoked_session(&state.db, &claims).await?;
+            let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
+            let user = sqlx::query_as::<_, TeamMember>(
+                "SELECT * FROM users WHERE id = $1 AND is_active = true",
+            )
             .bind(user_id)
             .fetch_optional(&state.db)
             .await?
             .ok_or(AppError::Unauthorized)?;
+            // The operator's own authority, from the DATABASE by token subject — never from the
+            // `role` claim (which is `impersonated` here and ACCOUNT-scoped everywhere).
+            let platform_admin =
+                crate::auth::platform_admin::is_platform_admin(&state.db, &user.id.to_string())
+                    .await?;
+            Ok::<_, AppError>((user, platform_admin))
+        })
+        .await?
+    } else {
+        middleware::refuse_revoked_session(&state.db, &claims).await?;
 
-    // The same resolution /api/admin/* uses, so the shell and the router cannot disagree:
-    // one source (`users.is_platform_admin`), one subject (the token), one request.
-    let platform_admin =
-        crate::auth::platform_admin::is_platform_admin(&state.db, &user.id.to_string()).await?;
+        let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
 
-    let account_name = account_display_name(&state.db, user.tenant_id).await;
+        let user = sqlx::query_as::<_, TeamMember>(
+            "SELECT * FROM users WHERE id = $1 AND is_active = true",
+        )
+        .bind(user_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+
+        // The same resolution /api/admin/* uses, so the shell and the router cannot disagree:
+        // one source (`users.is_platform_admin`), one subject (the token), one request.
+        let platform_admin =
+            crate::auth::platform_admin::is_platform_admin(&state.db, &user.id.to_string()).await?;
+        (user, platform_admin)
+    };
+
+    // WHICH WORKSPACE the console says it is inside. An impersonation session acts FOR the
+    // customer (`claims.aid` — every scoped write already uses it), so the label and the
+    // `account_id` the shell reads must name that workspace, not the operator's own.
+    let account_tenant = if impersonation {
+        Uuid::parse_str(&claims.aid).ok()
+    } else {
+        Some(user.tenant_id)
+    };
+    let account_name = match account_tenant {
+        Some(tenant) => account_display_name(&state.db, tenant).await,
+        None => None,
+    };
+
+    let mut payload = team_member_payload(user, platform_admin, account_name.as_deref());
+    if impersonation {
+        if let (Some(obj), Some(tenant)) = (payload.as_object_mut(), account_tenant) {
+            obj.insert("account_id".to_string(), Value::String(tenant.to_string()));
+        }
+    }
 
     Ok(Json(json!({
-        "team_member": team_member_payload(user, platform_admin, account_name.as_deref()),
+        "team_member": payload,
         "platform_admin": platform_admin,
         "account_name": account_name,
     })))
 }
+
+/// The `role` claim an operator's "view as customer" token carries (`POST /api/admin/impersonate`,
+/// mintable only by a platform admin whose authority is resolved from the database by token
+/// subject). One spelling, so the gates that accept it cannot drift apart.
+pub(crate) const IMPERSONATION_ROLE: &str = "impersonated";
 
 /// POST /api/auth/invite — Owner/admin creates an invite link for their tenant.
 /// Auth middleware injects Claims as Extension.
@@ -638,7 +694,12 @@ pub async fn list_invites(
     // inherit the boundary's checks — apply them here: the user must still exist and be enabled
     // (kanban t_53fcb666) and the session must not predate a password change (t_80787a0f), or a
     // revoked token could still enumerate the workspace's open invites.
-    middleware::refuse_revoked_session(&state.db, &claims).await?;
+    //
+    // In the SERVICE scope, because this is an identity check keyed on the token SUBJECT: an
+    // impersonation session's subject is the operator, whose row is invisible inside the
+    // impersonated workspace's scope (measured live 2026-12-09 — the Team screen answered 401
+    // inside "view as customer"). The invite rows below still read the bearer's own workspace.
+    crate::tenant_context::service(middleware::refuse_revoked_session(&state.db, &claims)).await?;
     // The SAME workspace-admin test the rest of the platform uses (`owner`, `account_owner`,
     // `admin`, `agency_admin`). A literal pair here 403'd every real account owner and the
     // platform operator, which is how the Team screen and the workspace write were unreachable
