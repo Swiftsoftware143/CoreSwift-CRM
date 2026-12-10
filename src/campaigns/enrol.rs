@@ -19,10 +19,12 @@
 //! The rules, and every one of them mirrors the manual `POST /api/campaigns/{id}/enrol` door so the
 //! two doors cannot disagree:
 //!
-//!  1. **Only a CONTACT can be enrolled.** A campaign addresses a mailbox; a company or deal row has
-//!     none, and the runner refuses anything that is not a contact.
-//!  2. **The contact must be this account's, and carry a usable address.** The tenant comes from the
-//!     assignment, never from a caller-supplied value.
+//!  1. **Only a CONTACT can be enrolled.** A campaign addresses a person; a company or deal row has
+//!     no mailbox or phone of its own, and the runner refuses anything that is not a contact.
+//!  2. **The contact must be this account's, and carry what the arm's steps need to reach them.**
+//!     A mail step needs a mailbox, a text step needs a phone number; a campaign made only of texts
+//!     accepts a phone-only lead. The tenant comes from the assignment, never from a caller-supplied
+//!     value.
 //!  3. **Only an ACTIVE campaign enrols.** A draft or paused campaign sends nothing, so enrolling into
 //!     it would look like a success and never mail.
 //!  4. **An opt-out is honoured before the row is written.** An address that stopped THIS campaign, or
@@ -66,7 +68,7 @@ pub async fn enrol_for_tag(
     }
 
     // RULE 2 is checked inside `enrol_into_campaign` (the single writer), so every door — this one
-    // and the engagement triggers — refuses an address mail could not reach.
+    // and the engagement triggers — refuses a contact the arm's channels could not reach.
 
     // RULE 3: the campaigns that name this tag and are live.
     let campaigns = sqlx::query_scalar::<_, Uuid>(
@@ -123,19 +125,25 @@ pub async fn enrol_into_phase(
     phase: &str,
     anchor_at: Option<DateTime<Utc>>,
 ) -> Result<bool, sqlx::Error> {
-    // RULE 2: the person, this account's row, with an address mail could actually reach.
-    let address = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
-    )
-    .bind(entity_id)
-    .bind(tenant_id)
-    .fetch_optional(db)
-    .await?
-    .flatten();
-
-    let Some(address) = address.filter(|a| a.contains('@')) else {
+    // RULE 2: the person — this account's row, carrying what THIS ARM's steps need to reach them.
+    // A campaign made entirely of texts must accept a phone-only lead (a missed-call or dispatcher
+    // lead is exactly who a text sequence is for), so the requirement follows the arm's channels:
+    // mail needs a mailbox, a text needs a number. The manual door reads the same two flags, so the
+    // two doors cannot disagree.
+    let contact: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT email, phone FROM contacts WHERE id = $1 AND tenant_id = $2")
+            .bind(entity_id)
+            .bind(tenant_id)
+            .fetch_optional(db)
+            .await?;
+    let Some((maybe_email, maybe_phone)) = contact else {
         return Ok(false);
     };
+    let address = maybe_email.filter(|a| a.contains('@'));
+    let has_phone = maybe_phone
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|p| !p.is_empty());
 
     // RULE 3: only an ACTIVE campaign of THIS account enrols.
     let live: bool = sqlx::query_scalar::<_, bool>(
@@ -152,16 +160,44 @@ pub async fn enrol_into_phase(
         return Ok(false);
     }
 
-    // RULE 4a: this campaign's own opt-out.
-    if mail_compliance::campaign_opted_out(db, tenant_id, &address, campaign_id).await {
+    // What this ARM needs: its length (an empty arm has nothing to send — the manual door refuses it
+    // too; counted per PHASE so the booking arm's slots never inflate the ladder's length) and whether
+    // any of its steps is mail and any is a text.
+    let (total_steps, needs_email, needs_sms): (i64, bool, bool) = sqlx::query_as(
+        "SELECT count(*),
+                COALESCE(bool_or(channel = 'email'), false),
+                COALESCE(bool_or(channel = 'sms'), false)
+           FROM email_campaign_steps
+          WHERE campaign_id = $1 AND phase = $2",
+    )
+    .bind(campaign_id)
+    .bind(phase)
+    .fetch_one(db)
+    .await?;
+    if total_steps == 0 {
         return Ok(false);
     }
-    // RULE 4b: the account-wide suppression list, for the class a campaign sends in.
-    if mail_compliance::suppression(db, tenant_id, &address, mail_compliance::CLASS_BULK)
-        .await
-        .is_some()
-    {
+    if needs_email && address.is_none() {
         return Ok(false);
+    }
+    if needs_sms && !has_phone {
+        return Ok(false);
+    }
+
+    // RULE 4a/4b: an opt-out is recorded against an ADDRESS, so there is nothing to look up for a
+    // phone-only lead; the runner applies the same address-keyed rule at send time for anyone who
+    // has one, and the per-campaign choice stays a note the runner reads.
+    if let Some(address) = address.as_deref() {
+        if mail_compliance::campaign_opted_out(db, tenant_id, address, campaign_id).await {
+            return Ok(false);
+        }
+        // RULE 4b: the account-wide suppression list, for the class a campaign sends in.
+        if mail_compliance::suppression(db, tenant_id, address, mail_compliance::CLASS_BULK)
+            .await
+            .is_some()
+        {
+            return Ok(false);
+        }
     }
 
     // RULE 5, first half: the row that already exists is the answer (any status — a completed,
@@ -178,19 +214,6 @@ pub async fn enrol_into_phase(
     .fetch_one(db)
     .await?;
     if already {
-        return Ok(false);
-    }
-
-    // An arm with no steps has nothing to send; the manual door refuses this too. Counted per PHASE
-    // so the booking arm's two slots never inflate the ladder's length.
-    let total_steps: i64 = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM email_campaign_steps WHERE campaign_id = $1 AND phase = $2",
-    )
-    .bind(campaign_id)
-    .bind(phase)
-    .fetch_one(db)
-    .await?;
-    if total_steps == 0 {
         return Ok(false);
     }
 
@@ -243,8 +266,9 @@ pub async fn enrol_into_phase(
 ///
 /// This is the trigger, and it obeys the same five rules as the tag trigger because it goes through
 /// the same single writer ([`enrol_into_campaign`]): a campaign must be ACTIVE, the contact must be
-/// this workspace's with a reachable address, an opt-out is honoured before the row is written, and
-/// one contact is enrolled once per campaign. A replayed win therefore enrols nobody twice.
+/// this workspace's with what the arm's steps need to reach them, an opt-out is honoured before the
+/// row is written, and one contact is enrolled once per campaign. A replayed win therefore enrols
+/// nobody twice.
 pub async fn enrol_for_deal_won(
     db: &PgPool,
     tenant_id: Uuid,

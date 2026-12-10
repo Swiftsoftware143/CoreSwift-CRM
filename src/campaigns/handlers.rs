@@ -815,27 +815,56 @@ pub async fn enroll_contact(
     // the person and the runner would send on the next tick, which is exactly the "we stopped it, then
     // it started again" experience that turns a complaint into a blocklisting.
     if entity_type == "contact" {
-        let found = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
+        // ── WHAT THIS LADDER NEEDS IN ORDER TO REACH THE PERSON (kanban t_1a2adb8e) ─────────────
+        // This door used to demand an address before it had looked at a single step, so a phone-only
+        // lead — a missed-call lead, a dispatcher lead, exactly the audience a text sequence is for —
+        // was refused from a campaign made entirely of texts. The requirement now follows the
+        // channels the LADDER actually uses: mail needs a mailbox, a text needs a number, and the
+        // refusal names the one that is missing.
+        let (needs_email, needs_sms): (bool, bool) = sqlx::query_as(
+            "SELECT COALESCE(bool_or(channel = 'email'), false),
+                    COALESCE(bool_or(channel = 'sms'), false)
+               FROM email_campaign_steps
+              WHERE campaign_id = $1 AND phase = 'ladder'",
         )
-        .bind(r.entity_id)
-        .bind(tid)
-        .fetch_optional(&s.db)
+        .bind(id)
+        .fetch_one(&s.db)
         .await?;
-        let Some(maybe_email) = found else {
+
+        let found: Option<(Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT email, phone FROM contacts WHERE id = $1 AND tenant_id = $2")
+                .bind(r.entity_id)
+                .bind(tid)
+                .fetch_optional(&s.db)
+                .await?;
+        let Some((maybe_email, maybe_phone)) = found else {
             return Err(AppError::NotFound("Contact".into()));
         };
-        let Some(address) = maybe_email.filter(|e| e.contains('@')) else {
+        let address = maybe_email.filter(|e| e.contains('@'));
+        let has_phone = maybe_phone
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|p| !p.is_empty());
+        if needs_email && address.is_none() {
             return Err(AppError::Validation(
                 "that contact has no email address, so a campaign cannot reach them".into(),
             ));
-        };
-        if crate::mail_compliance::campaign_opted_out(&s.db, tid, &address, id).await {
+        }
+        if needs_sms && !has_phone {
             return Err(AppError::Validation(
-                "that address has unsubscribed from this campaign — enrolling them again would \
-                 restart mail they asked to stop"
-                    .into(),
+                "that contact has no phone number, so a text step cannot reach them".into(),
             ));
+        }
+        // An opt-out is recorded against an ADDRESS, so there is nothing to look up for a phone-only
+        // lead; the runner applies the same address-keyed rule at send time for anyone who has one.
+        if let Some(address) = address.as_deref() {
+            if crate::mail_compliance::campaign_opted_out(&s.db, tid, address, id).await {
+                return Err(AppError::Validation(
+                    "that address has unsubscribed from this campaign — enrolling them again would \
+                     restart mail they asked to stop"
+                        .into(),
+                ));
+            }
         }
     }
 
