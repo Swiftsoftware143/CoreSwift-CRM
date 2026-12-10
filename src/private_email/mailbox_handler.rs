@@ -642,6 +642,45 @@ fn expression_selects_domain(expression: &str, domain: &str) -> bool {
         .any(|token| token.eq_ignore_ascii_case(domain))
 }
 
+/// The same expression with `domain` added to its recipient pattern.
+///
+/// WHY (kanban t_50052e9e): Mailgun's route quota is per ACCOUNT and small (measured live
+/// 2026-12-10: 5, already full). A domain that is missing from the fleet's one catch-all route
+/// therefore cannot be served by CREATING a route — the provider answers "Routes quota (5) is
+/// exceeded (HTTP 400)" and no inbox can be made on that domain at all. The catch-all already
+/// forwards every fleet domain to this receiver, and adding this domain to its expression is the
+/// write that actually makes mail for it arrive, at no quota cost.
+///
+/// Only the two shapes this fleet writes are widened — `.*@(a|b)` and `.*@a`. Anything else
+/// (an exact address, a pattern with no `.*@` prefix) answers `None`, and the caller falls back to
+/// its previous behaviour rather than writing a route it does not understand.
+fn widen_expression(expression: &str, domain: &str) -> Option<String> {
+    let escaped = domain.replace('.', r"\.");
+    let open = expression.find('"')?;
+    let close = expression.rfind('"')?;
+    if close <= open + 1 {
+        return None;
+    }
+    let pattern = &expression[open + 1..close];
+    let rest = pattern.strip_prefix(".*@")?;
+    if rest
+        .trim_matches(|c| matches!(c, '(' | ')' | '|' | ' '))
+        .is_empty()
+    {
+        return None;
+    }
+    let widened = match rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+        Some(inner) => format!(".*@({}|{})", inner, escaped),
+        None => format!(".*@({}|{})", rest, escaped),
+    };
+    Some(format!(
+        "{}{}{}",
+        &expression[..open + 1],
+        widened,
+        &expression[close..]
+    ))
+}
+
 /// Ensure this domain has ONE inbound route forwarding to [`inbound_webhook_url`].
 ///
 /// Routes are per DOMAIN, not per mailbox, and Mailgun's route quota is small (measured 2026-11-10:
@@ -728,36 +767,91 @@ async fn ensure_mailgun_route(
 
     // A route that selects this domain but forwards elsewhere is the pre-fix shape: repair it in
     // place rather than adding a competing route.
-    let repair_id = routes.iter().find(|r| selects(r)).and_then(route_id);
+    let repair = routes.iter().find(|r| selects(r));
 
-    let form = [
-        ("priority", "10"),
-        ("description", description.as_str()),
-        ("expression", expression.as_str()),
-        ("action", forward_action.as_str()),
-    ];
-    let resp = match &repair_id {
+    // ── THE QUOTA ARM (kanban t_50052e9e) ────────────────────────────────────────────────────────
+    // The account's route quota is full (5), so a domain missing from the catch-all cannot be
+    // served by POSTing a sixth route: Mailgun refuses with "Routes quota (5) is exceeded" and NO
+    // customer can add a mailbox. The catch-all already forwards this fleet's domains here, so the
+    // write that actually delivers is adding this domain to its expression — one PUT, no slot.
+    // Widest expression first: that is the fleet catch-all, never a single-domain route that
+    // merely happens to forward here.
+    let widen: Option<(usize, &serde_json::Value, String)> = routes
+        .iter()
+        .filter(|r| forwards_here(r) && !selects(r))
+        .filter_map(|route| {
+            let expression = route.get("expression").and_then(|e| e.as_str())?;
+            let widened = widen_expression(expression, domain)?;
+            Some((expression.matches('|').count(), route, widened))
+        })
+        .max_by_key(|(bars, _, _)| *bars);
+
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let target = match (repair, &widen) {
+        // Repair in place: this domain's own route points at a dead receiver.
+        (Some(route), _) => {
+            fields.push(("priority".into(), "10".into()));
+            fields.push(("description".into(), description.clone()));
+            fields.push(("expression".into(), expression.clone()));
+            fields.push(("action".into(), forward_action.clone()));
+            route_id(route)
+        }
+        // Widen the covering route: keep ITS priority, description and actions untouched, and add
+        // only this domain — the update replaces actions, so they are sent back byte for byte.
+        (None, Some((_, route, widened))) => {
+            if let Some(priority) = route.get("priority").and_then(|p| p.as_u64()) {
+                fields.push(("priority".into(), priority.to_string()));
+            }
+            if let Some(desc) = route.get("description").and_then(|d| d.as_str()) {
+                if !desc.trim().is_empty() {
+                    fields.push(("description".into(), desc.to_string()));
+                }
+            }
+            fields.push(("expression".into(), widened.clone()));
+            for action in route
+                .get("actions")
+                .and_then(|a| a.as_array())
+                .into_iter()
+                .flatten()
+            {
+                if let Some(action) = action.as_str() {
+                    fields.push(("action".into(), action.to_string()));
+                }
+            }
+            route_id(route)
+        }
+        // Nothing to reuse: only a domain with no covering route at all gets a new one.
+        (None, None) => {
+            fields.push(("priority".into(), "10".into()));
+            fields.push(("description".into(), description.clone()));
+            fields.push(("expression".into(), expression.clone()));
+            fields.push(("action".into(), forward_action.clone()));
+            None
+        }
+    };
+
+    let resp = match &target {
         Some(route_id) => client
             .put(format!("{}/v3/routes/{}", base_url, route_id))
             .basic_auth("api", Some(api_key))
-            .form(&form)
+            .form(&fields)
             .send()
             .await
             .map_err(|e| format!("Mailgun route update failed: {}", e))?,
         None => client
             .post(format!("{}/v3/routes", base_url))
             .basic_auth("api", Some(api_key))
-            .form(&form)
+            .form(&fields)
             .send()
             .await
             .map_err(|e| format!("Mailgun route creation failed: {}", e))?,
     };
 
     if !resp.status().is_success() {
-        let action = if repair_id.is_some() {
-            "update"
-        } else {
-            "creation"
+        let action = match (target.is_some(), &widen) {
+            (true, _) if repair.is_some() => "update",
+            (true, _) => "widening",
+            (false, _) => "creation",
         };
         return Err(format!(
             "Mailgun refused the inbound route {} for {}: {}",
@@ -767,5 +861,45 @@ async fn ensure_mailgun_route(
         ));
     }
 
-    Ok(repair_id.unwrap_or_default())
+    Ok(target.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod route_expression_tests {
+    use super::{expression_selects_domain, widen_expression};
+
+    /// The fleet's catch-all, verbatim in shape.
+    const CATCH_ALL: &str =
+        r#"match_recipient(".*@(swiftsoftware\.net|zaarhub\.com|funnelswift\.net)")"#;
+
+    #[test]
+    fn selects_reads_the_alternation() {
+        assert!(expression_selects_domain(CATCH_ALL, "zaarhub.com"));
+        assert!(!expression_selects_domain(CATCH_ALL, "coreswiftcrm.com"));
+    }
+
+    #[test]
+    fn widens_an_alternation_without_losing_a_domain() {
+        let widened = widen_expression(CATCH_ALL, "coreswiftcrm.com").expect("widenable");
+        assert_eq!(
+            widened,
+            r#"match_recipient(".*@(swiftsoftware\.net|zaarhub\.com|funnelswift\.net|coreswiftcrm\.com)")"#
+        );
+        assert!(expression_selects_domain(&widened, "coreswiftcrm.com"));
+        assert!(expression_selects_domain(&widened, "zaarhub.com"));
+        assert!(!expression_selects_domain(&widened, "coreswiftcrmXcom"));
+    }
+
+    #[test]
+    fn widens_a_single_domain_pattern() {
+        let widened = widen_expression(r#"match_recipient(".*@zaarhub\.com")"#, "a.b.com")
+            .expect("widenable");
+        assert_eq!(widened, r#"match_recipient(".*@(zaarhub\.com|a\.b\.com)")"#);
+    }
+
+    #[test]
+    fn refuses_a_shape_it_does_not_understand() {
+        assert!(widen_expression(r#"match_recipient("support@zaarhub\.com")"#, "x.com").is_none());
+        assert!(widen_expression(r#"match_header("x", "y")"#, "x.com").is_none());
+    }
 }
