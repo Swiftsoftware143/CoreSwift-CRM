@@ -736,18 +736,20 @@ pub async fn logout(
 
     let claims = middleware::verify_token(token, &state.config.jwt_secret)?;
 
-    // Blacklist token in Redis for remaining expiry
+    // Blacklist token in Redis for remaining expiry. An absent cache (the dbfree route proof)
+    // behaves exactly like an unreachable one: the write is skipped and logout still answers.
     let now = Utc::now().timestamp() as usize;
     if claims.exp > now {
         let ttl = claims.exp - now;
-        let mut conn = state.redis.clone();
-        let _: Result<(), _> = redis::cmd("SET")
-            .arg(&[format!("blacklist:{}", token)])
-            .arg("1")
-            .arg("EX")
-            .arg(ttl)
-            .query_async(&mut conn)
-            .await;
+        if let Some(mut conn) = state.redis.clone() {
+            let _: Result<(), _> = redis::cmd("SET")
+                .arg(&[format!("blacklist:{}", token)])
+                .arg("1")
+                .arg("EX")
+                .arg(ttl)
+                .query_async(&mut conn)
+                .await;
+        }
     }
 
     Ok(Json(json!({"message": "Logged out successfully"})))

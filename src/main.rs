@@ -138,7 +138,12 @@ use tracing_subscriber::EnvFilter;
 #[derive(Clone)]
 pub struct AppState {
     pub db: sqlx::PgPool,
-    pub redis: redis::aio::ConnectionManager,
+    /// The Redis connection manager. `None` exists in exactly ONE boot mode — the dbfree route
+    /// proof (`crm-swift check-routes`, kanban t_6edaed8c) — where the graph is constructed with
+    /// no database, no cache and no socket at all. No handler runs in that mode, and every caller
+    /// treats an absent cache exactly like an unreachable one (the documented fail-open for the
+    /// logout blacklist), so serving code never depends on this being `Some`.
+    pub redis: Option<redis::aio::ConnectionManager>,
     pub config: config::AppConfig,
     /// Built ONCE at startup and shared. Measured 2026-10-02: `RateLimiterState` was defined and its
     /// middlewares written, but NOTHING ever constructed it and it was not on the state — so the
@@ -156,6 +161,33 @@ impl std::fmt::Debug for AppState {
         f.debug_struct("AppState")
             .field("config", &self.config)
             .finish()
+    }
+}
+
+impl AppState {
+    /// The state the ROUTE PROOF builds the graph with (kanban t_6edaed8c).
+    ///
+    /// Real config, LAZY pools (sqlx dials nothing until the first acquire, and `build_router`
+    /// acquires nothing), NO Redis handle, no bucket — and the synthetic install tenant
+    /// (`Uuid::nil()`) as the only tenant this state could ever name, because a host running a
+    /// deploy proof has no customer workspace to act as. Constructing the graph through this state
+    /// runs no query and opens no listener, which is what lets `bin/deploy-app.sh` step 0f run the
+    /// boot proof with `DATABASE_URL` pointed at an UNREACHABLE endpoint: a graph that panics is
+    /// refused BEFORE any migration has touched the live schema, so the previous image can still
+    /// start (the rollback path this card exists to keep open).
+    pub fn dbfree_for_route_proof(config: &config::AppConfig) -> Self {
+        let install_tenant = uuid::Uuid::nil();
+        tracing::info!(
+            install_tenant = %install_tenant,
+            "route proof: dbfree state — lazy pools (no dial), no redis, no listener"
+        );
+        Self {
+            db: crate::db::lazy_pool(&config.database_url, config.db_max_connections),
+            redis: None,
+            rate_limiter: crate::rate_limiter::RateLimiterState::from_config(config),
+            config: config.clone(),
+            r2: None,
+        }
     }
 }
 
@@ -224,6 +256,57 @@ async fn main() -> anyhow::Result<()> {
 
     // Load environment variables
     let config = config::AppConfig::from_env()?;
+
+    // -- DEPLOY GATE: prove the ROUTER GRAPH with NO database (kanban t_6b91f406, t_6edaed8c) ---
+    //   crm-swift check-routes
+    //
+    // An overlapping mount compiles clean and panics while axum CONSTRUCTS the router
+    // ("Overlapping method route. Handler for PATCH /api/v1/templates/:id already exists") -- the
+    // container then restart-loops and answers 502 with every cargo gate green. This mode builds
+    // the exact graph the server would serve and exits: no listener, no background worker, no
+    // outbound tick, NO QUERY.
+    //
+    // MEASURED DEFECT this arm used to carry (t_6edaed8c): it sat AFTER the pools connected and
+    // AFTER `sqlx::migrate!`, so every probe run applied pending migrations to the LIVE database
+    // from the host -- and a graph that then panicked refused the deploy with the schema ALREADY
+    // advanced, leaving the previous image unable to start (sqlx VersionMissing) and no rollback
+    // path. It now sits BEFORE the first `db::connect*` and before any migration, and builds the
+    // state through `AppState::dbfree_for_route_proof` (lazy pools that dial nothing, no Redis).
+    // `rules/bootproof/coreswiftcrm.sh` carries `# BOOTPROOF-CONTRACT: dbfree` and proves it with
+    // `DATABASE_URL` pointed at an unreachable endpoint, so "this probe touches no database" is a
+    // property of the artifact, not of a comment.
+    if std::env::args().nth(1).as_deref() == Some("check-routes") {
+        // POSITIVE CONTROL, on demand: mount the same path+method TWICE in a throwaway router and
+        // let axum refuse it. `rules/bootproof/<app>.sh` runs this first and requires a NON-ZERO
+        // exit: if axum ever stopped panicking on an overlap, the real-graph check below would be a
+        // vacuous green and the deploy would be trusting an instrument that cannot fire. Nothing
+        // reaches here without the explicit flag, so the server path is untouched.
+        if std::env::args().any(|a| a == "--self-test-overlap") {
+            let _overlap = Router::<AppState>::new()
+                .route(
+                    "/bootproof-selftest/:id",
+                    axum::routing::patch(|| async { "a" }),
+                )
+                .route(
+                    "/bootproof-selftest/:id",
+                    axum::routing::patch(|| async { "b" }),
+                );
+            println!("SELFTEST-DID-NOT-PANIC");
+            return Ok(());
+        }
+        // THE REAL GRAPH of the artifact about to be baked, built from a state that cannot reach
+        // a socket: lazy pools (no dial until acquired, and nothing is acquired), no Redis, no
+        // bucket, the synthetic install tenant (`Uuid::nil()`). A panic here is an unwind out of
+        // `main`, so the process exits non-zero with the overlap on stderr -- what step 0f refuses.
+        let proof_state = AppState::dbfree_for_route_proof(&config);
+        let _graph = crate::tenant_context::run(
+            crate::tenant_context::Scope::Tenant(uuid::Uuid::nil()),
+            async move { build_router(proof_state) },
+        )
+        .await;
+        println!("ROUTES-OK");
+        return Ok(());
+    }
 
     // Connect to PostgreSQL with connection pooling
     let db = db::connect(
@@ -492,7 +575,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let state = AppState {
         db,
-        redis,
+        redis: Some(redis),
         rate_limiter: crate::rate_limiter::RateLimiterState::from_config(&config),
         config: config.clone(),
         r2,
@@ -578,43 +661,6 @@ async fn main() -> anyhow::Result<()> {
         config.console_rate_limit_per_minute,
         config.auth_rate_limit_per_minute
     );
-
-    // -- DEPLOY GATE: prove the ROUTER GRAPH without serving (kanban t_6b91f406) --------------
-    //   crm-swift check-routes
-    //
-    // An overlapping mount compiles clean and panics while axum CONSTRUCTS the router
-    // ("Overlapping method route. Handler for PATCH /api/v1/templates/:id already exists") -- the
-    // container then restart-loops and answers 502 with every cargo gate green. This mode builds
-    // the exact graph the server would serve and exits: no listener, no background worker, no
-    // outbound tick. bin/deploy-app.sh step 0f runs it against the artifact about to be baked and
-    // REFUSES the deploy when it does not print ROUTES-OK, so the class cannot reach a container.
-    // It runs after the pool/redis are connected (the graph carries that state) and after the
-    // migrations above -- the same boot prefix the server it is proofing would run. The only
-    // background task that can start before this return is the hourly client-portal upload sweep,
-    // which the real boot runs on the same database anyway, and no listener is ever bound.
-    if std::env::args().nth(1).as_deref() == Some("check-routes") {
-        // POSITIVE CONTROL, on demand: mount the same path+method TWICE in a throwaway router and
-        // let axum refuse it. `rules/bootproof/<app>.sh` runs this first and requires a NON-ZERO
-        // exit: if axum ever stopped panicking on an overlap, the real-graph check below would be a
-        // vacuous green and the deploy would be trusting an instrument that cannot fire. Nothing
-        // reaches here without the explicit flag, so the server path is untouched.
-        if std::env::args().any(|a| a == "--self-test-overlap") {
-            let _overlap = Router::<AppState>::new()
-                .route(
-                    "/bootproof-selftest/:id",
-                    axum::routing::patch(|| async { "a" }),
-                )
-                .route(
-                    "/bootproof-selftest/:id",
-                    axum::routing::patch(|| async { "b" }),
-                );
-            println!("SELFTEST-DID-NOT-PANIC");
-            return Ok(());
-        }
-        let _graph = build_router(state.clone());
-        println!("ROUTES-OK");
-        return Ok(());
-    }
 
     // kanban t_6b91f406: the graph is built by `build_router` (a pure function) so a deploy can
     // construct it WITHOUT serving -- `crm-swift check-routes` -- and refuse an overlapping mount
@@ -1006,11 +1052,15 @@ async fn ready_check(
         .is_ok();
 
     use redis::AsyncCommands;
-    let mut redis_conn = state.redis.clone();
-    let redis_ok: bool = redis_conn
-        .set::<&str, &str, String>("healthcheck", "ok")
-        .await
-        .is_ok();
+    // An absent cache (the dbfree route proof never serves) is NOT ready — same verdict as an
+    // unreachable one, and the honest answer for a readiness probe either way.
+    let redis_ok: bool = match state.redis.clone() {
+        Some(mut redis_conn) => redis_conn
+            .set::<&str, &str, String>("healthcheck", "ok")
+            .await
+            .is_ok(),
+        None => false,
+    };
 
     if db_ok && redis_ok {
         (

@@ -117,6 +117,21 @@ pub async fn connect(
     Ok(pool)
 }
 
+/// The same pool SHAPE as [`connect`], built LAZILY (kanban t_6edaed8c): sqlx dials no server
+/// until the first acquire, so a route proof can construct the app state with an UNREACHABLE
+/// `DATABASE_URL` and still exercise the exact pool configuration the server runs (same connect
+/// options, same per-checkout tenant scope hooks). Used only by `AppState::dbfree_for_route_proof`.
+pub fn lazy_pool(database_url: &str, max_connections: u32) -> PgPool {
+    PgPoolOptions::new()
+        .min_connections(0)
+        .max_connections(max_connections.max(1))
+        .after_connect(|conn, _meta| Box::pin(async move { apply_scope(conn).await }))
+        .before_acquire(|conn, _meta| {
+            Box::pin(async move { apply_scope(conn).await.map(|()| true) })
+        })
+        .connect_lazy_with(connect_options(database_url))
+}
+
 /// The OWNER pool: `MIGRATION_DATABASE_URL` (the role that owns the tables), falling back to
 /// `DATABASE_URL` when no split is configured. Used for `sqlx::migrate!` and the boot repair
 /// passes. The owning role carries DDL and bypasses RLS by privilege, so it must never serve a

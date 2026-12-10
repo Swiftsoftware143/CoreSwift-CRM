@@ -86,22 +86,25 @@ pub async fn authenticate_bearer(state: &AppState, token: &str) -> Result<Claims
     // every authenticated request out of the app, and the JWT is still signature- and
     // expiry-checked regardless.
     {
-        let mut conn = state.redis.clone();
-        let check = tokio::time::timeout(
-            std::time::Duration::from_millis(250),
-            redis::cmd("GET")
-                .arg(format!("blacklist:{token}"))
-                .query_async::<Option<String>>(&mut conn),
-        )
-        .await;
-        match check {
-            Ok(Ok(Some(_))) => {
-                tracing::warn!("rejected a blacklisted (logged-out) token");
-                return Err(AppError::Unauthorized);
+        if let Some(mut conn) = state.redis.clone() {
+            let check = tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                redis::cmd("GET")
+                    .arg(format!("blacklist:{token}"))
+                    .query_async::<Option<String>>(&mut conn),
+            )
+            .await;
+            match check {
+                Ok(Ok(Some(_))) => {
+                    tracing::warn!("rejected a blacklisted (logged-out) token");
+                    return Err(AppError::Unauthorized);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, "blacklist lookup failed; allowing request")
+                }
+                Err(_) => tracing::warn!("blacklist lookup timed out; allowing request"),
             }
-            Ok(Ok(None)) => {}
-            Ok(Err(e)) => tracing::warn!(error = %e, "blacklist lookup failed; allowing request"),
-            Err(_) => tracing::warn!("blacklist lookup timed out; allowing request"),
         }
     }
 

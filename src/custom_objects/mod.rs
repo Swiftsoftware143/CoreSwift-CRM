@@ -120,17 +120,18 @@ pub async fn authenticate(
         // workspace, a deleted/disabled user, and a session minted before the account's last password
         // change all answer 401 — exactly as they do on every other route.
         {
-            let mut conn = state.redis.clone();
-            let check = tokio::time::timeout(
-                std::time::Duration::from_millis(250),
-                redis::cmd("GET")
-                    .arg(format!("blacklist:{token}"))
-                    .query_async::<Option<String>>(&mut conn),
-            )
-            .await;
-            if let Ok(Ok(Some(_))) = check {
-                tracing::warn!("custom_objects: rejected a blacklisted (logged-out) token");
-                return AppError::Unauthorized.into_response();
+            if let Some(mut conn) = state.redis.clone() {
+                let check = tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    redis::cmd("GET")
+                        .arg(format!("blacklist:{token}"))
+                        .query_async::<Option<String>>(&mut conn),
+                )
+                .await;
+                if let Ok(Ok(Some(_))) = check {
+                    tracing::warn!("custom_objects: rejected a blacklisted (logged-out) token");
+                    return AppError::Unauthorized.into_response();
+                }
             }
         }
 

@@ -303,17 +303,18 @@ impl Resolver {
             .map_err(|_| AuthError::Invalid)?;
 
         {
-            let mut conn = self.state.redis.clone();
-            let check = tokio::time::timeout(
-                std::time::Duration::from_millis(250),
-                redis::cmd("GET")
-                    .arg(format!("blacklist:{token}"))
-                    .query_async::<Option<String>>(&mut conn),
-            )
-            .await;
-            if let Ok(Ok(Some(_))) = check {
-                tracing::warn!("mcp door: rejected a blacklisted (logged-out) token");
-                return Err(AuthError::Revoked);
+            if let Some(mut conn) = self.state.redis.clone() {
+                let check = tokio::time::timeout(
+                    std::time::Duration::from_millis(250),
+                    redis::cmd("GET")
+                        .arg(format!("blacklist:{token}"))
+                        .query_async::<Option<String>>(&mut conn),
+                )
+                .await;
+                if let Ok(Ok(Some(_))) = check {
+                    tracing::warn!("mcp door: rejected a blacklisted (logged-out) token");
+                    return Err(AuthError::Revoked);
+                }
             }
         }
 
