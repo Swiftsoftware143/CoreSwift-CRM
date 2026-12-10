@@ -480,7 +480,12 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         .bind(&to_address)
         .bind(subject_text.as_deref())
         .bind(&body_text)
-        .bind(automation_domain.as_deref())
+        // An SMS row carries no email automation domain: it did not go through the mail lane.
+        .bind(if is_sms {
+            None
+        } else {
+            automation_domain.as_deref()
+        })
         .bind(serde_json::json!({
             "campaign_id": d.campaign_id,
             "campaign_name": d.campaign_name,
