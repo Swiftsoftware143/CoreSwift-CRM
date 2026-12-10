@@ -1024,7 +1024,13 @@ function bkDetailPanel() {
   html += bkFormPanel();
   html += bkManualPanel(res);
   if (cal.kind === 'appointment') html += bkHoursPanel();
-  if (cal.kind !== 'appointment') { html += bkSlotsPanel(res); setTimeout(bkLoadSlotInventory, 0); }
+  // ONLY AN INVENTORY CALENDAR HAS DATED POSITIONS TO GENERATE (2026-12-10). An appointment is
+  // booked from weekly hours and a date-range calendar is booked by picking a start and an end
+  // date, so the generator panel offered a button the server refuses ("slots can only be generated
+  // on inventory calendars") on the kind where it could never work. date_range now says what it
+  // actually does instead of showing a dead button.
+  if (cal.kind === 'inventory') { html += bkSlotsPanel(res); setTimeout(bkLoadSlotInventory, 0); }
+  if (cal.kind === 'date_range') html += bkDateRangePanel();
   html += bkBundlePanel(bundles);
   html += bkNotifyPanel();
   // The message a customer receives, beside the settings that decide who hears about a booking.
@@ -1919,6 +1925,24 @@ function bkDeleteField(id) {
  * calendar's own address and each sending domain — with one destination box each. A sending domain opens
  * to nothing at all without one, which is exactly what looks broken to whoever types it.
  */
+/**
+ * bkDateRangePanel — what a DATE-RANGE calendar actually offers (2026-12-10).
+ *
+ * This kind is sold by the day: the customer picks a start and an end date on the booking page and
+ * each open day is filled from the position's capacity. There are no dated positions to publish, so
+ * the generator panel that used to render here (and whose button the server refuses with "slots can
+ * only be generated on inventory calendars") is replaced by this explanation. No controls: price and
+ * capacity live in the position card above, and the dates come from the calendar itself.
+ */
+function bkDateRangePanel() {
+  return '<div class="card" style="margin-bottom:18px" data-booking-role="date-range-note">' +
+    '<h3 style="margin-top:0">How this calendar is booked</h3>' +
+    '<p class="muted" style="margin-top:-6px">Your customer picks a start date and an end date on your booking page, ' +
+      'and each open day is sold from the position’s capacity and price. ' +
+      'There are no dated positions to generate for this kind — dates are open as soon as a position exists and is priced.</p>' +
+    '</div>';
+}
+
 function bkRedirectPanel() {
   return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Where your addresses send visitors</h3>' +
     '<p class="muted" style="margin-top:-6px">Anyone who opens one of these addresses is sent to the destination you set. ' +

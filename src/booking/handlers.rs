@@ -1890,10 +1890,20 @@ fn bookable_verdict(
     if resources <= 0 {
         needs.push("a bookable position");
     }
-    let availability_ok = if kind == "appointment" {
-        hour_rules > 0
-    } else {
-        open_slots > 0
+    let availability_ok = match kind {
+        "appointment" => hour_rules > 0,
+        // A DATE-RANGE CALENDAR IS SOLD BY THE DAY, NOT BY A DATED POSITION (2026-12-10). Its
+        // availability is derived in `service::availability` from the calendar's own window and each
+        // position's capacity, so there is no slot row to publish and no weekly rule to set. Judging
+        // it on open SLOTS (the inventory rule) marked every date-range calendar unbookable for ever:
+        // measured live, a priced 30-day listing with one position answered
+        // `bookable=false / needs=["open dates"]` on the public page and offered "Generate the
+        // positions below" in the console — a button the server refuses with "slots can only be
+        // generated on inventory calendars" — while the same calendar sold a 7-day booking for
+        // $343.00 through the public API. The same reading feeds the list, the summary and the
+        // public page (`public_calendar`), so one predicate keeps every surface honest.
+        "date_range" => true,
+        _ => open_slots > 0,
     };
     if !availability_ok {
         needs.push(if kind == "appointment" {
@@ -2003,10 +2013,14 @@ pub async fn readiness(
     .bind(id)
     .fetch_one(&pool)
     .await?;
-    let availability_ok = if cal.kind == "appointment" {
-        hour_rules > 0
-    } else {
-        open_slots > 0
+    let availability_ok = match cal.kind.as_str() {
+        "appointment" => hour_rules > 0,
+        // date_range is sold by the day: open dates are derived from the calendar window and each
+        // position's capacity, so there is nothing to publish and no hours to set (see
+        // `bookable_verdict`). Without this the checklist told the operator to "Generate the
+        // positions below" — an action the server refuses for this kind.
+        "date_range" => true,
+        _ => open_slots > 0,
     };
 
     let tag_rules: i64 =
@@ -2022,21 +2036,36 @@ pub async fn readiness(
             .await
             .unwrap_or(0);
 
+    let availability_label = match cal.kind.as_str() {
+        "appointment" => "Opening hours are set",
+        "date_range" => "Dates are open for booking",
+        _ => "Open positions are published",
+    };
+    let availability_detail = if availability_ok {
+        match cal.kind.as_str() {
+            "appointment" => format!("{hour_rules} weekly window(s)"),
+            "date_range" => "Customers pick a start and an end date; each open day is sold from the position's capacity.".to_string(),
+            _ => format!("{open_slots} open position(s) ahead"),
+        }
+    } else if cal.kind == "appointment" {
+        "No weekly hours, so the calendar offers no times at all.".to_string()
+    } else {
+        "No open positions ahead, so a customer sees nothing to buy.".to_string()
+    };
+    let availability_action = match cal.kind.as_str() {
+        "appointment" => "Set the hours below.",
+        "date_range" => "Nothing to generate: set the price and capacity below.",
+        _ => "Generate the positions below.",
+    };
     let checks = json!([
         {"key": "resource", "done": active_resources > 0,
          "label": "A bookable resource exists",
          "detail": if active_resources > 0 { format!("{active_resources} bookable") } else { "Nothing to pick: the public page lists no positions.".to_string() },
          "action": "Add a resource below."},
         {"key": "availability", "done": availability_ok,
-         "label": if cal.kind == "appointment" { "Opening hours are set" } else { "Open positions are published" },
-         "detail": if availability_ok {
-             if cal.kind == "appointment" { format!("{hour_rules} weekly window(s)") } else { format!("{open_slots} open position(s) ahead") }
-         } else if cal.kind == "appointment" {
-             "No weekly hours, so the calendar offers no times at all.".to_string()
-         } else {
-             "No open positions ahead, so a customer sees nothing to buy.".to_string()
-         },
-         "action": if cal.kind == "appointment" { "Set the hours below." } else { "Generate the positions below." }},
+         "label": availability_label,
+         "detail": availability_detail,
+         "action": availability_action},
         {"key": "contact_rules", "done": tag_rules > 0 || list_rules > 0,
          "label": "A booking tags or lists the customer (optional)",
          "detail": if tag_rules + list_rules > 0 { format!("{} tag rule(s), {} list rule(s)", tag_rules, list_rules) } else { "Bookings will not reach automations, because nothing connects them to a tag or a list.".to_string() },
