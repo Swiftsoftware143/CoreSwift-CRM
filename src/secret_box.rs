@@ -13,6 +13,12 @@
 //! `migrations/075_provider_keys_sealed_guard.sql` makes the DATABASE refuse a plaintext value, so a
 //! future handler that forgets to seal fails loudly instead of quietly storing a live credential.
 //!
+//! `migrations/283_provider_secrets_guards.sql` extends the same posture to the two shapes a column
+//! CHECK could not reach before: the JSONB companion map (`provider_keys.secrets`, refused unless
+//! every value is empty or `enc:v1:`) and the retired global slot (`telnyx_config.api_key`, refused
+//! unless empty — a global row has no tenant id, so a value there could never be sealed). Both are
+//! added VALIDATED; the readers below are unchanged.
+//!
 //! `open()` NEVER fails: it returns the plaintext for a sealed value, transparently passes through a
 //! legacy PLAINTEXT value (rows written before this change, which the startup backfill then seals),
 //! and returns an empty string if a ciphertext cannot be authenticated. That is what makes the
