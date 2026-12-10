@@ -1937,7 +1937,7 @@ function bkDeleteField(id) {
 function bkDateRangePanel() {
   return '<div class="card" style="margin-bottom:18px" data-booking-role="date-range-note">' +
     '<h3 style="margin-top:0">How this calendar is booked</h3>' +
-    '<p class="muted" style="margin-top:-6px">Your customer picks a start date and an end date on your booking page, ' +
+    '<p class="muted" style="margin-top:-6px">Your client picks a start date and an end date on your booking page, ' +
       'and each open day is sold from the position’s capacity and price. ' +
       'There are no dated positions to generate for this kind — dates are open as soon as a position exists and is priced.</p>' +
     '</div>';

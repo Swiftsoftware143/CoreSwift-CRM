@@ -417,6 +417,28 @@ pub async fn create_plan_request(
     .await?
     .ok_or(AppError::Unauthorized)?;
 
+    // THE OPERATOR READS THIS NOTE, SO IT NAMES THE WORKSPACE THE WAY A PERSON DOES (2026-12-10).
+    // It used to interpolate the raw tenant UUID ("Workspace: f75b9828-…"), which is noise in the
+    // queue and in the alert mail — the operator cannot tell which customer asked, and David's rule
+    // is plain English with no ids anywhere he reads. The id stays on the ROW (the seat step reads
+    // it); the note carries the workspace's own name and slug, which is how it is named everywhere
+    // else in the console. A workspace with no name (possible only for machine-minted rows) falls
+    // back to its slug, and never to an id.
+    let workspace: Option<(String, String)> = sqlx::query_as(
+        "SELECT COALESCE(NULLIF(trim(name), ''), slug), COALESCE(slug, '') \
+           FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+    let workspace_line = match workspace {
+        Some((name, slug)) if !name.is_empty() && !slug.is_empty() => {
+            format!("Workspace: {name} ({slug})")
+        }
+        Some((name, _)) if !name.is_empty() => format!("Workspace: {name}"),
+        _ => "Workspace: (this workspace)".to_string(),
+    };
+
     let note = body
         .note
         .as_deref()
@@ -447,7 +469,7 @@ pub async fn create_plan_request(
         "A signed-in workspace asked for the {plan_name} plan ({plan_slug}) from Plans & Billing. \
          Nothing was charged: self-serve checkout is not open on this installation, so the switch \
          has to be made by the CoreSwift team.\n\nPlan: {plan_name} ({plan_slug})\n{price_line}\n\
-         Workspace: {tenant_id}\nRequested by: {who} <{email}>"
+         {workspace_line}\nRequested by: {who} <{email}>"
     );
     if let Some(n) = &note {
         message.push_str(&format!("\n\nNote from the customer: {n}"));
