@@ -135,8 +135,23 @@ async function loadLeadTaskBar() {
       '<p class="config-desc" style="margin:10px 0 0">The engine\'s own bands: interested up to 39, ' +
       'qualified 40\u201369, hot 70\u201389, sold 90 and above. The default bar is 70, the start of hot.</p>';
   } catch (e) {
-    el.innerHTML = '<p style="color:var(--error)">Could not read the hot-lead bar: ' +
-      escapeHtml(planGateText(e)) + '</p>';
+    // A plan gate is not a failure (measured live 2026-12-10 on a Free workspace): this catch used to
+    // paint the gate's own sentence in the ERROR colour as "Could not read the hot-lead bar: AI scoring
+    // is not available on your current plan…", so the exact customer the upgrade path exists for was
+    // told the screen was broken. Every other gated screen in this console answers a 402 with a plain
+    // note and a way to the price list (modules/rules.js does it in a card), so the bar does the same;
+    // only a real read failure keeps the red frame.
+    if (e && e.planGate) {
+      el.innerHTML = '<p style="color:var(--text-secondary);margin:0">\uD83D\uDD12 ' +
+        escapeHtml(planGateText(e)) + '</p>' +
+        '<p style="color:var(--text-secondary);font-size:13px;margin:8px 0 0">Follow-ups you add ' +
+        'yourself keep working on every plan \u2014 this bar only decides when the scoring engine ' +
+        'raises one automatically.</p>' +
+        '<button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="openUpgradeModal()">See plans</button>';
+    } else {
+      el.innerHTML = '<p style="color:var(--error)">Could not read the hot-lead bar: ' +
+        escapeHtml(planGateText(e)) + '</p>';
+    }
   }
 }
 
