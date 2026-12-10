@@ -115,6 +115,11 @@ pub struct Runtime {
     /// True when the PLATFORM's credential answered (no key of the workspace's own) — this spends
     /// the platform's money, and is recorded as such.
     pub on_platform: bool,
+    /// True when this base URL came from the WORKSPACE's own `provider_keys` row (only the Custom
+    /// provider may set one) on a NON-owner workspace. Those calls are tenant-supplied outbound and
+    /// get the S7 rules; the owner's own workspace is exempt because its custom endpoint is the
+    /// local model server beside this app (measured: http://127.0.0.1:8300/v1).
+    pub public_only: bool,
 }
 
 /// What the workspace chose, and the order in which its own providers will be tried.
@@ -248,6 +253,15 @@ pub async fn load(db: &PgPool, tenant_id: Uuid) -> Workspace {
             continue;
         }
 
+        // A base URL that came from the workspace's own row is TENANT-SUPPLIED outbound, so it gets
+        // the S7 rules at send time. The owner's workspace is exempt: its custom endpoint is the
+        // model server on this host.
+        let public_only = is_public_only(
+            row.and_then(|r| r.base_url.as_deref())
+                .map(|b| !b.trim().is_empty())
+                .unwrap_or(false),
+            owner,
+        );
         let base_url = row
             .and_then(|r| r.base_url.clone())
             .filter(|b| !b.trim().is_empty())
@@ -263,6 +277,7 @@ pub async fn load(db: &PgPool, tenant_id: Uuid) -> Workspace {
             model,
             base_url,
             on_platform,
+            public_only,
         });
     }
 
@@ -319,6 +334,13 @@ pub async fn runtime_for(db: &PgPool, tenant_id: Uuid, key: &str) -> Result<Runt
         ));
     }
 
+    let public_only = is_public_only(
+        row.as_ref()
+            .and_then(|r| r.base_url.as_deref())
+            .map(|b| !b.trim().is_empty())
+            .unwrap_or(false),
+        owner,
+    );
     let base_url = row
         .as_ref()
         .and_then(|r| r.base_url.clone())
@@ -348,6 +370,7 @@ pub async fn runtime_for(db: &PgPool, tenant_id: Uuid, key: &str) -> Result<Runt
         model,
         base_url,
         on_platform,
+        public_only,
     })
 }
 
@@ -360,14 +383,48 @@ pub struct Answer {
 
 fn http() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(
-            std::env::var("AI_PROVIDER_TIMEOUT_SECS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .unwrap_or(45),
-        ))
+        .timeout(ai_timeout())
         .build()
         .map_err(|e| format!("could not build an HTTP client: {}", e))
+}
+
+/// How long one provider call may take (the whole exchange, not just the dial).
+fn ai_timeout() -> std::time::Duration {
+    std::time::Duration::from_secs(
+        std::env::var("AI_PROVIDER_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(45),
+    )
+}
+
+/// The S7 decision, in one place: a base URL that came from the WORKSPACE's own row is
+/// tenant-supplied outbound, unless the workspace is the owner's own.
+fn is_public_only(tenant_supplied: bool, owner: bool) -> bool {
+    tenant_supplied && !owner
+}
+
+/// The HTTP client for one provider call.
+///
+/// A workspace's OWN endpoint (only the Custom provider may set a base URL) is tenant-supplied
+/// outbound, so it goes through the S7 guard: https only, every resolved address checked, the
+/// validated address pinned so a name cannot rebind between the check and the socket, redirects off.
+/// The owner's own workspace keeps the plain client because its custom endpoint is the model server
+/// on this host, and the registry's own defaults (api.openai.com, the sibling bridge) are ours.
+async fn client_for(rt: &Runtime, url: &str) -> Result<reqwest::Client, String> {
+    if !rt.public_only {
+        return http();
+    }
+    crate::security::ssrf::pinned_client(url, ai_timeout())
+        .await
+        .map(|(_, client)| client)
+        .map_err(|e| {
+            let why = e.to_string().replace("webhook_url", "your custom endpoint");
+            format!(
+                "The custom endpoint was refused by the outbound guard, so nothing was sent: {}",
+                why
+            )
+        })
 }
 
 /// A provider's own error text, short enough to show a customer: the status line plus the first
@@ -434,7 +491,8 @@ async fn call_openai_shape(
         "stream": false
     });
 
-    let resp = http()?
+    let resp = client_for(rt, &url)
+        .await?
         .post(&url)
         .header("Authorization", format!("Bearer {}", key))
         .json(&payload)
@@ -479,7 +537,8 @@ async fn call_anthropic_shape(
         "messages": [{"role": "user", "content": user}]
     });
 
-    let resp = http()?
+    let resp = client_for(rt, &url)
+        .await?
         .post(&url)
         .header("x-api-key", key)
         .header("anthropic-version", "2023-06-01")
@@ -527,7 +586,8 @@ async fn call_gemini_shape(
         "generationConfig": {"maxOutputTokens": max_tokens, "temperature": 0.7}
     });
 
-    let resp = http()?
+    let resp = client_for(rt, &url)
+        .await?
         .post(&url)
         .header("x-goog-api-key", key)
         .json(&payload)
@@ -604,7 +664,8 @@ async fn call_bridge(
         "max_tokens": max_tokens
     });
 
-    let resp = http()?
+    let resp = client_for(rt, &url)
+        .await?
         .post(&url)
         .header("Authorization", format!("Bearer {}", token))
         .json(&payload)
@@ -637,4 +698,24 @@ async fn call_bridge(
         tokens_in: body["tokens_in"].as_i64().unwrap_or(0) as i32,
         tokens_out: body["tokens_out"].as_i64().unwrap_or(0) as i32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public_only;
+
+    #[test]
+    fn a_customer_custom_endpoint_is_public_only() {
+        // This is the case the guard exists for: a customer sets provider_keys.base_url.
+        assert!(is_public_only(true, false));
+    }
+
+    #[test]
+    fn the_owners_own_endpoint_and_registry_defaults_are_not() {
+        // The owner's custom endpoint is the model server on this host (http://127.0.0.1:8300/v1).
+        assert!(!is_public_only(true, true));
+        // A provider that the customer may NOT set a base URL for keeps the registry's own address.
+        assert!(!is_public_only(false, false));
+        assert!(!is_public_only(false, true));
+    }
 }

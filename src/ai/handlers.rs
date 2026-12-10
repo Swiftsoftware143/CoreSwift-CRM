@@ -1209,7 +1209,8 @@ pub async fn save_provider(
 
     // THE OWNER-ONLY DOOR, shut in the handler. The dropdown still shows it (with its sentence) so a
     // customer can read WHY, but a request that asks for it is refused here, not merely discouraged.
-    if provider.owner_only && !crate::ai::registry::is_owner_workspace(&s.db, tid).await {
+    let owner = crate::ai::registry::is_owner_workspace(&s.db, tid).await;
+    if provider.owner_only && !owner {
         return Err(AppError::ForbiddenReason(provider.owner_only_sentence()));
     }
 
@@ -1260,13 +1261,29 @@ pub async fn save_provider(
         .filter(|b| !b.is_empty())
     {
         Some(b) if provider.base_url_editable => {
-            if !(b.starts_with("http://") || b.starts_with("https://")) {
+            let trimmed = b.trim_end_matches('/').to_string();
+            if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
                 return Err(AppError::Validation(
                     "The base URL must start with http:// or https:// — that is where the app will send the request."
                         .into(),
                 ));
             }
-            Some(b.trim_end_matches('/').to_string())
+            // A CUSTOMER's endpoint is public outbound: https only, and never an address inside this
+            // deployment. The owner's own workspace is the one exemption — its custom endpoint is the
+            // model server on this host (measured: http://127.0.0.1:8300/v1).
+            if !owner {
+                if !trimmed.starts_with("https://") {
+                    return Err(AppError::Validation(
+                        "Your custom endpoint must use https:// — the app sends your key there, so a plain http address is refused."
+                            .into(),
+                    ));
+                }
+                if let Err(e) = crate::security::ssrf::check_url(&trimmed) {
+                    let why = e.to_string().replace("webhook_url", "your custom endpoint");
+                    return Err(AppError::Validation(why));
+                }
+            }
+            Some(trimmed)
         }
         Some(_) => existing.as_ref().and_then(|(_, b, _)| b.clone()),
         None => existing.as_ref().and_then(|(_, b, _)| b.clone()),
@@ -1274,7 +1291,7 @@ pub async fn save_provider(
 
     if provider.key == "custom" && base_url.as_deref().unwrap_or("").is_empty() {
         return Err(AppError::Validation(
-            "Give the custom endpoint's base URL (for example http://127.0.0.1:8080/v1) and the model it serves."
+            "Give the custom endpoint's base URL (a public https address, for example https://ai.example.com/v1) and the model it serves."
                 .into(),
         ));
     }

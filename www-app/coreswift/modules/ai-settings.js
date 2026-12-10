@@ -144,8 +144,8 @@ function aiSetFields() {
   if (item.base_url_editable) {
     html += '<div class="form-group"><label for="aiSetBaseUrl">Base URL</label>' +
       '<input type="text" id="aiSetBaseUrl" value="' + escapeHtmlAttr(item.workspace_base_url || '') +
-      '" placeholder="http://127.0.0.1:8080/v1">' +
-      '<p class="form-hint">The address of an OpenAI-compatible server — your own llama.cpp, Ollama or vLLM host.</p></div>';
+      '" placeholder="https://ai.example.com/v1">' +
+      '<p class="form-hint">The address of an OpenAI-compatible server — your own llama.cpp, Ollama or vLLM host. It must be reachable from the internet over https: the app will not call an address inside its own network.</p></div>';
   }
 
   if (item.key_required) {

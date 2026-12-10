@@ -1640,7 +1640,8 @@ POST /api/public/contact</pre>
     <p>AI steps run on <strong>your own</strong> AI key, added under <strong>Settings &rarr; AI</strong>. That screen lists every
       major provider &mdash; Claude (Anthropic), OpenAI, DeepSeek, Kimi (Moonshot), Gemini, Grok (xAI), Mistral, Groq,
       OpenRouter, Together and Perplexity &mdash; plus a <strong>Custom / local model</strong> entry for any OpenAI-compatible
-      server you run yourself (a llama.cpp host, for instance). Pick one, paste its key, press <strong>Test</strong> and the
+      server you run yourself (a llama.cpp host, for instance). It has to be reachable from the internet over https &mdash;
+      the app sends your key there, so it refuses a plain http address and any address inside its own network. Pick one, paste its key, press <strong>Test</strong> and the
       provider answers one real sentence before you rely on it.
       We do not resell AI credits and we add no markup: your provider bills you directly at their price, so the few steps that
       need AI cost you what they cost. Every call is listed &mdash; with its tokens and whether your key or ours paid &mdash; on
