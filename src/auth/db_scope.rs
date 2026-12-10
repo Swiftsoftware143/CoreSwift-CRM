@@ -95,7 +95,23 @@ pub async fn db_scope_middleware(
             }
         }
 
-        // An unreadable credential fails closed; the boundary answers 401.
+        // An unreadable credential on a PROTECTED route fails closed; the boundary answers 401
+        // anyway. On a PUBLIC route it must not change the answer: the same request with NO
+        // header runs in the SERVICE scope (below), so a browser holding a stale/expired token —
+        // an everyday state after a session expires — would otherwise get the fail-closed scope.
+        // Measured live 2026-12-10: POST /api/v1/auth/register with a garbage Bearer header read
+        // zero rows for the duplicate-email pre-check and then answered 500 "Database error"
+        // (`new row violates row-level security policy for table "tenants"`) instead of the
+        // plain-English "you already have an account" refusal. Scope is decided by the PATH and
+        // its route policy, never by whether the caller happened to send a broken credential.
+        if !is_api_path(&path)
+            || route_policy::is_public_route(&path)
+            || route_policy::is_internal_route(&path)
+            || route_policy::is_dual_credential_route(&path)
+        {
+            return tenant_context::service(next.run(req)).await;
+        }
+
         return tenant_context::run(Scope::Deny, next.run(req)).await;
     }
 
