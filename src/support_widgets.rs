@@ -283,54 +283,95 @@ pub async fn create_widget(
         }
     }
 
-    // Auto-create inbox if none provided
-    let inbox_id = if let Some(iid) = req.inbox_id {
-        iid
-    } else {
-        let iid = Uuid::new_v4();
-        // Create a default inbox named after the widget. `auto_created` records that WE minted it,
-        // so DELETE /api/widgets/:id may retire it when the widget goes (card t_a6784da5); an inbox
+    // A WIDGET'S PUBLIC ADDRESS IS DERIVED FROM ITS NAME, and `(tenant_id, slug)` is UNIQUE. A
+    // customer naming a second widget the same thing (two sites, both called "Support") used to get a
+    // bare 500 "Database error" — and the auto-created inbox was already written, leaving an orphan
+    // with no widget (measured live 2026-12-10, probe-wg: CREATE#2 -> 500, one widget, two inboxes).
+    // Names are not addresses: the FIRST widget keeps the readable slug and a later twin gets `-2`,
+    // `-3`, … so the embed URL stays unique, stable and predictable.
+    let base = {
+        let s = req
+            .name
+            .to_lowercase()
+            .replace(|c: char| !c.is_alphanumeric() && c != '-', "-")
+            .trim_matches('-')
+            .to_string();
+        if s.is_empty() {
+            "widget".to_string()
+        } else {
+            s
+        }
+    };
+    let taken: Vec<String> =
+        sqlx::query_scalar("SELECT slug FROM support_widgets WHERE tenant_id = $1")
+            .bind(tid)
+            .fetch_all(&s.db)
+            .await?;
+    let mut slug = base.clone();
+    let mut n: i64 = 1;
+    while taken.iter().any(|t| t == &slug) {
+        n += 1;
+        slug = format!("{}-{}", base, n);
+    }
+
+    // The inbox and the widget commit TOGETHER, and a slug taken by a concurrent create is retried
+    // with the next suffix (23505 on `support_widgets_tenant_id_slug_key`). Before this, a refused
+    // create left its auto-created inbox behind as an orphan (2026-12-10).
+    let widget: SupportWidget = loop {
+        let mut tx = s.db.begin().await?;
+        // Auto-create inbox if none provided. `auto_created` records that WE minted it, so
+        // DELETE /api/widgets/:id may retire it when the widget goes (card t_a6784da5); an inbox
         // the operator made by hand through POST /api/widgets/inboxes is never touched.
-        sqlx::query(
-            "INSERT INTO ticket_inboxes (id, tenant_id, name, auto_created) VALUES ($1, $2, $3, true)",
-        )
+        let inbox_id = if let Some(iid) = req.inbox_id {
+            iid
+        } else {
+            let iid = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO ticket_inboxes (id, tenant_id, name, auto_created) VALUES ($1, $2, $3, true)",
+            )
             .bind(iid)
             .bind(tid)
             .bind(format!("{} Inbox", &req.name))
-            .execute(&s.db)
+            .execute(&mut *tx)
             .await?;
-        iid
+            iid
+        };
+        let id = Uuid::new_v4();
+        let inserted = sqlx::query_as::<_, SupportWidget>(
+            r#"INSERT INTO support_widgets (id, tenant_id, inbox_id, name, slug, theme_color, greeting, welcome_msg, position)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#,
+        )
+        .bind(id)
+        .bind(tid)
+        .bind(inbox_id)
+        .bind(&req.name)
+        .bind(&slug)
+        .bind(req.theme_color.as_deref().unwrap_or("#2563eb"))
+        .bind(req.greeting.as_deref().unwrap_or("How can we help?"))
+        .bind(req.welcome_msg.as_deref().unwrap_or("Thanks for reaching out! We'll get back to you shortly."))
+        .bind(req.position.as_deref().unwrap_or("bottom-right"))
+        .fetch_one(&mut *tx)
+        .await;
+        match inserted {
+            Ok(w) => {
+                tx.commit().await?;
+                break w;
+            }
+            Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {
+                // Rolled back, so the inbox minted in this attempt goes with it.
+                tx.rollback().await?;
+                n += 1;
+                if n > 200 {
+                    return Err(AppError::Conflict(
+                        "Could not find a free address for this widget name. Rename it and try again."
+                            .into(),
+                    ));
+                }
+                slug = format!("{}-{}", base, n);
+            }
+            Err(e) => return Err(e.into()),
+        }
     };
-
-    // Generate slug from name
-    let slug = req
-        .name
-        .to_lowercase()
-        .replace(|c: char| !c.is_alphanumeric() && c != '-', "-")
-        .trim_matches('-')
-        .to_string();
-    let slug = if slug.is_empty() {
-        "widget".to_string()
-    } else {
-        slug
-    };
-
-    let id = Uuid::new_v4();
-    let widget = sqlx::query_as::<_, SupportWidget>(
-        r#"INSERT INTO support_widgets (id, tenant_id, inbox_id, name, slug, theme_color, greeting, welcome_msg, position)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *"#,
-    )
-    .bind(id)
-    .bind(tid)
-    .bind(inbox_id)
-    .bind(&req.name)
-    .bind(&slug)
-    .bind(req.theme_color.as_deref().unwrap_or("#2563eb"))
-    .bind(req.greeting.as_deref().unwrap_or("How can we help?"))
-    .bind(req.welcome_msg.as_deref().unwrap_or("Thanks for reaching out! We'll get back to you shortly."))
-    .bind(req.position.as_deref().unwrap_or("bottom-right"))
-    .fetch_one(&s.db)
-    .await?;
 
     // Get tenant slug for embed URL
     let tenant_slug: String = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = $1")
