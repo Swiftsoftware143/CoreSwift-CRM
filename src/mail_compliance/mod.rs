@@ -543,6 +543,28 @@ async fn cannot_receive(db: &PgPool, addr: &str) -> Option<String> {
         "noreply-test",
     ];
     let local_lc = addr.split('@').next().unwrap_or("").to_ascii_lowercase();
+    // On OUR OWN sending domain the leading word alone is enough: no real customer of ours holds an
+    // address at the domain we send from, so `probe+123@`, `test@`, `qa-...@` are accounts WE made and
+    // mail to them can only bounce. `mail.example.com` is the sending subdomain of `example.com`; both
+    // count as ours. A customer's own domain is never judged this way.
+    let own_domain = std::env::var("EMAIL_FROM")
+        .ok()
+        .and_then(|f| {
+            f.rsplit_once('@')
+                .map(|(_, d)| d.trim().trim_end_matches('>').to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    let own_apex = own_domain.trim_start_matches("mail.").to_string();
+    const MADE_UP: [&str; 6] = ["probe", "test", "qa", "demo", "sample", "selftest"];
+    if !own_domain.is_empty()
+        && (domain == own_domain || domain == own_apex)
+        && MADE_UP.iter().any(|p| local_lc.starts_with(p))
+    {
+        return Some(format!(
+            "{addr} is a test account on our own domain — mail to it can only bounce"
+        ));
+    }
+
     if TEST_LOCAL.iter().any(|p| local_lc.starts_with(p)) {
         return Some(format!(
             "{addr} is a test address — proof harnesses must not send mail that bounces"
