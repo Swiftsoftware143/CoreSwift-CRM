@@ -11,6 +11,19 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+/// The statuses an outbound message can hold. Used to refuse a nonsense `?status=` filter instead of
+/// silently answering an empty page — an empty page reads as "nothing failed", which is the one wrong
+/// answer on a delivery panel.
+const KNOWN_MESSAGE_STATUSES: [&str; 7] = [
+    "pending",
+    "queued",
+    "sending",
+    "sent",
+    "failed",
+    "suppressed",
+    "cancelled",
+];
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
 pub struct OutboundMessage {
     pub id: Uuid,
@@ -82,32 +95,45 @@ pub async fn list_messages(
 
     let channel = p.get("channel").and_then(|v| v.as_str()).unwrap_or("");
 
-    let (msgs, total) = if !channel.is_empty() {
-        let m = sqlx::query_as::<_, OutboundMessage>(
-            "SELECT * FROM outbound_messages WHERE tenant_id = $1 AND channel = $2 ORDER BY created_at DESC LIMIT $3 OFFSET $4"
-        ).bind(tid).bind(channel).bind(per_page).bind(offset).fetch_all(&s.db).await?;
-        let t: i64 = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT COUNT(*) FROM outbound_messages WHERE tenant_id = $1 AND channel = $2",
-        )
-        .bind(tid)
-        .bind(channel)
-        .fetch_one(&s.db)
-        .await?
-        .unwrap_or(0);
-        (m, t)
-    } else {
-        let m = sqlx::query_as::<_, OutboundMessage>(
-            "SELECT * FROM outbound_messages WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3"
-        ).bind(tid).bind(per_page).bind(offset).fetch_all(&s.db).await?;
-        let t: i64 = sqlx::query_scalar::<_, Option<i64>>(
-            "SELECT COUNT(*) FROM outbound_messages WHERE tenant_id = $1",
-        )
-        .bind(tid)
-        .fetch_one(&s.db)
-        .await?
-        .unwrap_or(0);
-        (m, t)
-    };
+    // A STATUS FILTER (2026-12-10). The console's "Failed email sends" panel asks for exactly the rows a
+    // person can act on. Without this the panel could only pull the newest page and filter in the browser,
+    // so a failure older than that page stayed invisible — the same silent failure the panel exists to end.
+    // An unknown value is REFUSED rather than answered with an empty page, because "no rows" on a delivery
+    // panel reads as "nothing failed".
+    let status = p.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    if !status.is_empty() && !KNOWN_MESSAGE_STATUSES.contains(&status) {
+        return Err(AppError::BadRequest(format!(
+            "'{status}' is not a message status. Known: {}",
+            KNOWN_MESSAGE_STATUSES.join(", ")
+        )));
+    }
+
+    let msgs = sqlx::query_as::<_, OutboundMessage>(
+        "SELECT * FROM outbound_messages
+          WHERE tenant_id = $1
+            AND ($2 = '' OR channel = $2)
+            AND ($3 = '' OR status = $3)
+          ORDER BY created_at DESC LIMIT $4 OFFSET $5",
+    )
+    .bind(tid)
+    .bind(channel)
+    .bind(status)
+    .bind(per_page)
+    .bind(offset)
+    .fetch_all(&s.db)
+    .await?;
+    let total: i64 = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT COUNT(*) FROM outbound_messages
+          WHERE tenant_id = $1
+            AND ($2 = '' OR channel = $2)
+            AND ($3 = '' OR status = $3)",
+    )
+    .bind(tid)
+    .bind(channel)
+    .bind(status)
+    .fetch_one(&s.db)
+    .await?
+    .unwrap_or(0);
 
     Ok(Json(
         json!({"messages": msgs, "total": total, "page": page, "per_page": per_page}),

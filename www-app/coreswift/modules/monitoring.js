@@ -31,7 +31,7 @@ function fmtDate(v) {
 function monitoringShell() {
   return pageHeader('Monitoring', 'Account health signals and thresholds',
     '<button class="btn btn-primary btn-sm" onclick="monNewThreshold()">+ New Threshold</button> ' +
-    '<button class="btn btn-secondary btn-sm" onclick="loadMonitoringTab()">↻ Refresh</button>') +
+    '<button class="btn btn-secondary btn-sm" onclick="monRefresh()">↻ Refresh</button>') +
   '<div id="monHealthWrap"></div>' +
   // DELIVERY FAILURES (ARCHITECTURE.md v1 decision 3). A message that ran out of attempts is not "handled"
   // because the row says dead: it has to be visible to the person who can do something about it. This panel
@@ -48,6 +48,23 @@ function monitoringShell() {
   'step, not from where it stopped. A job that already succeeded cannot be retried.</p>\'); return false;">How this works</a>' +
   '</div>' +
   '<div id="dlvBody"><div class="loading-wrap"><div class="spinner"></div> Checking deliveries...</div></div></div>' +
+  // FAILED EMAIL SENDS (2026-12-10). The outbox above covers delivery JOBS (webhooks). Email leaves on a
+  // second lane, written by the mailer into `outbound_messages`, and its failures had no screen at all:
+  // a campaign or automation that could not send was recorded and then never spoken about. This panel is
+  // the email half — every failed send with the mailer's own reason and a Retry that re-queues it.
+  '<div id="mailFailWrap" class="card" style="margin-top:16px"><h3 style="margin-top:0">Failed email sends</h3>' +
+  '<div class="config-desc" style="margin:0 0 10px">Emails this account sent that did not go out, newest first, ' +
+  'with the reason the mail provider gave. <strong>Retry now</strong> puts a failed email back at the start of ' +
+  'the retry ladder. An address that can never receive mail (a misspelling, or an address on this app\'s own ' +
+  'sending domain) is not re-queued — the panel says so and marks it withheld instead of failed. ' +
+  'This list is empty when everything has been going out. ' +
+  '<a href="#" onclick="showModal(\'Failed email sends\', \'<p class=&quot;config-desc&quot;>Every email this account sends is ' +
+  'written down before the provider is called, so a refusal or an outage cannot lose it. A send that fails keeps ' +
+  'the provider sentence here. Pressing Retry now resets its attempts and the mailer tries again on its own ' +
+  'schedule. If the reason names the address, correct the contact and send a new message instead — retrying a ' +
+  'broken address only produces the same failure.</p>\'); return false;">How this works</a>' +
+  '</div>' +
+  '<div id="mailFailBody"><div class="loading-wrap"><div class="spinner"></div> Checking email sends...</div></div></div></div>' +
   '<div id="monContent"><div class="loading-wrap"><div class="spinner"></div> Loading monitoring...</div></div>';
 }
 async function loadMonitoringTab() {
@@ -323,8 +340,12 @@ async function monShowHealth() {
 }
 
 TAB_RENDERERS['monitoring'] = monitoringShell;
+// Refresh reloads every panel on the tab. It used to call loadMonitoringTab() alone, so the delivery
+// panels kept whatever they rendered when the tab was first opened — a person pressing Refresh after
+// fixing a credential saw the old failure sitting there.
+function monRefresh() { loadMonitoringTab(); monShowHealth(); dlvLoad(); mailFailLoad(); }
 TAB_RENDERERS['widgets'] = widgetsShell;
-TAB_LOADERS['monitoring'] = function () { loadMonitoringTab(); monShowHealth(); dlvLoad(); };
+TAB_LOADERS['monitoring'] = function () { loadMonitoringTab(); monShowHealth(); dlvLoad(); mailFailLoad(); };
 TAB_LOADERS['widgets'] = loadWidgetsTab;
 
 function monCancelDelayed(id) {
@@ -367,5 +388,47 @@ function dlvRetry(id) {
     API.post('/outbox/' + encodeURIComponent(id) + '/retry', {})
       .then(function () { toast('Queued again', 'success'); dlvLoad(); })
       .catch(function (e) { toast('Could not retry: ' + e.message, 'error'); });
+  });
+}
+
+// ── Failed email sends (2026-12-10) ───────────────────────────────────────────────────────────────
+// Reads GET /api/comms/messages?channel=email&status=failed — the mailer's own record of sends that did
+// not leave — and offers the re-queue the API already exposes (POST /comms/messages/:id/retry). The
+// reason is shown in the provider's words: it is the sentence that tells a person whether the address is
+// wrong or the account is. An empty list says so plainly instead of rendering a bare table.
+async function mailFailLoad() {
+  const el = document.getElementById('mailFailBody');
+  if (!el) return;
+  try {
+    const d = await API.get('/comms/messages?channel=email&status=failed&per_page=25');
+    const msgs = d.messages || [];
+    if (!msgs.length) {
+      el.innerHTML = '<p class="muted">No email has failed to send. When one does, it appears here with the ' +
+        'reason, and you can retry it from this panel.</p>';
+      return;
+    }
+    el.innerHTML = '<p class="muted">' + msgs.length + ' email(s) did not go out' +
+      (d.total > msgs.length ? ' (showing the newest ' + msgs.length + ' of ' + d.total + ')' : '') +
+      '. Each row carries the mail provider\'s own reason.</p>' +
+      '<table class="table"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Reason</th><th></th></tr></thead><tbody>' +
+      msgs.map(function (m) {
+        const to = m.to_address || m.recipient || '—';
+        const subj = m.subject || '(no subject)';
+        const why = (m.error_message || 'the provider gave no reason').replace(/^suppressed:\s*/i, '');
+        return '<tr><td>' + fh(fmtDate(m.created_at)) + '</td><td>' + fh(to) + '</td><td>' + fh(subj) +
+          '</td><td><span title="' + escapeHtml(why) + '">' + fh(why.length > 150 ? why.slice(0, 150) + '…' : why) +
+          '</span></td><td><button class="btn btn-secondary btn-sm" onclick="mailFailRetry(\'' + m.id +
+          '\')">Retry now</button></td></tr>';
+      }).join('') + '</tbody></table>';
+  } catch (e) {
+    el.innerHTML = '<p class="muted">Could not read email sends: ' + fh(e.message) + '</p>';
+  }
+}
+
+function mailFailRetry(id) {
+  confirmThen('Retry this email from the start of the retry ladder?', function () {
+    API.post('/comms/messages/' + encodeURIComponent(id) + '/retry', {})
+      .then(function (r) { toast((r && r.message) ? r.message : 'Queued again', 'success'); mailFailLoad(); })
+      .catch(function (e) { toast('Could not retry: ' + e.message, 'error'); mailFailLoad(); });
   });
 }
