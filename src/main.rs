@@ -964,6 +964,12 @@ async fn health_check(
     // "unknown" is the honest answer when the build had no git - never a guess.
     body["commit"] = serde_json::json!(option_env!("BUILD_COMMIT").unwrap_or("unknown"));
     body["built_at"] = serde_json::json!(option_env!("BUILD_TIME").unwrap_or("unknown"));
+    // The 40-char sha and the branch the artifact was built from, so provenance can be checked by
+    // searching the running binary for the value this endpoint answers. The short sha above is a
+    // 7-byte literal rustc may encode as an immediate, which is invisible to `grep` on the artifact
+    // (measured 2026-12-09, t_5507f713); the full sha is not, so artifact == answer is provable.
+    body["commit_full"] = serde_json::json!(option_env!("BUILD_COMMIT_FULL").unwrap_or("unknown"));
+    body["ref"] = serde_json::json!(option_env!("BUILD_REF").unwrap_or("unknown"));
     if let Ok((drift, orphans)) = sqlx::query_as::<_, (i64, i64)>(
         r#"SELECT
              (SELECT count(*) FROM lists l

@@ -66,4 +66,15 @@ fn main() {
         if dirty { "-dirty" } else { "" }
     );
     println!("cargo:rustc-env=BUILD_TIME={stamp}");
+    // The 40-char sha and the branch name, additionally to the short sha. A 7-character literal is
+    // small enough for rustc to materialise as an immediate operand inside .text, so `strings`/
+    // `grep` on the artifact cannot find it and a deploy check that greps the binary reports "the
+    // commit is not in the running binary" for a binary that demonstrably serves it (measured
+    // 2026-12-09, card t_5507f713). The full sha cannot be encoded as an immediate, so it lives in
+    // .rodata and survives any byte-level provenance check.
+    let commit_full = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
+    let git_ref =
+        git(&["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_else(|| "detached".to_string());
+    println!("cargo:rustc-env=BUILD_COMMIT_FULL={commit_full}");
+    println!("cargo:rustc-env=BUILD_REF={git_ref}");
 }
