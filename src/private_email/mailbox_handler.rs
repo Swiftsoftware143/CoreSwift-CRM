@@ -642,6 +642,21 @@ fn expression_selects_domain(expression: &str, domain: &str) -> bool {
         .any(|token| token.eq_ignore_ascii_case(domain))
 }
 
+/// True when the expression selects this domain and NOTHING else, i.e. it is a route for exactly
+/// one domain. A shared catch-all (`.*@(a|b)`) answers false: it belongs to whoever it forwards to,
+/// and another app's mailbox create must never narrow it (kanban t_b71e39bf — the fleet catch-all
+/// was narrowed to one domain and coreswiftcrm.com mail began hard-bouncing 550 5.0.1).
+fn expression_selects_only(expression: &str, domain: &str) -> bool {
+    let normalised = expression.replace("\\.", ".");
+    let tokens: Vec<&str> = normalised
+        .split(['"', '\'', '(', ')', '|', ' ', ','])
+        .map(|token| token.trim().trim_end_matches('$'))
+        .map(|token| token.strip_prefix(".*@").unwrap_or(token))
+        .filter(|token| token.contains('.'))
+        .collect();
+    tokens.len() == 1 && tokens[0].eq_ignore_ascii_case(domain)
+}
+
 /// The same expression with `domain` added to its recipient pattern.
 ///
 /// WHY (kanban t_50052e9e): Mailgun's route quota is per ACCOUNT and small (measured live
@@ -766,8 +781,33 @@ async fn ensure_mailgun_route(
     }
 
     // A route that selects this domain but forwards elsewhere is the pre-fix shape: repair it in
-    // place rather than adding a competing route.
-    let repair = routes.iter().find(|r| selects(r));
+    // place rather than adding a competing route — but ONLY when that route selects nothing else.
+    // A shared catch-all belongs to the app it forwards to: rewriting it would silently stop
+    // delivery for every other domain on it (kanban t_b71e39bf — the fleet catch-all was narrowed
+    // to one domain by another app's mailbox create and coreswiftcrm.com mail began hard-bouncing
+    // 550 5.0.1).
+    let foreign = routes.iter().find(|r| {
+        selects(r)
+            && !forwards_here(r)
+            && r.get("expression")
+                .and_then(|e| e.as_str())
+                .map(|e| !expression_selects_only(e, domain))
+                .unwrap_or(true)
+    });
+    if foreign.is_some() {
+        return Err(format!(
+            "inbound for {} is already carried by another app's shared mail route; this app cannot \
+             take that route over",
+            domain
+        ));
+    }
+    let repair = routes.iter().find(|r| {
+        selects(r)
+            && expression_selects_only(
+                r.get("expression").and_then(|e| e.as_str()).unwrap_or(""),
+                domain,
+            )
+    });
 
     // ── THE QUOTA ARM (kanban t_50052e9e) ────────────────────────────────────────────────────────
     // The account's route quota is full (5), so a domain missing from the catch-all cannot be
@@ -866,7 +906,7 @@ async fn ensure_mailgun_route(
 
 #[cfg(test)]
 mod route_expression_tests {
-    use super::{expression_selects_domain, widen_expression};
+    use super::{expression_selects_domain, expression_selects_only, widen_expression};
 
     /// The fleet's catch-all, verbatim in shape.
     const CATCH_ALL: &str =
@@ -895,6 +935,24 @@ mod route_expression_tests {
         let widened = widen_expression(r#"match_recipient(".*@zaarhub\.com")"#, "a.b.com")
             .expect("widenable");
         assert_eq!(widened, r#"match_recipient(".*@(zaarhub\.com|a\.b\.com)")"#);
+    }
+
+    #[test]
+    fn a_shared_catch_all_is_never_this_apps_to_take_over() {
+        // kanban t_b71e39bf: an app's mailbox create narrowed the fleet catch-all to its own
+        // domain; every other domain on it then hard-bounced 550 5.0.1.
+        assert!(!expression_selects_only(CATCH_ALL, "zaarhub.com"));
+        assert!(!expression_selects_only(CATCH_ALL, "coreswiftcrm.com"));
+        // only a route for exactly one domain may be repaired in place
+        assert!(expression_selects_only(
+            r#"match_recipient(".*@zaarhub\.com")"#,
+            "zaarhub.com"
+        ));
+        // an exact-address route is not a domain route: leave it alone
+        assert!(!expression_selects_only(
+            r#"match_recipient("support@zaarhub\.com")"#,
+            "zaarhub.com"
+        ));
     }
 
     #[test]
