@@ -571,6 +571,36 @@ async fn cannot_receive(db: &PgPool, addr: &str) -> Option<String> {
         ));
     }
 
+    // OUR OWN SENDING DOMAIN, whether or not private email is configured for it. An address there with
+    // no mailbox cannot receive and the only outcome is a 550 — measured 2026-12-10 on
+    // info@coreswiftcrm.com, mailed by the console's own "send test email" button and by a mail-check
+    // harness. The mailbox table is the truth; if it cannot be read we assume the mailbox exists, so a
+    // database hiccup can never silence real mail.
+    let own_domain = std::env::var("EMAIL_FROM")
+        .ok()
+        .and_then(|f| {
+            f.rsplit_once('@')
+                .map(|(_, d)| d.trim().trim_end_matches('>').to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    if !own_domain.is_empty() {
+        let own_apex = own_domain.trim_start_matches("mail.").to_string();
+        if domain == own_domain || domain == own_apex {
+            let exists = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM private_email_boxes b WHERE lower(b.email_address) = lower($1))",
+            )
+            .bind(addr)
+            .fetch_one(db)
+            .await
+            .unwrap_or(true);
+            if !exists {
+                return Some(format!(
+                    "no mailbox at {addr} — mail there bounces; create the mailbox or send elsewhere"
+                ));
+            }
+        }
+    }
+
     // A domain this deployment hosts: only a real mailbox (or a catch-all) can receive there.
     let row = sqlx::query_as::<_, (bool, bool)>(
         "SELECT d.catch_all_enabled,
