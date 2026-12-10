@@ -690,6 +690,48 @@ fn refuse_own_domain_destination(to: &str) -> Option<DeliveryOutcome> {
     refuse_own_domain_destination_with(to, platform_from().as_deref())
 }
 
+/// Does THIS workspace hold a live receiving mailbox at `to`?
+///
+/// The arm above refuses a name on our own sending domain because an unprovisioned one can only
+/// bounce. That is not true of every name on the domain: `private_email_boxes` holds real mailboxes
+/// there (measured 2026-12-10: `info@`, `support@`, `billing@` and `legal@` are active, and inbound
+/// mail to them is delivered and stored), so refusing ALL of them made the app unable to notify its
+/// own support desk and told the operator a mailbox existed nowhere while it sat in the Shared Inbox.
+/// A provisioned mailbox is therefore deliverable; every other name on the same domain is still
+/// refused. The read is tenant-scoped — row-level security binds this connection to the sending
+/// workspace — so "exists" always means a mailbox this workspace can see.
+pub async fn own_domain_mailbox_exists(db: &PgPool, tenant_id: Uuid, to: &str) -> bool {
+    let addr = to
+        .trim()
+        .trim_matches(|c: char| c == '<' || c == '>' || c.is_whitespace());
+    if !addr.contains('@') {
+        return false;
+    }
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM private_email_boxes
+                         WHERE tenant_id = $1
+                           AND lower(email_address) = lower($2)
+                           AND status = 'active')",
+    )
+    .bind(tenant_id)
+    .bind(addr)
+    .fetch_one(db)
+    .await
+    .unwrap_or(false)
+}
+
+/// The async form of [`address_cannot_receive`] the re-queue door uses: the two static arms, with
+/// the own-domain arm asking the mailbox table first (see [`own_domain_mailbox_exists`]).
+pub async fn address_cannot_receive_for(db: &PgPool, tenant_id: Uuid, to: &str) -> Option<String> {
+    if let Some(outcome) = refuse_reserved_destination(to) {
+        return outcome.error;
+    }
+    if own_domain_mailbox_exists(db, tenant_id, to).await {
+        return None;
+    }
+    refuse_own_domain_destination(to).and_then(|outcome| outcome.error)
+}
+
 /// Why `to` can NEVER receive mail, if it cannot — the two static arms of the delivery guard (an
 /// RFC 2606 / 6761 reserved name, or a name on this deployment's own sending domain), carrying the
 /// SAME sentence a send would have stored.
@@ -854,7 +896,14 @@ pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) 
         }
     }
 
-    let outcome = deliver_email(&outgoing, &gate.headers).await;
+    // A name on this deployment's own sending domain is normally refused (see `deliver_email_with`),
+    // because an unprovisioned one can only bounce. A PROVISIONED mailbox there is the exception, and
+    // only a database read can tell the two apart — so it is made here, where the pool is in hand.
+    let own_mailbox_ok = match refuse_own_domain_destination(&outgoing.to) {
+        Some(_) => own_domain_mailbox_exists(db, outgoing.tenant_id, &outgoing.to).await,
+        None => false,
+    };
+    let outcome = deliver_email_with(&outgoing, &gate.headers, own_mailbox_ok).await;
 
     crate::mail_compliance::log_attempt(
         db,
@@ -874,7 +923,18 @@ pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) 
     outcome
 }
 
+/// Test-facing wrapper: the own-domain arm answers for an address with no provisioned mailbox
+/// (the common case — the unit tests below never hold a database handle).
+#[cfg(test)]
 async fn deliver_email(cfg: &DeliveryConfig, headers: &[(String, String)]) -> DeliveryOutcome {
+    deliver_email_with(cfg, headers, false).await
+}
+
+async fn deliver_email_with(
+    cfg: &DeliveryConfig,
+    headers: &[(String, String)],
+    own_mailbox_ok: bool,
+) -> DeliveryOutcome {
     // A destination that cannot exist is refused here, before any transport is chosen: this is the
     // last point before provider traffic, and every email path goes through this function (the
     // worker's poll, its retry poll, and the manual send in handlers.rs).
@@ -942,12 +1002,25 @@ async fn deliver_email(cfg: &DeliveryConfig, headers: &[(String, String)]) -> De
     // two arms above — the address cannot receive — but the name is OURS, not RFC-reserved, so only
     // this arm catches it. Nothing is dispatched; the row records a permanent suppression.
     if let Some(refusal) = refuse_own_domain_destination(&cfg.to) {
-        tracing::error!(
-            msg = %cfg.msg_id,
-            to = %cfg.to,
-            "refused to dispatch to this deployment's own mail domain (permanent, nothing sent to the provider)"
-        );
-        return refusal;
+        // …UNLESS this workspace really holds a mailbox at that address (2026-12-10): a provisioned
+        // mailbox on our own domain RECEIVES mail (inbound to info@/support@/billing@ is delivered
+        // and stored), so refusing it blinded the app to its own support desk and told the operator
+        // no mailbox existed while it sat in the Shared Inbox. The read needs a database handle,
+        // which this function does not own, so `deliver` makes it and passes the answer in.
+        if own_mailbox_ok {
+            tracing::info!(
+                msg = %cfg.msg_id,
+                to = %cfg.to,
+                "own-domain destination is a provisioned mailbox — dispatch allowed"
+            );
+        } else {
+            tracing::error!(
+                msg = %cfg.msg_id,
+                to = %cfg.to,
+                "refused to dispatch to this deployment's own mail domain (permanent, nothing sent to the provider)"
+            );
+            return refusal;
+        }
     }
     match cfg.email_provider.as_str() {
         "mailgun" => deliver_via_mailgun(cfg, headers).await,
