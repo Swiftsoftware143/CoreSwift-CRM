@@ -690,6 +690,20 @@ fn refuse_own_domain_destination(to: &str) -> Option<DeliveryOutcome> {
     refuse_own_domain_destination_with(to, platform_from().as_deref())
 }
 
+/// Why `to` can NEVER receive mail, if it cannot — the two static arms of the delivery guard (an
+/// RFC 2606 / 6761 reserved name, or a name on this deployment's own sending domain), carrying the
+/// SAME sentence a send would have stored.
+///
+/// The console's re-queue door asks BEFORE it puts a failed message back on the ladder: a row that
+/// failed before the guard shipped must be answered "this address cannot receive mail", not
+/// re-queued into a second identical failure. `None` means the static arms allow it — the
+/// account-level suppression list is a separate read (`mail_compliance::gate`), done by the caller.
+pub fn address_cannot_receive(to: &str) -> Option<String> {
+    refuse_reserved_destination(to)
+        .or_else(|| refuse_own_domain_destination(to))
+        .and_then(|outcome| outcome.error)
+}
+
 /// Attempt delivery via the configured provider chain.
 ///
 /// EVERY email in this app passes through here — the worker's poll and its retry poll, the manual

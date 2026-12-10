@@ -15,6 +15,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/messages", axum::routing::get(handlers::list_messages))
         .route("/messages", axum::routing::post(handlers::send))
         .route("/messages/:id", axum::routing::get(handlers::get_message))
+        // The re-queue door for a failed email (kanban t_c4fe7851): "dead is only half the feature".
+        .route(
+            "/messages/:id/retry",
+            axum::routing::post(handlers::retry_message),
+        )
         .route("/templates", axum::routing::get(handlers::list_templates))
         .route("/templates", axum::routing::post(handlers::create_template))
         .route(

@@ -468,6 +468,18 @@ account itself. The account, its people and its data stay, and another owner can
 </section>
 
 <section>
+<h2>The Communications Log — why a send failed, and re-queueing it</h2>
+<p><strong>Admin console &rarr; Communications Log</strong> lists every email the account has stored, newest first, with the recipient, the subject, the status and — under the subject — the <strong>reason</strong> the mail provider gave when a send failed (its status code and its own sentence, stored verbatim). Until 2026-12-10 a failed row said only <em>failed</em> with no way to try again, which left a lost message with a receipt (kanban t_c4fe7851).</p>
+<p><strong>Retry</strong> appears on a failed row (and in the message's own window). It puts the message back in the queue and <strong>resets the retry ladder</strong> — the attempt count returns to zero, so the mailer makes a full, fresh set of attempts. It is not a "resume": a row that already spent its attempts is never nudged one more time. Only the account owner or an admin can press it, and the lock is the server's, not the button's:</p>
+<ul>
+<li><strong>Already queued or sending</strong> — refused in a sentence: the message is waiting or in flight, and a second press would reset the ladder underneath the mailer.</li>
+<li><strong>Withheld</strong> (the status these screens used to call <code>suppressed</code>) — refused: the address was refused <em>before</em> any provider traffic because it can never receive mail (a reserved test name such as <code>@example.invalid</code>, or a name on our own sending domain). No provider was asked, so this is not a provider failure and it is <strong>never</strong> re-queued.</li>
+<li><strong>Delivered</strong> — nothing to re-queue. <strong>Cancelled</strong> — a person stopped it, so compose a new message instead.</li>
+<li><strong>Text messages</strong> — the log is the email lane's; a text is delivered elsewhere and is not offered here.</li>
+</ul>
+<p>The button re-runs the same address gate the send path runs, so it cannot queue a send the mailer is about to refuse: an address that can never receive mail is answered with the reason and the row is recorded <strong>withheld</strong> instead of being left as a failure that invites the same press again. Route: <code>POST /api/comms/messages/:id/retry</code> (session only, account admin, scoped to the caller's account). The MCP door refuses it by design — retrying a send is a person's decision, not an agent's. On 2026-12-10 the 121 historical test-artefact failures (119 reserved test names and 2 test accounts on our own domain) were moved from <code>failed</code> to <code>withheld</code> by migration 282; the 11 real failures — 7 stopped by our own sending pause, 2 with no sending domain configured, 1 malformed address and 1 refused provider credential — are kept visible, with their reasons, and are the ones worth re-queueing once the cause is fixed.</p>
+</section>
+<section>
 <h2>Email compliance — the numbers, the opt-outs, and the three lanes</h2>
 <p>Every message this app sends on a account's behalf now leaves evidence, and every account can see its own. Nothing here is estimated by the app: the delivery, bounce and
 complaint numbers come from the provider's own reports, arriving on a signed webhook and matched back to the account that sent the message.</p>

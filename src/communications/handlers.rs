@@ -8,7 +8,7 @@ use axum::{
     response::IntoResponse,
 };
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
@@ -620,4 +620,171 @@ pub async fn contact_timeline(
     Ok(Json(
         json!({ "contact_id": contact_id, "count": items.len(), "items": items }),
     ))
+}
+
+/// POST /api/comms/messages/:id/retry — put a FAILED email back on the ladder.
+///
+/// "Dead is only half the feature": a failed send that nobody can retry is a lost message with a
+/// receipt. This RESETS the ladder (`retry_count = 0`, `status = 'queued'`, `scheduled_at = now()`)
+/// so the worker makes a full, fresh set of attempts — it never "resumes" a row that already spent
+/// its budget. Nothing here sends: the update only makes the row claimable again.
+///
+/// Refusals, each a sentence a person can act on:
+///   * `suppressed` — withheld before any provider traffic because the address cannot receive mail.
+///     A re-queue would only produce a second identical failure, and the CEO's rule is explicit:
+///     a recipient-gate refusal is NOT a provider failure and is never re-queued.
+///   * `queued` / `sending` — already waiting or in flight. A second press must not reset the ladder
+///     under the worker (that is how a human ends up hammering a provider).
+///   * `sent` — nothing to retry; `cancelled` — a person stopped it, so compose again instead.
+///   * any channel other than email — the worker drains email only, so a queued text would sit for
+///     ever and read as "sent" to nobody.
+///
+/// The address gate is re-run with the class the worker actually delivers with (`CLASS_BULK`), so a
+/// failed row whose address can never receive mail is REFUSED and recorded `suppressed` in the same
+/// breath — the status this app already gives such a send — instead of being queued into a bounce.
+///
+/// The write is ONE conditional statement (`... WHERE status = 'failed'`), so two presses racing
+/// each other cannot both win: the loser reads the row's new state and is told what happened.
+pub async fn retry_message(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    // The row's failure reason can name a customer address, so this is the same door as the log's
+    // owner panel and the delivery-job outbox: account admin only.
+    if !crate::auth::middleware::is_account_admin(&c.role) {
+        return Err(AppError::ForbiddenReason(
+            "only an account admin can re-queue a failed message".into(),
+        ));
+    }
+
+    let row = sqlx::query(
+        "SELECT status, channel, COALESCE(to_address, recipient) AS to_addr
+           FROM outbound_messages
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(AppError::Database)?
+    .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
+
+    let status: String = row.get("status");
+    let channel: Option<String> = row.get("channel");
+    let to: Option<String> = row.get("to_addr");
+
+    if channel.as_deref() != Some("email") {
+        return Err(AppError::Validation(
+            "only email messages can be re-queued here — text messages are delivered by a \
+             different lane."
+                .into(),
+        ));
+    }
+
+    match status.as_str() {
+        "queued" => {
+            return Err(AppError::Validation(
+                "this message is already waiting in the queue — it will go out on its own, and \
+                 re-queueing it would reset the retry ladder underneath the mailer."
+                    .into(),
+            ))
+        }
+        "sending" => {
+            return Err(AppError::Validation(
+                "a send for this message is already in progress — reload the log in a moment to \
+                 see how it ended."
+                    .into(),
+            ))
+        }
+        "sent" => {
+            return Err(AppError::Validation(
+                "this message was already delivered — there is nothing to re-queue.".into(),
+            ))
+        }
+        "suppressed" => return Err(AppError::Validation(
+            "this message was withheld before it reached the mail provider: its address cannot \
+                 receive mail, so re-queueing it would only fail again. Correct the address and \
+                 send a new message."
+                .into(),
+        )),
+        "cancelled" => return Err(AppError::Validation(
+            "this message was cancelled, so it will not be sent. Compose a new message instead."
+                .into(),
+        )),
+        "failed" => {}
+        other => {
+            return Err(AppError::Validation(format!(
+                "this message is '{other}', not a failed send — there is nothing to re-queue."
+            )))
+        }
+    }
+
+    // The same gate the send path runs, so a retry can never queue a send the mailer will refuse a
+    // second later. A refusal is RECORDED (the row stops claiming to be a provider failure) and the
+    // caller is told in words.
+    if let Some(to) = to.as_deref().filter(|t| !t.trim().is_empty()) {
+        let mut refusal = providers::address_cannot_receive(to);
+        if refusal.is_none() {
+            let gate =
+                crate::mail_compliance::gate(&s.db, tid, to, crate::mail_compliance::CLASS_BULK)
+                    .await;
+            refusal = gate.blocked;
+        }
+        if let Some(reason) = refusal {
+            sqlx::query(
+                "UPDATE outbound_messages
+                    SET status = 'suppressed', error_message = $2, scheduled_at = NULL
+                  WHERE id = $1 AND tenant_id = $3 AND status = 'failed'",
+            )
+            .bind(id)
+            .bind(format!("suppressed: {reason}"))
+            .bind(tid)
+            .execute(&s.db)
+            .await
+            .map_err(AppError::Database)?;
+            tracing::info!(
+                msg = %id,
+                tenant = %tid,
+                "re-queue REFUSED by the address gate; the row is now recorded withheld, not failed"
+            );
+            return Err(AppError::Validation(format!(
+                "not re-queued: {reason} Nothing was sent — the message is now marked withheld \
+                 instead of failed."
+            )));
+        }
+    }
+
+    let done = sqlx::query(
+        "UPDATE outbound_messages
+            SET status = 'queued', retry_count = 0, scheduled_at = now(),
+                sent_at = NULL, error_message = NULL
+          WHERE id = $1 AND tenant_id = $2 AND status = 'failed'",
+    )
+    .bind(id)
+    .bind(tid)
+    .execute(&s.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    if done.rows_affected() == 0 {
+        return Err(AppError::Validation(
+            "that message changed while this request was in flight — reload the log and look \
+             again."
+                .into(),
+        ));
+    }
+
+    tracing::info!(
+        msg = %id,
+        tenant = %tid,
+        by = %c.sub,
+        "outbound message RE-QUEUED from the communications log: retry ladder reset to 0"
+    );
+    Ok(Json(json!({
+        "message": "queued again — the retry ladder is reset, so the mailer will make a fresh set of attempts",
+        "id": id,
+        "status": "queued",
+    })))
 }

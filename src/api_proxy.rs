@@ -57,6 +57,10 @@ pub const DENIED_CALLS: &[(&str, &str)] = &[
     ("POST", "campaigns/*/triggers"),
     // Hand a message straight to the transport.
     ("POST", "comms/messages"),
+    // Re-queue a failed message: the worker claims it again and hands it to the transport, so this
+    // is the send arm one step removed. A model may report that a send failed; a person decides to
+    // try again (kanban t_c4fe7851).
+    ("POST", "comms/messages/*/retry"),
 ];
 
 /// One user-visible sentence, so both doors say the same thing about the same refusal.
@@ -170,17 +174,19 @@ mod tests {
             ("post", "campaigns/abc/enroll"),
             ("POST", "campaigns/abc/triggers"),
             ("POST", "comms/messages"),
+            ("POST", "comms/messages/42/retry"),
         ] {
             assert!(!send_allowed(m, p), "{m} {p} must be refused");
         }
         // Allowed: everything that keeps the work without sending it.
         for (m, p) in [
             ("PATCH", "campaigns/abc"),
-            ("POST", "campaigns"),           // create a draft
-            ("POST", "campaigns/abc/steps"), // add a step to a draft
-            ("PATCH", "campaigns/abc/1"),    // edit a step
-            ("POST", "comms/templates"),     // write a template
-            ("POST", "comms/messages/42"),   // not a route; also not the send arm
+            ("POST", "campaigns"),              // create a draft
+            ("POST", "campaigns/abc/steps"),    // add a step to a draft
+            ("PATCH", "campaigns/abc/1"),       // edit a step
+            ("POST", "comms/templates"),        // write a template
+            ("POST", "comms/messages/42"),      // not a route; also not the send arm
+            ("GET", "comms/messages/42/retry"), // reading is never the send arm
             ("GET", "campaigns/abc/activate"),
         ] {
             assert!(send_allowed(m, p), "{m} {p} must still be allowed");

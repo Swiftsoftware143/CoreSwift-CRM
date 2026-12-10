@@ -8,6 +8,15 @@
 // shows exactly what the store holds and nothing else. `total` — not the visible page — decides the
 // empty state, and a failed request says so instead of rendering as "nothing sent", which is how a
 // log screen stops being able to lie in either direction.
+// Plain-English names for the stored status. The log used to print the raw database word, so the
+// 121 retired test rows would have read "suppressed" — the mailer's own vocabulary, not a sentence a
+// person can act on (kanban t_c4fe7851).
+const COMM_STATUS_LABELS = {
+  sent: 'sent', failed: 'failed', queued: 'queued', sending: 'sending',
+  suppressed: 'withheld', cancelled: 'cancelled'
+};
+function commStatusLabel(st){ return COMM_STATUS_LABELS[st] || st || 'unknown'; }
+
 async function loadCommLogTab(){
   const el=document.getElementById('commLogContent');
   if(!el) return;
@@ -28,12 +37,16 @@ async function loadCommLogTab(){
       const err=m.error_message?('<div class="config-desc">'+escapeHtml(String(m.error_message))+'</div>'):'';
       const badge=(st==='failed')?'<span class="badge badge-error">failed</span>'
         :(st==='sent')?'<span class="badge badge-success">sent</span>'
-        :'<span class="badge badge-muted">'+escapeHtml(st||'unknown')+'</span>';
+        :'<span class="badge badge-muted">'+escapeHtml(commStatusLabel(st))+'</span>';
       // GET /api/comms/messages/:id — one message in full. The log could list a subject and a
       // failure reason and never show the body that was actually sent.
       const mid=escapeHtmlAttr(String(m.id||''));
       const open=mid?('<button type="button" class="btn btn-ghost btn-xs" data-commlog-open="'+mid+'">Open</button>'):'';
-      return '<tr><td>'+d+'</td><td>'+ch+'</td><td>'+to+'</td><td>'+sub+err+'</td><td>'+badge+'</td><td style="text-align:right">'+open+'</td></tr>';
+      // A FAILED message is the only one with anything to re-queue: the ladder spent its attempts
+      // and a person decides whether to try again. The server refuses every other state with its
+      // own sentence, so this is an affordance, never the guard (kanban t_c4fe7851).
+      const retry=(st==='failed'&&mid)?(' <button type="button" class="btn btn-ghost btn-xs" data-commlog-retry="'+mid+'">Retry</button>'):'';
+      return '<tr><td>'+d+'</td><td>'+ch+'</td><td>'+to+'</td><td>'+sub+err+'</td><td>'+badge+'</td><td style="text-align:right">'+open+retry+'</td></tr>';
     });
     el.innerHTML='<p style="color:var(--text-secondary);margin:0 0 8px">Showing '+arr.length+' of '+total+' recorded message'+(total===1?'':'s')+'</p>'+
       '<div class="table-wrap"><table><thead><tr><th>Date (UTC)</th><th>Channel</th><th>Recipient</th><th>Subject</th><th>Status</th><th></th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
@@ -48,21 +61,49 @@ async function commLogOpen(id){
   let m=null;
   try{ m=await API.get('/comms/messages/'+encodeURIComponent(id)); }
   catch(e){ toast('Could not open the message: '+((e&&e.message)||e),'error'); return; }
+  const line=function(k,v){ return '<div class="form-group"><label>'+k+'</label><div>'+(v===null||v===undefined||v===''?'\u2014':escapeHtml(String(v)))+'</div></div>'; };
   const row=(m&&m.message)?m.message:m;
   if(!row){ toast('That message is gone','error'); return; }
-  const line=function(k,v){ return '<div class="form-group"><label>'+k+'</label><div>'+(v===null||v===undefined||v===''?'\u2014':escapeHtml(String(v)))+'</div></div>'; };
+  // The detail view is where a person READS the provider's reason, so it is also where the retry
+  // belongs. Only a failed message is offered one (kanban t_c4fe7851).
+  const retryBtn=(String(row.status||'')==='failed'&&row.id)
+    ? '<button class="btn btn-primary btn-sm" data-commlog-retry="'+escapeHtmlAttr(String(row.id))+'">Retry this message</button> '
+    : '';
   showModal(escapeHtml(String(row.subject||'(no subject)')),
     line('To', row.to_address||row.recipient)+line('From', row.from_address)+line('Channel', row.channel)+
-    line('Status', row.status)+line('When', row.created_at?new Date(row.created_at).toLocaleString():'')+
+    line('Status', commStatusLabel(String(row.status||'')))+line('When', row.created_at?new Date(row.created_at).toLocaleString():'')+
     (row.error_message?line('Error', row.error_message):'')+
     '<div class="form-group"><label>Body</label><pre style="white-space:pre-wrap;max-height:340px;overflow:auto;margin:0">'+escapeHtml(String(row.body||''))+'</pre></div>',
-    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+    retryBtn+'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+// POST /api/comms/messages/:id/retry — reset a failed email's retry ladder. The server, not this
+// button, decides whether a row may be re-queued: a withheld address, an in-flight send or an
+// already-cancelled message answers with its own sentence and this shows it verbatim.
+async function commLogRetry(id, btn){
+  if(!id){ toast('That message has no id','error'); return; }
+  if(btn){ btn.disabled=true; btn.textContent='Re-queueing\u2026'; }
+  try{
+    const r=await API.post('/comms/messages/'+encodeURIComponent(id)+'/retry', {});
+    toast((r&&r.message)||'Queued again \u2014 the mailer will try this message afresh.','success');
+    closeModal();
+    loadCommLogTab();
+  }catch(e){
+    toast(planGateText(e)||'Could not re-queue that message.','error');
+    if(btn){ btn.disabled=false; btn.textContent='Retry'; }
+  }
 }
 document.addEventListener('click',function(ev){
   const t=ev.target&&ev.target.closest?ev.target.closest('[data-commlog-open]'):null;
   if(!t) return;
   ev.preventDefault();
   commLogOpen(t.getAttribute('data-commlog-open'));
+});
+document.addEventListener('click',function(ev){
+  const t=ev.target&&ev.target.closest?ev.target.closest('[data-commlog-retry]'):null;
+  if(!t) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  commLogRetry(t.getAttribute('data-commlog-retry'), t);
 });
 TAB_RENDERERS['comm-log'] = () => {
     return pageHeader('Communications Log', 'Every message this account has sent, newest first',
