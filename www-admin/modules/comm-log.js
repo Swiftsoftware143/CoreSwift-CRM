@@ -16,6 +16,10 @@ const COMM_STATUS_LABELS = {
   suppressed: 'withheld', cancelled: 'cancelled'
 };
 function commStatusLabel(st){ return COMM_STATUS_LABELS[st] || st || 'unknown'; }
+// The stored reason for a withheld row carries the mailer's own word for that state as a prefix
+// ("suppressed:"). The badge beside it already says "withheld", so the prefix is dropped for people;
+// the stored string is left untouched (kanban t_c4fe7851).
+function commReasonText(raw){ return String(raw == null ? '' : raw).replace(/^suppressed:\s*/i, ''); }
 
 async function loadCommLogTab(){
   const el=document.getElementById('commLogContent');
@@ -34,7 +38,7 @@ async function loadCommLogTab(){
       const to=escapeHtml(String(m.to_address||m.recipient||''));
       const sub=escapeHtml(String(m.subject||'(no subject)'));
       const st=String(m.status||'');
-      const err=m.error_message?('<div class="config-desc">'+escapeHtml(String(m.error_message))+'</div>'):'';
+      const err=m.error_message?('<div class="config-desc">'+escapeHtml(commReasonText(m.error_message))+'</div>'):'';
       const badge=(st==='failed')?'<span class="badge badge-error">failed</span>'
         :(st==='sent')?'<span class="badge badge-success">sent</span>'
         :'<span class="badge badge-muted">'+escapeHtml(commStatusLabel(st))+'</span>';
@@ -72,7 +76,7 @@ async function commLogOpen(id){
   showModal(escapeHtml(String(row.subject||'(no subject)')),
     line('To', row.to_address||row.recipient)+line('From', row.from_address)+line('Channel', row.channel)+
     line('Status', commStatusLabel(String(row.status||'')))+line('When', row.created_at?new Date(row.created_at).toLocaleString():'')+
-    (row.error_message?line('Error', row.error_message):'')+
+    (row.error_message?line('Error', commReasonText(row.error_message)):'')+
     '<div class="form-group"><label>Body</label><pre style="white-space:pre-wrap;max-height:340px;overflow:auto;margin:0">'+escapeHtml(String(row.body||''))+'</pre></div>',
     retryBtn+'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
 }
