@@ -363,23 +363,97 @@ async fn tenant_by_ref(s: &AppState, who: &str) -> Result<Option<Uuid>, AppError
         .map_err(AppError::Database)
 }
 
+/// The `admin_settings` key that names the workspace this deployment's public help centre belongs to.
+///
+/// The marketing site's "User Guide" door is a redirect to `/help` with no `w` on it (nginx:
+/// `location = /guide { return 301 https://app.<host>/help; }`), so on a shared platform host somebody
+/// has to answer "which business?" or every visitor from that redirect lands on a dead end. An explicit
+/// `w` always wins; the host a customer arrived on wins next (their own portal); this setting is only the
+/// last fallback, for the platform's own host.
+const DEFAULT_WORKSPACE_KEY: &str = "helpdesk_default_workspace";
+
+/// Resolve the account a PUBLIC help-centre call is about.
+///
+/// Order, and each step only runs when the one before it had nothing to say:
+///   1. `w` from the caller — exact, what a help-centre link carries;
+///   2. the `Host` header — a customer who typed their own domain gets their own business;
+///   3. `admin_settings.helpdesk_default_workspace` — the platform's own door (`/guide` -> `/help`).
+///
+/// `None` means "nobody said which business", which each caller keeps answering in its own words.
+async fn resolve_public_tenant(
+    s: &AppState,
+    w: Option<&str>,
+    headers: &axum::http::HeaderMap,
+) -> Result<Option<Uuid>, AppError> {
+    if let Some(who) = w.map(str::trim).filter(|v| !v.is_empty()) {
+        return tenant_by_ref(s, who).await;
+    }
+
+    // A host a customer pointed at us (their portal, or a domain they verified) is a stronger answer
+    // than the platform's default, and it needs no configuration of its own.
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.split(':').next().unwrap_or(v).trim().to_ascii_lowercase());
+    if let Some(host) = host.filter(|h| !h.is_empty()) {
+        let by_host: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT t.id FROM tenants t
+                WHERE t.is_active AND lower(coalesce(t.custom_domain, '')) = $1
+               UNION ALL
+               SELECT ph.tenant_id FROM portal_hosts ph
+                WHERE ph.is_active AND lower(ph.domain) = $1
+               LIMIT 1"#,
+        )
+        .bind(&host)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(AppError::Database)?;
+        if by_host.is_some() {
+            return Ok(by_host);
+        }
+    }
+
+    // The platform's own door. Absent (the normal state for a single-business install) reads as
+    // "not configured", not as an error.
+    let configured: Option<String> =
+        sqlx::query_scalar("SELECT value #>> '{}' FROM admin_settings WHERE key = $1")
+            .bind(DEFAULT_WORKSPACE_KEY)
+            .fetch_optional(&s.db)
+            .await
+            .ok()
+            .flatten();
+    match configured
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(slug) => tenant_by_ref(s, slug).await,
+        None => Ok(None),
+    }
+}
+
 /// What a customer may read: published AND public, for one account.
 ///
 /// The two conditions are written out in this query rather than passed in, so this endpoint cannot be
 /// talked into returning an internal article by a caller, a default, or a later edit to shared code.
 pub async fn public_list(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<KbQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let slug =
-        q.w.as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                AppError::BadRequest("Which business is this for? `w` is required.".into())
-            })?;
-    let Some(tid) = tenant_by_ref(&s, slug).await? else {
-        return Ok(Json(serde_json::json!({ "articles": [], "count": 0 })));
+    let explicit = q.w.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let tid = match resolve_public_tenant(&s, explicit, &headers).await? {
+        Some(tid) => tid,
+        // A named business that does not exist still reads as "nothing published" — the same answer
+        // this route gave before the fallback existed.
+        None if explicit.is_some() => {
+            return Ok(Json(serde_json::json!({ "articles": [], "count": 0 })))
+        }
+        None => {
+            return Err(AppError::BadRequest(
+                "Which business is this for? `w` is required.".into(),
+            ))
+        }
     };
 
     let limit = q.limit.unwrap_or(10).clamp(1, 25);
@@ -552,19 +626,22 @@ pub async fn delete_section(
 /// one response because a stranger on a slow connection should not need four round trips to see a menu.
 pub async fn public_index(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Query(q): Query<KbQuery>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let slug =
-        q.w.as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| {
-                AppError::BadRequest("Which business is this for? `w` is required.".into())
-            })?;
-    let Some(tid) = tenant_by_ref(&s, slug).await? else {
-        return Ok(Json(serde_json::json!({
-            "site": null, "sections": [], "popular": [], "count": 0
-        })));
+    let explicit = q.w.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let tid = match resolve_public_tenant(&s, explicit, &headers).await? {
+        Some(tid) => tid,
+        None if explicit.is_some() => {
+            return Ok(Json(serde_json::json!({
+                "site": null, "sections": [], "popular": [], "count": 0
+            })))
+        }
+        None => {
+            return Err(AppError::BadRequest(
+                "Which business is this for? `w` is required.".into(),
+            ))
+        }
     };
 
     // The desk's own name: the ONE branding record first, the helpdesk site's own row as the
