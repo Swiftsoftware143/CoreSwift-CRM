@@ -1425,11 +1425,21 @@ pub async fn get_entitlements(
     .fetch_optional(&s.db)
     .await?;
 
-    // Human names for the module keys, read once. A key that has no row keeps its key.
-    let names: Vec<(String, String)> =
-        sqlx::query_as("SELECT key, name FROM modules WHERE is_active ORDER BY key")
-            .fetch_all(&s.db)
-            .await?;
+    // Human names for every catalogued key, read once. `resolve_all` enumerates `modules` UNION
+    // `module_features`, so a FEATURE key (email_sending, helpdesk_kb_learning, …) is answered by
+    // this read too — reading `modules` alone named those keys with their raw machine form, which
+    // the console prints verbatim into the gate sentence ("🔒 email_sending is not included in
+    // your Free plan"), against the plain-English rule. First occurrence wins, modules before
+    // features, exactly like `module_registry::handlers::tenant_entitlements`. A key with no row
+    // (a plan override on a retired key) still keeps its own name.
+    let names: Vec<(String, String)> = sqlx::query_as(
+        "SELECT key, name FROM ( \
+           SELECT key, name, 0 AS src FROM modules WHERE is_active \
+           UNION ALL SELECT key, name, 1 AS src FROM module_features WHERE is_active \
+         ) t ORDER BY key, src",
+    )
+    .fetch_all(&s.db)
+    .await?;
     let name_of = |key: &str| -> String {
         names
             .iter()
