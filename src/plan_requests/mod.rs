@@ -217,6 +217,10 @@ pub struct OwnPlanRequestRow {
     #[sqlx(skip)]
     pub state: String,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    /// True when the CUSTOMER withdrew this ask themselves. Recorded at withdrawal in
+    /// `tickets.custom_fields`, because the stored status a withdrawal writes is `closed` — the
+    /// same word a HANDLED ask carries — so the row itself has to say which one it was.
+    pub withdrawn: bool,
 }
 
 /// ONE workspace's asks, newest first. Scoped on `tenant_id` in the statement itself, so the caller's
@@ -227,7 +231,8 @@ const OWN_SQL: &str = r#"
            p.name AS plan_name,
            t.status,
            t.requested_billing_cycle,
-           t.created_at
+           t.created_at,
+           COALESCE((t.custom_fields->>'withdrawn_by_customer')::boolean, false) AS withdrawn
       FROM tickets t
       LEFT JOIN plans p ON p.slug = t.plan_slug
      WHERE t.source = 'plan_request' AND t.tenant_id = $1
@@ -596,6 +601,68 @@ pub async fn list_own_plan_requests(
     Ok(Json(json!({ "count": rows.len(), "items": rows })))
 }
 
+/// `DELETE /api/v1/plan-requests/:id` — the customer takes back their OWN ask.
+///
+/// Scoped twice over: the statement carries `tenant_id = claims.aid` (so another workspace's id is
+/// a 404, never a hint that it exists) and `source = 'plan_request'` (so a support ticket id can
+/// never be closed through this door). Only a row still `open` can be withdrawn — an ask the
+/// operator has already acted on is refused with the state it is in, because closing a seated
+/// request here would contradict the plan it produced.
+pub async fn withdraw_plan_request(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl axum::response::IntoResponse> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+
+    // Read before writing so the refusal says WHICH case this is (not yours / already actioned),
+    // rather than a single opaque error for three different situations.
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT status FROM tickets \
+          WHERE id = $1 AND tenant_id = $2 AND source = 'plan_request'",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some((status,)) = row else {
+        return Err(AppError::NotFound(
+            "That request is not in this workspace's list.".into(),
+        ));
+    };
+    if status != "open" {
+        return Err(AppError::Validation(format!(
+            "This request is already {} — there is nothing to withdraw. Ask again from the plan \
+             list if you still want it.",
+            queue_status(&status)
+        )));
+    }
+
+    // The conditional WHERE is what makes two withdrawals (or a withdrawal racing the operator's
+    // own close) land on exactly one winner: the loser affects 0 rows and is told to reload.
+    let done = sqlx::query(
+        "UPDATE tickets \
+            SET status = 'closed', \
+                updated_at = now(), \
+                custom_fields = COALESCE(custom_fields, '{}'::jsonb) \
+                    || jsonb_build_object('withdrawn_by_customer', true, 'withdrawn_at', now()) \
+          WHERE id = $1 AND tenant_id = $2 AND source = 'plan_request' AND status = 'open'",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .execute(&s.db)
+    .await
+    .map_err(AppError::Database)?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::Validation(
+            "This request changed while you were withdrawing it — reload the page and check."
+                .into(),
+        ));
+    }
+
+    Ok(Json(json!({ "withdrawn": true, "id": id })))
+}
+
 /// The operator queue — mounted at `/api/v1/admin/plan-requests`.
 pub fn admin_router(state: AppState) -> Router<AppState> {
     Router::new()
@@ -622,6 +689,12 @@ pub fn customer_router(state: AppState) -> Router<AppState> {
             "/",
             axum::routing::post(create_plan_request).get(list_own_plan_requests),
         )
+        // WITHDRAW YOUR OWN ASK (2026-12-10). The door was write-then-read: a customer who asked
+        // for a plan and changed their mind had no way to take it back, so the row sat `open` in
+        // the operator's queue for ever — and the operator's own close step SEATS the plan, so a
+        // request nobody wanted any more could still move a workspace onto it. This closes only
+        // the caller's own row, only while it is still `open`, and records WHY it closed.
+        .route("/:id", axum::routing::delete(withdraw_plan_request))
         .layer(axum::middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,

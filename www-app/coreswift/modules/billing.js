@@ -401,23 +401,45 @@ async function loadMyPlanRequests() {
   const words = {
     open: 'with our team \u2014 nothing has been charged',
     contacted: 'we have been in touch about it',
-    closed: 'finished; ask again if you still want it'
+    closed: 'finished; ask again if you still want it',
+    withdrawn: 'you withdrew this ask\u2014nothing was charged'
   };
   const when = function (iso) {
     try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
   };
   const rows = items.slice(0, 3).map(function (it) {
     const name = it.plan_name || it.plan_slug || 'a plan';
-    const state = words[it.state] || 'with our team';
+    // A request the customer withdrew is CLOSED in the store (the status vocabulary has no
+    // separate word), but it is not the same thing as an ask our team finished — the row carries
+    // `withdrawn` from its own custom_fields, so the sentence says what really happened.
+    const state = (it.state === 'closed' && it.withdrawn) ? words.withdrawn : (words[it.state] || 'with our team');
     const asked = when(it.created_at);
+    // TAKE IT BACK (2026-12-10). Asking used to be one-way: a customer who changed their mind had
+    // no control, and an ask nobody wanted could still be seated by our team. Only an ask that is
+    // still with us can be withdrawn; the server re-checks that itself.
+    const takeBack = (it.state === 'open')
+      ? ' <button class="btn btn-ghost btn-xs" data-withdraw-plan-request="' + escapeHtml(String(it.id || ''))
+        + '" onclick="withdrawPlanRequest(this.dataset.withdrawPlanRequest)">Withdraw</button>'
+      : '';
     return '<li data-plan-request-state="' + escapeHtml(String(it.state || '')) + '"><strong>'
       + escapeHtml(name) + '</strong> \u2014 ' + escapeHtml(state)
-      + (asked ? ' (asked ' + escapeHtml(asked) + ')' : '') + '</li>';
+      + (asked ? ' (asked ' + escapeHtml(asked) + ')' : '') + takeBack + '</li>';
   }).join('');
   el.innerHTML = card('Your plan requests',
     '<ul style="margin:0;padding-left:18px">' + rows + '</ul>'
     + '<p class="config-desc" style="margin-top:10px">Your plan does not change until our team '
     + 'switches it, and asking charges nothing. To ask for another plan, press <strong>Request this plan</strong> on its card in the plan list.</p>');
+}
+
+/* Withdraw your own plan request (2026-12-10). The server refuses an id that is not this
+ * workspace's, and refuses one the team has already acted on; both answers are shown as they
+ * come back rather than being papered over. */
+function withdrawPlanRequest(id) {
+  if (!id) return;
+  if (!confirm('Withdraw this plan request? Your plan stays exactly as it is, nothing was charged, and you can ask again any time.')) return;
+  API.del('/v1/plan-requests/' + encodeURIComponent(id))
+    .then(function () { toast('Request withdrawn', 'success'); loadMyPlanRequests(); })
+    .catch(function (e) { toast('Could not withdraw: ' + e.message, 'error'); });
 }
 
 async function loadBillState() {
