@@ -951,17 +951,37 @@ async fn deliver_email(cfg: &DeliveryConfig, headers: &[(String, String)]) -> De
     }
     match cfg.email_provider.as_str() {
         "mailgun" => deliver_via_mailgun(cfg, headers).await,
-        // SMTP.com's v4 API takes no arbitrary header block; its mail still carries the visible
-        // opt-out footer, which is what the law requires. The provider-level headers are a
-        // Mailgun-only nicety (Gmail/Yahoo render a one-click button from them).
+        // SMTP.com's v4 API takes no arbitrary header block in this app's payload, so its mail
+        // carries the visible opt-out footer (which is what the law requires) without the
+        // provider-level one-click headers. No live domain uses this arm.
         "smtp" => deliver_via_smtp(cfg).await,
         // THE CUSTOMER'S OWN MAIL SERVER (kanban B208, 2026-11-21). "smtp" above is the VENDOR
         // SMTP.com's HTTP API; this arm speaks SMTP to whatever the account configured — Amazon SES,
         // Postmark, Google Workspace, their own host — so an account is not tied to Mailgun or to one
         // vendor. Same compliance gate, same pause switch, same log: only the transport differs.
-        "smtp_relay" => deliver_via_own_smtp(cfg).await,
+        // It carries the gate's opt-out headers too (kanban B219): a plain relay forwards the
+        // standard List-Unsubscribe / List-Unsubscribe-Post headers untouched.
+        "smtp_relay" => deliver_via_own_smtp(cfg, headers).await,
         other => DeliveryOutcome::permanent(format!("Unknown email provider: {}", other)),
     }
+}
+
+/// The signed one-click URL out of the gate's header list, when this message carried one.
+///
+/// The gate names its headers Mailgun-style (`h:List-Unsubscribe`), which is a form field name, not
+/// a message header. A transport that speaks SMTP must put the bare URL in the real header, so the
+/// angle brackets are stripped here rather than in each arm.
+fn unsubscribe_from_headers(headers: &[(String, String)]) -> Option<String> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("h:List-Unsubscribe"))
+        .map(|(_, value)| {
+            value
+                .trim()
+                .trim_matches(|c| c == '<' || c == '>')
+                .to_string()
+        })
+        .filter(|url| !url.is_empty())
 }
 
 /// Send email through the transport resolved in `load_delivery_config` — the workspace's own
@@ -1089,7 +1109,10 @@ async fn deliver_via_mailgun(
 /// with them. It deliberately REUSES `private_email::providers::smtp::SmtpProvider` rather than
 /// speaking SMTP a second time — that provider already carries the pause switch, the multipart body,
 /// the inline logo and the attachments, so the two lanes cannot drift.
-async fn deliver_via_own_smtp(cfg: &DeliveryConfig) -> DeliveryOutcome {
+async fn deliver_via_own_smtp(
+    cfg: &DeliveryConfig,
+    headers: &[(String, String)],
+) -> DeliveryOutcome {
     let host = match cfg.smtp_host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
         Some(h) => h.to_string(),
         None => {
@@ -1147,6 +1170,7 @@ async fn deliver_via_own_smtp(cfg: &DeliveryConfig) -> DeliveryOutcome {
         html
     };
 
+    let opt_out = unsubscribe_from_headers(headers);
     let result = provider
         .send(
             &provider_cfg,
@@ -1160,9 +1184,10 @@ async fn deliver_via_own_smtp(cfg: &DeliveryConfig) -> DeliveryOutcome {
             None,
             &[],
             None,
-            // No opt-out header on the relay path: the footer it carries is appended by its own caller, and
-            // a relay message is not an opt-out-class send.
-            None,
+            // The gate's signed one-click URL, when this is opt-out-class mail. Measured before this
+            // (kanban B219): the footer was appended but the header was dropped here, so an account on
+            // its own mail server had no one-click button — the one bulk-sender requirement it missed.
+            opt_out.as_deref(),
         )
         .await;
 
@@ -2699,8 +2724,9 @@ mod tests {
     // socket this test owns on 127.0.0.1, so nothing leaves the box and no credential is involved.
     // EMAIL_SENDING_PAUSED is unset for this test only, in this process: the deployment's own value is
     // never touched.
-    #[tokio::test]
-    async fn own_smtp_relay_delivers_to_the_customers_server() {
+    /// A local SMTP sink on 127.0.0.1 that records every accepted message body. Returns the port and
+    /// a receiver; accepts connections in a loop so one sink serves several sends in a test.
+    fn spawn_smtp_sink() -> (u16, std::sync::mpsc::Receiver<String>) {
         use std::io::{BufRead, Write};
         use std::net::TcpListener;
 
@@ -2708,10 +2734,14 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
-            if let Ok((mut stream, _peer)) = listener.accept() {
+            for stream in listener.incoming() {
+                let stream = match stream {
+                    Ok(s) => s,
+                    Err(_) => break,
+                };
                 let mut writer = match stream.try_clone() {
                     Ok(w) => w,
-                    Err(_) => return,
+                    Err(_) => continue,
                 };
                 let _ = writer.write_all(b"220 sink ESMTP\r\n");
                 let mut reader = std::io::BufReader::new(stream);
@@ -2755,6 +2785,12 @@ mod tests {
                 }
             }
         });
+        (port, rx)
+    }
+
+    #[tokio::test]
+    async fn own_smtp_relay_delivers_to_the_customers_server() {
+        let (port, rx) = spawn_smtp_sink();
 
         let previous = std::env::var("EMAIL_SENDING_PAUSED").ok();
         std::env::remove_var("EMAIL_SENDING_PAUSED");
@@ -2793,6 +2829,77 @@ mod tests {
         assert!(
             received.contains("noreply@xridedrivers.com"),
             "the From was not the account own address"
+        );
+        // B219 CONTROL ARM: no opt-out URL was supplied, so this message is not opt-out class and
+        // must carry NO one-click header. A blanket header would put an unsubscribe link on a
+        // receipt, which is the opposite mistake.
+        assert!(
+            !received.to_ascii_lowercase().contains("list-unsubscribe"),
+            "a message with no opt-out URL must not carry List-Unsubscribe; got: {received}"
+        );
+    }
+
+    /// B219: the account's own mail server carries the SAME one-click unsubscribe headers as the
+    /// Mailgun arm. Measured before this: the compliance gate built the signed URL, the footer
+    /// carried it visibly, and this arm dropped the header — so a customer on their own relay was
+    /// the one class with no one-click button in Gmail/Yahoo.
+    #[tokio::test]
+    async fn own_smtp_relay_carries_the_one_click_unsubscribe_headers() {
+        let (port, rx) = spawn_smtp_sink();
+
+        let previous = std::env::var("EMAIL_SENDING_PAUSED").ok();
+        std::env::remove_var("EMAIL_SENDING_PAUSED");
+
+        let mut cfg = email_cfg("buyer@acme-example.net");
+        cfg.email_provider = "smtp_relay".to_string();
+        cfg.smtp_host = Some("127.0.0.1".to_string());
+        cfg.smtp_port = Some(port);
+        cfg.smtp_username = Some("relay-user".to_string());
+        cfg.smtp_password = Some("relay-pass".to_string());
+        cfg.smtp_tls = false;
+        cfg.from_email = Some("noreply@xridedrivers.com".to_string());
+        cfg.mailgun_domain = Some("mg.xridedrivers.com".to_string());
+        cfg.subject = Some("Opt-out header proof".to_string());
+        cfg.body = "This campaign message took the account own mail server.".to_string();
+
+        // The gate names its headers Mailgun-style; the arm must translate, not forward the name.
+        let headers = vec![
+            (
+                "h:List-Unsubscribe".to_string(),
+                "<https://app.coreswiftcrm.com/u/abc123>".to_string(),
+            ),
+            (
+                "h:List-Unsubscribe-Post".to_string(),
+                "List-Unsubscribe=One-Click".to_string(),
+            ),
+        ];
+        let outcome = deliver_email(&cfg, &headers).await;
+
+        if let Some(prev) = previous {
+            std::env::set_var("EMAIL_SENDING_PAUSED", prev);
+        }
+
+        assert!(
+            outcome.ok,
+            "the own-relay arm must deliver, got: {:?}",
+            outcome.error
+        );
+        let received = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| String::new());
+        let lower = received.to_ascii_lowercase();
+        assert!(
+            lower.contains("list-unsubscribe: <https://app.coreswiftcrm.com/u/abc123>"),
+            "the one-click header did not reach the customer's server; got: {received}"
+        );
+        assert!(
+            lower.contains("list-unsubscribe-post: list-unsubscribe=one-click"),
+            "RFC 8058 one-click post header missing; got: {received}"
+        );
+        // The gate's value already carries angle brackets; a second pair would make an unusable URL.
+        assert!(
+            !received.contains("<<"),
+            "the unsubscribe URL was double-wrapped; got: {received}"
         );
     }
 

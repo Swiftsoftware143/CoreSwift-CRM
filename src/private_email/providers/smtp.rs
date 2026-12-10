@@ -8,7 +8,7 @@ use crate::private_email::providers::{
 use async_trait::async_trait;
 use lettre::{
     message::{
-        header::{ContentDisposition, ContentId, ContentType},
+        header::{self, ContentDisposition, ContentId, ContentType},
         MultiPart, SinglePart,
     },
     transport::smtp::authentication::Credentials,
@@ -38,7 +38,7 @@ impl EmailProvider for SmtpProvider {
         attachments: &[OutgoingAttachment],
         in_reply_to: Option<&str>,
         // See the trait: opt-out headers ride on this send when present.
-        _unsubscribe_url: Option<&str>,
+        unsubscribe_url: Option<&str>,
     ) -> SendResult {
         // THE MAIL STOP reaches THIS leaf too. Measured 2026-11-20: with the switch set in
         // `communications::providers::deliver`, a private-email send still went out — because this provider
@@ -121,6 +121,25 @@ impl EmailProvider for SmtpProvider {
                     .unwrap()
             }))
             .subject(subject.to_string());
+
+        // ONE-CLICK UNSUBSCRIBE ON A RELAY (kanban B219). The compliance gate builds a signed
+        // one-click URL for every opt-out-class message and the Mailgun arm sends it as
+        // `h:List-Unsubscribe`; this arm used to DROP it, so an account sending through its own mail
+        // server carried the visible footer but not the headers Gmail/Yahoo draw their own
+        // unsubscribe button from — the one customer class missing the one-click button, which the
+        // bulk-sender rules require. Both are ordinary RFC 2369 / RFC 8058 message headers and a
+        // relay (SES, Postmark, Workspace, their own host) passes them through untouched.
+        if let Some(url) = unsubscribe_url.map(str::trim).filter(|u| !u.is_empty()) {
+            msg_builder = msg_builder
+                .raw_header(header::HeaderValue::new(
+                    header::HeaderName::new_from_ascii_str("List-Unsubscribe"),
+                    format!("<{url}>"),
+                ))
+                .raw_header(header::HeaderValue::new(
+                    header::HeaderName::new_from_ascii_str("List-Unsubscribe-Post"),
+                    "List-Unsubscribe=One-Click".to_string(),
+                ));
+        }
 
         if let Some(ref reply_to) = in_reply_to {
             msg_builder = msg_builder.in_reply_to(reply_to.to_string());
