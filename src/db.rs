@@ -161,11 +161,12 @@ pub async fn connect_owner(max_connections: u32) -> Result<PgPool, anyhow::Error
 /// deleted workspace's billing documents while the platform's service scope still sees them.
 ///
 /// `auth_attempt_guards` (sign-in lock state), `inbound_webhook_tokens` (signed-delivery replay
-/// ledger) and the `email` row of `admin_settings` (the inbound webhook bearer token + operator alert
-/// address) are the other no-`tenant_id` tables that hold tenant-origin or credential state. They
-/// carry their own service-only policies too (migrations/286, 287). This allowlist is about the boot
-/// gate's `tenant_id` requirement — it is NOT an RLS exemption, so do not remove a policy on the
-/// grounds that a table is listed here.
+/// ledger), the `email` row of `admin_settings` (the inbound webhook bearer token + operator alert
+/// address), `telnyx_config` (the platform SMS credential) and `native_apps` (connector
+/// credential envelopes) are the other no-`tenant_id` tables that hold tenant-origin, credential or
+/// platform-config state. They carry their own service-only policies too (migrations/286, 287, 288).
+/// This allowlist is about the boot gate's `tenant_id` requirement — it is NOT an RLS exemption, so
+/// do not remove a policy on the grounds that a table is listed here.
 pub const GLOBAL_TABLES: &[&str] = &[
     "_migrations",
     "_sqlx_migrations",

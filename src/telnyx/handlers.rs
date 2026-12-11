@@ -175,11 +175,19 @@ fn mask_key(key: &str) -> String {
 }
 
 /// Fetch the global Telnyx config row.
+///
+/// The row is the DEPLOYMENT's fallback credential, not a customer's data, and since migrations/288
+/// it is service-only under RLS. Callers live inside tenant-scoped requests (a workspace sending
+/// through the platform key), so the read is wrapped in the declared Service scope: the credential
+/// is used on the workspace's behalf without the row becoming visible to that workspace's scope.
 async fn get_global_config(db: &sqlx::PgPool) -> Result<Option<TelnyxConfig>, AppError> {
-    let config = sqlx::query_as::<_, TelnyxConfig>(
-        "SELECT * FROM telnyx_config WHERE is_active = true LIMIT 1",
-    )
-    .fetch_optional(db)
+    let config = crate::tenant_context::service(async {
+        sqlx::query_as::<_, TelnyxConfig>(
+            "SELECT * FROM telnyx_config WHERE is_active = true LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await
+    })
     .await?;
     Ok(config)
 }
