@@ -252,7 +252,15 @@ pub async fn handle_provision(
 
     // ── 3. The address ─────────────────────────────────────────────────────────────────────────
     let email = crate::security::email_addr::normalize(&req.email).map_err(AppError::Validation)?;
-    if crate::tag_provision_handler::is_placeholder_address(&email) {
+    // A reserved address (.invalid, example.*, .local …) can never receive the claim link, so a
+    // REAL caller naming one is refused: minting it would orphan a workspace and bounce against the
+    // sending domain. The fleet's own probe harness is the exception, and it announces itself with
+    // `x-swift-harness` (which `create_account` stamps onto the tenant as `probe_harness`) — that
+    // marker is what makes a probe account attributable and reapable, and it is the same rule the
+    // public signup door follows. The recipient side is still protected at the transport: the send
+    // path refuses a reserved destination, so no message leaves the building.
+    let harness = crate::auth::handlers::harness_marker(&headers);
+    if harness.is_none() && crate::tag_provision_handler::is_placeholder_address(&email) {
         return Err(AppError::Validation(format!(
             "email '{email}' can never receive a claim link — refusing to mint an account on it"
         )));
@@ -399,7 +407,6 @@ pub async fn handle_provision(
     // 6b. A new account, minted by the app's ONE account writer. The password is random and
     // discarded: the person sets their own through the claim link, so no password travels by mail.
     let password = crate::tag_provision_handler::generate_password();
-    let harness = crate::auth::handlers::harness_marker(&headers);
     let account = crate::auth::signup::create_account(
         &s.db,
         &mut tx,
