@@ -216,6 +216,7 @@ pub async fn create_session(
             description: format!("CoreSwift CRM — {plan_name} ({interval})"),
             reference,
             reference_kind: "plan",
+            affiliate_id: None,
             success_url,
             cancel_url,
         },
@@ -291,8 +292,23 @@ pub async fn open_payment(
     db: &sqlx::PgPool,
     credential_tenant: Uuid,
     provider: &str,
-    request: ChargeRequest,
+    mut request: ChargeRequest,
 ) -> Result<Charge, AppError> {
+    // ATTRIBUTION AT CHARGE TIME (kanban t_080ad5a1): read from the ACCOUNT, never from a session
+    // or a cookie — a person who signed up free today and upgrades on another device in fourteen
+    // months must still credit the same affiliate. This is the ONE place both doors (the plan
+    // checkout and a booking deposit) pass through, so the read lives here rather than in each
+    // caller. An unattributed account leaves `None`, and the adapters then send nothing
+    // affiliate-shaped.
+    if request.affiliate_id.is_none() {
+        request.affiliate_id = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT referred_by_affiliate_id FROM tenants WHERE id = $1",
+        )
+        .bind(credential_tenant)
+        .fetch_optional(db)
+        .await?
+        .flatten();
+    }
     let (slot, _source) = slots::resolve_slot(db, credential_tenant, provider).await?;
     adapters::create_charge(&slot, &request).await
 }

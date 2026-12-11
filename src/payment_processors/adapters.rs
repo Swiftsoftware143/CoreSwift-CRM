@@ -70,6 +70,12 @@ pub struct ChargeRequest {
     pub reference: Uuid,
     /// `plan` or `booking` — recorded with the payment, never used to price it.
     pub reference_kind: &'static str,
+    /// The affiliate this workspace was referred by, read from the ACCOUNT at charge time
+    /// (kanban t_080ad5a1). When present it travels to the gateway as its merchant-defined field
+    /// 1 (field 2 = this app's slug), and a recurring rebill carries it too. `None` means the
+    /// account was never referred: both fields then keep their previous meaning and nothing
+    /// affiliate-shaped is invented — never an empty string.
+    pub affiliate_id: Option<Uuid>,
     pub success_url: String,
     pub cancel_url: String,
 }
@@ -245,12 +251,26 @@ fn stripe_form(req: &ChargeRequest) -> Vec<(String, String)> {
     ]
 }
 
+/// Stripe's equivalent of an NMI merchant-defined field: session metadata that survives on the
+/// session and is echoed on the payment. Added only when the account carries an attribution.
+fn stripe_attribution(req: &ChargeRequest) -> Vec<(String, String)> {
+    match req.affiliate_id {
+        Some(affiliate_id) => vec![
+            ("metadata[affiliate_id]".into(), affiliate_id.to_string()),
+            ("metadata[app]".into(), "coreswift".to_string()),
+        ],
+        None => Vec::new(),
+    }
+}
+
 async fn stripe_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, AppError> {
     let url = format!("{}/v1/checkout/sessions", api_base(slot));
+    let mut form = stripe_form(req);
+    form.extend(stripe_attribution(req));
     let resp = http_client()?
         .post(&url)
         .bearer_auth(&slot.api_key)
-        .form(&stripe_form(req))
+        .form(&form)
         .send()
         .await
         .map_err(|e| unreachable("stripe", e))?;
@@ -294,7 +314,13 @@ fn epi_body(req: &ChargeRequest) -> Value {
         "reference": req.reference.to_string(),
         "success_url": req.success_url,
         "cancel_url": req.cancel_url,
-        "metadata": { "cs_session": req.reference.to_string(), "kind": req.reference_kind },
+        "metadata": {
+            "cs_session": req.reference.to_string(),
+            "kind": req.reference_kind,
+            // Present only for a referred account (kanban t_080ad5a1).
+            "merchant_defined_field_1": req.affiliate_id.map(|a| a.to_string()),
+            "merchant_defined_field_2": req.affiliate_id.map(|_| "coreswift".to_string()),
+        },
     })
 }
 
@@ -356,13 +382,24 @@ fn nmi_step_one_form(slot: &Slot, req: &ChargeRequest) -> Vec<(String, String)> 
         ("order-id".into(), req.reference.to_string()),
         ("order-description".into(), req.description.clone()),
         ("redirect-url".into(), req.success_url.clone()),
-        // NMI's own fields carry the app's handles back to the webhook.
-        ("merchant-defined-field-1".into(), req.reference.to_string()),
-        (
-            "merchant-defined-field-2".into(),
-            req.reference_kind.to_string(),
-        ),
     ];
+    // NMI's merchant-defined fields. With an attribution they carry it (and this app's slug), which
+    // is what makes a LIFETIME commission survive every rebill without the app doing anything per
+    // month (kanban t_080ad5a1). Without one they keep the older meaning — the app's own handles
+    // back to the webhook — so an organic customer's traffic does not change at all.
+    match req.affiliate_id {
+        Some(affiliate_id) => {
+            form.push(("merchant-defined-field-1".into(), affiliate_id.to_string()));
+            form.push(("merchant-defined-field-2".into(), "coreswift".into()));
+        }
+        None => {
+            form.push(("merchant-defined-field-1".into(), req.reference.to_string()));
+            form.push((
+                "merchant-defined-field-2".into(),
+                req.reference_kind.to_string(),
+            ));
+        }
+    }
     if let Some(user) = slot.metadata.get("username").and_then(Value::as_str) {
         if !user.trim().is_empty() {
             form.push(("username".into(), user.trim().to_string()));
@@ -483,6 +520,7 @@ mod tests {
             description: "CoreSwift CRM — Starter".into(),
             reference: Uuid::from_u128(0xabc),
             reference_kind: "plan",
+            affiliate_id: None,
             success_url: "https://app.example/dashboard?checkout=success".into(),
             cancel_url: "https://app.example/dashboard?checkout=cancelled".into(),
         }
@@ -505,6 +543,64 @@ mod tests {
         assert_eq!(dollars(2900), "29.00");
         assert_eq!(dollars(1), "0.01");
         assert_eq!(dollars(100000), "1000.00");
+    }
+
+    fn field<'a>(form: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        form.iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn a_referred_account_carries_its_affiliate_in_the_nmi_fields() {
+        let mut r = req();
+        r.affiliate_id = Some(Uuid::from_u128(0xfeed));
+        let form = nmi_step_one_form(&slot("nmi"), &r);
+        assert_eq!(
+            field(&form, "merchant-defined-field-1"),
+            Some(Uuid::from_u128(0xfeed).to_string().as_str())
+        );
+        assert_eq!(field(&form, "merchant-defined-field-2"), Some("coreswift"));
+        // The app's own handle to the webhook is NOT overwritten by the attribution.
+        assert_eq!(
+            field(&form, "order-id"),
+            Some(r.reference.to_string().as_str())
+        );
+    }
+
+    #[test]
+    fn an_organic_account_keeps_the_old_nmi_fields() {
+        let r = req();
+        let form = nmi_step_one_form(&slot("nmi"), &r);
+        assert_eq!(
+            field(&form, "merchant-defined-field-1"),
+            Some(r.reference.to_string().as_str())
+        );
+        assert_eq!(field(&form, "merchant-defined-field-2"), Some("plan"));
+        // Nothing affiliate-shaped is invented for an unreferred customer.
+        assert!(stripe_attribution(&r).is_empty());
+    }
+
+    #[test]
+    fn stripe_and_epi_metadata_carry_the_attribution_only_when_present() {
+        let mut r = req();
+        r.affiliate_id = Some(Uuid::from_u128(0xbeef));
+        let meta = stripe_attribution(&r);
+        assert_eq!(
+            field(&meta, "metadata[affiliate_id]"),
+            Some(Uuid::from_u128(0xbeef).to_string().as_str())
+        );
+        let body = epi_body(&r);
+        assert_eq!(
+            body["metadata"]["merchant_defined_field_1"],
+            json!(Uuid::from_u128(0xbeef).to_string())
+        );
+        assert_eq!(
+            body["metadata"]["merchant_defined_field_2"],
+            json!("coreswift")
+        );
+        let none = epi_body(&req());
+        assert!(none["metadata"]["merchant_defined_field_1"].is_null());
     }
 
     #[test]
