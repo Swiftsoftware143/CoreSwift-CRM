@@ -158,6 +158,9 @@
  .win { color: var(--accent-teal); font-weight: 700; }
  .lose { color: #ef4444; }
  .meh { color: var(--text-muted); }
+ .table-sources { max-width: 980px; margin: -18px auto 44px; color: var(--text-muted); font-size: 0.78rem; line-height: 1.65; }
+ .table-sources strong { color: var(--text-main); }
+ .table-sources a { color: var(--text-muted); text-decoration: underline; }
 
  /* BONUS SECTION */
  .bonus-wrapper { padding: 40px 0 60px; border-top: 1px solid var(--border-color); margin-top: 40px; }
@@ -272,7 +275,7 @@
   <!-- cs-site:head:end -->
 </head>
 <body>
-<div id="cookie-banner" style="position:fixed;bottom:0;left:0;right:0;background:#0f172a;color:#e2e8f0;z-index:99999;padding:16px 24px;font-family:system-ui,sans-serif;font-size:13px;box-shadow:0 -4px 20px rgba(0,0,0,.4);display:none">
+<div id="cookie-banner" style="position:fixed;bottom:0;left:0;right:0;background:#ffffff;color:#0f172a;z-index:99999;padding:14px 24px;font-family:system-ui,sans-serif;font-size:13.5px;border-top:1px solid #e2e8f0;box-shadow:0 -8px 24px rgba(15,23,42,.08);display:none">
   <div style="max-width:1100px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
     <div style="flex:1;min-width:250px">
       <strong style="font-size:14px">🍪 Cookie Consent</strong>
@@ -284,12 +287,6 @@
     </div>
   </div>
 </div>
-
-<style>.suite{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:10px 24px;background:#0f172a;border-bottom:1px solid #1e293b}.suite-brand{font-weight:800;color:#38bdf8;text-decoration:none;font-size:14px;margin-right:4px;white-space:nowrap}.suite-links{display:flex;flex-wrap:wrap;gap:6px 16px}.suite-links a{color:#cbd5e1;text-decoration:none;font-size:13px;white-space:nowrap}.suite-links a:hover{color:#38bdf8}</style>
-<nav class="suite" aria-label="Our Suite">
-  <a class="suite-brand" href="https://swiftsoftware.net">SwiftSoftware</a>
-  <div class="suite-links"><a href="https://coreswiftcrm.com">CoreSwift</a><a href="https://funnelswift.net">FunnelSwift</a><a href="https://incentiveswift.com">IncentiveSwift</a><a href="https://workflowswift.com">WorkflowSwift</a><a href="https://adaswift.com">ADASwift</a><a href="https://missedcallrespondr.com">MissedCall Respondr</a></div>
-</nav>
 
  <header class="container">
   <a href="/" class="logo" aria-label="CoreSwift CRM home">CoreSwift<span>CRM</span></a>
@@ -356,7 +353,7 @@
       <li>Pipeline automation rules &amp; a scheduled follow-up queue</li>
       <li>Event &amp; campaign management</li>
      </ul>
-     <div class="stack-price free">$0 — free tier: the core CRM. Automation, webhooks and routing are on paid plans.</div>
+     <div class="stack-price free">Free tier: the core CRM. Automation, webhooks and routing are on paid plans.</div>
     </div>
    </div>
   </div>
@@ -422,16 +419,20 @@
    <table>
     <thead><tr><th>Capability</th><th class="highlight-col">CoreSwift CRM</th><th>GoHighLevel</th><th>HubSpot</th></tr></thead>
     <tbody>
-     <tr><td>Automated Follow-Up</td><td class="highlight-col win">Professional and Up</td><td class="meh">Workflow Builder Required</td><td class="lose">Marketing Hub Upgrade</td></tr>
-     <tr><td>AI Lead Scoring &amp; Routing</td><td class="highlight-col win">Professional and Up</td><td class="lose">Not Available</td><td class="lose">Enterprise Only</td></tr>
-     <tr><td>Built-in Calendar &amp; Bookings</td><td class="highlight-col win">Included Free</td><td class="meh">Basic Calendar Only</td><td class="lose">Separate Meetings Tool</td></tr>
-     <tr><td>SMS &amp; Email Campaigns</td><td class="highlight-col win">Built-in Both</td><td class="win">Built-in Both</td><td class="meh">Email Only / SMS Add-On</td></tr>
-     <tr><td>Event &amp; Campaign Tracking</td><td class="highlight-col win">Included Free</td><td class="meh">Limited</td><td class="lose">Marketing Hub Add-On</td></tr>
-     <tr><td>Private Email (Send &amp; Route)</td><td class="highlight-col win">Included</td><td class="lose">Third-Party Only</td><td class="lose">Third-Party Only</td></tr>
-     <tr><td>Free Tier</td><td class="highlight-col win">Full Core Features</td><td class="lose">No Free Plan</td><td class="meh">Limited Free CRM</td></tr>
+     <tr><td>Automated Follow-Up</td><td class="highlight-col win">Professional and Up</td><td class="meh">Workflow Builder included</td><td class="meh">Free: 1 action; Starter: up to 10</td></tr>
+     <tr><td>AI Lead Scoring &amp; Routing</td><td class="highlight-col win">Professional and Up</td><td class="meh">Lead scoring in workflows</td><td class="meh">Scoring from Professional; AI on Enterprise</td></tr>
+     <tr><td>Built-in Calendar &amp; Bookings</td><td class="highlight-col win">Included Free</td><td class="meh">Booking calendars included</td><td class="meh">Meeting scheduler in Sales Hub (free)</td></tr>
+     <tr><td>SMS &amp; Email Campaigns</td><td class="highlight-col win">Built-in Both</td><td class="meh">Both included (usage charges apply)</td><td class="lose">Email only; SMS is a paid add-on (U.S.)</td></tr>
+     <tr><td>Event &amp; Campaign Tracking</td><td class="highlight-col win">Included Free</td><td class="meh">Campaign Builder + custom reporting</td><td class="meh">Campaign reporting on Professional</td></tr>
+     <tr><td>Private Email (Send &amp; Route)</td><td class="highlight-col meh">Add-on or Inbox plan</td><td class="win">Two-way email included</td><td class="meh">Uses your connected inbox</td></tr>
+     <tr><td>Free Tier</td><td class="highlight-col win">Full Core Features</td><td class="lose">14-day free trial only</td><td class="meh">Free CRM — up to 2 users</td></tr>
     </tbody>
    </table>
   </div>
+  <p class="table-sources"><strong>Sources — every competitor fact above was read from the vendor's own page on 8 December 2026; we quote their words and estimate nothing.</strong><br>
+   <strong>HubSpot</strong> (<a href="https://www.hubspot.com/pricing/marketing" rel="nofollow noopener" target="_blank">pricing</a>): &ldquo;Free for up to 2 users. No credit card required.&rdquo; &middot; Email automation row: &ldquo;1 automated action&rdquo; (Free), &ldquo;Up to 10 automated actions&rdquo; (Starter), &ldquo;Unlimited actions, plus omni-channel marketing automation&rdquo; (Professional). &middot; Lead scoring row: &ldquo;Up to 5 scores&rdquo; (Professional), &ldquo;Includes AI recommendations. Up to 50 scores&rdquo; (Enterprise).<br>
+   <strong>HubSpot</strong> (<a href="https://legal.hubspot.com/hubspot-product-and-services-catalog/products" rel="nofollow noopener" target="_blank">product catalogue</a>): Campaign reporting &ldquo;5,000 campaigns&rdquo; (Professional). &middot; (<a href="https://legal.hubspot.com/hubspot-product-and-services-catalog/add-ons" rel="nofollow noopener" target="_blank">add-ons catalogue</a>): &ldquo;Marketing SMS Long Code Add-On … available as an add-on to Marketing Hub Professional and Enterprise for U.S. customers only.&rdquo; &middot; (<a href="https://www.hubspot.com/products/sales/schedule-meeting" rel="nofollow noopener" target="_blank">meeting scheduler</a>): &ldquo;HubSpot's meeting scheduler is part of Sales Hub, and you can get started with it for free.&rdquo;<br>
+   <strong>GoHighLevel</strong> (<a href="https://www.gohighlevel.com/pricing" rel="nofollow noopener" target="_blank">pricing</a>): &ldquo;Start with a FREE 14-day trial on any plan below!&rdquo; &middot; the Starter plan lists &ldquo;Workflow Builder&rdquo;, &ldquo;Campaign Builder&rdquo;, &ldquo;2 way SMS&rdquo; and &ldquo;2 way Email&rdquo;; core features list &ldquo;Booking Calendars&rdquo; and &ldquo;Custom Dashboards &amp; Reporting&rdquo;; &ldquo;*Usage based charges apply.&rdquo; &middot; (<a href="https://www.gohighlevel.com/post/mastering-the-middle-of-the-funnel-with-ai" rel="nofollow noopener" target="_blank">HighLevel, 15 Dec 2025</a>): &ldquo;HighLevel allows you to score leads based on: Email opens, Link clicks, Form submissions, Conversation history, Page visits…&rdquo;</p>
 
   <!-- COMPARISON: CALENDAR vs CALENDLY -->
   <h2 class="section-title">Built-in Scheduling vs. Paying for Calendly</h2>
@@ -439,26 +440,27 @@
    <table>
     <thead><tr><th>Feature</th><th class="highlight-col">CoreSwift CRM Calendar</th><th>Calendly</th></tr></thead>
     <tbody>
-     <tr><td>Booking Pages</td><td class="highlight-col win">Included Free</td><td class="meh">Free (Basic)</td></tr>
-     <tr><td>CRM-Linked Meetings</td><td class="highlight-col win">Auto-logged to Contact Timeline</td><td class="lose">Requires Zapier/Integration</td></tr>
-     <tr><td>Google Calendar Sync</td><td class="highlight-col win">Included</td><td class="win">Included</td></tr>
-     <tr><td>Team Round Robin</td><td class="highlight-col win">Enterprise and Up</td><td class="lose">&#10007;</td></tr>
-     <tr><td>Monthly Cost</td><td class="highlight-col win">$0</td><td class="lose">$10/seat/month</td></tr>
+     <tr><td>Booking Pages</td><td class="highlight-col win">Included Free</td><td class="meh">Free — one event type</td></tr>
+     <tr><td>CRM-Linked Meetings</td><td class="highlight-col win">Auto-logged to Contact Timeline</td><td class="lose">Integrations from Standard Plus; Salesforce from Teams Plus</td></tr>
+     <tr><td>Google Calendar Sync</td><td class="highlight-col win">Included</td><td class="win">One calendar connection (free)</td></tr>
+     <tr><td>Team Round Robin</td><td class="highlight-col win">Enterprise and Up</td><td class="lose">Teams Plus and up</td></tr>
     </tbody>
    </table>
   </div>
+  <p class="table-sources"><strong>Source — Calendly's own pricing page, read 8 December 2026</strong> (<a href="https://calendly.com/pricing" rel="nofollow noopener" target="_blank">calendly.com/pricing</a>): the Free plan includes &ldquo;One event type&rdquo; and &ldquo;One calendar connection&rdquo;; Standard Plus adds &ldquo;Connect Hubspot, Mailchimp&rdquo; and &ldquo;HubSpot, Mailchimp, and Zapier for automations&rdquo;; Teams Plus adds &ldquo;Round-robin &amp; team scheduling&rdquo; and &ldquo;Send meetings to Salesforce&rdquo;; round-robin meeting distribution is shown &ldquo;&ndash;&rdquo; on Free and Standard Plus and &ldquo;Unlimited&rdquo; on Teams Plus.</p>
+
     <!-- PRICING COMPARISON: CRM (lowest paid tier of each competitor) -->
-    <h2 class="section-title">CRM: what the cheapest paid plan costs elsewhere</h2>
+    <h2 class="section-title">CRM: what each vendor's lowest tier gives you</h2>
     <div class="table-container">
      <table>
       <thead><tr><th>Lowest tier</th><th class="highlight-col">CoreSwift CRM</th><th>HubSpot</th><th>Salesforce</th><th>Pipedrive</th></tr></thead>
       <tbody>
-       <tr><td>Free plan</td><td class="highlight-col win">Yes — full core CRM</td><td class="meh">Free CRM, limited</td><td class="lose">No</td><td class="lose">No</td></tr>
-       <tr><td>Entry price</td><td class="highlight-col win">$0</td><td class="lose">$20/seat/mo</td><td class="lose">$25/user/mo</td><td class="lose">$14/seat/mo</td></tr>
-       <tr><td>Contacts on that tier</td><td class="highlight-col win">100 free, never expires</td><td class="lose">Paid seat required for pipelines</td><td class="lose">Paid seat required</td><td class="lose">Paid seat required</td></tr>
+       <tr><td>Free plan</td><td class="highlight-col win">Yes — full core CRM</td><td class="meh">Free CRM — up to 2 users</td><td class="lose">No free edition</td><td class="lose">No free plan; 14-day trial</td></tr>
+       <tr><td>What that tier includes</td><td class="highlight-col win">100 free, never expires</td><td class="meh">Contacts, deals &amp; pipelines free</td><td class="meh">10,000 contacts included</td><td class="meh">Per seat, billed annually</td></tr>
       </tbody>
      </table>
     </div>
+    <p class="table-sources"><strong>Sources — read 8 December 2026.</strong> HubSpot (<a href="https://www.hubspot.com/pricing/marketing" rel="nofollow noopener" target="_blank">pricing</a>): &ldquo;Free for up to 2 users. No credit card required.&rdquo; &middot; HubSpot (<a href="https://www.hubspot.com/products/crm" rel="nofollow noopener" target="_blank">free CRM</a>): lists &ldquo;Deals&rdquo; and &ldquo;Pipeline management&rdquo; among the free CRM's tools. &middot; Salesforce (<a href="https://www.salesforce.com/marketing/b2b-automation/pricing/?bc=OTH" rel="nofollow noopener" target="_blank">pricing</a>): the editions start at Growth+ and &ldquo;All per month products require an annual contract.&rdquo;; &ldquo;Contact Blocks — 10,000 contacts included.&rdquo; &middot; Pipedrive (<a href="https://www.pipedrive.com/en/pricing" rel="nofollow noopener" target="_blank">pricing</a>): &ldquo;Free 14-day trial. No credit card required.&rdquo; and &ldquo;Per seat per month, billed annually.&rdquo;</p>
 
     <!-- PRICING COMPARISON: CALENDAR (lowest paid tier of each competitor) -->
     <h2 class="section-title">Calendar: scheduling is already inside the free CRM</h2>
@@ -466,12 +468,12 @@
      <table>
       <thead><tr><th>Lowest tier</th><th class="highlight-col">CoreSwift CRM</th><th>Calendly</th><th>Cal.com</th><th>Doodle</th></tr></thead>
       <tbody>
-       <tr><td>Free plan</td><td class="highlight-col win">Yes — bookings included</td><td class="meh">Yes — one event type</td><td class="meh">Yes — one user</td><td class="meh">Yes — basic polls</td></tr>
-       <tr><td>Entry price</td><td class="highlight-col win">$0</td><td class="lose">$10/seat/mo</td><td class="lose">$12/user/mo</td><td class="lose">$11/seat/mo</td></tr>
-       <tr><td>Linked to the CRM</td><td class="highlight-col win">Meetings auto-log on the contact</td><td class="lose">Separate product</td><td class="lose">Separate product</td><td class="lose">Separate product</td></tr>
+       <tr><td>Free plan</td><td class="highlight-col win">Yes — bookings included</td><td class="meh">Yes — one event type</td><td class="meh">Yes — one user</td><td class="meh">Yes — one group poll, one booking page</td></tr>
+       <tr><td>Linked to the CRM</td><td class="highlight-col win">Meetings auto-log on the contact</td><td class="lose">CRM sync from Standard Plus</td><td class="win">Two-way HubSpot/Salesforce sync</td><td class="lose">Separate product</td></tr>
       </tbody>
      </table>
     </div>
+    <p class="table-sources"><strong>Sources — read 8 December 2026.</strong> Calendly (<a href="https://calendly.com/pricing" rel="nofollow noopener" target="_blank">pricing</a>): Free includes &ldquo;One event type&rdquo;; &ldquo;Connect Hubspot, Mailchimp&rdquo; appears on Standard Plus. &middot; Cal.com (<a href="https://cal.com/pricing" rel="nofollow noopener" target="_blank">pricing</a>): &ldquo;Free forever&rdquo;, &ldquo;1 user&rdquo;, &ldquo;Two-way Salesforce &amp; HubSpot sync&rdquo;. &middot; Doodle (<a href="https://doodle.com/en/premium" rel="nofollow noopener" target="_blank">pricing</a>): the Free plan includes &ldquo;One Group Poll&rdquo;, &ldquo;One Booking Page&rdquo; and &ldquo;One Sign-up Sheet&rdquo;; its pricing page lists no CRM sync.</p>
 
   <!-- BONUS: PRIVATE MAILBOXES -->
   <div class="bonus-wrapper">
@@ -519,7 +521,14 @@
    </details>
   </div>
 
- </main>
+ <section id="rules-vs-ai" style="max-width:1000px;margin:56px auto;padding:30px 26px;border:1px solid rgba(255,255,255,.14);border-radius:16px">
+<h2 style="margin:0 0 14px;font-size:1.6rem">Your CRM should behave on day one — without you building a workflow.</h2>
+<p style="margin:0 0 12px;line-height:1.65">A new workspace already has a follow-up cadence running: a lead arrives, nobody replies for a few days, a booking is attended, a deal moves stage — the next step happens on its own. You can edit it, but you never have to build it.</p>
+<p style="margin:0 0 12px;line-height:1.65"><strong>Rules do the cheap work.</strong> "Does this contact have this tag?" is an if/else question; answering it with a model is waste. <strong>AI does the thinking.</strong> Reading whether a reply is happy or frustrated, choosing the next best action, drafting the message — that is where a model earns its cost, and that is the only place we use one.</p>
+<p style="margin:0 0 16px;line-height:1.65"><strong>Bring your own key.</strong> Connect your own AI account and we never resell credits or add a markup on tokens — so the cheap path stays cheap, you can see which steps spend credits, and spending less is your choice rather than margin we lose.</p>
+<p style="margin:0;line-height:1.6"><a href="https://app.coreswiftcrm.com/register/" style="margin-right:18px">Start free →</a><a href="https://coreswiftcrm.com/guide">See how it works →</a></p>
+</section>
+</main>
 
  <footer>
   <div class="container">
@@ -529,6 +538,7 @@
     <a href="https://swiftsoftware.net/updates">Updates</a>
     <a href="https://swiftsoftware.net/roadmap">Roadmap</a>
     <a href="/guide.html">Guide</a>
+    <a href="/app/">Get the app</a>
     <a href="/privacy.html">Privacy Policy</a>
     <a href="/terms.html">Terms of Service</a>
     <a href="/refunds.html">Refund &amp; Cancellation Policy</a>
@@ -554,6 +564,37 @@
     padding:6px 10px !important;border-radius:0 !important}
   #cookie-banner button{padding:4px 10px !important;font-size:11px !important}
 }
+
+.feature-icon{width:38px;height:38px;display:grid;place-items:center;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:11px;font-size:17px;margin-bottom:14px}
+#cookie-banner button{background:#2563eb;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-weight:650;cursor:pointer}
+#cookie-banner button+button{background:#fff;color:#0f172a;border:1px solid #e2e8f0}
+/* ===== 2026-12-05 design overlay: light, high-contrast SaaS look (copy untouched) ===== */
+:root{
+  --bg-dark:#ffffff; --card-bg:#ffffff; --border-color:#e2e8f0;
+  --accent-blue:#2563eb; --accent-teal:#4f46e5;
+  --text-main:#0f172a; --text-muted:#475569; --glow-teal:rgba(79,70,229,.12);
+}
+body{background:#fff;color:var(--text-main);line-height:1.65;font-size:16.5px}
+nav{background:rgba(255,255,255,.92);backdrop-filter:blur(10px);border-bottom:1px solid var(--border-color)}
+.logo{color:#0f172a}
+h1{font-size:clamp(2.3rem,4.4vw,3.45rem);line-height:1.06;letter-spacing:-.03em;font-weight:820}
+.hero{padding:84px 0 56px;background:radial-gradient(1000px 400px at 80% -10%,rgba(37,99,235,.10),transparent 60%)}
+.hero-gradient{background:linear-gradient(120deg,#2563eb,#4f46e5);-webkit-background-clip:text;background-clip:text}
+.badge{border-radius:999px;background:rgba(37,99,235,.08);border:1px solid rgba(37,99,235,.18);color:#2563eb;font-weight:700;font-size:12.5px;letter-spacing:.02em;text-transform:uppercase;padding:6px 12px}
+.subtitle{font-size:clamp(1.05rem,1.5vw,1.2rem);color:var(--text-muted);max-width:60ch}
+.cta-button{border-radius:11px;background:linear-gradient(135deg,#2563eb,#4f46e5);box-shadow:0 10px 24px -12px rgba(37,99,235,.55);transition:transform .16s ease,box-shadow .16s ease}
+.cta-button:hover{transform:translateY(-1px);box-shadow:0 16px 30px -12px rgba(37,99,235,.6)}
+.section-title{font-size:clamp(1.6rem,2.6vw,2.1rem);letter-spacing:-.028em;margin:72px 0 26px}
+.feature-card{background:#fff;border:1px solid var(--border-color);border-radius:16px;padding:28px;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+.feature-card:hover{transform:translateY(-2px);border-color:#cbd5e1;box-shadow:0 18px 40px -28px rgba(15,23,42,.4)}
+.feature-card h3,.bonus-card h3,.stack-box h3,.stack-price,summary,td:first-child{color:#0f172a}
+.bonus-card,.stack-box{background:#f8fafc;border:1px solid var(--border-color);border-radius:16px}
+.table-container{background:#fff;border:1px solid var(--border-color);border-radius:16px;overflow:auto;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+th{background:#f8fafc;color:#0f172a;font-weight:700;border-bottom:1px solid var(--border-color);padding:12px 14px}
+td{padding:12px 14px;border-bottom:1px solid #f1f5f9}
+table{border-collapse:separate;border-spacing:0;width:100%}
+.tool-strip{background:#f8fafc;border:1px solid var(--border-color);border-radius:16px}
+.tool-pill span,.tool-pill{color:var(--text-muted)}
 </style>
 <script>
 (function(){
