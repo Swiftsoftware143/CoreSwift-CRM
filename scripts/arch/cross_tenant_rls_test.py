@@ -284,6 +284,67 @@ def main():
     if (out or "0").strip() not in ("0",):
         bad("read arm (probe row as A)", "tenant B's probe row is visible from scope A")
 
+    # ---- 5b. the erasure ledger: billing documents of DELETED workspaces -----------------------
+    # It has no tenant_id (the rows outlive their workspace), so the table loop above cannot see it.
+    # Its own policy keys on erased_tenant_id (migrations/285); before that it was readable from
+    # EVERY scope. Both arms run: scope A must see none, the service scope must still see the rows
+    # (otherwise the zero is an empty table, not isolation).
+    rc, out, err = psql(
+        url,
+        "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
+        "WHERE relname = 'erasure_billing_retention'",
+        stop=False,
+    )
+    say("erasure ledger (forced RLS)", f"flag={out or '?'}")
+    if (out or "").strip() != "t":
+        bad("erasure ledger (forced RLS)", "the ledger has no enforced policy — any scope can read it")
+
+    rc, out, err = psql(
+        url, "SELECT count(*) FROM erasure_billing_retention", stop=False, gucs=service
+    )
+    ledger_rows = int(out or 0) if rc == 0 else 0
+    say("erasure ledger (service)", f"rows={out or '?'}")
+    if rc != 0 or ledger_rows <= 0:
+        bad("erasure ledger (service)", "service scope cannot see the ledger — the tenant arm is vacuous")
+
+    rc, out, err = psql(
+        url, "SELECT count(*) FROM erasure_billing_retention", stop=False, gucs=scope_a
+    )
+    say("erasure ledger (scope A)", f"rows={out or '?'}")
+    if (out or "0").strip() != "0":
+        bad("erasure ledger (scope A)", "a tenant scope reads erased workspaces' billing documents")
+
+    rc, out, err = psql(
+        url,
+        "BEGIN; INSERT INTO erasure_billing_retention (erased_tenant_id, source, document) "
+        f"VALUES ('{b}'::uuid, 'cross-tenant-probe', '{{}}'::jsonb); ROLLBACK;",
+        stop=False,
+        gucs=scope_a,
+    )
+    msg = (err or "").replace("\n", " ")[:120]
+    say("erasure ledger (INSERT as A for B)", f"rc={rc} {msg}")
+    if rc == 0:
+        bad("erasure ledger (INSERT as A for B)", "the policy allowed a cross-tenant INSERT")
+    elif "42501" not in msg and "row-level security" not in msg:
+        bad("erasure ledger (INSERT as A for B)", "refused for an unexpected reason — not the policy")
+
+    rc, out, err = psql(
+        url,
+        "BEGIN; INSERT INTO erasure_billing_retention (erased_tenant_id, source, document) "
+        f"VALUES ('{a}'::uuid, 'cross-tenant-probe', '{{}}'::jsonb); ROLLBACK;",
+        stop=False,
+        gucs=scope_a,
+    )
+    say("erasure ledger (own INSERT allowed)", f"rc={rc} {(err or 'allowed').splitlines()[0][:80]}")
+    if rc != 0:
+        bad("erasure ledger (own INSERT allowed)", "the erasing workspace can no longer keep its retention copy")
+
+    rc, out, _ = psql(
+        url, "SELECT count(*) FROM erasure_billing_retention", stop=False, gucs=service
+    )
+    if (out or "0").strip() != str(ledger_rows):
+        bad("erasure ledger (residue)", f"rows moved {ledger_rows} -> {out or '?'} (probe inserts must roll back)")
+
     # ---- 6. service arm: the same row IS visible, so the instrument is not blind ----------------
     rc, out, err = psql(
         url,

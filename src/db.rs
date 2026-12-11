@@ -154,6 +154,11 @@ pub async fn connect_owner(max_connections: u32) -> Result<PgPool, anyhow::Error
 /// (plans, modules, provider lists, FX rates), the tenant REGISTRY (`tenants`, scoped by `id` with
 /// its own policy), the operator rows and the RLS instruments. A table that is NOT here and has no
 /// `tenant_id` is a hole the boot gate names.
+///
+/// `erasure_billing_retention` is listed here because its rows deliberately OUTLIVE their workspace
+/// (tax retention), so it cannot carry a cascading `tenant_id`. It is NOT unprotected: it carries its
+/// own policy keyed on `erased_tenant_id` (migrations/285), so a tenant scope reads none of another
+/// deleted workspace's billing documents while the platform's service scope still sees them.
 pub const GLOBAL_TABLES: &[&str] = &[
     "_migrations",
     "_sqlx_migrations",
