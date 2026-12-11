@@ -399,6 +399,29 @@ async function editCompany(id) {
     '<button class="btn btn-primary btn-sm" data-ops="company-update" onclick="saveCompanyEdit()">Save</button>');
 }
 
+// ── Delete a company (2026-12-10) ────────────────────────────────────────────────────────────────
+// `DELETE /api/companies/:id` has existed since the companies module shipped (src/companies/mod.rs,
+// handler `delete`: hard delete + a `company.deleted` audit row), but NO screen ever called it — the
+// Companies table offered View and Edit only, so a junk or duplicated organisation could never leave
+// the list. This is the control that reaches the route the server already had; the sentence names the
+// company so the confirmation cannot be mistaken for a different row, and the list is repainted from
+// the server afterwards rather than patched locally.
+function deleteCompany(btn) {
+  const id = btn && btn.getAttribute ? btn.getAttribute('data-del-company') : '';
+  const name = btn && btn.getAttribute ? (btn.getAttribute('data-del-name') || 'this company') : 'this company';
+  if (!id) return;
+  confirmThen('Delete ' + name + ' for ever? Its record goes with it; the contacts and deals that point at it stay in your pipeline, unlinked.', async function () {
+    try {
+      await API.del('/companies/' + encodeURIComponent(id));
+      closeModal();
+      toast(name + ' deleted', 'success');
+      if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['companies']) TAB_LOADERS['companies']();
+    } catch (e) {
+      toast('Could not delete ' + name + ': ' + ((e && e.message) ? e.message : e), 'error');
+    }
+  });
+}
+
 async function saveCompanyEdit() {
   const cur = CO_EDIT;
   if (!cur || !cur.id) { toast('No company selected', 'error'); return; }
@@ -985,7 +1008,8 @@ TAB_LOADERS['companies'] = async () => {
           // row is active by construction and a PATCH that clears it makes the row leave the table
           // (measured live). Removing the column is the honest arm (kanban t_4b1081bf).
           `<button class="btn btn-ghost btn-xs" onclick="viewCompany('${c.id}')">View</button>` +
-          ` <button class="btn btn-ghost btn-xs" onclick="editCompany('${c.id}')">Edit</button>`
+          ` <button class="btn btn-ghost btn-xs" onclick="editCompany('${c.id}')">Edit</button>` +
+          ` <button class="btn btn-ghost btn-xs" data-del-company="${escapeHtml(c.id)}" data-del-name="${escapeHtml(c.name || '')}" style="color:var(--error)" onclick="deleteCompany(this)">Delete</button>`
         ]);
       }
       companiesTableEl.innerHTML = dataTable(
