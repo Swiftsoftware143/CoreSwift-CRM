@@ -22,6 +22,7 @@ pub mod api_v1;
 pub mod audit;
 pub mod auth;
 pub mod automation;
+pub mod badge;
 pub mod billing;
 pub mod billing_instructions;
 mod body_deadline;

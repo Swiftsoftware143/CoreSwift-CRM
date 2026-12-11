@@ -29,12 +29,15 @@ const GC = { configured: false, items: [], loaded: false };
 // every sentence reads a field the server sent, so "verified" on screen means a request to that
 // domain really reached this account.
 let CALHOST = null;
+// The powered-by badge's server-side state (ARCHITECTURE 4.18): GET /api/calendar-host/badge.
+let BADGE = null;
 
 async function loadCalendarHost() {
   const el = document.getElementById('calHost');
   if (!el) return;
   try {
     CALHOST = await API.get('/calendar-host');
+    try { BADGE = await API.get('/calendar-host/badge'); } catch (_) { BADGE = null; }
     calHostRender();
     // The booking panel's create button is gated on `confirmed`; repaint it with the answer.
     if (document.getElementById('bkWrap') && typeof bkRender === 'function' && typeof BK !== 'undefined') bkRender();
@@ -101,6 +104,22 @@ function calHostRender() {
           ' <button class="btn btn-ghost btn-sm" onclick="calHostRemoveDomain()">Remove</button>' : '') +
       '</div>' +
       '<span class="form-hint">Point a CNAME record for your domain at <code>' + escapeHtml(h.custom_domain_target || '') + '</code>, then press Check now. Your address above keeps working either way.</span></div>' +
+    // ARCHITECTURE 4.18 — the powered-by badge. The badge is the ONLY thing CoreSwift puts on a
+    // customer's public page (no header logo, no splash), and whether it can be removed is a PLAN
+    // entitlement the server decides. This control only asks; a plan without the entitlement is
+    // answered with a sentence naming the plan that includes it.
+    '<div class="form-group"><label>Powered-by badge</label>' +
+      (BADGE
+        ? '<label style="display:flex;gap:8px;align-items:center;margin:0;cursor:pointer">' +
+            '<input type="checkbox" id="calBadgeRemove" ' + (BADGE.shown ? '' : 'checked') +
+              ' onchange="calHostBadgeToggle(this.checked)">' +
+            '<span>Remove the &ldquo;Powered by CoreSwift&rdquo; badge from my public pages</span>' +
+          '</label>' +
+          '<span class="form-hint">' + (BADGE.entitled
+            ? 'Included on your plan. The badge is the only thing we put on your page.'
+            : 'Included on higher plans. Your public page keeps the badge until then.') + '</span>'
+        : '<span class="form-hint">Could not read the badge setting just now. Reload the page to try again.</span>') +
+      '<div id="calBadgeStatus" style="margin-top:6px;color:var(--text-muted)"></div></div>' +
     '<div style="margin-top:4px">' +
       (h.confirmed ? '<span class="badge badge-success">address chosen</span> '
                    : '<span class="badge badge-warning">address not chosen yet</span> ') +
@@ -116,6 +135,25 @@ function calHostRender() {
 
   el.innerHTML = card('🔗 Your public calendar address', rows) +
     '<div style="height:14px"></div>';
+}
+
+/// Ask the SERVER to switch the badge off (or back on). The answer is the server's: a plan that
+/// does not include removal comes back with the sentence naming the plan that does, and the
+/// checkbox is repainted from the server state rather than from what was clicked.
+async function calHostBadgeToggle(remove) {
+  let msg = '';
+  try {
+    BADGE = await API.put('/calendar-host/badge', { remove: !!remove });
+    msg = BADGE.shown
+      ? 'The badge is shown on your public pages.'
+      : 'The badge is removed from your public pages.';
+  } catch (e) {
+    msg = e && e.message ? e.message : 'Could not change the badge setting.';
+    try { BADGE = await API.get('/calendar-host/badge'); } catch (_) { /* keep the last known state */ }
+  }
+  calHostRender();
+  const note = document.getElementById('calBadgeStatus');
+  if (note) note.textContent = msg;
 }
 
 // ── ONBOARDING STEP 1b: CHOOSE THE ADDRESS (David, 2026-12-09) ────────────────────────────────

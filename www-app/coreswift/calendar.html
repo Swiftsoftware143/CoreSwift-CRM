@@ -81,6 +81,12 @@
   .empty strong{display:block;color:var(--ink);margin-bottom:6px;font-size:1rem}
   footer{border-top:1px solid var(--line);padding:16px 20px;color:var(--muted);font-size:.78rem;background:var(--card)}
   footer a{color:var(--accent);text-decoration:none}
+  /* ARCHITECTURE 4.18 — the powered-by badge. Two derived lines, stacked, quiet: the product line
+     first and the claim line as the link. It is server-derived (`badge` in the payload), so there
+     is no markup here a customer can switch off. */
+  .powered{display:flex;flex-direction:column;gap:2px;line-height:1.45}
+  .powered .pb-line1{color:var(--muted)}
+  .powered .pb-line2 a{font-weight:600}
   .hidden{display:none !important}
   .spinner{width:22px;height:22px;border:3px solid var(--line);border-top-color:var(--accent);border-radius:50%;
            animation:spin .8s linear infinite;margin:0 auto}
@@ -246,7 +252,19 @@
       el('brandMark').textContent = (name.charAt(0) || 'C').toUpperCase();
     }
     el('intro').textContent = 'Choose a place from ' + name + ', then tell us who you are. Booking takes a minute and needs no account.';
-    el('foot').innerHTML = 'Calendar hosted by <a href="https://coreswiftcrm.com">CoreSwift</a> for ' + esc(name) + '.';
+    // ARCHITECTURE 4.18 — the powered-by badge, derived server-side and painted from the payload.
+    // `site.badge` is null when the workspace's plan includes removal; there is no client-side
+    // switch that hides it, and an empty footer is not a thing a customer can configure.
+    var b = site.badge;
+    if (b && b.line1) {
+      el('foot').innerHTML = '<div class="powered">' +
+        '<span class="pb-line1">' + esc(b.line1) + '</span>' +
+        '<span class="pb-line2"><a href="' + esc(b.href) + '" target="_blank" rel="noopener">' +
+          esc(b.line2) + '</a></span>' +
+        '</div>';
+    } else {
+      el('foot').classList.add('hidden');
+    }
   }
 
   function paintCalendars(site) {

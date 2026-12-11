@@ -636,6 +636,14 @@ async fn public_site_impl(
             },
             "calendars": listings,
             "open_slots": open_slots,
+            // ARCHITECTURE 4.18: the two derived lines every customer-published page carries,
+            // unless this workspace's plan includes removal (null then).
+            "badge": crate::badge::for_surface(
+                &s.db,
+                cal.tenant_id,
+                crate::badge::Surface::Calendar
+            )
+            .await,
         }));
     }
 
@@ -680,6 +688,12 @@ async fn public_site_impl(
             },
             "calendars": listings,
             "open_slots": open_slots,
+            "badge": crate::badge::for_surface(
+                &s.db,
+                host.tenant_id,
+                crate::badge::Surface::Calendar
+            )
+            .await,
         }));
     }
 
@@ -740,6 +754,12 @@ async fn public_site_impl(
         },
         "calendars": listings,
         "open_slots": open_slots,
+        "badge": crate::badge::for_surface(
+            &s.db,
+            host.tenant_id,
+            crate::badge::Surface::Calendar
+        )
+        .await,
     }))
 }
 
@@ -1064,4 +1084,61 @@ pub async fn public_book(
             "workspace": host.tenant_name,
         })),
     ))
+}
+
+// ── The powered-by badge (ARCHITECTURE 4.18, kanban t_11f89f00) ────────────────────────────────
+// The badge on a customer's public page is derived server-side in `crate::badge`; the console reads
+// its state here and can switch it off only where the plan includes that. There is no client-side
+// switch that hides the badge, which is the point: hiding it was never a styling question.
+
+/// The surface key the console talks about. One public page family today (the hosted calendar);
+/// adding another means adding a `badge::Surface` variant and a line here.
+const BADGE_SURFACE: crate::badge::Surface = crate::badge::Surface::Calendar;
+
+fn badge_payload(entitled: bool, shown: Option<crate::badge::Badge>) -> serde_json::Value {
+    json!({
+        "surface": BADGE_SURFACE.key(),
+        "entitled": entitled,
+        "shown": shown.is_some(),
+        "badge": shown,
+        "claim_url": crate::badge::CLAIM_URL,
+    })
+}
+
+/// `GET /api/calendar-host/badge` — is the badge on this workspace's public pages, and may this
+/// plan remove it? A read; no side effects.
+pub async fn get_badge(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let entitled = crate::badge::removal_entitled(&s.db, tenant_id).await;
+    let shown = crate::badge::badge_for(entitled, BADGE_SURFACE);
+    Ok(Json(badge_payload(entitled, shown)))
+}
+
+#[derive(Deserialize)]
+pub struct BadgeRequest {
+    /// `true` = remove the badge from the public pages (needs the plan entitlement);
+    /// `false` = put it back.
+    pub remove: bool,
+}
+
+/// `PUT /api/calendar-host/badge` — switch the badge off (entitled plans) or back on. A plan that
+/// does not include removal is refused with a sentence naming the plan that does.
+pub async fn put_badge(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(req): Json<BadgeRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = require_account_admin(&c)?;
+    // `set_removal` refuses with the upgrade sentence when the plan lacks the entitlement; on
+    // success the read below reflects the override it just wrote, so the answer is measured, not
+    // echoed back from the request.
+    crate::badge::set_removal(&s.db, tenant_id, req.remove).await?;
+    let entitled = crate::badge::removal_entitled(&s.db, tenant_id).await;
+    Ok(Json(badge_payload(
+        entitled,
+        crate::badge::badge_for(entitled, BADGE_SURFACE),
+    )))
 }

@@ -762,6 +762,9 @@ pub fn router(state: AppState) -> Router<AppState> {
             put(handlers::set_custom_domain).delete(handlers::clear_custom_domain),
         )
         .route("/custom-domain/check", post(handlers::check_custom_domain))
+        // The powered-by badge (ARCHITECTURE 4.18): read its state, and switch it off where the
+        // plan includes that. Server-side entitlement; no client-side way to hide it.
+        .route("/badge", get(handlers::get_badge).put(handlers::put_badge))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::middleware::auth_middleware,
