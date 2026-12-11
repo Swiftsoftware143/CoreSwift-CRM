@@ -355,6 +355,7 @@ async function openTicket(id) {
     html += '</div></div>';
     loadTicketHistory(id, (t.contact_email || ''), t.contact_id || null);
     showModal('🎫 ' + escapeHtml(t.subject || 'Ticket'), html,
+      '<button class="btn btn-ghost" onclick="deleteTicket(\'' + id + '\')" style="color:#dc2626;margin-right:auto">Delete…</button>' +
       '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
       '<button class="btn btn-ghost" onclick="mergeTicket(\'' + id + '\')">Merge into…</button>' +
       '<button class="btn btn-secondary" onclick="replyTicket(\'' + id + '\', true)">Add internal note</button>' +

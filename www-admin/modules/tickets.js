@@ -257,10 +257,28 @@ async function openTicket(id) {
     html += '<div class="form-group"><label>Reply</label><textarea rows="3" id="tkReplyBox"></textarea></div>';
     html += '</div></div>';
     showModal('🎫 ' + escapeHtml(t.subject || 'Ticket'), html,
+      '<button class="btn btn-ghost" onclick="deleteTicket(\'' + id + '\')" style="color:#dc2626;margin-right:auto">Delete…</button>' +
       '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
       '<button class="btn btn-primary" onclick="replyTicket(\'' + id + '\')">Send reply</button>', true);
   } catch (e) {
     toast('Could not open the ticket: ' + e.message, 'error');
+  }
+}
+
+// ── Delete a ticket (2026-12-10) ────────────────────────────────────────────────────────────────
+// DELETE /api/tickets/:id ships with the handler since 2026-12-02 (it drops the ticket and the bell
+// notices that point at it in one transaction), and this console never called it — a junk or spam row
+// could not be removed here any more than in the customer console. Added to both consoles: one route,
+// one behaviour, no second implementation of the delete itself.
+async function deleteTicket(id) {
+  if (!confirm('Delete this ticket for ever? Its messages, and the bell notices that point at it, go with it. This cannot be undone.')) return;
+  try {
+    await API.del('/tickets/' + encodeURIComponent(id));
+    closeModal();
+    toast('Ticket deleted', 'success');
+    switchTab('tickets');
+  } catch (e) {
+    toast('Could not delete the ticket: ' + ((e && e.message) ? e.message : e), 'error');
   }
 }
 async function replyTicket(id) {

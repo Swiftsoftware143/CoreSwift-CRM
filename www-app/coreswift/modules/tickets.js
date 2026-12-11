@@ -23,6 +23,25 @@ async function createTicket(){
   } catch(e) { toast((e && e.planGate) ? planGateText(e) : 'Could not create the ticket: ' + planGateText(e), 'error'); }
 }
 
+// ── Delete a ticket (2026-12-10) ────────────────────────────────────────────────────────────────
+// `DELETE /api/tickets/:id` has existed since 2026-12-02 (it removes the ticket and the bell notices
+// that point at it in one transaction), but NO screen ever called it: a census of every console module
+// found zero DELETE calls on /tickets. So junk rows, spam and a probe's leftover ("ZZPROBE …") could
+// never leave the queue, and because the notice cleanup lives inside that same delete, the unread bell
+// entries stayed for ever too. This is the control that reaches the route the server already had.
+function deleteTicket(id) {
+  confirmThen('Delete this ticket for ever? Its messages, and the bell notices that point at it, go with it. This cannot be undone.', async function () {
+    try {
+      await API.del('/tickets/' + encodeURIComponent(id));
+      closeModal();
+      toast('Ticket deleted', 'success');
+      renderTab('tickets');
+    } catch (e) {
+      toast('Could not delete the ticket: ' + ((e && e.message) ? e.message : e), 'error');
+    }
+  });
+}
+
 // ── Ticket views (David, 2026-11-14) ─────────────────────────────────────────────────────────────
 // The queue is only usable if it can be narrowed to the work in front of you: mine, unassigned, waiting
 // on the customer, due soon, handed off by the AI. Each is a predicate the SERVER applies, so the list
