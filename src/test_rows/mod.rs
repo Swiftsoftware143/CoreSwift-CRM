@@ -497,6 +497,35 @@ fn standing_console_fixture(name: &str, slug: &str, harness: Option<&str>) -> Op
     None
 }
 
+/// The FLEET TENANCY CANARY is infrastructure, not sweepable test data (2026-12-11).
+///
+/// `fleet/coreswift-tenancy-canary.py` signs in as these workspaces to plant a marker in one tenant
+/// and prove the other one (and an anonymous caller) can never read it; the fleet sweep keeps them by
+/// name (`probe-canary-*` is explicitly `never touched`). This census used to answer
+/// `deletable: true` for both, so the operator panel offered a Retire button for the very rows that
+/// prove tenancy — the one control that could delete the canary was the one that called it junk.
+/// They are REPORTED (the operator should still see them) and KEPT, with the reason named.
+fn fleet_tenancy_canary(name: &str, slug: &str, harness: Option<&str>) -> Option<String> {
+    let hay = format!(
+        " {} {} {} ",
+        name.to_ascii_lowercase(),
+        slug.to_ascii_lowercase(),
+        harness.unwrap_or("").to_ascii_lowercase()
+    );
+    if hay.contains("probe-canary")
+        || hay.contains("tenancy-canary")
+        || hay.contains("tenancy canary")
+    {
+        return Some(
+            "fleet tenancy canary — the tenancy probe signs in as this workspace to prove one account \
+             cannot read another's rows, and the fleet sweep keeps it by name; retire that probe \
+             before this row can be removed"
+                .to_string(),
+        );
+    }
+    None
+}
+
 /// The WORKSPACE census: probe workspaces that mint a tenant and a user but no contacts.
 ///
 /// Read-only, and it never widens what the DELETE call may touch: those ids are workspace ids, and
@@ -531,10 +560,12 @@ async fn probe_workspace_census(state: &AppState, caller_tenant: Uuid) -> ApiRes
         let refusal = match (
             workspace_refusal(&state.db, id).await?,
             standing_console_fixture(&name, &slug, harness.as_deref()),
+            fleet_tenancy_canary(&name, &slug, harness.as_deref()),
         ) {
-            (Some(r), _) => Some(r),
-            (None, Some(fixture)) => Some(fixture),
-            (None, None) => None,
+            (Some(r), _, _) => Some(r),
+            (None, Some(fixture), _) => Some(fixture),
+            (None, None, Some(canary)) => Some(canary),
+            (None, None, None) => None,
         };
         let why = if members > 0 {
             format!("{reason}; its {members} active member(s) all sign in with machine addresses")
