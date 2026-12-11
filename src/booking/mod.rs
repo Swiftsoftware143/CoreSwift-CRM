@@ -162,6 +162,10 @@ pub fn public_router(pool: PgPool) -> Router {
         // IS the credential and it is scoped to one order.
         // the root of a booking address: redirect where the owner said, or list what is bookable
         .route("/host", get(h::public_host))
+        // THE POWERED-BY BADGE, ON THE DOOR A BOOKING PAGE CAN ACTUALLY REACH (ARCHITECTURE 4.18,
+        // measured 2026-12-11). A booking host proxies ONLY `/api/public/booking/`, so the calendar
+        // host's `/api/public/calendar/site` answers nginx's 404 here and the footer never painted.
+        .route("/badge", get(h::public_badge))
         .route("/manage/:token", get(h::manage_view))
         .route("/manage/:token/cancel", post(h::manage_cancel))
         .route("/manage/:token/reschedule", post(h::manage_reschedule))

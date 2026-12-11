@@ -638,6 +638,9 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // are anonymous by design and scoped to one order - a caller cannot reach anyone else's.
     // the root of a booking address: where to send a visitor who opened it with no calendar
     "/api/public/booking/host",
+    // the powered-by badge for that booking page (ARCHITECTURE 4.18). Public for the same reason as
+    // the page itself: it is two derived lines and a link, read by a visitor holding no session.
+    "/api/public/booking/badge",
     "/api/public/booking/manage/:token",
     "/api/public/booking/manage/:token/cancel",
     "/api/public/booking/manage/:token/reschedule",

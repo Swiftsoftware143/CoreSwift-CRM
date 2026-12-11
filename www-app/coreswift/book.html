@@ -1228,7 +1228,14 @@
     });
   }
   function hide() { var el = document.getElementById('pbFoot'); if (el) el.style.display = 'none'; }
-  fetch('/api/public/calendar/site', { headers: { 'Accept': 'application/json' } })
+  // THE BADGE IS READ FROM THE BOOKING DOOR (measured 2026-12-11). This page is served by hosts that
+  // proxy ONLY /api/public/booking/, so the calendar host's /api/public/calendar/site answered
+  // nginx's 404 here and this footer never painted. /api/public/booking/badge is the same server-side
+  // derivation on the door this page can actually reach; it resolves the workspace from ?w=, from the
+  // address's pinned workspace, or from the host itself.
+  var wm = /[?&]w=([^&]+)/.exec(window.location.search);
+  var badgeUrl = '/api/public/booking/badge' + (wm ? '?w=' + wm[1] : '');
+  fetch(badgeUrl, { headers: { 'Accept': 'application/json' } })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (d) {
       var el = document.getElementById('pbFoot');

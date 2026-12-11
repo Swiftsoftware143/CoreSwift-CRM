@@ -1848,6 +1848,58 @@ pub async fn public_host(
     Ok(Json(service::public_host(&pool, ws.as_deref()).await?))
 }
 
+/// `GET /api/public/booking/badge` — the powered-by badge for the workspace this booking address
+/// serves (ARCHITECTURE 4.18).
+///
+/// WHY THIS DOOR EXISTS (measured 2026-12-11): a booking host proxies ONLY
+/// `/api/public/booking/` — `booking.coreswiftcrm.com` answers every other `/api/` path with nginx's
+/// own 404 — so the booking page's first read of the calendar host's `/api/public/calendar/site`
+/// got a 404 and its footer hid on every page it was shipped to. This exposes the SAME derivation
+/// (`crate::badge`) on the door the page can reach: the workspace comes from `?w=`, the address's
+/// pinned `x-booking-workspace`, or the host itself, and the entitlement is checked server-side.
+/// The answer carries only the two derived public lines, never tenant data.
+pub async fn public_badge(
+    State(pool): State<PgPool>,
+    Query(q): Query<WsQuery>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>> {
+    let tenant = match workspace_of(&headers, &q) {
+        Some(ws) => workspace_tenant(&pool, &ws).await?,
+        // A calendar address (`<workspace>.coreswiftcrm.com`) names its workspace by HOST.
+        None => {
+            let raw = headers
+                .get("x-forwarded-host")
+                .or_else(|| headers.get(axum::http::header::HOST))
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let system = std::env::var("CALENDAR_SYSTEM_DOMAIN")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "coreswiftcrm.com".to_string());
+            crate::calendar_host::resolve_workspace_host(&pool, &raw, &system)
+                .await?
+                .map(|h| h.tenant_id)
+        }
+    };
+    let badge = match tenant {
+        Some(t) => crate::badge::for_surface(&pool, t, crate::badge::Surface::Calendar).await,
+        // A free page carries the badge; an address naming no workspace has no page to paint.
+        None => None,
+    };
+    Ok(Json(json!({ "badge": badge })))
+}
+
+/// The id of the active workspace a booking address names (slug or display name).
+async fn workspace_tenant(pool: &PgPool, ws: &str) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM tenants WHERE (slug = $1 OR lower(name) = lower($1)) AND is_active LIMIT 1",
+    )
+    .bind(ws)
+    .fetch_optional(pool)
+    .await?)
+}
+
 // ---------- the operator filling a slot by hand ----------
 
 #[derive(Debug, serde::Deserialize)]
