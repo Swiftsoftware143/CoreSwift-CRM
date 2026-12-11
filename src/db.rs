@@ -162,9 +162,10 @@ pub async fn connect_owner(max_connections: u32) -> Result<PgPool, anyhow::Error
 ///
 /// `auth_attempt_guards` (sign-in lock state), `inbound_webhook_tokens` (signed-delivery replay
 /// ledger), the `email` row of `admin_settings` (the inbound webhook bearer token + operator alert
-/// address), `telnyx_config` (the platform SMS credential) and `native_apps` (connector
-/// credential envelopes) are the other no-`tenant_id` tables that hold tenant-origin, credential or
-/// platform-config state. They carry their own service-only policies too (migrations/286, 287, 288).
+/// address), `telnyx_config` (the platform SMS credential), `native_apps` (connector
+/// credential envelopes) and `app_admin_configs` (install-wide app config by slug) are the other
+/// no-`tenant_id` tables that hold tenant-origin, credential or platform-config state. They carry
+/// their own service-only policies too (migrations/286, 287, 288, 289).
 /// This allowlist is about the boot gate's `tenant_id` requirement — it is NOT an RLS exemption, so
 /// do not remove a policy on the grounds that a table is listed here.
 pub const GLOBAL_TABLES: &[&str] = &[

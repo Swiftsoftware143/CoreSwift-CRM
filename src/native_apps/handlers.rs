@@ -418,7 +418,8 @@ pub async fn sync_history(
 /// GLOBAL (platform-wide) app configuration spans every tenant, so it is gated on platform-admin
 /// authority resolved from the database by token subject (`crate::auth::platform_admin`) — see that
 /// module for why no `Claims.role` string can carry it (39 of 47 production users held a role this
-/// gate used to accept).
+/// gate used to accept). The row itself is read inside the declared Service scope (migration 289):
+/// `app_admin_configs` carries a service-only RLS policy, so a tenant scope must not reach it.
 
 pub async fn get_admin_config(
     State(s): State<AppState>,
@@ -427,11 +428,13 @@ pub async fn get_admin_config(
 ) -> ApiResult<impl IntoResponse> {
     crate::auth::platform_admin::require_platform_admin(&s.db, &c.sub).await?;
 
-    let config: Option<serde_json::Value> =
+    let config: Option<serde_json::Value> = crate::tenant_context::service(async {
         sqlx::query_scalar("SELECT config FROM app_admin_configs WHERE app_slug = $1")
             .bind(&app_slug)
             .fetch_optional(&s.db)
-            .await?;
+            .await
+    })
+    .await?;
 
     Ok(Json(json!({
         "app_slug": app_slug,
@@ -447,13 +450,16 @@ pub async fn update_admin_config(
 ) -> ApiResult<impl IntoResponse> {
     crate::auth::platform_admin::require_platform_admin(&s.db, &c.sub).await?;
 
-    sqlx::query(
-        "INSERT INTO app_admin_configs (id, app_slug, config) VALUES ($1, $2, $3) ON CONFLICT (app_slug) DO UPDATE SET config = $3, updated_at = NOW()"
-    )
-    .bind(Uuid::new_v4())
-    .bind(&app_slug)
-    .bind(&config)
-    .execute(&s.db)
+    crate::tenant_context::service(async {
+        sqlx::query(
+            "INSERT INTO app_admin_configs (id, app_slug, config) VALUES ($1, $2, $3) ON CONFLICT (app_slug) DO UPDATE SET config = $3, updated_at = NOW()"
+        )
+        .bind(Uuid::new_v4())
+        .bind(&app_slug)
+        .bind(&config)
+        .execute(&s.db)
+        .await
+    })
     .await?;
 
     Ok(Json(
@@ -467,10 +473,12 @@ pub async fn list_admin_configs(
 ) -> ApiResult<impl IntoResponse> {
     crate::auth::platform_admin::require_platform_admin(&s.db, &c.sub).await?;
 
-    let rows =
+    let rows = crate::tenant_context::service(async {
         sqlx::query("SELECT app_slug, config, updated_at FROM app_admin_configs ORDER BY app_slug")
             .fetch_all(&s.db)
-            .await?;
+            .await
+    })
+    .await?;
 
     let configs: Vec<serde_json::Value> = rows
         .iter()
