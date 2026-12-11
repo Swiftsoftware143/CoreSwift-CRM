@@ -508,6 +508,9 @@ pub async fn evaluate_delayed_action(db: &PgPool, action_id: Uuid) {
     };
 
     let mut executed = false;
+    // Set only when the ACTION ran and failed. `executed` alone means "the condition was evaluated",
+    // which is why a failure must travel beside it rather than being folded into it.
+    let mut failure: Option<String> = None;
     if should_execute {
         tracing::info!(action = %action_id, %reason, "Condition met — executing delayed action");
         match (action.source_rule_id, action.entity_id) {
@@ -565,6 +568,12 @@ pub async fn evaluate_delayed_action(db: &PgPool, action_id: Uuid) {
                             }
                             Err(e) => {
                                 tracing::warn!(rule = %rule_id, action = %rule.action_type, error = %e, "Delayed automation action failed");
+                                // THE FAILURE IS KEPT, not just logged (measured 2026-12-11): the row
+                                // was marked executed with the CONDITION's reason and no error, so a
+                                // follow-up task that was never written read as "executed" in the
+                                // console and the only trace of the failure was a log line that
+                                // rotated away. `result.error` is what makes it visible and countable.
+                                failure = Some(e.to_string());
                                 let _ = sqlx::query(
                                     "UPDATE automation_rules \
                                         SET execution_count = COALESCE(execution_count, 0) + 1, \
@@ -615,6 +624,9 @@ pub async fn evaluate_delayed_action(db: &PgPool, action_id: Uuid) {
         "reason": reason,
         "executed": executed,
         "contact_id": contact_id,
+        // Present ONLY when the action ran and failed, so the console can say "this follow-up did
+        // not happen" instead of rendering a silent success.
+        "error": failure,
     }))
     .execute(db)
     .await;

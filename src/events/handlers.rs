@@ -474,7 +474,18 @@ fn parse_cal_time(v: Option<&str>, field: &str) -> Result<Option<NaiveTime>, App
 
 // ====== Delayed Action Engine (If-Not-Then) ======
 
-/// GET /api/events/delayed — List pending delayed actions
+/// GET /api/events/delayed — the If-Not-Then queue, with what actually HAPPENED to each row.
+///
+/// A row is `executed = true` the moment its condition was EVALUATED — not when its action worked.
+/// Measured 2026-12-11 on this fleet's own fixture: a CreateTask action whose condition was met ran,
+/// failed inside `automation::actions::execute_action`, and was recorded `executed = true` with the
+/// CONDITION's reason ("no reply from this contact since the trigger") and no error anywhere. The
+/// console then showed it as "executed", so a follow-up task that was never created looked done, and
+/// the failure survived only in a tracing line that had already rotated away.
+///
+/// So every row now carries a derived `state` (`pending` | `executed` | `failed` | `skipped` |
+/// `cancelled`) plus `reason` and `error` lifted out of `result`, and the response separates the
+/// counts: `pending_total` is the work still coming, `failed_total` is the work that did not happen.
 pub async fn list_delayed(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -499,9 +510,82 @@ pub async fn list_delayed(
     .await?
     .unwrap_or(0);
 
-    Ok(Json(
-        json!({"delayed_actions": actions, "total": total, "page": page, "per_page": per_page}),
-    ))
+    let pending_total: i64 = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT COUNT(*) FROM delayed_actions \
+          WHERE tenant_id = $1 AND cancelled = false AND executed = false",
+    )
+    .bind(tid)
+    .fetch_one(&s.db)
+    .await?
+    .unwrap_or(0);
+
+    // A failed row is one that RAN and whose action did not happen. The dispatcher records the
+    // failure in `result.error`; before 2026-12-11 it recorded nothing, so the arm also counts the
+    // older shape (`result.executed = false` with no error) as failed rather than executed — on the
+    // evidence of that shape meaning exactly "the action did not run".
+    let failed_total: i64 = sqlx::query_scalar::<_, Option<i64>>(
+        r#"SELECT COUNT(*) FROM delayed_actions
+            WHERE tenant_id = $1 AND cancelled = false AND executed = true
+              AND (COALESCE(result->>'error', '') <> ''
+                   OR COALESCE(result->>'executed', 'true') = 'false')"#,
+    )
+    .bind(tid)
+    .fetch_one(&s.db)
+    .await?
+    .unwrap_or(0);
+
+    let rows: Vec<Value> = actions
+        .iter()
+        .map(|a| {
+            let reason = a
+                .result
+                .as_ref()
+                .and_then(|r| r.get("reason"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let error = a
+                .result
+                .as_ref()
+                .and_then(|r| r.get("error"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let action_ran = a
+                .result
+                .as_ref()
+                .and_then(|r| r.get("executed"))
+                .and_then(|v| v.as_bool());
+            let state = if a.cancelled {
+                "cancelled"
+            } else if !a.executed {
+                "pending"
+            } else if error.is_some() || action_ran == Some(false) {
+                // Ran, and the action did not happen: a failed follow-up must never read as done.
+                "failed"
+            } else if action_ran == Some(true) {
+                "executed"
+            } else {
+                // Evaluated, condition not met (e.g. the contact replied) or the rule was paused:
+                // nothing was attempted, which is a skip, not a delivery.
+                "skipped"
+            };
+            let mut v = json!(a);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("state".into(), json!(state));
+                obj.insert("reason".into(), json!(reason));
+                obj.insert("error".into(), json!(error));
+            }
+            v
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "delayed_actions": rows,
+        "total": total,
+        "pending_total": pending_total,
+        "failed_total": failed_total,
+        "page": page,
+        "per_page": per_page,
+    })))
 }
 
 /// POST /api/events/delayed — Schedule an "If-Not-Then" delayed action

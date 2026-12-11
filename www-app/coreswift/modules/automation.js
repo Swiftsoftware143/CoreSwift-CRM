@@ -353,20 +353,44 @@ async function ruleLoadScheduled() {
   let d;
   try { d = await API.get('/events/delayed?per_page=25'); }
   catch (e) { el.innerHTML = icErr('Could not read the scheduled follow-up queue', e.message); return; }
+  // The STATE comes from the API, which derives it from what actually happened: a row whose
+  // condition was evaluated but whose action failed is "failed", never "executed" (measured
+  // 2026-12-11 — a CreateTask that never wrote a task read as done, and the reason shown was the
+  // CONDITION's, not the failure's). Keep the fallback for an older server so the panel still
+  // renders while a deploy is rolling.
+  const STATE_BADGE = {
+    pending: '<span class="badge badge-success">pending</span>',
+    executed: '<span class="badge badge-muted">executed</span>',
+    failed: '<span class="badge badge-danger" style="background:#fee2e2;color:#991b1b;border:1px solid #fca5a5">failed</span>',
+    skipped: '<span class="badge badge-muted" title="The condition was not met, so nothing was attempted">skipped</span>',
+    cancelled: '<span class="badge badge-muted">cancelled</span>'
+  };
   const rows = ((d && d.delayed_actions) || []).map(function (a) {
+    const state = a.state || (a.cancelled ? 'cancelled' : (a.executed ? 'executed' : 'pending'));
+    // Why it did not happen, in the row's own words: the failure when the action failed, otherwise
+    // the dispatcher's reason (e.g. "contact replied since the trigger — not sent").
+    const why = a.error ? String(a.error) : (state === 'failed' || state === 'skipped' ? String(a.reason || '') : '');
     return [
       escapeHtml(String(a.condition_type || '')),
-      escapeHtml(String(a.action_type || '')),
+      escapeHtml(String(a.action_type || '')) +
+        (why ? '<div style="font-size:11px;color:' + (a.error ? '#991b1b' : 'var(--text-secondary)') + ';margin-top:2px">' + escapeHtml(why) + '</div>' : ''),
       a.execute_at ? new Date(a.execute_at).toLocaleString() : '—',
-      a.executed ? '<span class="badge badge-muted">executed</span>' :
-        (a.cancelled ? '<span class="badge badge-muted">cancelled</span>' : '<span class="badge badge-success">pending</span>'),
+      STATE_BADGE[state] || '<span class="badge badge-muted">' + escapeHtml(state) + '</span>',
       a.cancelled ? '' :
         '<button class="btn btn-ghost btn-xs" onclick="monCancelDelayed(\'' + escapeHtmlAttr(a.id) + '\')">Cancel</button>'
     ];
   });
-  el.innerHTML = card('⏱ Scheduled follow-ups (' + ((d && d.total) || 0) + ')',
+  const pending = (d && typeof d.pending_total === 'number') ? d.pending_total : null;
+  const failed = (d && typeof d.failed_total === 'number') ? d.failed_total : 0;
+  const count = pending === null ? ((d && d.total) || 0) : pending;
+  el.innerHTML = card('⏱ Scheduled follow-ups (' + count + ' waiting)',
     '<p style="color:var(--text-secondary);margin:0">The If-Not-Then delay queue. Account-health monitoring schedules these; ' +
     'cancelling one stops the follow-up before it fires.</p>' +
+    (failed > 0
+      ? '<p style="margin:6px 0 0;padding:8px 10px;border:1px solid #fca5a5;background:#fef2f2;border-radius:6px;color:#991b1b;font-size:12px">' +
+        failed + ' follow-up' + (failed === 1 ? '' : 's') + ' ran but did NOT happen — the reason is on the row. ' +
+        'The rule stayed on; the next trigger will try again.</p>'
+      : '') +
     dataTable(['Condition', 'Action', 'Runs at', 'State', ''], rows, 'Nothing scheduled.'), '');
 }
 /* tab registry entry moved out of the base literal */
