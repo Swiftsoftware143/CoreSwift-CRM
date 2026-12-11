@@ -65,6 +65,106 @@ async fn load_deal(state: &AppState, tenant: Uuid, id: Uuid) -> Result<Opportuni
         .ok_or_else(|| AppError::NotFound(format!("Deal {id} not found")))
 }
 
+/// A LIST ROW CARRIES THE NAMES A CLIENT RENDERS (2026-12-11).
+///
+/// `GET /api/deals` answered the RAW row — `name`, `stage_id`, `contact_id`, `company_id` — and the
+/// names behind those ids were resolved only by the single-deal door. The shipped Android companion
+/// reads `title`, `stage_name`, `contact_name`, `company_name` (CoreSwift-Mobile `lib/api.ts`), so on
+/// that phone every deal rendered "Untitled deal · No stage" while the record itself was complete.
+/// Two customers held deals at the time of measurement. Additive only: the raw fields stay exactly
+/// as they were, and three batched reads (one per name family, for the whole page) add the names.
+async fn with_display_names(
+    state: &AppState,
+    tenant: Uuid,
+    deals: Vec<OpportunityFull>,
+) -> Result<Vec<Value>, AppError> {
+    use std::collections::{BTreeSet, HashMap};
+
+    if deals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let stage_ids: Vec<Uuid> = deals
+        .iter()
+        .map(|d| d.stage_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let contact_ids: Vec<Uuid> = deals
+        .iter()
+        .filter_map(|d| d.contact_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let company_ids: Vec<Uuid> = deals
+        .iter()
+        .filter_map(|d| d.company_id)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let stages: HashMap<Uuid, String> =
+        sqlx::query_as::<_, (Uuid, String)>("SELECT s.id, s.name FROM pipeline_stages s JOIN pipelines p ON p.id = s.pipeline_id WHERE p.tenant_id = $1 AND s.id = ANY($2)")
+            .bind(tenant)
+            .bind(&stage_ids)
+            .fetch_all(&state.db)
+            .await?
+            .into_iter()
+            .collect();
+    let contacts: HashMap<Uuid, String> = if contact_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, Option<String>)>("SELECT id, NULLIF(btrim(first_name || ' ' || COALESCE(last_name, '')), '') FROM contacts WHERE tenant_id = $1 AND id = ANY($2)")
+            .bind(tenant)
+            .bind(&contact_ids)
+            .fetch_all(&state.db)
+            .await?
+            .into_iter()
+            .filter_map(|(id, name)| name.map(|n| (id, n)))
+            .collect()
+    };
+    let companies: HashMap<Uuid, String> = if company_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, (Uuid, String)>(
+            "SELECT id, name FROM companies WHERE tenant_id = $1 AND id = ANY($2)",
+        )
+        .bind(tenant)
+        .bind(&company_ids)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .collect()
+    };
+
+    let mut rows = Vec::with_capacity(deals.len());
+    for d in deals {
+        let status = if d.is_won {
+            "won"
+        } else if d.is_lost {
+            "lost"
+        } else {
+            "open"
+        };
+        let mut row = serde_json::to_value(&d)
+            .map_err(|e| AppError::Internal(format!("deal row could not be serialised: {e}")))?;
+        if let Value::Object(ref mut map) = row {
+            map.insert("title".into(), Value::String(d.name.clone()));
+            map.insert("status".into(), Value::String(status.to_string()));
+            if let Some(name) = stages.get(&d.stage_id) {
+                map.insert("stage_name".into(), Value::String(name.clone()));
+            }
+            if let Some(name) = d.contact_id.and_then(|id| contacts.get(&id)) {
+                map.insert("contact_name".into(), Value::String(name.clone()));
+            }
+            if let Some(name) = d.company_id.and_then(|id| companies.get(&id)) {
+                map.insert("company_name".into(), Value::String(name.clone()));
+            }
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 // ── list ────────────────────────────────────────────────────────────────────────────────────
 
 pub async fn list(
@@ -131,6 +231,9 @@ pub async fn list(
         .bind(offset)
         .fetch_all(&state.db)
         .await?;
+
+    // Name the page's stages, contacts and companies for the row a client renders.
+    let deals = with_display_names(&state, tenant, deals).await?;
 
     // Totals for the SAME filter, not for the whole workspace: a stage total under a filter that
     // ignored the filter is a lie the eye cannot catch.
