@@ -218,10 +218,55 @@
    app. Empty or absent leaves the block hidden, so the page is exactly what it was before. */
 (function () {
   'use strict';
+  /* ALLOWANCES COME FROM THE PLAN CATALOGUE (2026-12-10). Every tier above carries
+     data-limit="<key>" next to its number, but nothing ever read those attributes: the
+     numbers were hand-typed prose, so an operator who changed a ceiling in the console's
+     Features & Plans panel left this page advertising the old one for ever. This fills
+     them from GET /api/v1/public/plans — the same read the in-app plan ladder uses — and
+     touches ONLY the numbers: a value the catalogue does not carry, or a zero, leaves the
+     authored sentence exactly as it shipped, so the page can never be blanked by a
+     failed read (the whole block is guarded and any throw is swallowed). */
+  function allowanceText(key, n) {
+    var f = {
+      max_users: function (v) { return v === 1 ? '1 seat' : v + ' seats'; },
+      max_contacts: function (v) { return v.toLocaleString('en-US') + ' contacts'; },
+      pipelines: function (v) { return v === 1 ? '1 pipeline' : v + ' pipelines'; },
+      integrations: function (v) { return 'Connect ' + (v === 1 ? '1 integration' : v + ' integrations'); },
+      storage_gb: function (v) { return (v < 1 ? Math.round(v * 1000) + ' MB storage' : v + ' GB storage'); },
+      api_calls_per_day: function (v) { return v.toLocaleString('en-US') + ' API calls a day'; },
+      email_mailboxes: function (v) { return v === 1 ? '1 mailbox' : v + ' mailboxes'; },
+      email_domains: function (v) { return v === 1 ? '1 email domain' : v + ' email domains'; },
+      email_storage_mb: function (v) { return (v >= 1024 ? (v / 1024) + ' GB' : v + ' MB') + ' of mail storage'; },
+      email_history_days: function (v) { return 'Up to ' + v.toLocaleString('en-US') + ' days of email history'; }
+    };
+    return f[key] ? f[key](n) : null;
+  }
+  function fillAllowances(d) {
+    try {
+      var plans = (d && d.plans) || [];
+      var bySlug = {};
+      plans.forEach(function (p) { if (p && p.slug) bySlug[p.slug] = p; });
+      var tiers = document.querySelectorAll('[data-plan]');
+      for (var i = 0; i < tiers.length; i++) {
+        var plan = bySlug[tiers[i].getAttribute('data-plan')];
+        var lim = (plan && plan.limits) || null;
+        if (!lim) continue;
+        var cells = tiers[i].querySelectorAll('[data-limit]');
+        for (var j = 0; j < cells.length; j++) {
+          var key = cells[j].getAttribute('data-limit');
+          var v = lim[key];
+          if (typeof v !== 'number' || !(v > 0)) continue;
+          var text = allowanceText(key, v);
+          if (text) cells[j].textContent = text;
+        }
+      }
+    } catch (e) { /* a broken read leaves the authored page untouched */ }
+  }
   fetch('/api/v1/public/plans', { headers: { 'Accept': 'application/json' } })
     .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(function (d) {
       var pay = (d && typeof d.payment_instructions === 'string') ? d.payment_instructions.trim() : '';
+            fillAllowances(d);
       var box = document.getElementById('how-to-pay');
       var text = document.getElementById('how-to-pay-text');
       if (pay && box && text) {
