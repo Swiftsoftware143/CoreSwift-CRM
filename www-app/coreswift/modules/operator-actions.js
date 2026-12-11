@@ -11,7 +11,7 @@
 // this screen can never offer an action the API would refuse, and the result it shows is the API's own
 // answer. Creating an account goes through the one engine that already knows how — not a second
 // implementation of tenant creation living in the browser.
-var OPS = { intents: [] };
+var OPS = { intents: [], tr: { listing: '', ids: [], expires: '' } };
 
 function opsShell() {
   return pageHeader('Operator Actions', 'The handful of things an operator can do on a company account',
@@ -21,7 +21,12 @@ function opsShell() {
       '<div id="opsIntents"><div class="loading-wrap"><div class="spinner"></div> Asking the server what it can do…</div></div>' +
       '<div id="opsForm" style="margin-top:16px"></div>' +
     '</div></div>' +
-    '<div id="opsResult"></div>';
+    '<div id="opsResult"></div>' +
+    card('Test rows',
+      '<p style="color:var(--text-secondary);margin:0 0 10px">Rows that PROVE from themselves that they are test data: a non-routable address, a machine-minted local part, or a workspace stamped as a harness. A row that is merely unused, empty or oddly named is reported and kept — a name shape is not proof.</p>' +
+      '<button type="button" class="btn btn-secondary" id="trPreview" onclick="opsTestRowsPreview()">Preview what would be removed</button>' +
+      '<span id="trWhen" style="margin-left:10px;font-size:12px;color:var(--text-secondary)"></span>' +
+      '<div id="trBody" style="margin-top:14px"></div>');
 }
 
 async function opsLoad() {
@@ -80,7 +85,7 @@ async function opsRun(name) {
   }
 }
 TAB_RENDERERS['operator-actions'] = opsShell;
-TAB_LOADERS['operator-actions'] = function () { opsLoad(); };
+TAB_LOADERS['operator-actions'] = function () { opsLoad(); opsTestRowsPreview(); };
 
 // ── Tag provisioning ────────────────────────────────────────────────────────────────────────────────
 // The operator's half of the tag → free account contract. Two apps in the suite POST an agreed tag to
@@ -161,5 +166,126 @@ async function provisioningSave() {
       note.textContent = 'Not saved: ' + (e.message || String(e));
     }
     toast('Not saved: ' + (e.message || e), 'error');
+  }
+}
+// ── TEST ROWS (2026-12-11) ─────────────────────────────────────────────────────────────────────────
+// POST /api/v1/admin/test-rows is the standing "remove test rows" control (David, 2026-11-30: "My rule
+// always makes exceptions for test data"), and its only caller was curl — the operator who owns the
+// decision had no screen. This card IS that screen and it renders the SERVER's own answer: the tier
+// counts, each workspace's refusal reason, and the harness-stamped workspaces it reports. Nothing is
+// decided here: the delete arm is behind the server's own typed phrase and appears only when the dry
+// run hands back ids it will accept.
+function trTable(headers, rows) {
+  if (!rows || !rows.length) return '<p style="color:var(--text-secondary);margin:0">Nothing in this group.</p>';
+  var head = '<tr>' + headers.map(function (h) { return '<th>' + escapeHtml(h) + '</th>'; }).join('') + '</tr>';
+  var body = rows.map(function (r) {
+    return '<tr>' + r.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>';
+  }).join('');
+  return '<div class="table-wrap"><table><thead>' + head + '</thead><tbody>' + body + '</tbody></table></div>';
+}
+
+async function opsTestRowsPreview() {
+  var box = document.getElementById('trBody');
+  var btn = document.getElementById('trPreview');
+  if (!box) return;
+  if (btn) btn.disabled = true;
+  box.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Asking the server which rows prove themselves test data…</div>';
+  try {
+    var d = await API.post('/v1/admin/test-rows', { dry_run: true });
+    OPS.tr.listing = d.listing || '';
+    OPS.tr.ids = Array.isArray(d.deletable_ids) ? d.deletable_ids : [];
+    OPS.tr.expires = d.listing_expires_at || '';
+    box.innerHTML = trSummary(d) + trWorkspaceBlock(d) + trProbeBlock(d) + trDeleteArm();
+    var when = document.getElementById('trWhen');
+    if (when) when.textContent = 'Read at ' + new Date().toLocaleTimeString();
+  } catch (e) {
+    box.innerHTML = '<p style="color:var(--text-secondary);margin:0">' + escapeHtml(readFailed('the test-row census')) + ' ' + escapeHtml(e.message || String(e)) + '</p>';
+  }
+  if (btn) btn.disabled = false;
+}
+
+function trSummary(d) {
+  var t = d.totals || {};
+  var n = function (v) { return String(v == null ? 0 : v); };
+  return '<p style="margin:0 0 6px"><strong>Nothing has been deleted.</strong> ' +
+    'Tier A (non-routable address): <strong>' + n(t.tier_a) + '</strong> · ' +
+    'Tier B (machine identity): <strong>' + n(t.tier_b) + '</strong> · ' +
+    'Tier C (reported only): <strong>' + n(t.tier_c) + '</strong> · ' +
+    'Machinery kept: <strong>' + n(t.protected) + '</strong> · ' +
+    'Harness workspaces: <strong>' + n(d.probe_workspace_count) + '</strong></p>' +
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 12px">' + escapeHtml(d.note || '') + '</p>';
+}
+
+function trWorkspaceBlock(d) {
+  var ws = d.workspaces || [];
+  if (!ws.length) return '';
+  var rows = ws.map(function (w) {
+    var c = w.counts || {};
+    var status = w.refused
+      ? '<span style="color:#b45309">kept — ' + escapeHtml(w.refusal || 'refused') + '</span>'
+      : (w.deletable ? '<strong>' + w.deletable + ' row(s) may be removed</strong>'
+                     : '<span style="color:var(--text-secondary)">nothing here may be removed</span>');
+    return [escapeHtml(w.workspace || w.slug || '—'),
+            String(c.tier_a || 0), String(c.tier_b || 0), String(c.tier_c || 0),
+            status];
+  });
+  return '<h3 style="margin:14px 0 6px;font-size:14px">Contacts, by workspace</h3>' +
+    trTable(['Workspace', 'Tier A', 'Tier B', 'Tier C', 'What happens'], rows);
+}
+
+function trProbeBlock(d) {
+  var ps = d.probe_workspaces || [];
+  if (!ps.length) {
+    return '<h3 style="margin:14px 0 6px;font-size:14px">Harness workspaces</h3>' +
+      '<p style="color:var(--text-secondary);margin:0">No workspace on this account is stamped as a harness.</p>';
+  }
+  var rows = ps.map(function (w) {
+    var state = w.deletable
+      ? '<span style="color:#047857">removable</span>'
+      : '<span style="color:#b45309">kept — ' + escapeHtml(w.refusal || 'guarded') + '</span>';
+    return [escapeHtml(w.workspace || w.slug || '—'), String(w.members || 0), String(w.contacts || 0),
+            state, escapeHtml(w.why || '')];
+  });
+  return '<h3 style="margin:14px 0 6px;font-size:14px">Harness workspaces</h3>' +
+    trTable(['Workspace', 'People', 'Contacts', 'Removal', 'Why the server says so'], rows);
+}
+
+function trDeleteArm() {
+  if (!OPS.tr.ids.length) {
+    return '<p style="color:var(--text-secondary);margin:12px 0 0">No contact row on this list can be removed right now, so the delete control is hidden. A row in a workspace where a person signs in is refused wholesale, and machinery is never removed.</p>';
+  }
+  return '<div style="margin-top:14px;padding:12px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2">' +
+    '<h3 style="margin:0 0 6px;font-size:14px">Remove the ' + OPS.tr.ids.length + ' row(s) that prove themselves test data</h3>' +
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 10px">Exactly those ' + OPS.tr.ids.length + ' row(s) and nothing else. The server re-checks every one of them inside the delete and refuses the whole request if one changed since this preview.</p>' +
+    '<label style="display:block;margin:0 0 8px"><span style="display:block;font-weight:600;margin-bottom:4px">Type DELETE TEST ROWS to confirm</span>' +
+    '<input type="text" id="trConfirm" autocomplete="off" style="min-width:280px;padding:8px 10px"></label>' +
+    '<button type="button" class="btn btn-primary" id="trDelete" onclick="opsTestRowsDelete()">Delete these rows</button>' +
+    '</div>';
+}
+
+async function opsTestRowsDelete() {
+  var inp = document.getElementById('trConfirm');
+  var phrase = ((inp && inp.value) || '').trim();
+  if (phrase !== 'DELETE TEST ROWS') {
+    toast('Type the phrase exactly: DELETE TEST ROWS', 'error');
+    return;
+  }
+  if (!OPS.tr.ids.length || !OPS.tr.listing) {
+    toast('Run the preview again — that listing has expired.', 'error');
+    opsTestRowsPreview();
+    return;
+  }
+  var btn = document.getElementById('trDelete');
+  if (btn) btn.disabled = true;
+  try {
+    var r = await API.post('/v1/admin/test-rows', {
+      dry_run: false, ids: OPS.tr.ids, confirm: phrase, listing: OPS.tr.listing
+    });
+    toast('Removed ' + (r.deleted || 0) + ' test row(s)', 'success');
+    OPS.tr.ids = [];
+    await opsTestRowsPreview();
+  } catch (e) {
+    toast('Not removed: ' + (e.message || e), 'error');
+    if (btn) btn.disabled = false;
   }
 }
