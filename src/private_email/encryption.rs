@@ -23,6 +23,12 @@ use uuid::Uuid;
 pub const LEGACY_DEFAULT_SECRET: &str = "coreswift-default-secret";
 
 const ENV_VAR: &str = "CORESWIFT_SECRET";
+/// The master key a deployment is ROTATING AWAY FROM. Set this to the CURRENT value before changing
+/// `CORESWIFT_SECRET`, boot once (the boot re-key rewrites every sealed value onto the new key), then
+/// remove it. Without it a rotated secret makes every stored credential unopenable, so the window is
+/// the whole point: the reader accepts either key while it is set, and the sweep proves when it is no
+/// longer needed (0 rows open only with it).
+const ENV_VAR_PREVIOUS: &str = "CORESWIFT_SECRET_PREVIOUS";
 const MIN_SECRET_LEN: usize = 32;
 
 /// Is a usable master secret configured? Writes are refused when this is false.
@@ -86,6 +92,50 @@ pub fn decrypt_api_key(tenant_id: Uuid, encrypted: &str) -> Result<String, Strin
 /// moved into the environment (the boot re-key rewrites them; this path is the safety net).
 pub fn decrypt_api_key_legacy(tenant_id: Uuid, encrypted: &str) -> Result<String, String> {
     decrypt_with(LEGACY_DEFAULT_SECRET, tenant_id, encrypted)
+}
+
+/// Is a PREVIOUS master key configured (a rotation window is open)?
+pub fn previous_is_configured() -> bool {
+    previous_secret().is_some()
+}
+
+fn previous_secret() -> Option<String> {
+    match std::env::var(ENV_VAR_PREVIOUS) {
+        Ok(v) if v.len() >= MIN_SECRET_LEN => Some(v),
+        Ok(v) => {
+            tracing::error!(
+                len = v.len(),
+                min = MIN_SECRET_LEN,
+                "{} is too short to be a master key — refusing to use it",
+                ENV_VAR_PREVIOUS
+            );
+            None
+        }
+        Err(_) => None,
+    }
+}
+
+/// Decrypt with the PREVIOUS master key — only meaningful while a rotation window is open, and never
+/// used to ENCRYPT. A row that opens here but not with the current key is re-keyed by the boot sweep.
+pub fn decrypt_api_key_previous(tenant_id: Uuid, encrypted: &str) -> Result<String, String> {
+    let secret = previous_secret().ok_or_else(|| format!("{ENV_VAR_PREVIOUS} is not set"))?;
+    decrypt_with(&secret, tenant_id, encrypted)
+}
+
+/// Decrypt with whichever key this deployment holds: the current master key, then the previous one
+/// during a rotation window, then the built-in legacy key. This is the READ side of rotation — every
+/// caller that opens a stored credential should use it, so changing the master key never makes a
+/// stored secret unreadable while the boot re-key catches up.
+pub fn decrypt_api_key_tolerant(tenant_id: Uuid, encrypted: &str) -> Result<String, String> {
+    match decrypt_api_key(tenant_id, encrypted) {
+        Ok(v) => Ok(v),
+        Err(current_err) => {
+            if let Ok(v) = decrypt_api_key_previous(tenant_id, encrypted) {
+                return Ok(v);
+            }
+            decrypt_api_key_legacy(tenant_id, encrypted).map_err(|_| current_err)
+        }
+    }
 }
 
 pub fn decrypt_with(secret: &str, tenant_id: Uuid, encrypted: &str) -> Result<String, String> {

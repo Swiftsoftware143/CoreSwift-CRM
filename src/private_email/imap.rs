@@ -377,7 +377,9 @@ fn credentials_for(row: &PollBox) -> Result<ImapConfig, String> {
         .clone()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| "This mailbox has no IMAP password saved yet.".to_string())?;
-    let password = encryption::decrypt_api_key(row.tenant_id, &sealed)
+    // Tolerant reader: opens with the current master key, the previous one during a rotation
+    // window, then the built-in legacy key — a rotated secret must not strand an IMAP password.
+    let password = encryption::decrypt_api_key_tolerant(row.tenant_id, &sealed)
         .map_err(|_| "The saved IMAP password could not be opened. Save it again.".to_string())?;
     let port = row
         .imap_port

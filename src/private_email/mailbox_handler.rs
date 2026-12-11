@@ -523,10 +523,9 @@ pub async fn test_imap(
         .filter(|p| !p.is_empty())
     {
         Some(p) => Some(p.to_string()),
-        None => mailbox
-            .imap_secret_encrypted
-            .as_deref()
-            .and_then(|sealed| super::encryption::decrypt_api_key(account_id, sealed).ok()),
+        None => mailbox.imap_secret_encrypted.as_deref().and_then(|sealed| {
+            super::encryption::decrypt_api_key_tolerant(account_id, sealed).ok()
+        }),
     };
 
     let (Some(host), Some(username), Some(password)) = (host, username, password) else {

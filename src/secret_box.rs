@@ -83,6 +83,12 @@ fn open_legacy(tenant_id: Uuid, value: &str) -> Option<String> {
     crate::private_email::encryption::decrypt_api_key_legacy(tenant_id, value).ok()
 }
 
+/// Decrypt with the PREVIOUS master key — open only while an operator is rotating the secret
+/// (`CORESWIFT_SECRET_PREVIOUS`). Read-only: the boot sweep re-keys these rows onto the new key.
+fn open_previous(tenant_id: Uuid, value: &str) -> Option<String> {
+    crate::private_email::encryption::decrypt_api_key_previous(tenant_id, value).ok()
+}
+
 /// Decrypt a stored provider secret. Never fails — see the module note.
 pub fn open(tenant_id: Uuid, stored: &str) -> String {
     if stored.is_empty() {
@@ -90,6 +96,13 @@ pub fn open(tenant_id: Uuid, stored: &str) -> String {
     }
     if let Some(ct) = stored.strip_prefix(PREFIX) {
         if let Some(p) = open_configured(tenant_id, ct) {
+            return p;
+        }
+        if let Some(p) = open_previous(tenant_id, ct) {
+            tracing::warn!(
+                "provider key was sealed with the PREVIOUS master key — the boot re-key migrates it \
+                 (CORESWIFT_SECRET_PREVIOUS)"
+            );
             return p;
         }
         if let Some(p) = open_legacy(tenant_id, ct) {
@@ -108,6 +121,13 @@ pub fn open(tenant_id: Uuid, stored: &str) -> String {
     // backfill seals it) or a value sealed before the prefix existed. AES-GCM authenticates, so a
     // plaintext value cannot accidentally "decrypt" into something else.
     if let Some(p) = open_configured(tenant_id, stored) {
+        return p;
+    }
+    if let Some(p) = open_previous(tenant_id, stored) {
+        tracing::warn!(
+            "provider key was sealed with the PREVIOUS master key — the boot re-key migrates it \
+             (CORESWIFT_SECRET_PREVIOUS)"
+        );
         return p;
     }
     if let Some(p) = open_legacy(tenant_id, stored) {
@@ -587,6 +607,181 @@ macro_rules! global_secret_columns {
     };
 }
 
+// ── Rotation: re-key every sealed value onto the CURRENT master key ───────────────────────────────
+
+/// Totals for one sweep. `unreadable` is the one that matters: a sealed value no configured key can
+/// open (the master key was changed without setting `CORESWIFT_SECRET_PREVIOUS`).
+#[derive(Debug, Default)]
+pub struct RekeyReport {
+    pub rekeyed: usize,
+    pub already_current: usize,
+    pub unreadable: usize,
+    pub failed: usize,
+}
+
+/// One column: rewrite every SEALED value the current key cannot open but an older key can.
+///
+/// SELECT and UPDATE are `concat!` literals handed in by the macro below — never `format!` — so the
+/// statements a boot runs are fixed at compile time (gate rule 5d). Rows the current key already
+/// opens are skipped, which makes this idempotent and safe to run on every boot. Unprefixed values
+/// are deliberately NOT touched: the per-column backfills own plaintext, and sealing an unprefixed
+/// CIPHERTEXT would double-encrypt it.
+async fn rekey_one_column(
+    db: &PgPool,
+    report: &mut RekeyReport,
+    table: &'static str,
+    column: &'static str,
+    select_sql: &'static str,
+    update_sql: &'static str,
+) -> Result<(), AppError> {
+    let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(select_sql).fetch_all(db).await?;
+    for (id, tenant_id, stored) in rows {
+        if opens_with_configured(tenant_id, &stored) {
+            report.already_current += 1;
+            continue;
+        }
+        if !is_sealed(&stored) {
+            continue;
+        }
+        let plaintext = open(tenant_id, &stored);
+        if plaintext.is_empty() {
+            report.unreadable += 1;
+            tracing::warn!(
+                table,
+                column,
+                row = %id,
+                "sealed value no configured key opens — left untouched (was the secret rotated \
+                 without CORESWIFT_SECRET_PREVIOUS?)"
+            );
+            continue;
+        }
+        let out = match seal(tenant_id, &plaintext) {
+            Ok(o) => o,
+            Err(e) => {
+                report.failed += 1;
+                tracing::error!(table, column, row = %id, error = %e, "re-key refused (fail closed)");
+                continue;
+            }
+        };
+        sqlx::query(update_sql)
+            .bind(&out)
+            .bind(id)
+            .execute(db)
+            .await?;
+        report.rekeyed += 1;
+        if !opens_with_configured(tenant_id, &out) {
+            tracing::error!(
+                table,
+                column,
+                row = %id,
+                "a freshly re-keyed value does not read back — INVESTIGATE"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One re-key pass over a tenant secret column (literal SQL, same shape as the audit's macro).
+macro_rules! rekey_tenant_secret_column {
+    ($db:ident, $report:ident, $table:literal, $column:literal) => {{
+        rekey_one_column(
+            $db,
+            &mut $report,
+            $table,
+            $column,
+            concat!(
+                "SELECT id, tenant_id, ",
+                $column,
+                " AS v FROM ",
+                $table,
+                " WHERE ",
+                $column,
+                " IS NOT NULL AND ",
+                $column,
+                " <> ''"
+            ),
+            concat!("UPDATE ", $table, " SET ", $column, " = $1 WHERE id = $2"),
+        )
+        .await?;
+    }};
+}
+
+/// Re-key every sealed value onto the CURRENT master key.
+///
+/// The read side of rotation is `open()` (current → previous → legacy), so the app never loses a
+/// credential mid-rotation. This is the WRITE side: while `CORESWIFT_SECRET_PREVIOUS` is set, every
+/// row that only the old key opens is re-sealed with the new key, so the operator can then remove the
+/// previous secret and prove the rotation finished (0 rows open only with it).
+///
+/// The population is the SAME macro list the boot audit walks, so a column cannot be
+/// observable-but-unrotatable; the two sealed columns the audit list predates are added beside it.
+/// `provider_keys.secrets` (JSONB companion map) is empty today and covered by its own CHECK; if a
+/// value ever lands there this sweep is where its arm belongs.
+pub async fn rekey_to_current(db: &PgPool) -> Result<RekeyReport, AppError> {
+    let mut report = RekeyReport::default();
+    if !crate::private_email::encryption::is_configured() {
+        tracing::error!(
+            "re-key sweep skipped: CORESWIFT_SECRET is not configured — credential writes fail closed"
+        );
+        return Ok(report);
+    }
+    tenant_secret_columns!(rekey_tenant_secret_column, db, report);
+    // Kanban t_7863696b: the sealed copy behind a workspace's API-key reveal. Not in the audit's
+    // macro list (it arrived later), so it is named here or rotation silently strands the reveal.
+    rekey_tenant_secret_column!(db, report, "personal_api_keys", "key_sealed");
+
+    // `app_connections.credentials` is JSONB (`{"api_key": "enc:v1:…"}`), so it needs its own arm:
+    // the sealed value is one field of an object the row also owns the rest of.
+    let rows: Vec<(Uuid, Uuid, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, tenant_id, credentials FROM app_connections WHERE credentials IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await?;
+    for (id, tenant_id, creds) in rows {
+        let Some(stored) = creds.get("api_key").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if stored.is_empty() || opens_with_configured(tenant_id, stored) || !is_sealed(stored) {
+            continue;
+        }
+        let plaintext = open(tenant_id, stored);
+        if plaintext.is_empty() {
+            report.unreadable += 1;
+            tracing::warn!(
+                row = %id,
+                "sealed app-connection credential no configured key opens — left untouched"
+            );
+            continue;
+        }
+        let out = match seal(tenant_id, &plaintext) {
+            Ok(o) => o,
+            Err(e) => {
+                report.failed += 1;
+                tracing::error!(row = %id, error = %e, "app-connection re-key refused (fail closed)");
+                continue;
+            }
+        };
+        let mut next = creds.clone();
+        next["api_key"] = serde_json::Value::String(out);
+        sqlx::query("UPDATE app_connections SET credentials = $1 WHERE id = $2")
+            .bind(&next)
+            .bind(id)
+            .execute(db)
+            .await?;
+        report.rekeyed += 1;
+    }
+
+    tracing::info!(
+        rekeyed = report.rekeyed,
+        already_current = report.already_current,
+        unreadable = report.unreadable,
+        failed = report.failed,
+        previous_key_configured = crate::private_email::encryption::previous_is_configured(),
+        "master-key re-key sweep"
+    );
+    Ok(report)
+}
+
 /// One stored value that must not be there.
 #[derive(Debug, serde::Serialize)]
 pub struct SecretFinding {
@@ -661,6 +856,9 @@ async fn audit_one_tenant_secret_column(
     let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(sql).fetch_all(db).await?;
     let mut sealed = 0usize;
     let mut opened = 0usize;
+    // Rows that only the PREVIOUS master key opens: readable (rotation window), and the boot sweep
+    // re-keys them. Counted separately so a rotation in progress is visible instead of alarming.
+    let mut rekey_pending = 0usize;
     // Counts are per-table deltas, not the running totals: logging `out.plaintext.len()` here
     // printed the CUMULATIVE number on every table's line, so a single bad row in one table made
     // eight tables each report `unreadable=2` (t_45772522).
@@ -674,9 +872,13 @@ async fn audit_one_tenant_secret_column(
             // (t_45772522). A sealed row counts only once the key actually opens it; otherwise
             // it is a finding, exactly like an unopenable unprefixed value.
             if opens_with_configured(tenant_id, &stored)
+                || open_previous(tenant_id, &stored).is_some()
                 || open_legacy(tenant_id, &stored).is_some()
             {
                 sealed += 1;
+                if !opens_with_configured(tenant_id, &stored) {
+                    rekey_pending += 1;
+                }
                 continue;
             }
             out.unreadable.push(SecretFinding {
@@ -694,6 +896,7 @@ async fn audit_one_tenant_secret_column(
         // plaintext value cannot pass this by accident. Both the configured and the legacy key
         // are tried, so this reports "the app can read it" exactly as `open` does.
         if open_configured(tenant_id, &stored).is_some()
+            || open_previous(tenant_id, &stored).is_some()
             || open_legacy(tenant_id, &stored).is_some()
         {
             opened += 1;
@@ -722,6 +925,7 @@ async fn audit_one_tenant_secret_column(
         column,
         sealed,
         opened,
+        rekey_pending,
         plaintext = out.plaintext.len() - plaintext_before,
         unreadable = out.unreadable.len() - unreadable_before,
         "secret column audit"

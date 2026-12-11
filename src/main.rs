@@ -486,6 +486,28 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "platform mail credential backfill skipped"),
     }
 
+    // Master-key ROTATION (fleet standard v1, acceptance 4: "a rotation drill passed"). The read
+    // side is `secret_box::open` (current → previous → legacy); this is the write side. While
+    // `CORESWIFT_SECRET_PREVIOUS` holds the old secret, every sealed value only the old key can open
+    // is re-sealed with the new key — so the operator can drop the previous secret and prove the
+    // rotation finished (0 rows open only with it). Idempotent and a no-op outside a rotation
+    // window, so it is safe on every boot.
+    match crate::secret_box::rekey_to_current(&owner_db).await {
+        Ok(r) if r.rekeyed > 0 => tracing::info!(
+            rekeyed = r.rekeyed,
+            already_current = r.already_current,
+            "sealed credentials re-keyed onto the current master key"
+        ),
+        Ok(r) if r.unreadable > 0 => tracing::error!(
+            unreadable = r.unreadable,
+            failed = r.failed,
+            "sealed credentials no configured key can open — set CORESWIFT_SECRET_PREVIOUS to the \
+             old secret and reboot to re-key them"
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "master-key re-key sweep skipped"),
+    }
+
     // Seal-on-WRITE assertion (CS-21b). The backfill above repairs history; this makes sure history
     // cannot quietly repeat — a column that holds a plaintext secret is reported on EVERY boot
     // instead of being tolerated forever. `CORESWIFT_SECRET_AUDIT=1` turns it into a one-shot check
