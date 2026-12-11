@@ -345,6 +345,64 @@ def main():
     if (out or "0").strip() != str(ledger_rows):
         bad("erasure ledger (residue)", f"rows moved {ledger_rows} -> {out or '?'} (probe inserts must roll back)")
 
+    # ---- 5c. the auth attempt guards: sign-in lock state for named accounts ---------------------
+    # No tenant_id (a guard row exists before identity is resolved, and the IP bucket spans
+    # workspaces), so policy 286 limits it to the declared Service scope — the only callers are the
+    # public auth routes. Scope A must see none; service must still see and write the counters,
+    # otherwise the login lock-out would silently stop working. The write arm bites even when the
+    # table holds no rows, so the guarantee is not vacuous on a fresh install.
+    rc, out, err = psql(
+        url,
+        "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class "
+        "WHERE relname = 'auth_attempt_guards'",
+        stop=False,
+    )
+    say("auth guards (forced RLS)", f"flag={out or '?'}")
+    if (out or "").strip() != "t":
+        bad("auth guards (forced RLS)", "the lock table has no enforced policy — any scope can read it or extend a lock")
+
+    rc, out, err = psql(url, "SELECT count(*) FROM auth_attempt_guards", stop=False, gucs=service)
+    guard_rows = int(out or 0) if rc == 0 else 0
+    say("auth guards (service)", f"rows={out or '?'}")
+    if rc != 0:
+        bad("auth guards (service)", "service scope cannot see the lock table — the auth path would lose its counters")
+    elif guard_rows == 0:
+        say("auth guards (read arm)", "empty table — the read arm is vacuous, the write arm below still bites")
+
+    rc, out, err = psql(url, "SELECT count(*) FROM auth_attempt_guards", stop=False, gucs=scope_a)
+    say("auth guards (scope A)", f"rows={out or '?'}")
+    if (out or "0").strip() != "0":
+        bad("auth guards (scope A)", "a tenant scope reads sign-in lock state for named accounts")
+
+    rc, out, err = psql(
+        url,
+        "BEGIN; INSERT INTO auth_attempt_guards (scope, key_kind, key_hash) "
+        "VALUES ('login', 'account', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'); ROLLBACK;",
+        stop=False,
+        gucs=scope_a,
+    )
+    msg = (err or "").replace("\n", " ")[:120]
+    say("auth guards (INSERT as A)", f"rc={rc} {msg}")
+    if rc == 0:
+        bad("auth guards (INSERT as A)", "a tenant scope can mint its own lock rows")
+    elif "42501" not in msg and "row-level security" not in msg:
+        bad("auth guards (INSERT as A)", "refused for an unexpected reason — not the policy")
+
+    rc, out, err = psql(
+        url,
+        "BEGIN; INSERT INTO auth_attempt_guards (scope, key_kind, key_hash) "
+        "VALUES ('login', 'account', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'); ROLLBACK;",
+        stop=False,
+        gucs=service,
+    )
+    say("auth guards (INSERT as service)", f"rc={rc} {(err or 'allowed').splitlines()[0][:80]}")
+    if rc != 0:
+        bad("auth guards (INSERT as service)", "the auth path can no longer write its lock counters")
+
+    rc, out, _ = psql(url, "SELECT count(*) FROM auth_attempt_guards", stop=False, gucs=service)
+    if (out or "0").strip() != str(guard_rows):
+        bad("auth guards (residue)", f"rows moved {guard_rows} -> {out or '?'} (probe inserts must roll back)")
+
     # ---- 6. service arm: the same row IS visible, so the instrument is not blind ----------------
     rc, out, err = psql(
         url,
