@@ -243,11 +243,16 @@ function trProbeBlock(d) {
     var state = w.deletable
       ? '<span style="color:#047857">removable</span>'
       : '<span style="color:#b45309">kept — ' + escapeHtml(w.refusal || 'guarded') + '</span>';
+    var act = w.deletable
+      ? '<button type="button" class="btn btn-secondary btn-sm" onclick="opsRetireWorkspace(\'' +
+        escapeHtmlAttr(w.tenant_id || '') + '\',\'' + escapeHtmlAttr(w.workspace || w.slug || '') + '\')">Retire</button>'
+      : '';
     return [escapeHtml(w.workspace || w.slug || '—'), String(w.members || 0), String(w.contacts || 0),
-            state, escapeHtml(w.why || '')];
+            state, escapeHtml(w.why || ''), act];
   });
   return '<h3 style="margin:14px 0 6px;font-size:14px">Harness workspaces</h3>' +
-    trTable(['Workspace', 'People', 'Contacts', 'Removal', 'Why the server says so'], rows);
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 6px">A harness workspace is one this fleet stamped as a probe. Retiring it deletes it and everything inside it — the server refuses a portfolio company and the workspace you are signed in as.</p>' +
+    trTable(['Workspace', 'People', 'Contacts', 'Removal', 'Why the server says so', ''], rows);
 }
 
 function trDeleteArm() {
@@ -288,4 +293,36 @@ async function opsTestRowsDelete() {
     toast('Not removed: ' + (e.message || e), 'error');
     if (btn) btn.disabled = false;
   }
+}
+
+// RETIRE A HARNESS WORKSPACE (2026-12-11). The census has always REPORTED these as removable while the
+// only door that could act (POST /api/admin/tenants/bulk-delete) had no caller in the console — so the
+// operator could see "removable" and had no way to remove it. This is that caller. The server owns every
+// guard: it refuses a portfolio company and the workspace the caller is signed in as, and it answers
+// per id, so a refusal names the row that was kept instead of sinking the batch.
+async function opsRetireWorkspace(id, name) {
+  if (!id) return;
+  confirmThen('Retire the test workspace "' + name + '"? Everything inside it is deleted with it. A portfolio company, or the workspace you are signed in as, is always refused.', function () {
+    opsRetireWorkspaceRun(id, name);
+  });
+}
+
+async function opsRetireWorkspaceRun(id, name) {
+  try {
+    var r = await API.post('/admin/tenants/bulk-delete', { ids: [id] });
+    // The server answers `deleted` as a COUNT and `deleted_ids` as the list (measured on the handler:
+    // `"deleted": deleted.len(), "deleted_ids": deleted`) — reading `deleted` as an array would report
+    // a refusal for every success.
+    var doneCount = (r && Number.isFinite(r.deleted)) ? r.deleted : 0;
+    var failed = (r && Array.isArray(r.failed)) ? r.failed : [];
+    if (doneCount > 0) {
+      toast('Retired ' + name, 'success');
+    } else {
+      var why = failed.length ? (failed[0].error || failed[0].reason || 'not removed') : 'not removed';
+      toast('Not retired: ' + why, 'error');
+    }
+  } catch (e) {
+    toast('Not retired: ' + (e.message || e), 'error');
+  }
+  opsTestRowsPreview();
 }
