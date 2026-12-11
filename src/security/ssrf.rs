@@ -329,6 +329,42 @@ pub fn internal_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
+/// Refuse a response body the moment it grows past `cap`, instead of buffering it and checking after.
+///
+/// A tenant supplies the destination (`webhook_endpoints.url`, a custom AI `base_url`), so the
+/// response is attacker-controlled. `resp.bytes()` reads the WHOLE body first: measured live on
+/// 2026-12-10, a 32 MB chunked stream (no Content-Length) was fully buffered twice — once on the
+/// success path (+52 MB resident to end in "unreadable JSON") and once on the error path (+70 MB to
+/// print 240 characters). A Content-Length is a hint, not a bound; only the read loop is.
+pub async fn read_body_capped(
+    mut resp: reqwest::Response,
+    cap: usize,
+) -> Result<Vec<u8>, AppError> {
+    if let Some(len) = resp.content_length() {
+        if len as usize > cap {
+            return Err(body_too_large(cap));
+        }
+    }
+    let mut buf: Vec<u8> = Vec::with_capacity(cap.min(64 * 1024));
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| AppError::ServiceUnavailable(format!("outbound response unreadable: {e}")))?
+    {
+        if buf.len() + chunk.len() > cap {
+            return Err(body_too_large(cap));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn body_too_large(cap: usize) -> AppError {
+    AppError::BadRequest(format!(
+        "outbound response body is larger than {cap} bytes; refusing to read it"
+    ))
+}
+
 /// POST `payload` as JSON to a tenant-supplied webhook, under every S7 rule.
 pub async fn post_json(raw_url: &str, payload: &Value) -> Result<OutboundResponse, AppError> {
     let (parsed, client) = pinned_client(raw_url, REQUEST_TIMEOUT).await?;
@@ -341,22 +377,7 @@ pub async fn post_json(raw_url: &str, payload: &Value) -> Result<OutboundRespons
         .map_err(|e| AppError::ServiceUnavailable(format!("outbound request failed: {e}")))?;
 
     let status = resp.status().as_u16();
-    if let Some(len) = resp.content_length() {
-        if len as usize > MAX_BODY_BYTES {
-            return Err(AppError::BadRequest(format!(
-                "outbound response body is larger than {MAX_BODY_BYTES} bytes; refusing to read it"
-            )));
-        }
-    }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| AppError::ServiceUnavailable(format!("outbound response unreadable: {e}")))?;
-    if bytes.len() > MAX_BODY_BYTES {
-        return Err(AppError::BadRequest(format!(
-            "outbound response body is larger than {MAX_BODY_BYTES} bytes; refusing to read it"
-        )));
-    }
+    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
     let body_sha256 = sha2::Sha256::digest(&bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -554,5 +575,176 @@ mod tests {
         .await
         .expect_err("metadata address must be refused");
         assert!(matches!(err, AppError::BadRequest(_)), "got {err:?}");
+    }
+
+    /// A local server answering with HTTP chunked, paced so a reader that runs past the cap is
+    /// measurable at the *server* (payload bytes successfully written), not just in the client.
+    fn spawn_streaming_server(
+        total: usize,
+        chunk: usize,
+        delay_ms: u64,
+    ) -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("addr");
+        let written = Arc::new(AtomicUsize::new(0));
+        let w = written.clone();
+        let task = tokio::spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(listener).expect("listener");
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+            tokio::io::AsyncWriteExt::write_all(
+                &mut sock,
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await
+            .expect("head");
+            let payload = vec![b'x'; chunk];
+            let mut frame = format!("{chunk:x}\r\n").into_bytes();
+            frame.extend_from_slice(&payload);
+            frame.extend_from_slice(b"\r\n");
+            let mut sent = 0usize;
+            while sent < total {
+                if tokio::io::AsyncWriteExt::write_all(&mut sock, &frame)
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                sent += chunk;
+                w.store(sent, Ordering::SeqCst);
+                if delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+            }
+            if sent >= total {
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, b"0\r\n\r\n").await;
+            }
+            w.store(sent, Ordering::SeqCst);
+        });
+        (addr, written, task)
+    }
+
+    /// THE regression: a body with NO Content-Length must be refused WHILE it is being read. Before
+    /// this helper, `resp.bytes()` read every byte first (measured live: 32 MB buffered to end in
+    /// "unreadable JSON"), so the server would have delivered all 8 MB here.
+    #[tokio::test]
+    async fn read_body_capped_stops_reading_at_the_cap() {
+        use std::sync::atomic::Ordering;
+        let (addr, written, server) = spawn_streaming_server(8 * 1024 * 1024, 4096, 2);
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/hook"))
+            .send()
+            .await
+            .expect("send");
+        let started = std::time::Instant::now();
+        let err = read_body_capped(resp, 64 * 1024)
+            .await
+            .expect_err("an endless body must be refused");
+        let elapsed = started.elapsed();
+        assert!(matches!(err, AppError::BadRequest(_)), "got {err:?}");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "refusal must not wait for the whole body: {elapsed:?}"
+        );
+        // Give the server a beat to observe the close, then judge what it was allowed to send.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let got = written.load(Ordering::SeqCst);
+        assert!(
+            got >= 64 * 1024,
+            "the server should have delivered at least the cap before the refusal, got {got}"
+        );
+        assert!(
+            got < 2 * 1024 * 1024,
+            "the reader kept draining past the cap: the server wrote {got} of 8 MB"
+        );
+        server.abort();
+    }
+
+    /// The cap is inclusive: a body of exactly the cap is legitimate (a 512 KB webhook answer).
+    #[tokio::test]
+    async fn read_body_capped_accepts_a_body_exactly_at_the_cap() {
+        let cap = 64 * 1024;
+        let (addr, _written, server) = spawn_streaming_server(cap, 4096, 0);
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/hook"))
+            .send()
+            .await
+            .expect("send");
+        let bytes = read_body_capped(resp, cap).await.expect("exactly the cap");
+        assert_eq!(bytes.len(), cap);
+        server.abort();
+    }
+
+    /// A declared oversized length is refused before a single body byte is read.
+    #[tokio::test]
+    async fn read_body_capped_refuses_a_declared_oversize_without_reading() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+            let _ = tokio::io::AsyncWriteExt::write_all(
+                &mut sock,
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\n\r\n",
+            )
+            .await;
+            // No body: the client must have refused from the header alone.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        });
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/hook"))
+            .send()
+            .await
+            .expect("send");
+        let started = std::time::Instant::now();
+        let err = read_body_capped(resp, 64 * 1024)
+            .await
+            .expect_err("declared oversize must be refused");
+        assert!(matches!(err, AppError::BadRequest(_)), "got {err:?}");
+        assert!(started.elapsed() < Duration::from_secs(1), "{err:?}");
+        server.abort();
+    }
+
+    /// The control: an ordinary small JSON body is read whole and parses.
+    #[tokio::test]
+    async fn read_body_capped_reads_a_normal_body() {
+        let body = br#"{"ok":true}"#;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, head.as_bytes()).await;
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut sock, body).await;
+        });
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/hook"))
+            .send()
+            .await
+            .expect("send");
+        let bytes = read_body_capped(resp, MAX_BODY_BYTES)
+            .await
+            .expect("small body");
+        let parsed: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        assert_eq!(parsed["ok"], serde_json::json!(true));
+        server.abort();
     }
 }

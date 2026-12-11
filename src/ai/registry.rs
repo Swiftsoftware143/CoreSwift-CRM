@@ -398,6 +398,28 @@ fn ai_timeout() -> std::time::Duration {
     )
 }
 
+/// How much of a provider response this app is willing to hold. A completion inside `max_tokens`
+/// is a few hundred KB at worst; the cap exists because a workspace can point its OWN endpoint at
+/// a host that streams for ever, and the response is then attacker-sized (measured 2026-12-10: a
+/// 32 MB chunked body was buffered whole, twice, on the live binary).
+const MAX_PROVIDER_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// The error path only ever shows 240 characters of the provider's sentence, so it reads even less.
+const MAX_PROVIDER_ERROR_BYTES: usize = 64 * 1024;
+
+/// Read a provider body under the cap, then parse it.
+async fn json_body(label: &str, resp: reqwest::Response) -> Result<serde_json::Value, String> {
+    let bytes = crate::security::ssrf::read_body_capped(resp, MAX_PROVIDER_BODY_BYTES)
+        .await
+        .map_err(|e| match e {
+            crate::errors::AppError::BadRequest(_) => format!(
+                "{label} sent a response larger than {} MB; this app will not read it.",
+                MAX_PROVIDER_BODY_BYTES / (1024 * 1024)
+            ),
+            other => format!("{label} sent a response this app could not read: {other}"),
+        })?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("{label} returned unreadable JSON: {e}"))
+}
+
 /// The S7 decision, in one place: a base URL that came from the WORKSPACE's own row is
 /// tenant-supplied outbound, unless the workspace is the owner's own.
 fn is_public_only(tenant_supplied: bool, owner: bool) -> bool {
@@ -431,7 +453,11 @@ async fn client_for(rt: &Runtime, url: &str) -> Result<reqwest::Client, String> 
 /// slice of its message. Never the request, so a key cannot ride out in an error.
 async fn provider_error(label: &str, resp: reqwest::Response) -> String {
     let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
+    // A provider's ERROR body is attacker-sized too, and only 240 characters of it are shown.
+    let body = match crate::security::ssrf::read_body_capped(resp, MAX_PROVIDER_ERROR_BYTES).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+        Err(_) => "its error body was too large to read and was not shown".to_string(),
+    };
     let cut: String = body.chars().take(240).collect();
     let cut = cut.split_whitespace().collect::<Vec<_>>().join(" ");
     if cut.is_empty() {
@@ -503,10 +529,7 @@ async fn call_openai_shape(
     if !resp.status().is_success() {
         return Err(provider_error(&rt.provider.label, resp).await);
     }
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("{} returned unreadable JSON: {}", rt.provider.label, e))?;
+    let body = json_body(&rt.provider.label, resp).await?;
 
     let text = body["choices"][0]["message"]["content"]
         .as_str()
@@ -550,10 +573,7 @@ async fn call_anthropic_shape(
     if !resp.status().is_success() {
         return Err(provider_error(&rt.provider.label, resp).await);
     }
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("{} returned unreadable JSON: {}", rt.provider.label, e))?;
+    let body = json_body(&rt.provider.label, resp).await?;
 
     let text = body["content"][0]["text"]
         .as_str()
@@ -598,10 +618,7 @@ async fn call_gemini_shape(
     if !resp.status().is_success() {
         return Err(provider_error(&rt.provider.label, resp).await);
     }
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("{} returned unreadable JSON: {}", rt.provider.label, e))?;
+    let body = json_body(&rt.provider.label, resp).await?;
 
     // Gemini may split the answer over several parts; a candidate can also be blocked, which this
     // reports as such instead of as an empty answer.
@@ -674,7 +691,10 @@ async fn call_bridge(
         .map_err(|e| format!("The Claude subscription bridge could not be reached: {}", e))?;
 
     let status = resp.status();
-    let body: serde_json::Value = resp.json().await.unwrap_or_else(|_| serde_json::json!({}));
+    // The bridge is our own host, but it is read under the same cap so one code path cannot drift.
+    let body: serde_json::Value = json_body("The Claude subscription bridge", resp)
+        .await
+        .unwrap_or_else(|why| serde_json::json!({ "detail": why }));
 
     if !status.is_success() {
         let why = body["error"]
