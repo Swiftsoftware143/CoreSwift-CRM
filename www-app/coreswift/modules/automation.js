@@ -560,8 +560,16 @@ TAB_RENDERERS['rules'] = () => {
       '</div>' +
       '<br>' +
       card('Rules', '<div id="rulesList"><div class="loading-wrap"><div class="spinner"></div> Loading rules...</div></div>', '') +
+      // THE SCHEDULED FOLLOW-UP QUEUE LIVES ON THE SCREEN A CUSTOMER OPENS (2026-12-11).
+      // The render existed only inside the Monitoring tab, which is in ADMIN_MENU — platform
+      // admins only — so a customer's own delayed follow-up (including one that ran and did NOT
+      // happen, whose reason is on the row) was invisible to the customer who owns it. The queue
+      // reads GET /events/delayed, which the plan catalogue enables on EVERY plan, the same way the
+      // cadence panel above does; it needs no automation entitlement.
+      '<br>' +
+      '<div id="ruleScheduled"></div>' +
     '</div>';
   };
 
 /* tab registry entry moved out of the base literal */
-TAB_LOADERS['rules'] = async () => { await loadCadencePanel(); await loadRulesTab(); };
+TAB_LOADERS['rules'] = async () => { await loadCadencePanel(); await loadRulesTab(); await ruleLoadScheduled(); };
