@@ -91,6 +91,14 @@ pub async fn run_once(pool: &PgPool) -> AlertPass {
             .iter()
             .find_map(|(_, _, _, e)| e.clone())
             .unwrap_or_else(|| "no reason recorded".to_string());
+        // WHICH message failed, not just how many. Measured 2026-12-10 on this app's own ledger: the
+        // owner read five separate "a message could not be sent" notices in one day and none of them
+        // named an address or a subject, so there was no way to tell a customer's lost mail from the
+        // fleet's own test traffic. The first refused message is enough to identify the send.
+        let (first_to, first_subject) = real
+            .first()
+            .map(|(_, to, subject, _)| (to.clone(), subject.clone()))
+            .unwrap_or((None, None));
 
         let mut tx = match pool.begin().await {
             Ok(t) => t,
@@ -107,11 +115,7 @@ pub async fn run_once(pool: &PgPool) -> AlertPass {
             } else {
                 format!("{count} messages could not be sent")
             };
-            let body = format!(
-                "{count} message(s) this account tried to send were refused by the mail provider, so the people \
-                 addressed to them never received them. The first reason recorded: {first}. \
-                 Check the sending domain's credential in Email Domains, then send again from the message."
-            );
+            let body = failure_body(count, first_to.as_deref(), first_subject.as_deref(), &first);
 
             // the owner is the person who can act on a credential problem
             let owner: Option<Uuid> = sqlx::query_scalar(
@@ -195,9 +199,75 @@ pub async fn run_once(pool: &PgPool) -> AlertPass {
 /// sent" whose first reason is a probe.
 fn withheld_reason(to: Option<&str>) -> Option<&'static str> {
     match to {
-        Some(addr) => crate::security::probe_addr::synthetic_requester(addr, ""),
+        Some(addr) => expected_failure_reason(addr),
         None => Some("no recipient address"),
     }
+}
+
+/// Local-part shapes the fleet's own probes and delivery sinks use on REAL, registrable domains —
+/// where the address is machinery but [`crate::security::probe_addr::synthetic_requester`] cannot
+/// match it, because that predicate is ALSO the CRM-minting gate and must not refuse to mint a
+/// contact the booking/capture harness is deliberately testing.
+///
+/// Measured 2026-12-10 on this app's own `send_failure_alerts` ledger: the operator was paged five
+/// times in one day by his own test traffic — `nobody-xyz@coreswiftcrm.com` twice (the mailbox
+/// proof), `probe+179****0289@coreswiftcrm.com` ("test-account guard proof"),
+/// `lead.contract.qa.proof…@coreswiftcrm.com` ("reputation guard proof") and
+/// `info@coreswiftcrm.com` ("CoreSwift CRM platform email test"). None of those is a customer, and
+/// every one of them is an alarm that teaches the owner to ignore the alarm.
+///
+/// `mdp-` / `camp-e2e-` / `smoke-` are the fleet's delivery-probe, campaign end-to-end and smoke
+/// conventions (all three appear in this app's `email_message_log`); `nobody-` / `probe+` /
+/// `lead.contract.qa.` are this app's own proof shapes. A plain `bounce+` sink is already covered by
+/// `synthetic_requester`.
+pub const EXPECTED_FAILURE_LOCAL_PREFIXES: &[&str] = &[
+    "probe+",
+    "nobody-",
+    "nobody-sink+",
+    "mdp-",
+    "camp-e2e-",
+    "smoke-",
+    "lead.contract.qa.",
+];
+
+/// Is a failed send to `addr` expected machinery (record it, page nobody)?
+fn expected_failure_reason(addr: &str) -> Option<&'static str> {
+    if let Some(why) = crate::security::probe_addr::synthetic_requester(addr, "") {
+        return Some(why);
+    }
+    let (local, _domain) = addr.trim().rsplit_once('@')?;
+    let local = local.trim().to_ascii_lowercase();
+    EXPECTED_FAILURE_LOCAL_PREFIXES
+        .iter()
+        .copied()
+        .find(|p| local.starts_with(p))
+}
+
+/// The sentence the operator reads. Pure, so a test can pin the wording: it must name WHICH message
+/// was refused and why, because a count alone sends the owner hunting (measured 2026-12-10).
+fn failure_body(
+    count: usize,
+    first_to: Option<&str>,
+    first_subject: Option<&str>,
+    reason: &str,
+) -> String {
+    let mut body = format!(
+        "{count} message(s) this account tried to send were refused by the mail provider, so the people \
+         addressed to them never received them."
+    );
+    if let Some(to) = first_to.map(str::trim).filter(|t| !t.is_empty()) {
+        body.push_str(&format!(" The first refused message was addressed to {to}"));
+        if let Some(subject) = first_subject.map(str::trim).filter(|s| !s.is_empty()) {
+            let short: String = subject.chars().take(80).collect();
+            body.push_str(&format!(" about \u{201c}{short}\u{201d}"));
+        }
+        body.push('.');
+    }
+    body.push_str(&format!(
+        " The first reason recorded: {reason}. Check the sending domain's credential in Email Domains, \
+         then send again from the message."
+    ));
+    body
 }
 
 #[cfg(test)]
@@ -228,9 +298,74 @@ mod tests {
             withheld_reason(Some("zz3-booking@example.invalid")),
             Some("example.invalid")
         );
-        // the one real refusal in that same alert stays alertable
-        assert!(withheld_reason(Some("mdp-1794480245@fldubai.com")).is_none());
+        // `mdp-` IS a fleet delivery-probe shape (2026-12-10: 7 rows in one day at this app), so a
+        // failure there is machinery, not a customer's lost mail.
+        assert!(withheld_reason(Some("mdp-1794480245@fldubai.com")).is_some());
+        // the owner's own address is a HUMAN and must still be told
         assert!(withheld_reason(Some("swiftsoftware143@yahoo.com")).is_none());
+        assert!(withheld_reason(Some("customer@fldubai.com")).is_none());
         assert_eq!(withheld_reason(None), Some("no recipient address"));
+    }
+
+    #[test]
+    fn the_fleets_own_test_traffic_on_a_real_domain_is_not_news() {
+        // measured 2026-12-10 in send_failure_alerts: five pages in one day, every one our own probe.
+        for addr in [
+            "nobody-xyz@coreswiftcrm.com",
+            "probe+1796983999@coreswiftcrm.com",
+            "lead.contract.qa.proof1796908947@coreswiftcrm.com",
+            "camp-e2e-110324@example.invalid",
+            "smoke-kinetic-22436@swiftsoftware.dev",
+            "mdp-1796990227@euploading.com",
+        ] {
+            assert!(
+                withheld_reason(Some(addr)).is_some(),
+                "{addr} should be recorded without paging a human"
+            );
+        }
+        // the CONTROL: a real customer's refusal must still reach a person, or the fix silences
+        // everyone and fails the job.
+        for addr in [
+            "marcusjreed@uberip.com",
+            "reyan1ngc0814@gce.hxls.org",
+            "info@bluewater-dental.com",
+        ] {
+            assert!(
+                withheld_reason(Some(addr)).is_none(),
+                "{addr} is a real recipient and must still be alerted"
+            );
+        }
+    }
+
+    #[test]
+    fn the_alert_names_which_message_failed() {
+        let body = failure_body(
+            2,
+            Some("marcusjreed@uberip.com"),
+            Some("Your invoice for December"),
+            "550 5.1.1 mailbox unavailable",
+        );
+        assert!(body.contains("2 message(s)"), "count stays: {body}");
+        assert!(
+            body.contains("addressed to marcusjreed@uberip.com"),
+            "the recipient is named: {body}"
+        );
+        assert!(
+            body.contains("about \u{201c}Your invoice for December\u{201d}"),
+            "the subject is named: {body}"
+        );
+        assert!(body.contains("550 5.1.1 mailbox unavailable"), "{body}");
+        // A long subject is clipped, never dumped whole into a notice.
+        let long = "x".repeat(300);
+        let clipped = failure_body(1, Some("a@b.com"), Some(&long), "permanent failure");
+        assert!(
+            !clipped.contains(&"x".repeat(81)),
+            "subject is clipped to 80 chars"
+        );
+        assert!(clipped.contains(&"x".repeat(80)));
+        // With no address recorded the sentence is still truthful and complete.
+        let bare = failure_body(1, None, None, "permanent failure");
+        assert!(bare.contains("refused by the mail provider"));
+        assert!(bare.contains("Check the sending domain's credential"));
     }
 }

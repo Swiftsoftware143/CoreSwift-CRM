@@ -2406,6 +2406,12 @@ mod tests {
     /// `INTERNAL_ROUTES` to the new `DUAL_CREDENTIAL_ROUTES` — no mount added or removed there, and
     /// the 22 root-level mounts are unchanged.
 
+    /// 775 mounted / 753 on `/api**` / 22 root-level (2026-12-11, THE CUSTOMER'S OWN DOORS):
+    /// +1 on `/api**` from `DELETE /api/v1/plan-requests/:id` (1a342d2, a customer withdraws their
+    /// own plan request) and +1 from `GET /api/v1/public/widgets/:id/embed` (7cdb7d7, the widget a
+    /// customer installs). Both commits landed without moving this pin, so the suite was red at
+    /// HEAD for a day; re-measured from the router, never incremented by hand.
+    ///
     /// 773 mounted / 751 on `/api**` / 22 root-level (2026-12-10, EMAIL FAILURE VISIBILITY):
     /// +1 on `/api**` from `POST /api/comms/messages/:id/retry` (kanban t_c4fe7851), the re-queue
     /// door for a failed email. One handler, one mount — the communications router is nested once.
@@ -2430,14 +2436,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            773,
+            775,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 751,
+            api, 753,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

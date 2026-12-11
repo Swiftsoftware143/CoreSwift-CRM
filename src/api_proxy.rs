@@ -368,8 +368,11 @@ pub async fn call(
     Ok((status, text))
 }
 
+// The money-door tests arrived in their own module (2026-12-11). Two modules may not share a name:
+// the file already carried `mod tests` above, so this one is named for what it covers. Left as its
+// own module deliberately — the alternative (merging the bodies) rewrites a large region for no gain.
 #[cfg(test)]
-mod tests {
+mod money_route_tests {
     use super::*;
 
     #[test]
