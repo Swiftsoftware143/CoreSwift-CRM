@@ -68,6 +68,13 @@ function monitoringShell() {
   'broken address only produces the same failure.</p>\'); return false;">How this works</a>' +
   '</div>' +
   '<div id="mailFailBody"><div class="loading-wrap"><div class="spinner"></div> Checking email sends...</div></div></div></div>' +
+  // The If-Not-Then follow-up queue. This slot existed only inside automation.js (which renders
+  // into #ruleScheduled and returns silently when the element is absent), so its card was written,
+  // shipped and never SHOWN: nothing on any tab rendered the container. Measured 2026-12-11 while
+  // proving the failed-follow-up state — the panel answered state=failed on the API and the screen
+  // never drew it. The queue belongs here, beside the failed-send list, because both answer "what
+  // did this account promise and not do?".
+  '<div id="ruleScheduled" style="margin-top:16px"></div>' +
   '<div id="monContent"><div class="loading-wrap"><div class="spinner"></div> Loading monitoring...</div></div>';
 }
 async function loadMonitoringTab() {
@@ -390,9 +397,9 @@ TAB_RENDERERS['monitoring'] = monitoringShell;
 // Refresh reloads every panel on the tab. It used to call loadMonitoringTab() alone, so the delivery
 // panels kept whatever they rendered when the tab was first opened — a person pressing Refresh after
 // fixing a credential saw the old failure sitting there.
-function monRefresh() { loadMonitoringTab(); monShowHealth(); dlvLoad(); mailFailLoad(); }
+function monRefresh() { loadMonitoringTab(); monShowHealth(); dlvLoad(); mailFailLoad(); if (typeof ruleLoadScheduled === 'function') ruleLoadScheduled(); }
 TAB_RENDERERS['widgets'] = widgetsShell;
-TAB_LOADERS['monitoring'] = function () { loadMonitoringTab(); monShowHealth(); dlvLoad(); mailFailLoad(); };
+TAB_LOADERS['monitoring'] = function () { loadMonitoringTab(); monShowHealth(); dlvLoad(); mailFailLoad(); if (typeof ruleLoadScheduled === 'function') ruleLoadScheduled(); };
 TAB_LOADERS['widgets'] = loadWidgetsTab;
 
 function monCancelDelayed(id) {
