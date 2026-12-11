@@ -1975,27 +1975,6 @@
         ]
       }
     },
-    "/api/bookings/public/checkout": {
-      "post": {
-        "summary": "POST /api/bookings/public/checkout",
-        "tags": [
-          "Billing & plans"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/api/bookings/public/slots/available/{tenant_id}": {
       "get": {
         "summary": "GET /api/bookings/public/slots/available/{tenant_id}",
@@ -7826,67 +7805,6 @@
         ]
       }
     },
-    "/api/native/apps/admin/configs": {
-      "get": {
-        "summary": "GET /api/native/apps/admin/configs",
-        "tags": [
-          "Other"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/native/apps/admin/{app_slug}": {
-      "get": {
-        "summary": "GET /api/native/apps/admin/{app_slug}",
-        "tags": [
-          "Other"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      },
-      "patch": {
-        "summary": "PATCH /api/native/apps/admin/{app_slug}",
-        "tags": [
-          "Other"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/api/native/apps/{app_slug}/connect": {
       "post": {
         "summary": "POST /api/native/apps/{app_slug}/connect",
@@ -9172,27 +9090,6 @@
         ]
       }
     },
-    "/api/portfolio/internal": {
-      "post": {
-        "summary": "POST /api/portfolio/internal",
-        "tags": [
-          "Other"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/api/portfolio/{id}": {
       "delete": {
         "summary": "DELETE /api/portfolio/{id}",
@@ -9358,128 +9255,6 @@
     "/api/private-email/addresses": {
       "get": {
         "summary": "GET /api/private-email/addresses",
-        "tags": [
-          "Email"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/private-email/admin/limits": {
-      "get": {
-        "summary": "GET /api/private-email/admin/limits",
-        "tags": [
-          "Email"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/private-email/admin/limits/{tenant_id}": {
-      "get": {
-        "summary": "GET /api/private-email/admin/limits/{tenant_id}",
-        "tags": [
-          "Email"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      },
-      "patch": {
-        "summary": "PATCH /api/private-email/admin/limits/{tenant_id}",
-        "tags": [
-          "Email"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/private-email/admin/limits/{tenant_id}/retention": {
-      "get": {
-        "summary": "GET /api/private-email/admin/limits/{tenant_id}/retention",
-        "tags": [
-          "Email"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      },
-      "patch": {
-        "summary": "PATCH /api/private-email/admin/limits/{tenant_id}/retention",
-        "tags": [
-          "Email"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/private-email/admin/purge/run": {
-      "post": {
-        "summary": "POST /api/private-email/admin/purge/run",
         "tags": [
           "Email"
         ],
