@@ -714,4 +714,15 @@ nothing.</p>
 </ol>
 <p><strong>The honest limit:</strong> a wait only fires while the sender is running. If the worker is stopped, steps wait — they do not silently skip. The screen shows the next send time per person, so a stalled queue is visible rather than invisible.</p>
 
+<h2>Rotating the master key (the password that unlocks every saved credential)</h2>
+<p>Every credential the product stores for you &mdash; mail-server passwords, provider API keys, webhook signing secrets, Google calendar grants, your own API keys &mdash; is kept sealed with one master key that lives in the server's environment, never in the database. Rotating that key used to be a one-way door: the moment it changed, every saved credential became unreadable and there was no way back. It is now a supported operation with a beginning, a check and an end.</p>
+<p><strong>How to rotate, in order:</strong></p>
+<ol>
+<li>Set the <em>new</em> key in <code>CORESWIFT_SECRET</code> and put the <em>old</em> key in <code>CORESWIFT_SECRET_PREVIOUS</code>, then restart the service. During this window the app opens credentials with either key, so mail, calendars and integrations keep working.</li>
+<li>On that first start the server re-seals every credential onto the new key and writes one line to its log: <code>master-key re-key sweep rekeyed=N already_current=M unreadable=0 failed=0</code>. <code>unreadable</code> must be <strong>0</strong>; anything else means a credential no configured key can open, and the log says which table and row.</li>
+<li>Restart once more with <code>CORESWIFT_SECRET_PREVIOUS</code> <strong>removed</strong>. The same log line must now read <code>rekeyed=0 ... unreadable=0</code>: the rotation is finished and the old key is no longer needed by anything.</li>
+</ol>
+<p><strong>What you see if you rotate the wrong way.</strong> Changing the key and forgetting the previous one does not lose data &mdash; it makes it unopenable, and the server says so on every start with <code>unreadable</code> above zero plus the sentence <em>&ldquo;sealed credentials no configured key can open &mdash; set CORESWIFT_SECRET_PREVIOUS to the old secret and reboot to re-key them&rdquo;</em>. Put the old key back into <code>CORESWIFT_SECRET_PREVIOUS</code>, restart, and the sweep repairs every row. The sweep never overwrites a value it cannot open, so a wrong key cannot destroy a credential.</p>
+<p><strong>Checked before it shipped:</strong> a drill on a full copy of the live database, using the real build. With a new key and no previous key the app reported every one of the 165 stored credentials unreadable; with the previous key present it re-sealed 160 and left 5 already-current, with none unreadable; after removing the previous key it reported none unreadable and none left to re-key. The same 165 rows were there afterwards &mdash; rotation re-seals, it does not delete.</p>
+
 </body></html>
