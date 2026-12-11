@@ -40,6 +40,55 @@ pub fn allowed(path: &str) -> bool {
     !DENIED_PREFIXES.contains(&first)
 }
 
+/// D. NO MACHINE CREDENTIAL TOUCHES MONEY (fleet rule 4.14, David 2026-12-11).
+///
+/// An API key is a long-lived string, so it must never be the credential that moves money:
+/// affiliate/commission/payout and billing/checkout/subscription/invoice/payment-processor
+/// routes are refused at THIS door, before any token is minted, with one sentence. Both
+/// forwarding doors (the agent door and the app's own MCP tool) pass through [`call`], so the
+/// rule is enforced once, in one place. ADMIN KEYS INCLUDED — the refusal is about the
+/// credential class, not about a role.
+///
+/// Configuring a PLAN moves no money (a key-driven integration legitimately reads the plan
+/// catalogue), so `billing/plans…` stays open. The console keeps every screen: this closes
+/// the KEY door only, never the person's.
+pub const FINANCE_PREFIXES: &[&str] = &[
+    "affiliate",
+    "admin/affiliate",
+    "commissions",
+    "admin/commissions",
+    "payouts",
+    "admin/payouts",
+    "billing",
+    "checkout",
+    "subscriptions",
+    "invoices",
+    "admin/invoices",
+    "admin/payments",
+    "admin/checkout-requests",
+    "payment-processors",
+];
+
+/// One sentence, so both doors say the same thing about the same refusal.
+pub const FINANCE_REFUSAL: &str =
+    "This route moves money, so it cannot be called with an API key. Sign in to the console and use the screen instead.";
+
+/// Does this forwarded path (relative to `/api`) name a money route?
+///
+/// Segment-aware, so `billingX` is a different surface, and an optional `v1/` prefix is
+/// tolerated because console paths are forwarded as written. The one carve-out is the plan
+/// catalogue, which configures prices and charges nobody.
+pub fn finance_refused(path: &str) -> bool {
+    let clean = path.trim_start_matches('/');
+    let clean = clean.strip_prefix("v1/").unwrap_or(clean);
+    if clean == "billing/plans" || clean.starts_with("billing/plans/") {
+        return false;
+    }
+    FINANCE_PREFIXES
+        .iter()
+        .any(|p| clean == *p || (clean.starts_with(p) && clean[p.len()..].starts_with('/')))
+}
+
 /// Calls the forwarding doors may not carry, as (method, path-pattern) pairs. `*` matches exactly one
 /// path segment.
 ///
@@ -245,6 +294,16 @@ pub async fn call(
             "that surface hands out credentials, so an agent may not call it".into(),
         ));
     }
+    // D. NO MACHINE CREDENTIAL TOUCHES MONEY (fleet rule 4.14, 2026-12-11): refused HERE, before
+    // a token is minted, so neither forwarding door (agent door, MCP tool) can carry an API key —
+    // admin-scoped or not — to a route that charges, refunds, seats a plan or pays a commission.
+    if finance_refused(clean) {
+        tracing::warn!(
+            path = %clean,
+            "refused a finance route for an API key — money routes need a signed-in person"
+        );
+        return Err(AppError::ForbiddenReason(FINANCE_REFUSAL.into()));
+    }
     // A send is refused HERE, for a key and for an agent, on both forwarding doors. It is not the
     // prompt's job to remember: the door is where "irreversible" can be enforced.
     if !send_allowed(method, clean) {
@@ -307,4 +366,42 @@ pub async fn call(
     let status = resp.status().as_u16();
     let text = resp.text().await.unwrap_or_default();
     Ok((status, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_money_route_is_refused_for_a_key_and_the_plan_catalogue_is_not() {
+        for p in [
+            "billing/checkout/session",
+            "billing/checkout/status",
+            "billing/subscription",
+            "billing/subscription/cancel",
+            "billing/summary",
+            "billing/revenue",
+            "billing/credits/balance",
+            "admin/payouts",
+            "admin/commissions",
+            "payment-processors",
+            "invoices",
+            "affiliate/links",
+            "v1/billing/checkout/session",
+        ] {
+            assert!(finance_refused(p), "{p} must be refused for an API key");
+        }
+        for p in [
+            "billing/plans",
+            "billing/plans/registry",
+            "billing/plans/slug/professional",
+            "billing/plans/6a1c3f",
+            "contacts",
+            "deals",
+            "billingX",
+            "private-email/domains",
+        ] {
+            assert!(!finance_refused(p), "{p} must stay open for an API key");
+        }
+    }
 }
