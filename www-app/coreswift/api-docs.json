@@ -15,7 +15,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Your workspace API key (Settings \u2192 API keys). Never share it."
+        "description": "Your workspace API key \u2014 create or rotate it in the console under API keys. Never share it."
       }
     }
   },
