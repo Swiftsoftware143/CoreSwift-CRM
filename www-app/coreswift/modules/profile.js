@@ -145,6 +145,15 @@ async function loadProfileTab() {
       '<button type="button" class="btn btn-secondary" id="dlDataBtn" data-ops="profile-download" onclick="downloadMyData()">Download my data</button>' +
       '<p id="dlDataMsg" role="status" style="margin:10px 0 0;font-size:13px;display:none"></p>', '') +
     '<br>' +
+    // WHAT YOUR PLAN HAS USED (2026-12-11). The Android companion's Profile tab has shown the
+    // workspace's live counters since 1.0.3, and the console showed the plan's NAME and nothing
+    // about its ceilings — so the browser user had no way to see how close the workspace was to
+    // the contact allowance the gates enforce. Both surfaces now read ONE answer,
+    // GET /api/auth/me/usage, so the phone and the browser can never count differently.
+    card('Your plan and what it has used',
+      '<p style="color:var(--text-secondary);margin:0 0 12px">Live counts from this workspace, beside the ceilings your ' + escapeHtml(plan || 'current') + ' plan sets. Nothing here is estimated.</p>' +
+      '<div id="planUsageBody"><div class="loading-wrap"><div class="spinner"></div></div></div>', '') +
+    '<br>' +
     // DANGER ZONE (fleet standard §7, kanban t_48b65042) — the account's own exit doors, below a
     // full-width divider and LAST on the page. TWO separate actions with two consequence sentences:
     // `Cancel plan` closes (access ends, data kept 30 days, support can restore) and `Delete account
@@ -165,6 +174,9 @@ async function loadProfileTab() {
     '</div>';
   // The app-password list needs its own fetch, so it cannot be part of the HTML string above.
   loadAppPasswords();
+  // The usage card is a second read for the same reason: a failed read must paint a sentence,
+  // never leave the page waiting on it.
+  loadPlanUsage();
 }
 
 // ── Profile → App passwords (kanban t_c335f8fa) ─────────────────────────────────────────────
@@ -1518,3 +1530,40 @@ async function csLoadUsersTable(page, append) {
     }
   }
 TAB_LOADERS['users'] = async () => { await csLoadUsersTable(1, false); };
+
+// ── Profile → what your plan has used (2026-12-11) ──────────────────────────────────────────────
+// GET /api/auth/me/usage is the SAME answer the Android companion reads on its Profile tab, so the
+// two surfaces count the same rows. A read that fails paints a sentence, never zeros: "0 contacts"
+// would be a claim about the workspace, and an unreachable API cannot make one.
+async function loadPlanUsage() {
+  const area = document.getElementById('planUsageBody');
+  if (!area) return;
+  let u;
+  try { u = await API.get('/auth/me/usage'); }
+  catch (e) {
+    area.innerHTML = '<p role="status" style="color:var(--text-secondary);margin:0">Could not read your usage just now. Reload the page to try again.</p>';
+    return;
+  }
+  const num = function (v) { return (typeof v === 'number' && isFinite(v)) ? v.toLocaleString() : '\u2014'; };
+  const limit = (typeof u.contacts_limit === 'number' && u.contacts_limit > 0) ? u.contacts_limit : null;
+  const pct = limit ? Math.round(((u.contacts || 0) / limit) * 100) : null;
+  let h = '<table style="width:100%;border-collapse:collapse"><tbody>';
+  const row = function (label, value, hint) {
+    h += '<tr><td style="padding:8px;border-bottom:1px solid var(--border)">' + escapeHtml(label) + '</td>' +
+      '<td style="padding:8px;border-bottom:1px solid var(--border);text-align:right"><strong>' + value + '</strong>' +
+      (hint ? '<div style="font-size:12px;color:var(--text-secondary);font-weight:normal">' + hint + '</div>' : '') +
+      '</td></tr>';
+  };
+  row('Contacts', num(u.contacts) + (limit ? ' <span style="font-weight:normal;color:var(--text-secondary)">of ' + num(limit) + '</span>' : ''),
+    limit ? (u.contacts_over_limit
+      ? 'Over the contact allowance your plan includes — importing more will be refused until it is raised.'
+      : (pct !== null ? pct + '% of the ' + num(limit) + ' contacts your plan includes.' : ''))
+      : 'Your plan sets no contact ceiling.');
+  row('Pipelines', num(u.pipelines), 'Sales pipelines in this workspace.');
+  row('People', num(u.users), 'Team members who can sign in to this workspace.');
+  row('Support tickets', num(u.tickets), u.tickets_readable === false ? 'The ticket list could not be read just now.' : 'Tickets on file, open and closed.');
+  row('Industries', num(u.industries), 'Industry dashboards configured here.');
+  row('API calls today', num(u.api_calls_today), 'Requests made with this workspace’s API keys since midnight.');
+  h += '</tbody></table>';
+  area.innerHTML = h;
+}
