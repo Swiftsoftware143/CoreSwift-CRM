@@ -712,6 +712,22 @@ pub async fn delete(
         .await?;
     }
 
+    // A QUEUED CADENCE STEP NAMES ITS CONTACT POLYMORPHICALLY, so no FK retires it (measured
+    // 2026-12-11): the default cadence's "no reply in 3 days" row survived the delete and would have
+    // fired for a person who no longer exists. Cancelled here, in the same transaction, for the same
+    // reason the tag assignments and list members above are — every child that names a contact is
+    // retired by the statement set that retires the contact. Migration 291 puts the same statement in
+    // the before-delete trigger so a path that bypasses this handler cannot leave one behind either.
+    sqlx::query(
+        "UPDATE delayed_actions SET cancelled = true, updated_at = NOW()
+          WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id = $2
+            AND executed = false AND cancelled = false",
+    )
+    .bind(account_id)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+
     let result = sqlx::query("DELETE FROM contacts WHERE id = $1 AND tenant_id = $2")
         .bind(id)
         .bind(account_id)
