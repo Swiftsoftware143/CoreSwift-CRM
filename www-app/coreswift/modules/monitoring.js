@@ -454,9 +454,21 @@ async function mailFailLoad() {
         'reason, and you can retry it from this panel.</p>';
       return;
     }
-    el.innerHTML = '<p class="muted">' + msgs.length + ' email(s) did not go out' +
-      (d.total > msgs.length ? ' (showing the newest ' + msgs.length + ' of ' + d.total + ')' : '') +
-      '. Each row carries the mail provider\'s own reason.</p>' +
+    const s = d.summary || null;
+    const failedTotal = s && typeof s.total === 'number' ? s.total : d.total;
+    const permanent = s && typeof s.permanent === 'number' ? s.permanent : null;
+    let line = failedTotal + ' email(s) did not go out' +
+      (failedTotal > msgs.length ? ' (showing the newest ' + msgs.length + ' of ' + failedTotal + ')' : '') +
+      '. Each row carries the mail provider\'s own reason.';
+    // A PERMANENT refusal is a cause to fix, not a button to press. The split is the SERVER's, read
+    // from the rows' own `permanent:` reason (`summary` in the same answer), so this sentence can
+    // never disagree with the row beside it — and the retryable count is what a Retry can act on.
+    if (permanent !== null && permanent > 0) {
+      line += ' ' + permanent + ' of them the mail service refused permanently — correct the address or ' +
+        'this account\'s sending setup before retrying. ' + (failedTotal - permanent) +
+        ' can be retried as they are.';
+    }
+    el.innerHTML = '<p class="muted">' + fh(line) + '</p>' +
       '<table class="table"><thead><tr><th>When</th><th>To</th><th>Subject</th><th>Reason</th><th></th></tr></thead><tbody>' +
       msgs.map(function (m) {
         const to = m.to_address || m.recipient || '—';

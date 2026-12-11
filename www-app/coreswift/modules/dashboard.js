@@ -69,6 +69,7 @@ TAB_RENDERERS['dashboard'] = () => {
     return pageHeader('Dashboard', 'Overview of your CRM performance') +
     '<div id="firstSteps"></div>' +
     '<div id="dashAwaiting"></div>' +
+    '<div id="dashMailFail"></div>' +
     '<div id="dashFollowups"></div>' +
     '<div class="stats-grid" id="statsGrid"><div class="loading-wrap"><div class="spinner"></div> Loading stats...</div></div>' +
     '<div id="dashboardExtra"></div>';
@@ -215,7 +216,49 @@ TAB_LOADERS['dashboard'] = async () => {
     // The follow-up card is a SECOND read, painted independently: a failure there must never take
     // the stats grid (or the usage notices) down with it.
     paintDashFollowups();
+    // …and so is the mail-failure card: a third read, its own paint, its own failure mode.
+    paintDashMailFailures();
   };
+
+// ── MAIL THAT DID NOT LEAVE — the first screen says it before a customer has to ask ──────────
+// Measured 2026-11-15: a real message was refused by the provider and the only trace was a
+// `failed` row nobody was looking at; it sat there for three days. The Monitoring panel now lists
+// those rows, but that is a place you have to remember to open. This card reads the SAME read that
+// panel makes (`GET /api/comms/messages?channel=email&status=failed`, whose server-computed
+// `summary` splits permanent refusals from retryable ones) and paints ONLY when the server
+// reported at least one failure — a failed or gated read paints nothing, because "no mail is
+// failing" is a claim about the account, not about the request.
+// Workspace admins only, because the door it opens is the admin Monitoring screen.
+const DASH_MAIL_ADMIN_ROLES = ['owner', 'account_owner', 'admin', 'agency_admin'];
+function paintDashMailFailures() {
+  const box = document.getElementById('dashMailFail');
+  if (!box) return;
+  const role = (STATE.user && STATE.user.role) || '';
+  const admin = !!(STATE.user && STATE.user.platform_admin) || DASH_MAIL_ADMIN_ROLES.indexOf(role) >= 0;
+  if (!admin) { box.innerHTML = ''; return; }
+  API.get('/comms/messages?channel=email&status=failed&per_page=1')
+    .then(function (d) {
+      const still = document.getElementById('dashMailFail');
+      if (still !== box) return;                 // the tab was re-rendered while we waited
+      const s = d && d.summary;
+      const n = s && typeof s.total === 'number' ? s.total : (d && typeof d.total === 'number' ? d.total : 0);
+      if (!n) { box.innerHTML = ''; return; }
+      const perm = s && typeof s.permanent === 'number' ? s.permanent : 0;
+      const why = perm > 0
+        ? perm + (perm === 1 ? ' was refused permanently' : ' were refused permanently') +
+          ' — an address or a sending setup to fix, not a button to press'
+        : 'each one can be retried from the delivery panel';
+      // Counts stay out of 'email(s)': the number is already plural-checked in the sentence.
+      box.innerHTML = '<div class="card" data-dash-mail-failed="' + n + '" style="margin-bottom:16px"><div class="card-body">' +
+        '<div style="display:flex;align-items:flex-start;gap:12px">' +
+        '<div style="flex:1"><h3 style="margin:0 0 4px">Email did not go out</h3>' +
+        '<p style="color:var(--text-secondary);font-size:13px;margin:0">' +
+        (n === 1 ? '1 email could not be sent' : n + ' emails could not be sent') + ' — ' + escapeHtml(why) + '.</p></div>' +
+        '<button type="button" class="btn btn-primary btn-sm" data-ops="dash-mail-open" onclick="switchTab(\'monitoring\')">Open Monitoring</button>' +
+        '</div></div></div>';
+    })
+    .catch(function () { box.innerHTML = ''; });
+}
 
 // ── CUSTOMERS WAITING ON A FIRST REPLY — the first screen says who is still waiting ───────────
 // Measured 2026-12-06: a customer email ("Can I move my consultation?") sat `new` in its workspace

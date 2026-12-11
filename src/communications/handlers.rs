@@ -135,9 +135,39 @@ pub async fn list_messages(
     .await?
     .unwrap_or(0);
 
-    Ok(Json(
-        json!({"messages": msgs, "total": total, "page": page, "per_page": per_page}),
-    ))
+    // THE FAILURE SUMMARY (2026-12-11). The delivery panel and the dashboard both need to know HOW
+    // MANY of the failures are permanent before they can say anything useful: a refusal the provider
+    // called permanent fails the same way however often it is pressed, so it is a CONFIGURATION or an
+    // ADDRESS to fix, not a button to press again. The split is read from the rows' own reason — the
+    // `permanent:` prefix is what `DeliveryOutcome::permanent` writes — so the count can never
+    // disagree with the sentence printed beside it, and no second classifier has to be kept in step.
+    // Only for the email-failure read the panel makes; every other page keeps the shape it had.
+    let summary = if status == "failed" && channel == "email" {
+        let (failed_total, permanent): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*),
+                    COUNT(*) FILTER (WHERE error_message ILIKE 'permanent:%')
+               FROM outbound_messages
+              WHERE tenant_id = $1 AND channel = 'email' AND status = 'failed'",
+        )
+        .bind(tid)
+        .fetch_one(&s.db)
+        .await?;
+        Some(json!({
+            "total": failed_total,
+            "permanent": permanent,
+            "retryable": failed_total - permanent,
+        }))
+    } else {
+        None
+    };
+
+    Ok(Json(json!({
+        "messages": msgs,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "summary": summary
+    })))
 }
 
 /// POST /api/comms/messages — Send a message immediately
