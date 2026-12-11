@@ -1557,7 +1557,11 @@ async function loadPlanUsage() {
   row('Contacts', num(u.contacts) + (limit ? ' <span style="font-weight:normal;color:var(--text-secondary)">of ' + num(limit) + '</span>' : ''),
     limit ? (u.contacts_over_limit
       ? 'Over the contact allowance your plan includes — importing more will be refused until it is raised.'
-      : (pct !== null ? pct + '% of the ' + num(limit) + ' contacts your plan includes.' : ''))
+      : (pct !== null
+        ? (pct === 0 && (u.contacts || 0) > 0
+          ? 'Less than 1% of the ' + num(limit) + ' contacts your plan includes.'
+          : pct + '% of the ' + num(limit) + ' contacts your plan includes.')
+        : ''))
       : 'Your plan sets no contact ceiling.');
   row('Pipelines', num(u.pipelines), 'Sales pipelines in this workspace.');
   row('People', num(u.users), 'Team members who can sign in to this workspace.');
