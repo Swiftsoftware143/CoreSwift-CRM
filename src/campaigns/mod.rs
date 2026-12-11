@@ -14,6 +14,38 @@ pub mod runner;
 
 use crate::AppState;
 use axum::{middleware, Router};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// The campaign runner's wake signal (kanban t_f5c0295c).
+///
+/// A tag assignment enrols the contact INSIDE the request, but the runner used to sleep a flat
+/// 60 seconds between ticks, so the first step of a tag-triggered sequence could land a minute
+/// after the operator tagged the person — the whole point of "tag them at the event and the email
+/// goes while they are still standing there" was being lost to a poll interval.
+///
+/// The runner now waits on this signal with the 60-second tick as the ceiling: an enrolment calls
+/// [`wake_runner`] and the next tick runs within milliseconds. The tick is NOT removed — time-based
+/// steps, schedules and bookings still depend on it.
+///
+/// Process-wide on purpose: `enrol_for_tag` is called from many sites (the tag fan-out, the
+/// automation actions, scoring, the events dispatcher) that hold only a pool, and there is exactly
+/// one runner per process. Extra wakes are harmless: `run_due` claims its rows, so a wake and a
+/// tick cannot send twice.
+fn wake_signal() -> &'static tokio::sync::Notify {
+    static WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Ask the campaign runner to look for due work now. Called after a successful enrolment.
+pub fn wake_runner() {
+    wake_signal().notify_one();
+}
+
+/// Sleep until an enrolment wakes us, or until the tick expires — whichever is first.
+pub async fn wait_for_wake(tick: Duration) {
+    let _ = tokio::time::timeout(tick, wake_signal().notified()).await;
+}
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()

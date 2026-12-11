@@ -254,6 +254,11 @@ pub async fn enrol_into_phase(
             contact = %entity_id,
             "contact enrolled into a campaign"
         );
+        // The runner sleeps on a signal with a 60-second ceiling. A tag assignment happens INSIDE
+        // the operator's request, so the first step must go out now, not on the next tick
+        // (kanban t_f5c0295c). Waking is safe: `run_due` claims its rows, so a wake and a tick
+        // cannot both send.
+        super::wake_runner();
     }
     Ok(inserted.is_some())
 }

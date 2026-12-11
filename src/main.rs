@@ -747,7 +747,10 @@ async fn main() -> anyhow::Result<()> {
                     "campaign runner tick"
                 );
             }
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            // Wake on an enrolment (a tag assignment inside a request) with the tick as the ceiling:
+            // a tag-triggered sequence's first step goes out while the person is still in front of
+            // the operator, and time-based steps still get their 60-second sweep (t_f5c0295c).
+            crate::campaigns::wait_for_wake(std::time::Duration::from_secs(60)).await;
         }
     });
 
