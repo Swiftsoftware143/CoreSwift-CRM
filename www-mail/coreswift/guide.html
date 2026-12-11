@@ -1431,6 +1431,8 @@ POST /api/lists/:id/members</pre>
     <p><strong>Split out</strong> does the opposite: one message in a long thread that is really its own question becomes a new ticket, with the same
     client and the same channel. Only a reply can be split &mdash; a note and a system event belong to the ticket they are on.</p>
     <p>Both move the conversation rather than copying it, so a client's words exist in exactly one place at every moment.</p>
+    <h3>When a request should not be there at all</h3>
+    <p>Some rows are not support work: a spam form, a test of your own widget, the same request pasted twice. Open the ticket and choose <strong>Delete&hellip;</strong> &mdash; you are asked once, and then the request, its whole thread and the bell notice that announced it are removed together, for good. Merging is the answer when the conversation is real and belongs elsewhere; deleting is for what should never have been in the queue. There is no undo, so a real client&rsquo;s request is better closed than deleted.</p>
     <h3>Knowledge Base — write the answer once</h3>
     <p><strong>Knowledge Base</strong> holds the answers to the questions your clients keep asking. Each article has a title, which becomes its address,
     and a plain-language answer. Two switches decide who can read it: <strong>Status</strong> (a draft is invisible to everyone but you) and
