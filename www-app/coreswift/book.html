@@ -1215,6 +1215,34 @@
   boot();
 })();
 </script>
+<footer class="wrap" id="pbFoot" style="border-top:1px solid rgba(127,127,127,.25);margin-top:28px;padding:16px 0;font-size:.8rem;display:flex;flex-direction:column;gap:2px"></footer>
+<script>
+/* ARCHITECTURE 4.18 — the powered-by badge on the BOOKING page too. Both lines are DERIVED from
+   the payload the server builds (crate::badge): the product line, and the claim line for this
+   surface. `badge` is null when the workspace's plan includes removal. The page never types these
+   words itself, and a failed read paints nothing rather than inventing a badge. */
+(function () {
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function hide() { var el = document.getElementById('pbFoot'); if (el) el.style.display = 'none'; }
+  fetch('/api/public/calendar/site', { headers: { 'Accept': 'application/json' } })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) {
+      var el = document.getElementById('pbFoot');
+      if (!el) return;
+      var b = d && d.badge;
+      if (b && b.line1) {
+        el.innerHTML = '<span style="opacity:.75">' + esc(b.line1) + '</span>' +
+          '<span><a href="' + esc(b.href) + '" target="_blank" rel="noopener" style="font-weight:600">' +
+          esc(b.line2) + '</a></span>';
+      } else { hide(); }
+    })
+    .catch(hide);
+})();
+</script>
 <script id="cs-theme-shared-js">/* the switch itself (shared): describes what pressing it will DO, not the current state */
 (function(){
   function label(){var t=document.documentElement.getAttribute('data-theme')==='dark';
