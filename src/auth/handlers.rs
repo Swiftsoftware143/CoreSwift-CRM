@@ -1343,10 +1343,14 @@ pub async fn reset_password(
     .await?;
 
     // Mark token as used
-    sqlx::query("UPDATE password_resets SET used = true WHERE id = $1")
-        .bind(reset.id)
-        .execute(&state.db)
-        .await?;
+    // `used_at` (migration 293) makes "when was this consumed" a fact rather than an inference;
+    // COALESCE keeps the first stamp if the row is somehow consumed twice by two doors.
+    sqlx::query(
+        "UPDATE password_resets SET used = true, used_at = COALESCE(used_at, NOW()) WHERE id = $1",
+    )
+    .bind(reset.id)
+    .execute(&state.db)
+    .await?;
 
     // A COMPLETED reset is proof of mailbox ownership, so it clears the SIGN-IN lock for this
     // account (rule 6 allows it, and the sign-in refusal sentence points people here). Only the

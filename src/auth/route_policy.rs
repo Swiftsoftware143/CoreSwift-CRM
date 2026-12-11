@@ -680,6 +680,13 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // unguessable token. Both are POST/GET only and neither can name another tenant.
     "/api/public/growth/prequal/:slug",
     "/api/public/growth/report/:token",
+    // THE AFFILIATE PROVISIONING RECEIVER (kanban t_080ad5a1). Anonymous at the boundary by
+    // necessity — the caller is a sibling app with no session — and its credential is the
+    // HMAC-SHA256 over `timestamp.body` in `X-Signature`, verified in the handler BEFORE the
+    // body is parsed, with a 300 s replay window and a constant-time compare. It refuses every
+    // call (503) while `AFFILIATE_HMAC_SECRET` is unset, so naming it here grants no access by
+    // itself. Declared so the door is measurable rather than an accident of the path.
+    "/api/internal/provision",
 ];
 
 /// Service-to-service routes: reachable with the app's own shared key and nothing else.

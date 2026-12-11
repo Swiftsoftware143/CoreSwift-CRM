@@ -27,6 +27,10 @@ pub struct AppConfig {
     pub db_min_connections: u32,
     pub db_max_connections: u32,
     pub internal_sync_key: String,
+    /// The HMAC secret FunnelSwift signs `POST /api/internal/provision` with (kanban
+    /// t_080ad5a1). Empty means "not configured": the receiver refuses every call with a 503
+    /// rather than authenticate an empty signature.
+    pub affiliate_hmac_secret: String,
     pub funnelswift_url: String,
     /// Telnyx's Ed25519 webhook public key (base64, 32 bytes) — the account key pair's public half
     /// from Telnyx Mission Control. `TELNYX_PUBLIC_KEY`. Both public Telnyx receivers verify every
@@ -142,6 +146,13 @@ impl AppConfig {
 
         let internal_sync_key = env::var("INTERNAL_SYNC_KEY").unwrap_or_else(|_| "".to_string());
 
+        // The affiliate provisioning receiver (kanban t_080ad5a1). Same fail-closed posture as
+        // Telnyx below: unset is NOT a weaker mode, it makes the receiver refuse everything.
+        let affiliate_hmac_secret = env::var("AFFILIATE_HMAC_SECRET")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default();
+
         let funnelswift_url =
             env::var("FUNNELSWIFT_URL").unwrap_or_else(|_| "http://localhost:8080".to_string());
 
@@ -191,6 +202,7 @@ impl AppConfig {
             db_min_connections,
             db_max_connections,
             internal_sync_key,
+            affiliate_hmac_secret,
             funnelswift_url,
             telnyx_public_key,
             telnyx_signature_tolerance_secs,

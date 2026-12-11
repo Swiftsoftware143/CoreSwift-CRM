@@ -9,6 +9,7 @@
 pub mod account;
 pub mod account_match;
 pub mod admin_actions;
+pub mod affiliate_provision;
 pub mod agent;
 pub mod agent_api;
 pub mod ai;
@@ -1378,6 +1379,20 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/internal/provision-free-account",
             axum::routing::post(tag_provision_handler::handle_provision_free_account).layer(
+                axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ),
+            ),
+        )
+        // THE AFFILIATE DOOR (kanban t_080ad5a1): FunnelSwift asks this app for a free, ATTRIBUTED
+        // account for a referred person. Its credential is an HMAC over `timestamp.body` in
+        // `X-Signature`, verified in the handler BEFORE the body is parsed — which is why it is
+        // named in `PUBLIC_ROUTES` (the boundary has no signature arm) rather than in
+        // `INTERNAL_ROUTES`. The handler refuses everything when AFFILIATE_HMAC_SECRET is unset.
+        .route(
+            "/api/internal/provision",
+            axum::routing::post(affiliate_provision::handle_provision).layer(
                 axum::middleware::from_fn_with_state(
                     body_read_deadline,
                     body_deadline::body_read_deadline_middleware,

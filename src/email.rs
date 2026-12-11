@@ -79,6 +79,10 @@ pub fn get_merge_fields(template_type: &str) -> Vec<&'static str> {
         "welcome" => vec!["name", "email", "password", "app_url", "app_name"],
         "purchase_confirmed" => vec!["name", "plan_name", "app_url", "app_name"],
         "password_reset" => vec!["name", "token", "app_url", "app_name"],
+        // The affiliate claim mail (kanban t_080ad5a1): a free account was created for a
+        // referred person and this is the one message that gives them the way in. `link` is
+        // the whole point — a click, never a password.
+        "account_claim" => vec!["name", "token", "link", "app_url", "app_name"],
         // The sign-in address change (kanban t_bd31809e). `link` is the whole point of the message —
         // the customer clicks it — and `new_email` is printed back so a typo is visible before they
         // act on it. Registry-authored rows can use these; the inline arm below is what is emitted
@@ -567,6 +571,7 @@ fn get_default_subject(template_type: &str, app_name: &str) -> String {
         "booking_team_rescheduled" => "A customer moved a booking on your calendar".to_string(),
         "purchase_confirmed" => "Payment Received — Thank You!".to_string(),
         "password_reset" => "Password Reset Request".to_string(),
+        "account_claim" => format!("Claim your {} workspace", app_name),
         "email_change" => "Confirm your new sign-in email".to_string(),
         "plan_activated" => "Your workspace is on its new plan".to_string(),
         _ => format!("{} Notification", app_name),
@@ -832,6 +837,28 @@ fn inline_bodies(
                  Open your workspace: {app_url}/login\n\n\
                  If this is not the plan you wanted, reply to this message and we will put it \
                  right.\n\n\
+                 - The {app_name} Team"
+            );
+            (subject, body, String::new(), false)
+        }
+        // The affiliate claim mail (kanban t_080ad5a1). It must say three things: who made the
+        // account, that there is no password to look for, and that the link is personal and
+        // single-use. The link is the app's own password page, so the customer sets their own
+        // credential and no password ever travels by mail.
+        "account_claim" => {
+            let link = vars
+                .get("link")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{}/auth/reset-password?token={token}", app_url));
+            let subject = format!("Claim your {} workspace", app_name);
+            let body = format!(
+                "Hi {name},\n\n\
+                 A free {app_name} workspace has been created for you, so there is nothing to \
+                 buy and no password to look for.\n\n\
+                 Open this link to set your own password and sign in:\n\n    {link}\n\n\
+                 The link works once and expires in 7 days. If you did not expect this \
+                 message, you can ignore it and the workspace will stay unused.\n\n\
                  - The {app_name} Team"
             );
             (subject, body, String::new(), false)
