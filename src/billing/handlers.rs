@@ -418,6 +418,43 @@ pub async fn delete_plan(
     Ok(Json(json!({"message": "Plan deleted"})))
 }
 
+/// The tenant's plan NAME, resolved through the SAME two steps `GET /api/billing/subscription`
+/// answers (its `tenant_plans` row -> that plan's name, else the `free` plan row's name), so the
+/// two surfaces can never disagree about which tier a workspace is on.
+///
+/// WHY IT LIVES HERE (2026-12-11): `GET /api/auth/me` is the one identity call every console makes
+/// on boot. Carrying the plan name on it means the plan badge and the "Level" row can be painted
+/// from a read that already succeeded, instead of waiting on a SECOND, heavier route that can be
+/// refused or slow — the measured complaint was a console showing NO level at all while the account
+/// was plainly on a paid tier. `checkPlan()` stays the authority and overwrites this when its own
+/// read lands; this is the fallback that makes "no level" impossible while identity is known.
+///
+/// An install with no plan row AND no `free` row answers `None`: the badge then paints nothing,
+/// because a tier nobody stored is not a tier to invent.
+pub async fn tenant_plan_name(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<String> {
+    let own = sqlx::query_scalar::<_, String>(
+        "SELECT p.name
+           FROM tenant_plans tp
+           JOIN plans p ON p.id = tp.plan_id
+          WHERE tp.tenant_id = $1
+          ORDER BY tp.created_at DESC
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    if own.is_some() {
+        return own;
+    }
+    sqlx::query_scalar::<_, String>("SELECT name FROM plans WHERE slug = 'free' LIMIT 1")
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+}
+
 // ====== Subscription ======
 
 /// GET /api/billing/subscription — Get current tenant's subscription

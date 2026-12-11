@@ -616,6 +616,13 @@ pub async fn me(State(state): State<AppState>, request: Request) -> ApiResult<im
         Some(tenant) => account_display_name(&state.db, tenant).await,
         None => None,
     };
+    // The workspace's REAL plan name, on the identity read every console already makes. `plans` and
+    // `tenant_plans` are read in the caller's own scope (the same scope `account_display_name` uses),
+    // so a workspace can only ever learn its own tier.
+    let plan_name = match account_tenant {
+        Some(tenant) => crate::billing::handlers::tenant_plan_name(&state.db, tenant).await,
+        None => None,
+    };
 
     let mut payload = team_member_payload(user, platform_admin, account_name.as_deref());
     if impersonation {
@@ -628,6 +635,7 @@ pub async fn me(State(state): State<AppState>, request: Request) -> ApiResult<im
         "team_member": payload,
         "platform_admin": platform_admin,
         "account_name": account_name,
+        "plan_name": plan_name,
     })))
 }
 

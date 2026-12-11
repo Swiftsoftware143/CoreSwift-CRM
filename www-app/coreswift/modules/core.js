@@ -565,6 +565,9 @@ async function reconcileSession() {
     const d = await res.json();
     const m = d.team_member || d.user || d.account || null;
     if (!m) return;
+    // The identity answer carries the workspace's real plan name, so the badge never waits on the
+    // billing read to say which tier this account is on.
+    paintPlanFromMe(d);
     const before = JSON.stringify(STATE.user);
     const next = Object.assign({}, STATE.user, {
       email: m.email != null ? m.email : STATE.user.email,
@@ -614,7 +617,27 @@ async function resumeFromServer(token) {
   if (typeof d.platform_admin === 'boolean') STATE.user.platform_admin = d.platform_admin;
   try { localStorage.setItem('crm_user', JSON.stringify(STATE.user)); } catch (e) {}
   showApp();
+  // The level is painted from THIS identity answer, so it cannot be blank while the person is known.
+  paintPlanFromMe(d);
   reconcileSession();
+}
+
+// The plan badge's FALLBACK source (2026-12-11). GET /api/auth/me answers the workspace's real plan
+// name — resolved the same two steps /api/billing/subscription uses — so the level can no longer be
+// BLANK while identity is known, even when the billing read is refused (402/403) or slow. checkPlan()
+// stays the authority and overwrites this when its own read lands; an empty string is never painted,
+// so a tier nobody stored is never invented here either.
+function paintPlanFromMe(d) {
+  if (!d || STATE.planName) return;
+  var name = typeof d.plan_name === 'string' ? d.plan_name.trim() : '';
+  if (!name) return;
+  STATE.planName = name;
+  var label = document.getElementById('currentPlanName');
+  if (label) label.textContent = name;
+  var badge = document.getElementById('userPlanBadge');
+  if (badge) { badge.textContent = name; badge.style.display = ''; }
+  var wrap = document.getElementById('currentPlanWrap');
+  if (wrap) wrap.style.display = '';
 }
 
 function showApp() {
