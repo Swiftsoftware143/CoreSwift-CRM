@@ -610,6 +610,26 @@ pub fn reserved_domain(address: &str) -> Option<String> {
     }
 }
 
+/// The refusal for a message the recipient gate blocked, as a pure function so the STORED STATUS is
+/// pinned by a test rather than by the call site.
+///
+/// An address that cannot receive (RFC-reserved name, or a name on this deployment's own sending
+/// domain) is `suppressed`: no provider was asked, so a `failed` row would be a delivery failure
+/// invented out of nothing and would hide the real ones. A customer suppression (opt-out, complaint,
+/// bounce) stays `failed` — the address is real, a human asked us to stop, and the row is the record
+/// of that.
+fn gate_refusal(reason: &str, undeliverable: bool) -> DeliveryOutcome {
+    if undeliverable {
+        DeliveryOutcome::cannot_exist(format!(
+            "{reason}. Not dispatched — nothing was sent to the provider."
+        ))
+    } else {
+        DeliveryOutcome::permanent(format!(
+            "suppressed for this account ({reason}): nothing was sent to the provider"
+        ))
+    }
+}
+
 /// The refusal as a pure function, so the send path and the tests read the same decision and the
 /// message a customer sees on the row is the message the tests pin down.
 fn refuse_reserved_destination(to: &str) -> Option<DeliveryOutcome> {
@@ -775,9 +795,7 @@ pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) 
             Some(reason),
         )
         .await;
-        return DeliveryOutcome::permanent(format!(
-            "suppressed for this account ({reason}): nothing was sent to the provider"
-        ));
+        return gate_refusal(reason, gate.undeliverable);
     }
 
     // ── ISOLATION AND ALLOWANCE (2026-11-19) ─────────────────────────────────────────────────
@@ -2591,6 +2609,39 @@ mod tests {
             reserved_domain("a@x.example.invalid").as_deref(),
             Some("x.example.invalid")
         );
+    }
+
+    #[test]
+    fn a_gate_refusal_stores_suppressed_only_for_an_unreachable_address() {
+        // MEASURED LIVE 2026-12-10 23:20 EST on binary 0f344b4: the pre-provider placeholder refusal
+        // (mail_compliance::gate) stored the outbound row `failed` while its own sentence began
+        // "suppressed for this account", so a campaign probe to @example.invalid became a delivery
+        // failure on the workspace's panel. The gate now says WHICH kind of block it is.
+        let unreachable = gate_refusal(
+            "buyer@example.invalid is a placeholder address — nothing can receive it, so it would bounce",
+            true,
+        );
+        assert!(
+            unreachable.suppressed,
+            "an address that cannot receive must be recorded `suppressed`, never `failed`"
+        );
+        assert!(unreachable.permanent && !unreachable.ok && !unreachable.paused);
+        assert!(unreachable.provider.is_none());
+
+        let opted_out = gate_refusal(
+            "address suppressed for this account on the provider's own evidence",
+            false,
+        );
+        assert!(
+            !opted_out.suppressed,
+            "a customer suppression is a real delivery record, not an undeliverable row"
+        );
+        assert!(opted_out.permanent && !opted_out.ok);
+        assert!(opted_out
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("suppressed for this account"));
     }
 
     #[test]

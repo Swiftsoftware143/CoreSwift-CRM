@@ -471,6 +471,13 @@ pub struct Gate {
     /// `Some(reason)` = do not send: this account has been asked not to mail this address in this
     /// class, or the address is known bad.
     pub blocked: Option<String>,
+    /// The block came from the address being UNREACHABLE rather than from a customer choice — an
+    /// RFC-reserved name or a name on this deployment's own sending domain. A send that opens such a
+    /// row was never attempted, so it is stored `suppressed` (not `failed`): blaming the provider for
+    /// a bounce that could not happen pollutes the workspace's failure list and hides real ones
+    /// (measured 2026-12-10: the pre-provider refusal was stored `failed` while its own sentence said
+    /// "suppressed").
+    pub undeliverable: bool,
     /// Provider-level opt-out headers (`h:List-Unsubscribe`, `h:List-Unsubscribe-Post`), empty for
     /// transactional mail, which is legally exempt and must not invite an opt-out it cannot honour.
     pub headers: Vec<(String, String)>,
@@ -630,7 +637,9 @@ async fn cannot_receive(db: &PgPool, addr: &str) -> Option<String> {
 
 pub async fn gate(db: &PgPool, tenant_id: Uuid, address: &str, mail_class: &str) -> Gate {
     let addr = normalise(address);
-    let mut blocked = cannot_receive(db, &addr).await;
+    let cannot_receive_reason = cannot_receive(db, &addr).await;
+    let undeliverable = cannot_receive_reason.is_some();
+    let mut blocked = cannot_receive_reason;
     let classes: Vec<String> = blocking_classes(mail_class)
         .iter()
         .map(|c| c.to_string())
@@ -739,6 +748,7 @@ pub async fn gate(db: &PgPool, tenant_id: Uuid, address: &str, mail_class: &str)
 
     Gate {
         blocked,
+        undeliverable,
         headers,
         footer_html,
         footer_text,
