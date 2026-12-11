@@ -159,6 +159,13 @@ pub async fn connect_owner(max_connections: u32) -> Result<PgPool, anyhow::Error
 /// (tax retention), so it cannot carry a cascading `tenant_id`. It is NOT unprotected: it carries its
 /// own policy keyed on `erased_tenant_id` (migrations/285), so a tenant scope reads none of another
 /// deleted workspace's billing documents while the platform's service scope still sees them.
+///
+/// `auth_attempt_guards` (sign-in lock state), `inbound_webhook_tokens` (signed-delivery replay
+/// ledger) and the `email` row of `admin_settings` (the inbound webhook bearer token + operator alert
+/// address) are the other no-`tenant_id` tables that hold tenant-origin or credential state. They
+/// carry their own service-only policies too (migrations/286, 287). This allowlist is about the boot
+/// gate's `tenant_id` requirement — it is NOT an RLS exemption, so do not remove a policy on the
+/// grounds that a table is listed here.
 pub const GLOBAL_TABLES: &[&str] = &[
     "_migrations",
     "_sqlx_migrations",

@@ -262,7 +262,15 @@ pub async fn seal_legacy_config_secrets(pool: &PgPool) -> Result<usize, crate::e
 /// and never an envelope). `None` when there is no row — or when the read failed, which is logged
 /// and treated as "no row", so a database hiccup falls through to the environment instead of
 /// taking mail down.
+///
+/// SERVICE SCOPE (migrations/287): the operator `email` row carries the inbound webhook bearer token
+/// and is closed to every tenant scope, so this read runs as declared platform work even when the
+/// caller is a tenant-triggered send. The platform transport is platform config, never tenant data.
 pub async fn stored(pool: &PgPool) -> Option<Value> {
+    crate::tenant_context::service(stored_inner(pool)).await
+}
+
+async fn stored_inner(pool: &PgPool) -> Option<Value> {
     let mut row: Value = sqlx::query_scalar::<_, Value>(
         "SELECT value FROM admin_settings WHERE key = $1",
     )
@@ -296,7 +304,15 @@ pub async fn stored(pool: &PgPool) -> Option<Value> {
 /// A token is therefore minted here, once, and never regenerated: changing it would silently
 /// break every forward URL already pointing at this install, so an existing value is returned
 /// untouched. Callers only ever READ the result.
+/// SERVICE SCOPE (migrations/287): the row it reads and may CREATE is the operator `email` row,
+/// which is closed to every tenant scope. A domain or mailbox screen may call this from a tenant
+/// request, and the token it returns is the PLATFORM forward credential — platform work by
+/// definition, so the read and the mint both run as declared service work.
 pub async fn ensure_webhook_token(pool: &PgPool) -> Option<String> {
+    crate::tenant_context::service(ensure_webhook_token_inner(pool)).await
+}
+
+async fn ensure_webhook_token_inner(pool: &PgPool) -> Option<String> {
     if let Some(existing) = stored(pool)
         .await
         .as_ref()
