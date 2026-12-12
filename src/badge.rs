@@ -41,7 +41,14 @@ pub const CLAIM_URL: &str = "https://app.coreswiftcrm.com/register/";
 /// a per-surface constant rather than a string typed at a call site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
+    /// The hosted calendar page and the booking page (`/b/<calendar>`, `/c/<slug>`).
     Calendar,
+    /// The client portal (`/portal`) — the business's own clients open it.
+    Portal,
+    /// The support portal (`/s/<tenant>/support`) — a customer's customer opens it.
+    Support,
+    /// A shared monthly client report (`/api/public/growth/report/<token>`).
+    Report,
 }
 
 impl Surface {
@@ -49,6 +56,9 @@ impl Surface {
     pub fn claim_line(self) -> &'static str {
         match self {
             Surface::Calendar => "Claim your free calendar",
+            Surface::Portal => "Claim your free CRM",
+            Surface::Support => "Claim your free CRM",
+            Surface::Report => "Claim your free CRM",
         }
     }
 
@@ -56,8 +66,45 @@ impl Surface {
     pub fn key(self) -> &'static str {
         match self {
             Surface::Calendar => "calendar",
+            Surface::Portal => "portal",
+            Surface::Support => "support",
+            Surface::Report => "report",
         }
     }
+}
+
+/// The marker a server-rendered public template carries where the badge goes. The renderer replaces
+/// the WHOLE comment with [`footer_html`]'s markup (or nothing when the plan removed the badge).
+///
+/// A marker rather than a bare token on purpose: `public/support-portal.html` and
+/// `public/client-portal.html` are also read straight from disk (the marketing roots publish the
+/// support one), and an un-substituted `__TOKEN__` reaches a visitor as text — measured on this app
+/// once already. An HTML comment is invisible when nothing substituted it.
+pub const FOOTER_MARKER: &str = "<!--POWERED-BY-BADGE-->";
+
+/// The ONE footer markup every SERVER-RENDERED public page paints.
+///
+/// Pages whose footer is painted client-side (the calendar and booking pages) receive the same
+/// [`Badge`] as JSON and build their own two spans; this function is the server-rendered twin, so a
+/// portal, a support page and a shared report all render the identical two lines and the identical
+/// link. Styles are inline and contrast-checked against white: the accent on line two cannot be
+/// white-on-white, and no tenant-controlled stylesheet is involved.
+pub fn footer_html(badge: Option<&Badge>) -> String {
+    let Some(b) = badge else {
+        return String::new();
+    };
+    format!(
+        "<div class=\"cs-powered-badge\" style=\"margin:28px auto 8px;text-align:center;\
+         font:13px/1.5 -apple-system,'Segoe UI',Roboto,system-ui,sans-serif;color:#374151\">\
+         <a href=\"{href}\" target=\"_blank\" rel=\"noopener\" \
+         style=\"text-decoration:none;color:inherit;display:inline-block\">\
+         <span style=\"display:block;font-size:12px;opacity:.75\">{line1}</span>\
+         <span style=\"display:block;font-weight:600;color:#4f46e5\">{line2}</span>\
+         </a></div>",
+        href = b.href,
+        line1 = b.line1,
+        line2 = b.line2,
+    )
 }
 
 /// The two derived lines plus the claim link, exactly as the public page renders them.
@@ -220,10 +267,69 @@ mod tests {
 
     #[test]
     fn the_claim_line_is_a_property_of_the_surface_not_a_typed_string() {
-        // One surface today; this pins that adding a second one must add its own line, so a
-        // calendar page can never say "card".
+        // Pinned per surface: adding a further public renderer means adding its own arm here, so a
+        // calendar page can never say "card" and a support page can never say "calendar".
         assert_eq!(Surface::Calendar.claim_line(), "Claim your free calendar");
         assert_eq!(Surface::Calendar.key(), "calendar");
+        assert_eq!(Surface::Portal.claim_line(), "Claim your free CRM");
+        assert_eq!(Surface::Portal.key(), "portal");
+        assert_eq!(Surface::Support.claim_line(), "Claim your free CRM");
+        assert_eq!(Surface::Support.key(), "support");
+        assert_eq!(Surface::Report.claim_line(), "Claim your free CRM");
+        assert_eq!(Surface::Report.key(), "report");
+        // No two surfaces can share a key — the console maps a surface to one row by key.
+        let keys = [
+            Surface::Calendar.key(),
+            Surface::Portal.key(),
+            Surface::Support.key(),
+            Surface::Report.key(),
+        ];
+        let mut sorted = keys;
+        sorted.sort_unstable();
+        for pair in sorted.windows(2) {
+            assert_ne!(pair[0], pair[1], "surface keys must be unique");
+        }
+    }
+
+    #[test]
+    fn every_server_rendered_surface_paints_both_lines_and_the_link() {
+        for surface in [
+            Surface::Calendar,
+            Surface::Portal,
+            Surface::Support,
+            Surface::Report,
+        ] {
+            let badge = badge_for(false, surface);
+            let html = footer_html(badge.as_ref());
+            assert!(
+                html.contains("Powered by CoreSwift"),
+                "{} must carry line one: {html}",
+                surface.key()
+            );
+            assert!(
+                html.contains(surface.claim_line()),
+                "{} must carry its own claim line: {html}",
+                surface.key()
+            );
+            assert!(
+                html.contains(CLAIM_URL),
+                "{} must link to the claim page: {html}",
+                surface.key()
+            );
+        }
+    }
+
+    #[test]
+    fn a_plan_with_removal_paints_no_footer_at_all() {
+        let gone = badge_for(true, Surface::Portal);
+        assert!(gone.is_none());
+        assert_eq!(footer_html(gone.as_ref()), "");
+    }
+
+    #[test]
+    fn the_marker_is_an_html_comment_so_an_unsubstituted_template_shows_no_token() {
+        assert!(FOOTER_MARKER.starts_with("<!--") && FOOTER_MARKER.ends_with("-->"));
+        assert!(!FOOTER_MARKER.contains("__"), "{FOOTER_MARKER}");
     }
 
     #[test]

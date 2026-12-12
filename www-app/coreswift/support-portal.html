@@ -6,6 +6,9 @@
 <meta name="robots" content="noindex">
 <title>CoreSwift CRM · Support</title>
 <link rel="canonical" href="https://coreswiftcrm.com/support-portal">
+<!-- A blank favicon stays blank (ARCHITECTURE 4.18): no icon tag may point at this product's
+     assets on a customer's page, and the browser must not fall back to /favicon.ico of our host. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">
 <style>
   :root{--bg:#f1f5f9;--card:#fff;--ink:#0f172a;--muted:#64748b;--line:#e2e8f0;--brand:#2563eb;
         --brand-dark:#2563eb;--ok:#16a34a;--warn:#d97706;--err:#dc2626}
@@ -216,7 +219,8 @@
     </div>
   </section>
 
-  <div class="foot">Powered by CoreSwift CRM · this page shows only your own requests</div>
+  <div class="foot">This page shows only your own requests.</div>
+  <!--POWERED-BY-BADGE-->
 </main>
 
 <script>

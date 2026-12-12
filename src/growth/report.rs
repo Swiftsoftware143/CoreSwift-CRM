@@ -426,14 +426,17 @@ pub async fn share_report(
 
 /// Used by the public arm. Returns the stored payload for a live token.
 pub async fn report_by_token(db: &sqlx::PgPool, token: &str) -> Result<Option<Value>, AppError> {
-    let row: Option<(Value, DateTime<Utc>, String)> = sqlx::query_as(
-        "SELECT payload, created_at, month FROM client_report_shares
+    let row: Option<(Value, DateTime<Utc>, String, Uuid)> = sqlx::query_as(
+        "SELECT payload, created_at, month, tenant_id FROM client_report_shares
          WHERE token = $1 AND revoked = false",
     )
     .bind(token)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(payload, created_at, month)| {
-        json!({"payload": payload, "created_at": created_at, "month": month})
+    Ok(row.map(|(payload, created_at, month, tenant_id)| {
+        // `tenant_id` rides along because the public page derives its powered-by badge from THIS
+        // workspace's plan (ARCHITECTURE 4.18) — the token names one tenant, so the page cannot be
+        // attributed to another.
+        json!({"payload": payload, "created_at": created_at, "month": month, "tenant_id": tenant_id})
     }))
 }

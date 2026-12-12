@@ -602,6 +602,19 @@ pub async fn report_get(
         .and_then(Value::as_str)
         .unwrap_or("Your report");
     let month = p.get("month").and_then(Value::as_str).unwrap_or("");
+    // ARCHITECTURE 4.18 — a shared report is a public page this business published, so it carries
+    // the one derived badge. The token already names exactly one workspace; the plan decides whether
+    // the badge is on the page, and the check is server-side.
+    let badge = match found
+        .get("tenant_id")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+    {
+        Some(tenant_id) => {
+            crate::badge::for_surface(&state.db, tenant_id, crate::badge::Surface::Report).await
+        }
+        None => None,
+    };
 
     let num = |v: Option<&Value>| v.and_then(Value::as_i64).unwrap_or(0);
     let leads = num(p.get("leads").and_then(|v| v.get("total")));
@@ -658,7 +671,10 @@ pub async fn report_get(
     let page = format!(
         r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
 <title>{client} — {month}</title>
+<!-- A blank favicon stays blank (ARCHITECTURE 4.18): no icon of ours on the business's page. -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">
 <style>
 body{{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f7fb;margin:0;padding:32px 16px;color:#111827}}
 .wrap{{max-width:820px;margin:0 auto}}
@@ -685,6 +701,7 @@ table{{width:100%;border-collapse:collapse;font-size:14px}} td,th{{text-align:le
 <section><h2>Rankings — top contacts</h2><table>
 <tr><th>Name</th><th>Email</th><th>Score</th></tr>{contacts}</table></section>
 <section><h2>Calls and reviews</h2><p class="note">{call_note}</p><p class="note">{review_note}</p></section>
+{badge}
 </div></body></html>"#,
         client = esc(client),
         month = esc(month),
@@ -710,6 +727,7 @@ table{{width:100%;border-collapse:collapse;font-size:14px}} td,th{{text-align:le
             .and_then(|v| v.get("note"))
             .and_then(Value::as_str)
             .unwrap_or("")),
+        badge = crate::badge::footer_html(badge.as_ref()),
     );
     Ok(([(header::CONTENT_TYPE, "text/html; charset=utf-8")], page).into_response())
 }

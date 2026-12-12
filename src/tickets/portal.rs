@@ -158,6 +158,8 @@ pub async fn page(State(s): State<AppState>, Path(tenant_id): Path<Uuid>) -> Res
         brand.name.clone()
     };
     let brand_colour = brand.color.clone();
+    // ARCHITECTURE 4.18 — one derived badge for the support surface, entitlement checked on the server.
+    let badge = crate::badge::for_surface(&s.db, tenant_id, crate::badge::Surface::Support).await;
     let logo = if brand.logo_url.trim().is_empty() {
         String::new()
     } else {
@@ -173,7 +175,14 @@ pub async fn page(State(s): State<AppState>, Path(tenant_id): Path<Uuid>) -> Res
         .replace("__TENANT_ID__", &tenant_id.to_string())
         .replace("__BRAND_NAME__", &esc(&brand_name))
         .replace("__BRAND_COLOR__", &esc(&brand_colour))
-        .replace("__BRAND_LOGO__", &logo);
+        .replace("__BRAND_LOGO__", &logo)
+        // ARCHITECTURE 4.18 — the same derived footer every public surface paints. This page used to
+        // carry a TYPED "Powered by CoreSwift CRM" line in its foot; a typed line could drift from
+        // the calendar page and could not honour the entitlement, so it is now the one component.
+        .replace(
+            crate::badge::FOOTER_MARKER,
+            &crate::badge::footer_html(badge.as_ref()),
+        );
     (
         StatusCode::OK,
         [

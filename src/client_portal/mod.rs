@@ -317,6 +317,10 @@ pub async fn page(State(s): State<AppState>, headers: HeaderMap) -> Response {
         brand.name.clone()
     };
     let brand_colour = brand.color.clone();
+    // ARCHITECTURE 4.18 — one derived badge for this surface, entitlement checked here on the
+    // server. Computed before the page branches so the "not open right now" placeholder carries the
+    // same two lines as the live portal: every public page this business publishes is attributed.
+    let badge = crate::badge::for_surface(&s.db, tenant_id, crate::badge::Surface::Portal).await;
     let logo = if brand.logo_url.trim().is_empty() {
         String::new()
     } else {
@@ -349,9 +353,10 @@ pub async fn page(State(s): State<AppState>, headers: HeaderMap) -> Response {
              background:#f4f6fb;color:#0f172a}}header{{background:{colour};color:#fff;padding:18px 20px}}\
              main{{max-width:640px;margin:0 auto;padding:32px 20px}}h1{{font-size:19px;margin:0}}</style>\
              <header><h1>{brand}</h1></header><main><p>The client portal is not open right now.</p>\
-             <p>Please contact {brand} directly and they will help you.</p></main>",
+             <p>Please contact {brand} directly and they will help you.</p>{badge}</main>",
             brand = esc(&brand_name),
-            colour = esc(&brand_colour)
+            colour = esc(&brand_colour),
+            badge = crate::badge::footer_html(badge.as_ref())
         );
         return (
             StatusCode::OK,
@@ -370,7 +375,14 @@ pub async fn page(State(s): State<AppState>, headers: HeaderMap) -> Response {
         .replace("__BRAND_COLOR__", &esc(&brand_colour))
         .replace("__BRAND_LOGO__", &logo)
         .replace("__FAVICON__", &favicon)
-        .replace("__PORTAL_DOMAIN__", &esc(&domain));
+        .replace("__PORTAL_DOMAIN__", &esc(&domain))
+        // ARCHITECTURE 4.18 — the badge is the ONLY thing we put on the business's page, it is
+        // derived here on the server, and the plan decides whether it is there. A tenant cannot
+        // switch it off by editing the page: there is no setting, only the entitlement.
+        .replace(
+            crate::badge::FOOTER_MARKER,
+            &crate::badge::footer_html(badge.as_ref()),
+        );
     (
         StatusCode::OK,
         [
