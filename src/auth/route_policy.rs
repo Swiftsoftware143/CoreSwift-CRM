@@ -677,6 +677,13 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // on our side and then redirects. It cannot seat a plan — NMI's signed receiver above is the only
     // confirmation — so replaying this URL changes no entitlement.
     "/api/payment-webhooks/checkout-return",
+    // THE PAYPAL RAIL (kanban t_e6df4cc5, David 2026-12-11). PayPal shares no HMAC secret, so its
+    // receiver asks PAYPAL (`verify-webhook-signature`) whether the transmission is genuine before
+    // anything is recorded — an unverifiable delivery is refused. The `paypal-return` hop is the
+    // buyer's browser coming back with the approved order: it CAPTURES the money server-side and
+    // never seats a plan (the verified receiver above does that), so a replay grants nothing.
+    "/api/payment-webhooks/paypal",
+    "/api/payment-webhooks/paypal-return",
     // THE GROWTH SURFACES (kanban t_95b5125d): a prospect fills the qualification form, and a client
     // opens the report link their agency shared. Neither carries a session; the form resolves its
     // workspace FROM THE FORM ROW (never from the caller) and the report resolves it from an
