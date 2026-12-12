@@ -265,7 +265,8 @@
 
 <div class="hero">
   <h2>Welcome to CoreSwift CRM</h2>
-  <p>A modern, multi-tenant Customer Relationship Management platform built to manage contacts, companies, sales pipelines, opportunities, tags, lists, and webhook integrations  all in one place.</p>
+  <p>A modern Customer Relationship Management platform for contacts, companies, sales pipelines, opportunities, tags,
+  lists and integrations &mdash; all in one place.</p>
 </div>
 
 <!-- ======= 1. GETTING STARTED ======= -->
@@ -277,7 +278,7 @@
     <p>Enter your email and password.</p>
     <div class="callout info"><strong>One email = one CoreSwift account.</strong> An address can hold only one account, whatever capitals it is typed in. If a signup looked like it failed, do not sign up again with the same address &mdash; sign in with the password we emailed, or use <em>Forgot password?</em> on the login screen to reset it. A second account for the same email is refused.</div>
     <div class="callout info"><strong>Demo Account</strong>  Ask the operator for a demo sign-in &mdash; the password is rotated (see the admin guide).</div>
-    <p>On success, you receive a JWT access token and refresh token. The app stores these for all API calls. You'll be redirected to the Dashboard.</p>
+    <p>When the details check out you are signed in and taken straight to the Dashboard.</p>
   </div>
   <div class="card">
     <h3>Navigation</h3>
@@ -305,7 +306,7 @@
     <ol>
       <li><strong>Your key, first.</strong> One row per active key, shown by <em>prefix only</em> &mdash; the full secret is not on the page until you ask for it. <strong>View</strong> shows it in one click (the view is recorded); <strong>Copy</strong> puts it straight on your clipboard without showing it. A new account starts with one key labelled <code>MCP &mdash; &lt;your account name&gt;</code>, created with the account itself. There is deliberately <strong>no Regenerate on this screen</strong>: a key is replaced on the <strong>API Keys</strong> card in the Integration Center, so the place that can invalidate every connected app is never one stray click away.</li>
       <li><strong>ChatGPT and Claude tabs.</strong> The address and the key are the same for both; only the place you paste them differs, so pick your client and follow the six numbered steps.</li>
-      <li><strong>The address</strong>, with a Copy button. Copy it whole and add nothing to the end. If a client is refused <em>before</em> it authenticates &mdash; a 403 rather than a 401, with no key error in the body &mdash; the request was stopped at our edge before the app saw it: tell us which client and we allow it, and your key is not the problem.</li>
+      <li><strong>The address</strong>, with a Copy button. Copy it whole and add nothing to the end. If a client is refused <em>before</em> it even sends your key, the request was stopped at our front door before the app ever saw it: tell us which client and we allow it — your key is not the problem.</li>
       <li><strong>Ready to connect</strong>, naming the account the AI will act as, with <strong>Test connection</strong> (asks the server whether it is up and asking for a key &mdash; it cannot test your key without it), <strong>Copy my setup</strong>, and <strong>Advanced setup</strong>.</li>
       <li><strong>What can I ask CoreSwift</strong> &mdash; example questions in three groups, each with a Copy button, plus a <strong>Don&rsquo;t know what to ask?</strong> box: type what you are trying to do and press <strong>Give me ideas</strong>.</li>
       <li><strong>Everything AI can read</strong> &mdash; eight groups you can open to see exactly what is on offer.</li>
@@ -1229,8 +1230,9 @@
 
   <div class="card">
     <h3>Client Portal</h3>
-    <p>Your <em>end clients</em> open <strong>💬 My Support</strong> and see only their own requests. The portal lives at
-    <code>/s/&lt;your-tenant-id&gt;/support</code>, and your team can open it from <strong>Support Tickets → 💬 My Support</strong>.</p>
+    <p>Your <em>end clients</em> open <strong>💬 My Support</strong> and see only their own requests. The portal has its
+    own web address: your team opens it from <strong>Support Tickets → 💬 My Support</strong> and shares that address
+    with the clients who should use it.</p>
     <p>There is no password to issue and no email needed to sign in: the client enters <strong>their email address</strong>
     plus the <strong>reference of a request they already have</strong> (the first 8 characters of the ticket id, shown on the
     ticket in your console). That pair proves the address, and the server hands back an access grant that never travels in a URL.</p>
@@ -1238,7 +1240,7 @@
       <li><strong>Submit new requests</strong> — with priority selection</li>
       <li><strong>View their history</strong> — all past tickets, statuses visible</li>
       <li><strong>Reply to open tickets</strong> — threaded conversation with your team; replying to a resolved request reopens it</li>
-      <li><strong>Tenant-scoped</strong> — clients only see their own data, never another client's and never another tenant's</li>
+      <li><strong>Kept private</strong> — clients only see their own requests, never another client's and never another company's</li>
     </ul>
     <p>This is their personal help desk — not your admin panel. They manage their own support experience.</p>
   </div>
@@ -1247,14 +1249,16 @@
     <h3>API for Integrations</h3>
     <p>For programmatic access — connecting chatbots, Zapier, custom apps:</p>
     <p class="config-desc">A key is created under <strong>Settings → API keys</strong>: press <strong>New key</strong>, copy it, and give it to the tool that needs it. A key can read and write your records but never delete anything, and a read-only key is refused on every write. The full key is shown once — if it is lost, replace it and the old one stops working.</p>
-    <p>Set <code>source: "agent"</code> when creating tickets from chatbots or AI systems. The public endpoints require no authentication — designed for third-party consumption.</p>
+    <p>When a chatbot or an AI assistant writes on a ticket, it is marked as coming from your team rather than from the client, so the conversation still reads as the right speaker on each side.</p>
   </div>
 
   <div class="card callout tip">
     <h3>Pricing</h3>
     <p><strong>Free tier:</strong> The help desk is not included — the ticket queue and the admin support panel refuse a Free account with <strong>402 Payment Required</strong> (<code>Pricing</code>: "Support tickets is not available on your current plan"), so <strong>Support Tickets → 💬 My Support</strong> is unavailable too.<br>
     <strong>Paid tier:</strong> Support tickets (embed widget + admin support panel + client portal) + custom domain (use your own <code>support.yourdomain.com</code>) + email-to-ticket parsing + priority support.</p>
-    <p>The public intake arms are <strong>not</strong> plan-gated, by decision: the embed widget script at <code>/s/&lt;tenant-id&gt;/widget.js</code> and the client portal page are served on every plan, and a visitor's request is accepted and stored — a client's request is never refused because of your plan, so nothing is lost either way. What a Free account gets instead of silence: the <strong>Dashboard</strong> shows a <strong>Client requests you cannot open</strong> notice naming how many requests are waiting, the account dropdown flags them (<code>⚠ cannot open</code>), and the <strong>Pricing</strong> page is where the notice is answered. Stored requests appear in <strong>Support Tickets</strong> the moment the plan includes it.</p>
+    <p>Both public doors work on <strong>every</strong> plan, Free included: the embeddable widget you copy from the widget
+    screen and the client portal page — a visitor's request is accepted and stored, never turned away because of
+    your plan, so nothing is lost either way. What a Free account gets instead of silence: the <strong>Dashboard</strong> shows a <strong>Client requests you cannot open</strong> notice naming how many requests are waiting, the account dropdown flags them (<code>⚠ cannot open</code>), and the <strong>Pricing</strong> page is where the notice is answered. Stored requests appear in <strong>Support Tickets</strong> the moment the plan includes it.</p>
     <p>Your own chatbot can open tickets on a visitor&rsquo;s behalf on every plan; the ticket is marked as coming from an agent, and the routing is ours.</p>
   </div>
 </section>
@@ -1488,7 +1492,8 @@
       <li><strong>Modules &amp; Plans</strong> &mdash; the module registry: switch modules and individual features on or off per plan, and override a single account.</li>
       <li><strong>Admin Settings &gt; Configuration</strong> &mdash; site configuration (SEO, legal pages, homepage).</li>
     </ul>
-    <p>There is no Impersonate button in the console: the API can start and stop impersonation, but no screen calls it.</p>
+    <p>Entering a customer's account is a platform-admin action: each row of the console's <strong>Tenants</strong> list carries an
+  <strong>Impersonate</strong> button, and stopping is one press on the red <strong>Viewing as</strong> banner.</p>
   </div>
 
   <div class="card">
@@ -1531,22 +1536,23 @@
        public key &rarr; Show; base64, 32 bytes) into the card and press <strong>Save signing key</strong>
        &mdash; no redeploy and no restart. <strong>Clear saved key</strong> removes it again, and the
        card says plainly whether inbound deliveries can be received at all.</p>
-    <p>The two receivers read <code>TELNYX_PUBLIC_KEY</code> from the server environment FIRST and the
-       key saved here second, so a deployment that sets that variable behaves exactly as before; the
-       card names which of the two is in force. A delivery that fails the signature is answered
-       <code>401</code> and nothing from it is applied.</p>
+    <p>If our team has already stored the key on the server, the key saved on this card is used second;
+       the card names which of the two is in force, so you never have to remove one to use the other. A delivery that fails that check is refused
+       and nothing from it is applied.</p>
     <p class="config-desc">Save the key, then press <strong>Test</strong> to send yourself a message. The numbers list below shows what the account has bought and whether each one can send.</p>
   </div>
 
   <div class="card">
     <h3>Admin: Impersonation</h3>
-    <p>The platform-admin API can start and stop impersonation, but the admin console has no Impersonate button yet — no screen calls it.</p>
+    <p>Only a platform admin can enter a customer's account: the admin console's <strong>Tenants</strong> list carries an
+    <strong>Impersonate</strong> button on each row, and a portfolio company's own row carries <strong>Open account</strong>.
+    A red <strong>Viewing as</strong> banner names who you are acting as until you press <strong>Stop impersonating</strong>.</p>
     <div class="callout warn"><strong>Note:</strong> All actions taken while impersonating are logged with the admin's identity.</div>
   </div>
 
   <div class="card">
     <h3>Free Access &amp; Upgrades</h3>
-    <p>CoreSwift CRM offers free access with a limited feature set. When your plan does not cover something, the console shows an upgrade banner whose <strong>Upgrade Now</strong> button opens the plan comparison. Each paid tier that is not your current one carries a <strong>Request this plan</strong> button (the Free tier is included with every account, so it carries none &mdash; <strong>Cancel subscription</strong> returns a paid workspace to it): pressing it sends the request to our team (nothing is charged, and no plan changes by itself) and the request names your account and the address to answer. Putting the account on a plan is therefore still an operator action — self-service checkout is not open on this install — but asking is now one press inside the app instead of a support email you had to compose yourself. Feature availability is determined by your plan's feature flags. Where card payment is switched on for this installation, a paid plan also shows <strong>Pay by card</strong>: it opens the secure payment page of the processor the plan sells on, and your account is switched onto the plan as soon as that processor confirms the payment. Where it is not switched on, the plan offers <strong>Request this plan</strong> on its own, and nothing is charged here. There is no second payment door — the old pasted payment page is retired. If the team has written how to pay, a <strong>How to pay for a paid plan</strong> block appears at the bottom of that plan comparison &mdash; and on the public pricing page &mdash; with their bank or invoice details, so you can send the money without having to ask. When it is empty, nothing is shown. Picking a tier on the price list before you have an account works the same way: each paid card&rsquo;s <strong>Get started</strong> button carries that tier into the signup form, the form names it back to you, and creating the account files the same request &mdash; so the team already knows which plan you asked for when they switch you on. </p>
+    <p>CoreSwift CRM offers free access with a limited feature set. When your plan does not cover something, the console shows an upgrade banner whose <strong>Upgrade Now</strong> button opens the plan comparison. Each paid tier that is not your current one carries a <strong>Request this plan</strong> button (the Free tier is included with every account, so it carries none &mdash; <strong>Cancel subscription</strong> returns a paid workspace to it): pressing it sends the request to our team (nothing is charged, and no plan changes by itself) and the request names your account and the address to answer. Putting the account on a plan is therefore still an operator action — self-service checkout is not open on this install — but asking is now one press inside the app instead of a support email you had to compose yourself. Your plan decides which features are included. Where card payment is switched on for this installation, a paid plan also shows <strong>Pay by card</strong>: it opens the secure payment page of the processor the plan sells on, and your account is switched onto the plan as soon as that processor confirms the payment. Where it is not switched on, the plan offers <strong>Request this plan</strong> on its own, and nothing is charged here. There is no second payment door — the old pasted payment page is retired. If the team has written how to pay, a <strong>How to pay for a paid plan</strong> block appears at the bottom of that plan comparison &mdash; and on the public pricing page &mdash; with their bank or invoice details, so you can send the money without having to ask. When it is empty, nothing is shown. Picking a tier on the price list before you have an account works the same way: each paid card&rsquo;s <strong>Get started</strong> button carries that tier into the signup form, the form names it back to you, and creating the account files the same request &mdash; so the team already knows which plan you asked for when they switch you on. </p>
     <div class="callout tip"><strong>Tip:</strong> The free plan includes the full core CRM — contacts, pipelines, campaigns and SMS, calendar and bookings. Automations and AI scoring start on the Professional plan; paid plans also add private mailboxes, support tickets, and higher limits on contacts, users, pipelines and integrations.</div>
   </div>
 </section>
@@ -1727,7 +1733,7 @@
       <li><strong>Last Used</strong>  When it most recently authenticated something.</li>
     </ul>
     <p><strong>Ten active keys at most, and every one of them works.</strong> To free a slot press <strong>Revoke</strong> on a key you no longer use: it stops authenticating immediately and the record stays in the list for your own audit. At ten active the console refuses another and says so in a sentence, so there is nothing to guess. <strong>Regenerate</strong> replaces one key: the old secret stops working the moment the new one exists, so update whatever was using it, and your other keys are untouched. The list is in <strong>Settings &gt; Integration Center</strong> (it reads &ldquo;N active of M total&rdquo;), and that card is the one place carrying all four actions: <strong>View</strong> (one click, and the view is recorded), <strong>Copy</strong> (to the clipboard without showing it), <strong>Regenerate</strong> and <strong>Revoke</strong>. The <strong>MCP</strong> page shows the same keys at the top with <strong>View</strong> and <strong>Copy</strong> only and points here for a replacement. Every new account starts with one key labelled <code>MCP &mdash; &lt;account name&gt;</code>, minted in the same step as the account, so no account is ever keyless.</p>
-    <p><strong>Choosing a key&#39;s role.</strong> When you press <strong>+ Create API key</strong> in the Integration Center you also choose the key&#39;s <em>role</em>: <strong>Read and write (workspace)</strong> &mdash; the default, for a capture app or an assistant that may change things &mdash; or <strong>Read-only &mdash; cannot create or change anything</strong>, for an assistant or a dashboard that must never change anything. The list shows each key&#39;s role beside its prefix, and the AI page shows the same list, so you can always tell which key is which. <strong>Regenerate</strong> keeps the role: regenerating a read-only key gives you a new read-only secret, never one that can suddenly write. The read-only role is enforced on every door, not only the AI one: over MCP the write tools refuse it, and over the API every make-or-change call answers <code>403</code> with the sentence <em>&ldquo;this key is read-only &mdash; use a workspace key to write&rdquo;</em>. A read-only key can still list objects, read their schema, records and change history, and list your lists; it cannot create or change an object, a field, a record, a contact or a deal, and a refused call writes nothing at all. A workspace key is unaffected. <strong>Read and write, no delete</strong> is the third role: it can read and change this account exactly like a read + write key, but it cannot delete — no contact, record, object or field can be removed with it, the AI client is not even shown a delete tool, and a delete tried through the API answers <code>403</code> with the sentence <em>&ldquo;this key may not delete &mdash; use a workspace key to delete&rdquo;</em>. Choose it for an assistant that runs the account but must never remove anything: the restraint lives in the key, not in the assistant.</p>
+    <p><strong>Choosing a key&#39;s role.</strong> When you press <strong>+ Create API key</strong> in the Integration Center you also choose the key&#39;s <em>role</em>: <strong>Read and write (workspace)</strong> &mdash; the default, for a capture app or an assistant that may change things &mdash; or <strong>Read-only &mdash; cannot create or change anything</strong>, for an assistant or a dashboard that must never change anything. The list shows each key&#39;s role beside its prefix, and the AI page shows the same list, so you can always tell which key is which. <strong>Regenerate</strong> keeps the role: regenerating a read-only key gives you a new read-only secret, never one that can suddenly write. The read-only role is enforced on every door, not only the AI one: over MCP the write tools refuse it, and over the API every make-or-change call is refused with the sentence <em>&ldquo;this key is read-only &mdash; use a workspace key to write&rdquo;</em>. A read-only key can still read your records and their change history, and see how your data is laid out; it cannot create or change a record, a field, a contact or a deal, and a refused request changes nothing at all. A workspace key is unaffected. <strong>Read and write, no delete</strong> is the third role: it can read and change this account exactly like a read + write key, but it cannot delete — no contact, record, object or field can be removed with it, the AI client is not even shown a delete tool, and a delete is refused with the sentence <em>&ldquo;this key may not delete &mdash; use a workspace key to delete&rdquo;</em>. Choose it for an assistant that runs the account but must never remove anything: the restraint lives in the key, not in the assistant.</p>
     <p><strong>Which way the keys point.</strong> Your satellite apps use <em>this</em> key to send data into CoreSwift  -  CoreSwift does not mint a separate key for each of them. Going the other way, CoreSwift holds each satellite app&#39;s own key under its connection settings, so it can reach out to them.</p>
   </div>
 
@@ -1991,10 +1997,10 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
   <h2 class="sec-title"><span class="sec-num">21</span> Plans &amp; Feature Access</h2>
   <div class="card">
     <h3>Your admin decides what each plan includes</h3>
-    <p>Features are not hard-coded. Each plan carries a set of feature flags, and every flag can be
-       switched on or off per plan by an admin — so a Free tier can be a genuinely stripped-down
-       CRM while Enterprise unlocks everything. A single tenant can also be given a per-tenant
-       override without changing the plan itself.</p>
+    <p>What a plan includes is set by your operator, not fixed for everyone. Each plan carries its own
+       list of features and any one of them can be switched on or off for that plan — so a Free tier can
+       be a genuinely stripped-down CRM while Enterprise unlocks everything. A single account can also be
+       given one extra feature on its own, without changing its plan.</p>
     <p>When a feature is switched off for your plan, its screens say so by name and its actions are refused, and that area of the app is unavailable until the plan is upgraded. Features you do have are untouched.</p>
     <h3>What a plan can include</h3>
     <p>What a plan includes is a list of features an operator can switch on or off, by name:</p>
