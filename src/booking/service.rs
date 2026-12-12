@@ -1792,10 +1792,16 @@ pub async fn create_order(
             tz.name(),
         )
         .await?;
+        // THE BOOKING IS BORN WITH ITS TENANT (kanban t_9e10cbf5). `booking_bookings` is FORCE RLS
+        // with `tenant_id = current app.tenant_id`, and the keyed intake (`/api/external/bookings`)
+        // runs in the TENANT scope, so a row inserted with a NULL tenant is refused before the
+        // backfill below could ever run. Naming it here costs nothing in the service scope (the
+        // value is the calendar's own tenant) and makes the row legal in both.
         let b = sqlx::query_as::<_, Booking>(
-            "INSERT INTO booking_bookings (order_id, resource_id, slot_id, starts_at, ends_at, quantity, price_cents, hold_expires_at, meta)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *",
+            "INSERT INTO booking_bookings (tenant_id, order_id, resource_id, slot_id, starts_at, ends_at, quantity, price_cents, hold_expires_at, meta)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
         )
+        .bind(cal.tenant_id)
         .bind(order.id)
         .bind(item.resource.id)
         .bind(item.slot_id)
@@ -2478,13 +2484,17 @@ pub async fn manage_rebook(pool: &PgPool, token: &str) -> Result<OrderWithBookin
     .fetch_one(&mut *tx)
     .await?;
 
+    // Same rule as the create path (kanban t_9e10cbf5): the held row names its tenant, or the
+    // tenant-scoped door that books by key cannot insert it at all.
     let booking = sqlx::query_as::<_, Booking>(
         "INSERT INTO booking_bookings
-            (order_id, resource_id, slot_id, starts_at, ends_at, quantity, price_cents, status,
-             hold_expires_at, meta)
-         VALUES ($1, $2, $3, $4, $5, 1, $6, 'held', now() + ($7::int * interval '1 minute'), $8)
+            (tenant_id, order_id, resource_id, slot_id, starts_at, ends_at, quantity, price_cents,
+             status, hold_expires_at, meta)
+         VALUES ($1, $2, $3, $4, $5, $6, 1, $7, 'held',
+                 now() + ($8::int * interval '1 minute'), $9)
          RETURNING *",
     )
+    .bind(order.tenant_id)
     .bind(new_order.id)
     .bind(first.resource_id)
     .bind(slot_id)
