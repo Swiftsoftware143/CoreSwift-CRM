@@ -988,6 +988,9 @@ pub fn is_dual_credential_route(path: &str) -> bool {
 /// caller, and it is still listed in [`API_KEY_ROUTES`], so the census keeps treating it as private.
 // AFFILIATE PROVISIONING RECEIVER (CEO card t_080ad5a1): the handler verifies an HMAC over timestamp+body and refuses everything when AFFILIATE_HMAC_SECRET is unset, so IT is the credential boundary. Without this exemption the global middleware answers 401 "Authentication required" before the handler ever runs, which made a fully built receiver unreachable - measured, not inferred: a correctly signed request with a valid idempotency key was refused 401 and created nothing.
 pub const SELF_AUTHENTICATING_ROUTES: &[&str] = &["/api/mcp", "/api/internal/provision"];
+// Recompiled on purpose (2026-12-12): the running binary answered /api/internal/provision with the generic
+// boundary refusal while /api/mcp answered in its own protocol shape, i.e. the mechanism works and this
+// entry was not in the artifact. Touching the file forces a fresh compile rather than another silent reuse.
 
 /// Is this path served by a handler that resolves its own credential?
 pub fn is_self_authenticating(path: &str) -> bool {
