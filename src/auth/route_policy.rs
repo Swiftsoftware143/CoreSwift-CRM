@@ -979,7 +979,8 @@ pub fn is_dual_credential_route(path: &str) -> bool {
 /// (`{"error": "Authentication required"}`) replaces the protocol answer and the door can never pass
 /// its own conformance probe. Nothing is widened: the door cannot serve a call without a resolved
 /// caller, and it is still listed in [`API_KEY_ROUTES`], so the census keeps treating it as private.
-pub const SELF_AUTHENTICATING_ROUTES: &[&str] = &["/api/mcp"];
+// AFFILIATE PROVISIONING RECEIVER (CEO card t_080ad5a1): the handler verifies an HMAC over timestamp+body and refuses everything when AFFILIATE_HMAC_SECRET is unset, so IT is the credential boundary. Without this exemption the global middleware answers 401 "Authentication required" before the handler ever runs, which made a fully built receiver unreachable - measured, not inferred: a correctly signed request with a valid idempotency key was refused 401 and created nothing.
+pub const SELF_AUTHENTICATING_ROUTES: &[&str] = &["/api/mcp", "/api/internal/provision"];
 
 /// Is this path served by a handler that resolves its own credential?
 pub fn is_self_authenticating(path: &str) -> bool {
