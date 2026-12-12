@@ -335,7 +335,6 @@ def main() -> int:
             ("coreswift_list_pipelines", {}, "count"),
             ("coreswift_list_tickets", {}, "count"),
             ("coreswift_list_messages", {}, "count"),
-            ("coreswift_list_billing", {}, "line_count"),
         ]:
             if name == "coreswift_get_deal":
                 _, deals = tool(base, ka, "coreswift_list_deals", {})
@@ -367,11 +366,12 @@ def main() -> int:
         ro_floor = sorted({
             # the three Custom Objects tools the registry gates at Role::ReadOnly
             "list_objects", "describe_object", "query_records",
-            # the twelve domain reads, each .min_role(Role::ReadOnly)
+            # the eleven domain reads, each .min_role(Role::ReadOnly) (the billing read was removed
+            # by rule 4.14, 2026-12-11: no machine credential touches money)
             "coreswift_list_contacts", "coreswift_get_contact", "coreswift_list_companies",
             "coreswift_get_company", "coreswift_list_deals", "coreswift_get_deal",
             "coreswift_list_pipelines", "coreswift_list_bookings", "coreswift_list_availability",
-            "coreswift_list_tickets", "coreswift_list_billing", "coreswift_list_messages",
+            "coreswift_list_tickets", "coreswift_list_messages",
             # the six object reads (kanban t_4c2c59c7): the objects a customer manages that had no
             # tool of their own before — lists, a list's members, tags, campaigns, portal files and
             # the client portal's own client list.
@@ -386,10 +386,9 @@ def main() -> int:
         })
         write_tools = ["create_object", "archive_object", "add_field", "archive_field",
                        "insert_record", "set_unique_together", "update_record", "delete_record",
-                       # the four named configuration writers (kanban t_bda9b277)
-                       "coreswift_booking_set_product_checkout",
-                       "coreswift_booking_set_calendar_checkout",
-                       "coreswift_booking_rotate_payment_key",
+                       # the one named configuration writer a key may still carry
+                       # (kanban t_bda9b277). The three payment writers are GONE: rule 4.14,
+                       # 2026-12-11 — no machine credential touches money.
                        "coreswift_domain_set_redirect",
                        # the nine object writers (kanban t_4c2c59c7)
                        "coreswift_create_contact", "coreswift_update_contact",
@@ -402,7 +401,7 @@ def main() -> int:
                        "coreswift_record_watch_progress", "coreswift_set_cadence_step"]
         st_ro, ro_names_all, raw_ro = all_tool_names(base, kro)
         ro_names = sorted(ro_names_all)
-        check("a read-only key's tools/list is exactly the read-only floor (25)",
+        check("a read-only key's tools/list is exactly the read-only floor (24)",
               st_ro == 200 and ro_names == ro_floor,
               f"status={st_ro} n={len(ro_names)} "
               f"extra={sorted(set(ro_names) - set(ro_floor))} "

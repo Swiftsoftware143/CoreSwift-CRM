@@ -73,6 +73,15 @@ pub const FINANCE_PREFIXES: &[&str] = &[
 pub const FINANCE_REFUSAL: &str =
     "This route moves money, so it cannot be called with an API key. Sign in to the console and use the screen instead.";
 
+/// Money surfaces that sit NESTED under a feature prefix, where a leading-prefix list cannot name
+/// them. Measured 2026-12-11 (kanban t_12f534d3): the agent door served
+/// `/api/agent/calendars/:id/payment-key/rotate` — a key could rotate the credential the payment
+/// provider signs a sale with — because its first segment is `calendars`, not `payment-…`. The
+/// console's own route is `/api/booking/calendars/:id/payment-wiring/rotate`, so the forwarded
+/// console path needed the same rule. These are matched on the SEGMENT, any method: where a
+/// customer pays and the credential that reports the payment are money whether read or written.
+pub const FINANCE_SEGMENTS: &[&str] = &["payment-wiring", "payment-checkout", "payment-key"];
+
 /// Does this forwarded path (relative to `/api`) name a money route?
 ///
 /// Segment-aware, so `billingX` is a different surface, and an optional `v1/` prefix is
@@ -84,9 +93,16 @@ pub fn finance_refused(path: &str) -> bool {
     if clean == "billing/plans" || clean.starts_with("billing/plans/") {
         return false;
     }
-    FINANCE_PREFIXES
+    if FINANCE_PREFIXES
         .iter()
         .any(|p| clean == *p || (clean.starts_with(p) && clean[p.len()..].starts_with('/')))
+    {
+        return true;
+    }
+    clean
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .any(|seg| FINANCE_SEGMENTS.contains(&seg))
 }
 
 /// Calls the forwarding doors may not carry, as (method, path-pattern) pairs. `*` matches exactly one
@@ -391,6 +407,13 @@ mod money_route_tests {
             "invoices",
             "affiliate/links",
             "v1/billing/checkout/session",
+            // NESTED money surfaces (2026-12-11): where the customer pays and the credential the
+            // provider reports the sale with, under a booking prefix.
+            "booking/calendars/6a1c3f/payment-wiring",
+            "booking/calendars/6a1c3f/payment-wiring/rotate",
+            "calendars/6a1c3f/payment-checkout",
+            "resources/6a1c3f/payment-checkout",
+            "calendars/6a1c3f/payment-key/rotate",
         ] {
             assert!(finance_refused(p), "{p} must be refused for an API key");
         }
@@ -403,6 +426,10 @@ mod money_route_tests {
             "deals",
             "billingX",
             "private-email/domains",
+            // Setting a booking up is not moving money: only the payment arms are closed.
+            "booking/calendars/6a1c3f",
+            "booking/calendars/6a1c3f/resources",
+            "booking/calendars/6a1c3f/bookings",
         ] {
             assert!(!finance_refused(p), "{p} must stay open for an API key");
         }

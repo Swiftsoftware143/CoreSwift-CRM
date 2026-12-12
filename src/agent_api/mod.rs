@@ -107,6 +107,26 @@ async fn authenticate(state: &crate::AppState, headers: &HeaderMap) -> Result<Ag
     })
 }
 
+/// Rule 4.14 — NO MACHINE CREDENTIAL TOUCHES MONEY (David, 2026-12-11).
+///
+/// The three payment convenience writes below run their handler DIRECTLY instead of forwarding
+/// through [`crate::api_proxy::call`], so the refusal at that door never sees them. Measured
+/// 2026-12-11 (kanban t_12f534d3): a workspace key rotated a calendar's payment key and got the new
+/// secret back, and could point a calendar's or a product's checkout at any https address. A
+/// signed-in person still uses these arms; only the durable API key is refused, with the fleet's
+/// one sentence.
+fn refuse_key_money(agent: &Agent) -> ApiResult<()> {
+    if agent.claims.role == "api_key" {
+        tracing::warn!(
+            "refused a payment convenience write for an API key — money routes need a signed-in person"
+        );
+        return Err(AppError::ForbiddenReason(
+            crate::api_proxy::FINANCE_REFUSAL.to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// EVERY console path, reachable with a key — the whole business, not thirteen hand-picked writes.
 ///
 /// David, 2026-11-25: "why can only 13 right? I want to be able to run the whole business through
@@ -124,6 +144,10 @@ async fn authenticate(state: &crate::AppState, headers: &HeaderMap) -> Result<Ag
 ///     keys) — an issued key must not be able to widen itself into a session credential;
 ///   * everything under `/api/mcp` — an agent calling itself in a loop — and `/api/agent` itself, so a
 ///     forwarded path can never re-enter this door;
+///   * **money, for a key** (fleet rule 4.14, 2026-12-11): the three payment convenience writes below
+///     (`calendar_checkout`, `resource_checkout`, `rotate_payment_key`) refuse an issued key with the
+///     fleet's one sentence and keep working for a signed-in person, and every forwarded path that
+///     names a finance surface is refused in [`crate::api_proxy::call`] before a token is minted;
 ///   * **DELETE**, refused here before anything is forwarded: an agent may run the business, but a
 ///     delete is the one action nobody can undo, and no agent should hold it. Nothing in this app marks
 ///     a booking paid either — money arrives as the provider's own signed fact, never an agent's word.
@@ -213,6 +237,7 @@ async fn calendar_checkout(
     body: Json<Value>,
 ) -> ApiResult<axum::response::Response> {
     let agent = authenticate(&state, &headers).await?;
+    refuse_key_money(&agent)?;
     // Accept both spellings: the MCP tool sends `checkout_embed` (the column's name) while this door's first
     // caller used `checkout`. Refusing one of them is how an agent gets "checkout is required" for a request
     // that plainly contains a checkout (measured 2026-11-25).
@@ -252,6 +277,7 @@ async fn resource_checkout(
     body: Json<Value>,
 ) -> ApiResult<axum::response::Response> {
     let agent = authenticate(&state, &headers).await?;
+    refuse_key_money(&agent)?;
     // Accept both spellings: the MCP tool sends `checkout_embed` (the column's name) while this door's first
     // caller used `checkout`. Refusing one of them is how an agent gets "checkout is required" for a request
     // that plainly contains a checkout (measured 2026-11-25).
@@ -326,6 +352,7 @@ async fn rotate_payment_key(
     Path(id): Path<Uuid>,
 ) -> ApiResult<axum::response::Response> {
     let agent = authenticate(&state, &headers).await?;
+    refuse_key_money(&agent)?;
     let r = crate::booking::handlers::rotate_payment_key(
         State(state.db.clone()),
         Extension(crate::booking::models::TenantId(agent.tenant)),

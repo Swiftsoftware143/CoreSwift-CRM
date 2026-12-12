@@ -6,15 +6,18 @@
 //!   Their names are frozen because clients call them; the transport changed, the tools did not —
 //!   every call still goes through `custom_objects::mcp::call_tool`, the module's one implementation,
 //!   so REST (`/api/objects/**`) and MCP cannot drift.
-//! * twelve **domain reads** ([`DOMAIN_TOOL_NAMES`]) over the CRM's own tables — contacts, companies,
-//!   deals, pipelines, bookings, availability, tickets, billing plan lines and core mail. They are
-//!   read-only, they take no workspace argument, and their tenant filter is inside the statement.
-//! * four **named configuration writers** ([`BOOKING_WRITE_TOOL_NAMES`]) — a product's checkout, a
-//!   calendar's default checkout, a calendar's payment key, and where one of the account's addresses
-//!   sends a visitor. They are the four tools the read-only fleet used to forward here (kanban
-//!   t_bda9b277); the names are unchanged, so a client that called them before the cleanup calls the
-//!   same names today. Each translates its flat arguments into the console call it always meant and
-//!   hands it to `api_proxy`, so the handler keeps its own tenancy, validation and audit.
+//! * eleven **domain reads** ([`DOMAIN_TOOL_NAMES`]) over the CRM's own tables — contacts, companies,
+//!   deals, pipelines, bookings, availability, tickets and core mail. They are read-only, they take
+//!   no workspace argument, and their tenant filter is inside the statement. The billing read that
+//!   used to be here is GONE: rule 4.14 (David, 2026-12-11) closes every money surface to a key, and a
+//!   subscription read is that surface in tool form.
+//! * one **named configuration writer** ([`BOOKING_WRITE_TOOL_NAMES`]) — where one of the account's
+//!   addresses sends a visitor. It is the one tool of the four the read-only fleet used to forward
+//!   here (kanban t_bda9b277) that moves no money; the three payment writers were removed under rule
+//!   4.14, so a key can no longer set a checkout destination or rotate the payment provider's key —
+//!   the console keeps those screens. Each tool translates its flat arguments into the console call
+//!   it always meant and hands it to `api_proxy`, so the handler keeps its own tenancy, validation
+//!   and audit.
 //! * two **calendar branding** tools ([`BRANDING_TOOL_NAMES`], kanban t_76e3d6e4): read the look a
 //!   calendar's public booking page really paints, and set it the way the console's Look and feel
 //!   panel does. SET forwards to the same `PATCH /api/booking/calendars/:id` handler (same hex /
@@ -62,13 +65,13 @@ pub mod library;
 pub mod mail_identity;
 pub mod reads;
 
-/// The generic write/read door, on top of the twelve domain reads below: every `/api/**` path this account
+/// The generic write/read door, on top of the eleven domain reads below: every `/api/**` path this account
 /// can call, with the caller's own identity. One tool instead of two hundred wrappers.
 pub const API_TOOL_NAME: &str = "coreswift_api";
 
-/// The twelve domain reads this port adds. The eleven Custom Objects tool names stay in
+/// The eleven domain reads this port adds. The eleven Custom Objects tool names stay in
 /// [`crate::custom_objects::mcp::TOOL_NAMES`] and are not repeated here.
-pub const DOMAIN_TOOL_NAMES: [&str; 12] = [
+pub const DOMAIN_TOOL_NAMES: [&str; 11] = [
     "coreswift_list_contacts",
     "coreswift_get_contact",
     "coreswift_list_companies",
@@ -79,7 +82,6 @@ pub const DOMAIN_TOOL_NAMES: [&str; 12] = [
     "coreswift_list_bookings",
     "coreswift_list_availability",
     "coreswift_list_tickets",
-    "coreswift_list_billing",
     "coreswift_list_messages",
 ];
 
@@ -628,19 +630,18 @@ fn app_error_to_tool(e: AppError) -> ToolError {
 }
 
 // ── the four configuration writers the fleet used to forward ──────────────────────────────────
+// ── the one configuration writer a key may carry ─────────────────────────────────────────────
+//
+// Rule 4.14 (David, 2026-12-11): NO MACHINE CREDENTIAL TOUCHES MONEY. The three payment writers
+// that used to live here (`coreswift_booking_set_product_checkout`,
+// `coreswift_booking_set_calendar_checkout`, `coreswift_booking_rotate_payment_key`) are GONE from
+// the key door: they set where a customer pays and rotate the key the payment provider reports a
+// sale with. The console keeps all three screens; only the machine credential lost them. The address
+// redirect below moves no money and stays.
 
-/// The four write tools the read-only fleet used to forward to this app (kanban t_bda9b277).
-///
-/// David's rule made the fleet reader read-only and put every write inside the software. The fleet's
-/// descriptors survived the cleanup; these are the same four names, unchanged, so a client that called
-/// `coreswift_booking_set_product_checkout` (or any of the other three) before the cleanup calls the
-/// same name today and lands on the product's own door with the account's own key.
-pub const BOOKING_WRITE_TOOL_NAMES: [&str; 4] = [
-    "coreswift_booking_set_product_checkout",
-    "coreswift_booking_set_calendar_checkout",
-    "coreswift_booking_rotate_payment_key",
-    "coreswift_domain_set_redirect",
-];
+/// The write tool the read-only fleet used to forward to this app (kanban t_bda9b277) that a key may
+/// still carry: where one of the account's own addresses sends a visitor.
+pub const BOOKING_WRITE_TOOL_NAMES: [&str; 1] = ["coreswift_domain_set_redirect"];
 
 /// A required string argument, refused by name when it is missing or blank.
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, ToolError> {
@@ -659,87 +660,28 @@ fn uuid_arg(args: &Value, key: &str) -> Result<Uuid, ToolError> {
     })
 }
 
-/// The four tool descriptors, written for a model: what each changes, what it cannot do, and which id it
-/// needs. The schemas are the argument shapes the fleet shipped, so nothing a caller learned has to change.
+/// The tool descriptor, written for a model: what it changes, what it cannot do.
 fn booking_write_specs() -> Vec<ToolSpec> {
-    vec![
-        ToolSpec {
-            name: "coreswift_booking_set_product_checkout".to_string(),
-            description: "WRITE. Set one product's (position's) checkout link or embed code, and when that \
-                          product is paid for. Scoped to your own account; the app validates the address and \
-                          refuses a non-https one. You cannot mark a booking paid with this — money arrives \
-                          only through the payment provider's webhook."
-                .to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "resource_id": {"type": "string", "description": "The booking_resources id of the product."},
-                    "checkout": {"type": "string", "description": "The checkout link, or the provider's embed code. Only its https address is used."},
-                    "payment_mode": {"type": "string", "enum": ["before", "after"], "description": "before = pay to secure the booking; after = pay on the confirmation. Omit to leave unchanged."}
-                },
-                "required": ["resource_id", "checkout"],
-                "additionalProperties": false
-            }),
-            annotations: Annotations::write("Set a product's checkout".to_string()),
-            min_role: Role::Workspace,
-        },
-        ToolSpec {
-            name: "coreswift_booking_set_calendar_checkout".to_string(),
-            description: "WRITE. Set the DEFAULT checkout for a calendar, used by any product that has none \
-                          of its own. Scoped to your own account; the app validates the address. You cannot \
-                          mark a booking paid with this."
-                .to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "calendar_id": {"type": "string", "description": "The booking_calendars id."},
-                    "checkout": {"type": "string", "description": "The checkout link or embed code. Only its https address is used. Empty string clears it."},
-                    "payment_mode": {"type": "string", "enum": ["before", "after"], "description": "Omit to follow the calendar type."}
-                },
-                "required": ["calendar_id", "checkout"],
-                "additionalProperties": false
-            }),
-            annotations: Annotations::write("Set a calendar's checkout".to_string()),
-            min_role: Role::Workspace,
-        },
-        ToolSpec {
-            name: "coreswift_booking_rotate_payment_key".to_string(),
-            description: "WRITE and DESTRUCTIVE for the old value: replace the key a payment provider uses \
-                          when it reports a sale for this calendar. The old key stops working immediately, so \
-                          the provider must be updated with the new one. Scoped to your own account."
-                .to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
-                },
-                "required": ["calendar_id"],
-                "additionalProperties": false
-            }),
-            annotations: Annotations::destructive("Rotate a calendar's payment key".to_string()),
-            min_role: Role::Workspace,
-        },
-        ToolSpec {
-            name: "coreswift_domain_set_redirect".to_string(),
-            description: "WRITE. Set where one of your own addresses sends a visitor (a booking address, a \
-                          custom domain, or a sending domain). The host must already belong to your account; \
-                          the destination must be an https:// link or a path starting with /. Audited, scoped \
-                          to your account."
-                .to_string(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "host": {"type": "string", "description": "The hostname exactly as it appears in your address list, e.g. booking.yourdomain.com"},
-                    "target_url": {"type": "string", "description": "https://... or a path such as /pricing"},
-                    "status_code": {"type": "integer", "enum": [301, 302, 307, 308], "description": "302 unless you mean it to be permanent."}
-                },
-                "required": ["host", "target_url"],
-                "additionalProperties": false
-            }),
-            annotations: Annotations::write("Set an address redirect".to_string()),
-            min_role: Role::Workspace,
-        },
-    ]
+    vec![ToolSpec {
+        name: "coreswift_domain_set_redirect".to_string(),
+        description: "WRITE. Set where one of your own addresses sends a visitor (a booking address, a \
+                      custom domain, or a sending domain). The host must already belong to your account; \
+                      the destination must be an https:// link or a path starting with /. Audited, scoped \
+                      to your account."
+            .to_string(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "host": {"type": "string", "description": "The hostname exactly as it appears in your address list, e.g. booking.yourdomain.com"},
+                "target_url": {"type": "string", "description": "https://... or a path such as /pricing"},
+                "status_code": {"type": "integer", "enum": [301, 302, 307, 308], "description": "302 unless you mean it to be permanent."}
+            },
+            "required": ["host", "target_url"],
+            "additionalProperties": false
+        }),
+        annotations: Annotations::write("Set an address redirect".to_string()),
+        min_role: Role::Workspace,
+    }]
 }
 
 // ── the booking calendar mirror (kanban t_49566d49) ─────────────────────────────────────────────
@@ -924,15 +866,6 @@ fn register_booking_tools(mut reg: Registry, state: &AppState) -> Registry {
             let name = name.clone();
             Box::pin(async move {
                 match name.as_str() {
-                    "coreswift_booking_set_product_checkout" => {
-                        product_checkout(&st, &ctx, args).await
-                    }
-                    "coreswift_booking_set_calendar_checkout" => {
-                        calendar_checkout(&st, &ctx, args).await
-                    }
-                    "coreswift_booking_rotate_payment_key" => {
-                        rotate_payment_key(&st, &ctx, args).await
-                    }
                     "coreswift_domain_set_redirect" => domain_set_redirect(&st, &ctx, args).await,
                     other => Err(ToolError::Internal(format!(
                         "booking tool {other} has no handler"
@@ -1249,118 +1182,6 @@ async fn forward_with(
     }
 }
 
-/// `coreswift_booking_set_product_checkout` — the console's `PATCH /api/booking/resources/:id`.
-///
-/// That handler writes a WHOLE position (name, price, timing, size …), so a checkout-only change that
-/// sent a thin body would blank the product's price and name. The row is read first, scoped to this
-/// account, and the complete body goes to the console handler — which validates the address and keeps
-/// the audit trail.
-async fn product_checkout(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
-    let tenant = ctx
-        .scope
-        .ids()
-        .first()
-        .copied()
-        .ok_or(ToolError::NotFound)?;
-    let resource_id = uuid_arg(&args, "resource_id")?;
-    let checkout = str_arg(&args, "checkout")?.to_string();
-
-    let row = sqlx::query(
-        "SELECT to_jsonb(r) AS row FROM booking_resources r \
-           JOIN booking_calendars c ON c.id = r.calendar_id \
-          WHERE r.id = $1 AND c.tenant_id = $2",
-    )
-    .bind(resource_id)
-    .bind(tenant)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ToolError::Internal(format!("booking resource read: {e}")))?
-    .ok_or(ToolError::NotFound)?;
-    let current: Value = row
-        .try_get("row")
-        .map_err(|e| ToolError::Internal(format!("booking resource row: {e}")))?;
-
-    let mut body = serde_json::Map::new();
-    for key in [
-        "name",
-        "description",
-        "capacity",
-        "price_cents",
-        "compare_at_price_cents",
-        "duration_min",
-        "slot_interval_min",
-        "buffer_min",
-        "min_notice_min",
-        "sort_order",
-        "size",
-        "exclusive",
-    ] {
-        body.insert(
-            key.to_string(),
-            current.get(key).cloned().unwrap_or(Value::Null),
-        );
-    }
-    body.insert("checkout_embed".to_string(), json!(checkout));
-    body.insert(
-        "payment_mode".to_string(),
-        match args.get("payment_mode").and_then(|v| v.as_str()) {
-            Some(mode) => json!(mode),
-            None => current.get("payment_mode").cloned().unwrap_or(Value::Null),
-        },
-    );
-    forward(
-        state,
-        ctx,
-        "PATCH",
-        &format!("booking/resources/{resource_id}"),
-        Value::Object(body),
-    )
-    .await
-}
-
-/// `coreswift_booking_set_calendar_checkout` — the console's `PATCH /api/booking/calendars/:id`.
-///
-/// Every other calendar field is sent as an explicit `null` so the handler keeps what it already has;
-/// only the checkout (and the timing, when given) changes.
-async fn calendar_checkout(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
-    let calendar_id = uuid_arg(&args, "calendar_id")?;
-    let checkout = str_arg(&args, "checkout")?.to_string();
-    let mut body = json!({
-        "name": Value::Null,
-        "slug": Value::Null,
-        "settings": Value::Null,
-        "reply_to_email": Value::Null,
-        "send_confirmation": Value::Null,
-        "payment_embed": checkout,
-    });
-    if let Some(mode) = args.get("payment_mode").and_then(|v| v.as_str()) {
-        body["payment_mode"] = json!(mode);
-    }
-    forward(
-        state,
-        ctx,
-        "PATCH",
-        &format!("booking/calendars/{calendar_id}"),
-        body,
-    )
-    .await
-}
-
-/// `coreswift_booking_rotate_payment_key` — the console's
-/// `POST /api/booking/calendars/:id/payment-wiring/rotate`. The new secret is returned so the caller can
-/// hand it to the provider, which is the whole point of rotating it.
-async fn rotate_payment_key(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
-    let calendar_id = uuid_arg(&args, "calendar_id")?;
-    forward(
-        state,
-        ctx,
-        "POST",
-        &format!("booking/calendars/{calendar_id}/payment-wiring/rotate"),
-        json!({}),
-    )
-    .await
-}
-
 /// `coreswift_domain_set_redirect` — the console's `PUT /api/domain-redirects`. The handler refuses a
 /// host this account does not own and a target that is not an https address or a local path.
 async fn domain_set_redirect(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
@@ -1392,7 +1213,7 @@ mod tests {
                 "{name} collides with a shipped Custom Objects tool"
             );
         }
-        assert_eq!(DOMAIN_TOOL_NAMES.len(), 12);
+        assert_eq!(DOMAIN_TOOL_NAMES.len(), 11);
     }
 
     #[test]
@@ -1441,10 +1262,10 @@ mod tests {
     }
 
     #[test]
-    fn the_four_fleet_write_names_land_unchanged_on_this_door() {
-        // The mapping is identity on purpose (kanban t_bda9b277): the fleet's four forwarded write
-        // tools are the SAME names here, so no client has to learn a second spelling for a capability
-        // that did not change.
+    fn the_one_fleet_write_name_lands_unchanged_on_this_door() {
+        // The mapping is identity on purpose (kanban t_bda9b277): the fleet's forwarded write tool is
+        // the SAME name here, so no client has to learn a second spelling for a capability that did
+        // not change.
         let names: Vec<String> = booking_write_specs().into_iter().map(|s| s.name).collect();
         assert_eq!(names, BOOKING_WRITE_TOOL_NAMES.to_vec());
         for name in BOOKING_WRITE_TOOL_NAMES {
@@ -1473,12 +1294,21 @@ mod tests {
             assert!(!key_role(true, "read_only").can(spec.min_role));
             assert!(!key_role(false, "read_only").can(spec.min_role));
         }
-        // The key rotation is the one that destroys the old value, so a host prompts for it.
-        let rotate = booking_write_specs()
-            .into_iter()
-            .find(|s| s.name == "coreswift_booking_rotate_payment_key")
-            .expect("the rotation tool ships");
-        assert!(rotate.annotations.destructive);
+        // Rule 4.14 (David, 2026-12-11): NO MACHINE CREDENTIAL TOUCHES MONEY. The three payment
+        // writers are gone from this key door — a key can no longer set where a customer pays or
+        // rotate the payment provider's key. The console keeps those screens.
+        for gone in [
+            "coreswift_booking_set_product_checkout",
+            "coreswift_booking_set_calendar_checkout",
+            "coreswift_booking_rotate_payment_key",
+            "coreswift_list_billing",
+        ] {
+            assert!(
+                !booking_write_specs().iter().any(|s| s.name == gone)
+                    && !DOMAIN_TOOL_NAMES.contains(&gone),
+                "{gone} moves money and must not be offered to an API key"
+            );
+        }
     }
 
     #[test]

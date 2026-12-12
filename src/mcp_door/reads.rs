@@ -1,4 +1,4 @@
-//! The twelve domain reads on CoreSwift's MCP door.
+//! The eleven domain reads on CoreSwift's MCP door.
 //!
 //! Rules every function here obeys (the door's own standard, enforced by review and by tests):
 //!
@@ -24,7 +24,7 @@ use sqlx::Row;
 
 use crate::AppState;
 
-/// Register all twelve reads. Each spec is `read` (auto-approvable) and callable by a read-only key:
+/// Register all eleven reads. Each spec is `read` (auto-approvable) and callable by a read-only key:
 /// reading must never require a write credential.
 ///
 /// The macro exists so every tool gets the same shape: the door hands the closure an owned `Ctx` and
@@ -51,7 +51,6 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
     let reg = add_read!(reg, state, list_bookings_spec(), list_bookings);
     let reg = add_read!(reg, state, list_availability_spec(), list_availability);
     let reg = add_read!(reg, state, list_tickets_spec(), list_tickets);
-    let reg = add_read!(reg, state, list_billing_spec(), list_billing);
     add_read!(reg, state, list_messages_spec(), list_messages)
 }
 
@@ -765,80 +764,6 @@ async fn list_tickets(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, T
         })
         .collect();
     Ok(page(items))
-}
-
-// ── billing ─────────────────────────────────────────────────────────────────────────────────
-
-fn list_billing_spec() -> ToolSpec {
-    ToolSpec::read(
-        "coreswift_list_billing",
-        "How this workspace is billed: its plan subscription (status, cycle, trial and period dates) \
-         and its plan lines (slug, monthly/yearly price, cycle, when each line started and ended). \
-         CoreSwift bills through plan lines — there is no invoices table on this door.",
-    )
-    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
-    .min_role(Role::ReadOnly)
-}
-
-async fn list_billing(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
-    let lines = sqlx::query(
-        "SELECT id, plan_slug, price_monthly::float8 AS price_monthly,
-                price_yearly::float8 AS price_yearly, billing_cycle, started_at, ended_at, end_reason
-           FROM plan_lines
-          WHERE tenant_id::text = any($1::text[])
-          ORDER BY started_at DESC",
-    )
-    .bind(scope(ctx))
-    .fetch_all(&st.db)
-    .await
-    .map_err(db)?;
-
-    let plans = sqlx::query(
-        "SELECT tenant_id, plan_id, status, billing_cycle, trial_ends_at,
-                current_period_starts_at, current_period_ends_at, canceled_at
-           FROM tenant_plans
-          WHERE tenant_id::text = any($1::text[])",
-    )
-    .bind(scope(ctx))
-    .fetch_all(&st.db)
-    .await
-    .map_err(db)?;
-
-    let line_items: Vec<Value> = lines
-        .iter()
-        .map(|r| {
-            json!({
-                "id": r.get::<uuid::Uuid, _>("id"),
-                "plan_slug": s(r, "plan_slug"),
-                "price_monthly": r.get::<Option<f64>, _>("price_monthly"),
-                "price_yearly": r.get::<Option<f64>, _>("price_yearly"),
-                "billing_cycle": s(r, "billing_cycle"),
-                "started_at": ts(r, "started_at"),
-                "ended_at": ts(r, "ended_at"),
-                "end_reason": s(r, "end_reason"),
-            })
-        })
-        .collect();
-    let plan_items: Vec<Value> = plans
-        .iter()
-        .map(|r| {
-            json!({
-                "plan_id": r.get::<Option<uuid::Uuid>, _>("plan_id"),
-                "status": s(r, "status"),
-                "billing_cycle": s(r, "billing_cycle"),
-                "trial_ends_at": ts(r, "trial_ends_at"),
-                "current_period_starts_at": ts(r, "current_period_starts_at"),
-                "current_period_ends_at": ts(r, "current_period_ends_at"),
-                "canceled_at": ts(r, "canceled_at"),
-            })
-        })
-        .collect();
-
-    Ok(json!({
-        "plan_lines": line_items,
-        "line_count": line_items.len(),
-        "plans": plan_items,
-    }))
 }
 
 // ── core mail ───────────────────────────────────────────────────────────────────────────────

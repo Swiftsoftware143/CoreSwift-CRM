@@ -57,11 +57,11 @@ sentence that says so.)
 `insert_record` (optional `upsert_on`), `set_unique_together`, `query_records`, `update_record`,
 `delete_record`.
 
-### Domain reads (12) — the CRM's own data on the same door
+### Domain reads (11) — the CRM's own data on the same door
 
 Card `t_e9ab0027` put the CRM behind the same `POST /api/mcp`: the transport, the credential contract,
 the role gate and the audit line now come from the fleet's shared `mcp-door` crate, and beside the
-eleven Custom Objects tools the door offers twelve read-only tools over the app's own tables.
+eleven Custom Objects tools the door offers eleven read-only tools over the app's own tables.
 
 | Tool | Answers |
 |---|---|
@@ -72,11 +72,14 @@ eleven Custom Objects tools the door offers twelve read-only tools over the app'
 | `coreswift_list_bookings` | bookings, upcoming first, with calendar, resource and the order's customer |
 | `coreswift_list_availability` | bookable slots for a date window (`from` required) + the weekly rules |
 | `coreswift_list_tickets` | tickets with a 500-char description excerpt (**untrusted customer text**) |
-| `coreswift_list_billing` | `tenant_plans` + `plan_lines` — CoreSwift bills through plan lines, there is no invoices table |
 | `coreswift_list_messages` | `private_email_messages`, body excerpt capped at 2,000 chars (**untrusted**) |
 
 The names carry the app slug (the door standard) so one agent conversation can hold several products'
 doors without ambiguity; the eleven Custom Objects names are frozen because clients already call them.
+
+The billing read that used to be here (`coreswift_list_billing`) is gone: fleet rule 4.14 — no machine
+credential touches money — closes every finance surface to an API key, and a subscription read is that
+surface in tool form. The console still shows it; only the key door lost it.
 
 Every read filters `tenant_id = any(<the token's workspaces>)` **inside the statement**, takes no
 workspace argument, and answers `not_found` for another workspace's id. Never projected: the key

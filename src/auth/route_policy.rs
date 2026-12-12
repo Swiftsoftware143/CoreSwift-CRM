@@ -2416,6 +2416,14 @@ mod tests {
     /// `INTERNAL_ROUTES` to the new `DUAL_CREDENTIAL_ROUTES` — no mount added or removed there, and
     /// the 22 root-level mounts are unchanged.
 
+    /// 778 mounted / 756 on `/api**` / 22 root-level (2026-12-11, THE POWERED-BY BADGE): +3 on
+    /// `/api**` — `GET|PUT /api/calendar-host/badge` (an account's own badge switch and read — one
+    /// `.route` with two verbs, so two mounts; ARCHITECTURE 4.18, commits a55af25 + f23e020) and
+    /// `GET /api/public/booking/badge`, the badge a public booking page paints (f23e020). Both
+    /// commits landed without moving this pin, so the census test was red at HEAD (kanban
+    /// t_12f534d3 caught it while shipping rule 4.14). Re-measured from the router, never incremented
+    /// by hand. The 22 root-level mounts are unchanged.
+    ///
     /// 775 mounted / 753 on `/api**` / 22 root-level (2026-12-11, THE CUSTOMER'S OWN DOORS):
     /// +1 on `/api**` from `DELETE /api/v1/plan-requests/:id` (1a342d2, a customer withdraws their
     /// own plan request) and +1 from `GET /api/v1/public/widgets/:id/embed` (7cdb7d7, the widget a
@@ -2446,14 +2454,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            775,
+            778,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 753,
+            api, 756,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

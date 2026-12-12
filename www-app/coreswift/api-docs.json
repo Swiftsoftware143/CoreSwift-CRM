@@ -489,48 +489,6 @@
         ]
       }
     },
-    "/api/agent/calendars/{id}/payment-checkout": {
-      "patch": {
-        "summary": "PATCH /api/agent/calendars/{id}/payment-checkout",
-        "tags": [
-          "Automation & AI"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/agent/calendars/{id}/payment-key/rotate": {
-      "post": {
-        "summary": "POST /api/agent/calendars/{id}/payment-key/rotate",
-        "tags": [
-          "Automation & AI"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/api/agent/kinds": {
       "get": {
         "summary": "GET /api/agent/kinds",
@@ -595,27 +553,6 @@
     "/api/agent/redirects": {
       "put": {
         "summary": "PUT /api/agent/redirects",
-        "tags": [
-          "Automation & AI"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/agent/resources/{id}/payment-checkout": {
-      "patch": {
-        "summary": "PATCH /api/agent/resources/{id}/payment-checkout",
         "tags": [
           "Automation & AI"
         ],
