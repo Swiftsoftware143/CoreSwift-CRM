@@ -788,6 +788,44 @@ TAB_RENDERERS['features-plans'] = () => {
 // the card branches on what the server actually did: the row is always in the queue, but the operator
 // alert is withheld for a test identity, for the operator's own workspace, and while sending is
 // paused — so the copy never promises an email that did not go out (same rule as the modal).
+/** `$30.53` from cents. Display only — every amount this screen shows comes from the server. */
+function centsMoney(cents) {
+  const n = Number(cents);
+  if (!isFinite(n)) return '$0.00';
+  return '$' + (n / 100).toFixed(2);
+}
+
+/** Pay for a plan on the rail pressed (card or PayPal). The server prices it; nothing is computed here. */
+async function billingPayRail(btn) {
+  if (!btn || btn.disabled) return;
+  const slug = btn.getAttribute('data-plan-slug') || '';
+  const rail = btn.getAttribute('data-billing-pay-rail') === 'paypal' ? 'paypal' : 'card';
+  const interval = String(btn.getAttribute('data-pay-interval') || 'month') === 'year' ? 'yearly' : 'monthly';
+  const noteEl = (btn.closest('[data-billing-plan]') || document).querySelector('[data-billing-plan-note]');
+  const original = btn.textContent;
+  const say = (msg) => {
+    if (noteEl) { noteEl.style.display = 'block'; noteEl.textContent = msg; }
+    btn.disabled = false;
+    btn.textContent = original;
+  };
+  btn.disabled = true;
+  btn.textContent = 'Opening secure checkout…';
+  try {
+    const d = await API.call('POST', '/billing/checkout/session',
+      { plan_slug: slug, interval: interval, rail: rail });
+    const url = d && typeof d.url === 'string' ? d.url.trim() : '';
+    if (!url) {
+      say('The checkout did not return a payment page, so nothing was charged. Press “Request this plan” and our team will take it from here.');
+      return;
+    }
+    try { window.location.href = url; } catch (_) {
+      say('Could not open the secure checkout page. Press “Request this plan” and our team will take it from here.');
+    }
+  } catch (e) {
+    say(e && e.message ? e.message : 'The secure checkout could not be started, so nothing was charged.');
+  }
+}
+
 async function billingRequestPlan(btn) {
   if (!btn || btn.disabled) return;
   const slug = btn.getAttribute('data-billing-request-plan') || '';
@@ -855,6 +893,13 @@ TAB_LOADERS['billing'] = async () => {
       // Whether a card rail exists at all. When it does not (this install's state today), the money
       // is arranged by a person, so the tier a workspace is ALREADY on must offer that ask too.
       const cardCheckout = !!(plansRes && plansRes.card_checkout === true);
+      // TWO RAILS (David, 2026-12-11). Each rail is offered only when it can take money: the server
+      // answers `rails.card.available` / `rails.paypal.available`, and the two prices come back in
+      // cents so this page never does money arithmetic of its own.
+      const rails = (plansRes && plansRes.rails) || {};
+      const cardRail = !!(rails.card && rails.card.available) || cardCheckout;
+      const paypalRail = !!(rails.paypal && rails.paypal.available);
+      const discountCopy = (plansRes && plansRes.discount_copy) || '5% off when you pay by card';
       // THE PLAN LIST IS A BUY SCREEN, NOT A REFERENCE CHART (2026-12-03). It printed five tier cards
       // with their feature bullets and NO action at all: the only door was the "Upgrade Now" banner,
       // while the guide told every customer that "each tier that is not yours carries Request this
@@ -900,10 +945,35 @@ TAB_LOADERS['billing'] = async () => {
           // Free is included with every account (Cancel subscription returns a paid workspace to it),
           // so a $0 card says that instead of asking.
           const priced = price > 0 || yearly > 0;
+          // The two numbers, straight from the server (cents). Fall back to the bare price only when
+          // an older API answer carried no pricing block — never to arithmetic done here.
+          const pr = (p.pricing && typeof p.pricing === 'object') ? p.pricing : {};
+          const mPr = pr.monthly || null;
+          const yPr = pr.yearly || null;
+          const monthCard = mPr ? Number(mPr.card_cents) || 0 : Math.round(price * 100);
+          const monthList = mPr ? Number(mPr.list_cents) || monthCard : monthCard;
+          const yearCard = yPr ? Number(yPr.card_cents) || 0 : (yearly > 0 ? yearly * 100 : 0);
+          const yearList = yPr ? Number(yPr.list_cents) || yearCard : yearCard;
+          // The two ways to pay, side by side — a rail with no working payment path is NOT offered.
+          const railButtons = priced ? (
+            (cardRail
+              ? `<button class="btn btn-primary btn-sm" data-billing-pay-rail="card" data-plan-slug="${escapeHtml(slug)}" data-pay-interval="month">Credit card — ${centsMoney(monthCard)}/mo</button>`
+              : '')
+            + (paypalRail
+              ? ` <button class="btn btn-secondary btn-sm" data-billing-pay-rail="paypal" data-plan-slug="${escapeHtml(slug)}" data-pay-interval="month">PayPal — ${centsMoney(monthList)}/mo</button>`
+              : '')
+            + (yearCard > 0 && (cardRail || paypalRail)
+              ? `<div style="margin-top:8px">`
+                + (cardRail ? `<button class="btn btn-ghost btn-sm" data-billing-pay-rail="card" data-plan-slug="${escapeHtml(slug)}" data-pay-interval="year">Credit card — ${centsMoney(yearCard)}/yr</button>` : '')
+                + (paypalRail ? ` <button class="btn btn-ghost btn-sm" data-billing-pay-rail="paypal" data-plan-slug="${escapeHtml(slug)}" data-pay-interval="year">PayPal — ${centsMoney(yearList)}/yr</button>` : '')
+                + `</div>`
+              : '')
+          ) : '';
+          const requestButton = `<button class="btn btn-${railButtons ? 'ghost' : 'primary'} btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" style="margin-top:10px">Request this plan</button>`;
           html += `<div class="plan-card${isCurrent ? ' current' : ''}" data-billing-plan="${escapeHtml(slug)}">
             ${isCurrent ? '<span class="badge badge-primary plan-badge">Current</span>' : ''}
             <div class="plan-name">${escapeHtml(p.name)}</div>
-            <div class="plan-price">$${price}<span>/mo</span>${yearly > 0 ? `<div style="font-size:12px;opacity:.75;margin-top:2px">or $${yearly}/yr — two months free</div>` : ''}</div>
+            <div class="plan-price">${centsMoney(monthCard)}<span>/mo by card</span>${priced ? `<div class="form-hint" data-plan-rail-prices="1" style="margin-top:4px;font-size:12px">list ${centsMoney(monthList)} — ${escapeHtml(discountCopy)} · ${centsMoney(monthList)}/mo with PayPal</div>` : ''}${yearly > 0 ? `<div style="font-size:12px;opacity:.75;margin-top:2px">or ${centsMoney(yearCard)}/yr by card — list ${centsMoney(yearList)}</div>` : ''}</div>
             <ul class="plan-features">
               ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
             </ul>
@@ -918,8 +988,8 @@ TAB_LOADERS['billing'] = async () => {
                 ? `<div class="form-hint" data-plan-asked="1" style="margin-top:10px">Asked — ${already === 'contacted' ? 'our team has been in touch' : 'it is with our team'}.</div>`
                 : (!priced
                   ? `<div class="form-hint" data-plan-free="1" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid workspace here.</div>`
-                  : `<button class="btn btn-primary btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" style="margin-top:10px">Request this plan</button>`
-                    + (yearly > 0
+                  : `<div data-billing-buy="1">${railButtons}</div>` + requestButton
+                    + (yearly > 0 && !railButtons
                       ? ` <button class="btn btn-ghost btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" data-pay-interval="year" style="margin-top:10px">Request yearly — $${yearly}/yr</button>`
                       : '')))}
             <div data-billing-plan-note="1" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
@@ -934,6 +1004,9 @@ TAB_LOADERS['billing'] = async () => {
       // first paint would go stale (the same rule the comparison modal follows).
       plansContentEl.querySelectorAll('[data-billing-request-plan]').forEach(b => {
         b.addEventListener('click', () => billingRequestPlan(b));
+      });
+      plansContentEl.querySelectorAll('[data-billing-pay-rail]').forEach(b => {
+        b.addEventListener('click', () => billingPayRail(b));
       });
     } catch(e) {
       plansContentEl.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('the plans'))}</p></div></div>`;

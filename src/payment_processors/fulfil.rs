@@ -96,6 +96,16 @@ pub fn says_paid(provider: &str, payload: &Value) -> bool {
                     || ty.contains("sale")
                     || text(payload.get("response")).as_deref() == Some("1"))
         }
+        "paypal" => {
+            // PayPal's paid vocabulary. `PAYMENT.CAPTURE.COMPLETED` is the capture (the money);
+            // `CHECKOUT.ORDER.COMPLETED` is the approved order. A denial never counts.
+            let refused = ty.contains("denied") || ty.contains("declined") || ty.contains("fail");
+            !refused
+                && (ty.contains("capture.completed")
+                    || ty.contains("payment.capture.completed")
+                    || ty.contains("checkout.order.completed")
+                    || ty.contains("sale.completed"))
+        }
         _ => false,
     }
 }
@@ -154,6 +164,40 @@ pub fn candidate_ids(provider: &str, payload: &Value) -> Vec<String> {
                 }
             }
         }
+        "paypal" => {
+            // The event's `resource` is the capture or the order. `supplementary_data.related_ids
+            // .order_id` is PayPal's own pointer from a capture back to the order we created — the
+            // id in `plan_checkout_sessions.provider_session_id`.
+            if let Some(resource) = payload.get("resource") {
+                push(resource.get("id"));
+                push(resource.get("custom_id"));
+                if let Some(related) = resource
+                    .get("supplementary_data")
+                    .and_then(|d| d.get("related_ids"))
+                {
+                    push(related.get("order_id"));
+                }
+                if let Some(purchase) = resource
+                    .get("purchase_units")
+                    .and_then(Value::as_array)
+                    .and_then(|u| u.first())
+                {
+                    push(purchase.get("reference_id"));
+                    push(purchase.get("custom_id"));
+                    if let Some(capture) = purchase
+                        .get("payments")
+                        .and_then(|p| p.get("captures"))
+                        .and_then(Value::as_array)
+                        .and_then(|c| c.first())
+                    {
+                        push(capture.get("id"));
+                    }
+                }
+            }
+            for key in ["order_id", "id", "reference_id"] {
+                push(payload.get(key));
+            }
+        }
         _ => {}
     }
 
@@ -168,13 +212,19 @@ fn transaction_id(provider: &str, payload: &Value) -> Option<String> {
     let keys: &[&str] = match provider {
         "stripe" => &["payment_intent", "id"],
         "epi" => &["transaction_id", "payment_id", "id"],
+        "paypal" => &["id"],
         _ => &["transactionid", "transaction_id", "authcode"],
     };
+    // PayPal carries its payload under `resource`, not `data.object`.
+    let resource = payload.get("resource");
     for key in keys {
         if let Some(s) = text(payload.get(*key)) {
             return Some(s);
         }
         if let Some(s) = object.and_then(|o| text(o.get(*key))) {
+            return Some(s);
+        }
+        if let Some(s) = resource.and_then(|o| text(o.get(*key))) {
             return Some(s);
         }
     }

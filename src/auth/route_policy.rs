@@ -1828,13 +1828,18 @@ mod tests {
         }
     }
 
-    /// The self-authenticating exemption must stay ONE path, must never be listed as anonymous, and
-    /// must stay on the key list — otherwise a door that resolves its own credential would either be
-    /// skipped by the boundary while claiming to be public (`/api/mcp` would then read as "open" in
-    /// the census), or lose its own 401 to the middleware's generic body.
+    /// The self-authenticating exemption is a NAMED, SHORT list — each entry resolves its own
+    /// credential and must never be listed as anonymous, and must stay on the key list. A door that
+    /// resolves its own credential would otherwise either be skipped by the boundary while claiming
+    /// to be public (`/api/mcp` would then read as "open" in the census), or lose its own 401 to the
+    /// middleware's generic body. Two doors today: the MCP endpoint, and the sibling-app provisioning
+    /// receiver (migration 293 — it authenticates with the INTERNAL_SYNC_KEY it is handed).
     #[test]
-    fn the_self_authenticating_set_is_one_door_and_is_not_public() {
-        assert_eq!(SELF_AUTHENTICATING_ROUTES, &["/api/mcp"]);
+    fn the_self_authenticating_set_is_named_and_is_not_public() {
+        assert_eq!(
+            SELF_AUTHENTICATING_ROUTES,
+            &["/api/mcp", "/api/internal/provision"]
+        );
         assert!(is_self_authenticating("/api/mcp"));
         assert!(!is_self_authenticating("/api/mcp/x"));
         assert!(!is_self_authenticating("/api/objects"));
@@ -2417,6 +2422,12 @@ mod tests {
     /// `INTERNAL_ROUTES` to the new `DUAL_CREDENTIAL_ROUTES` — no mount added or removed there, and
     /// the 22 root-level mounts are unchanged.
 
+    /// 780 mounted / 758 on `/api**` / 22 root-level (2026-12-11, TWO RAILS AT THE TILL): +2 on
+    /// `/api**` — `POST /api/payment-webhooks/paypal` (the PayPal rail's verified receiver) and
+    /// `GET /api/payment-webhooks/paypal-return` (the browser hop that captures the approved order;
+    /// it seats no plan). Both are public by the same rule the other receivers follow: a provider and
+    /// a returning browser carry no session. Re-measured from the router, never incremented by hand.
+    ///
     /// 778 mounted / 756 on `/api**` / 22 root-level (2026-12-11, THE POWERED-BY BADGE): +3 on
     /// `/api**` — `GET|PUT /api/calendar-host/badge` (an account's own badge switch and read — one
     /// `.route` with two verbs, so two mounts; ARCHITECTURE 4.18, commits a55af25 + f23e020) and
@@ -2455,14 +2466,14 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            778,
+            780,
             "mounted route count moved — update the census in the module docs.\
              The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
              router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
              mounts on 2026-11-25); never pin its total."
         );
         assert_eq!(
-            api, 756,
+            api, 758,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

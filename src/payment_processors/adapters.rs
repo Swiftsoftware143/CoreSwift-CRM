@@ -45,6 +45,7 @@ pub fn default_base(provider: &str) -> &'static str {
         "stripe" => DEFAULT_STRIPE_API,
         "nmi" => DEFAULT_NMI_API,
         "epi" => DEFAULT_EPI_API,
+        "paypal" => DEFAULT_PAYPAL_API,
         _ => DEFAULT_STRIPE_API,
     }
 }
@@ -109,10 +110,21 @@ fn http_client() -> Result<reqwest::Client, AppError> {
         .map_err(|e| AppError::Internal(format!("checkout client: {e}")))
 }
 
+/// What a BUYER may read about the rail that refused. A customer never learns which gateway this
+/// install runs (David, 2026-12-11): a card refusal says "our card processor", PayPal's may say
+/// "PayPal" because PayPal is one of the two ways they chose between. The provider key stays in the
+/// log and in the sale record, never in the sentence.
+pub fn rail_label(provider: &str) -> &'static str {
+    match provider {
+        "paypal" => "PayPal",
+        _ => "our card processor",
+    }
+}
+
 fn unreachable(provider: &str, err: impl std::fmt::Display) -> AppError {
     AppError::FailedDependency(format!(
         "{} could not be reached just now ({err}). Nothing was charged — try again in a moment.",
-        provider_name(provider)
+        rail_label(provider)
     ))
 }
 
@@ -123,14 +135,14 @@ fn refused(provider: &str, status: u16, body: &str) -> AppError {
     tracing::warn!(provider, status, provider_message = %said, "payment provider refused a charge");
     if status == 401 || status == 403 {
         return AppError::ServiceUnavailable(format!(
-            "Card payments are not connected: {} refused this install's key. An operator must paste a \
-             valid key under Integration Center → Payment processors. Nothing was charged.",
-            provider_name(provider)
+            "Payments are not connected: {} refused this account's credentials. An operator must \
+             connect a working payment account before anything can be sold. Nothing was charged.",
+            rail_label(provider)
         ));
     }
     AppError::FailedDependency(format!(
         "{} refused this payment (HTTP {status}): {said}. Nothing was charged.",
-        provider_name(provider)
+        rail_label(provider)
     ))
 }
 
@@ -489,6 +501,315 @@ pub async fn complete_nmi(
     Ok(txn)
 }
 
+/// PayPal's REST host. `provider_keys.base_url` overrides it, exactly as it does for the card
+/// gateways: that seam is what a sandbox account (or this fleet's own proof harness) uses.
+pub const DEFAULT_PAYPAL_API: &str = "https://api-m.paypal.com";
+
+/// PayPal credentials live in `api_key` as `client_id:client_secret` — the one shape PayPal's own
+/// OAuth endpoint accepts. A row that carries anything else is an operator gap, said plainly.
+fn paypal_credentials(slot: &Slot) -> Result<(String, String), AppError> {
+    let (id, secret) = slot.api_key.split_once(':').ok_or_else(|| {
+        AppError::ServiceUnavailable(
+            "PayPal is not connected yet: the credential must be pasted as client_id:client_secret. \
+             Nothing was charged."
+                .to_string(),
+        )
+    })?;
+    let (id, secret) = (id.trim().to_string(), secret.trim().to_string());
+    if id.is_empty() || secret.is_empty() {
+        return Err(AppError::ServiceUnavailable(
+            "PayPal is not connected yet: the credential must be pasted as client_id:client_secret. \
+             Nothing was charged."
+                .to_string(),
+        ));
+    }
+    Ok((id, secret))
+}
+
+/// A short-lived OAuth token, fetched per charge. PayPal's token lasts hours; caching it would mean
+/// holding a live credential in process memory for longer than one sale, which this module refuses
+/// to do for every other provider too.
+async fn paypal_token(slot: &Slot) -> Result<String, AppError> {
+    let (id, secret) = paypal_credentials(slot)?;
+    let url = format!("{}/v1/oauth2/token", api_base(slot));
+    let resp = http_client()?
+        .post(&url)
+        .basic_auth(&id, Some(&secret))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .form(&[("grant_type", "client_credentials")])
+        .send()
+        .await
+        .map_err(|e| unreachable("paypal", e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(refused("paypal", status.as_u16(), &body));
+    }
+    let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    parsed
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            AppError::FailedDependency(
+                "PayPal accepted the credentials but returned no usable token, so nothing was \
+                 charged. Please try again."
+                    .to_string(),
+            )
+        })
+}
+
+/// Step one of the PayPal rail: an ORDER the buyer approves on PayPal's own page.
+///
+/// `intent=CAPTURE` means the money moves on approval; the capture happens on our server when the
+/// buyer comes back (`capture_paypal`), never in the browser. `reference_id` carries OUR row id and
+/// `brand_name` is the seller's own name — the buyer sees no gateway branding beyond PayPal's page.
+async fn paypal_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, AppError> {
+    let token = paypal_token(slot).await?;
+    let body = json!({
+        "intent": "CAPTURE",
+        "purchase_units": [{
+            "reference_id": req.reference.to_string(),
+            "description": req.description,
+            "amount": {
+                "currency_code": req.currency.to_ascii_uppercase(),
+                "value": dollars(req.amount_cents),
+            }
+        }],
+        "application_context": {
+            "brand_name": "CoreSwift",
+            "shipping_preference": "NO_SHIPPING",
+            "user_action": "PAY_NOW",
+            "return_url": req.success_url,
+            "cancel_url": req.cancel_url
+        }
+    });
+    let url = format!("{}/v2/checkout/orders", api_base(slot));
+    let resp = http_client()?
+        .post(&url)
+        .bearer_auth(&token)
+        .header("Prefer", "return=representation")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| unreachable("paypal", e))?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(refused("paypal", status.as_u16(), &text));
+    }
+    let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let order_id = answer
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    let approve = answer
+        .get("links")
+        .and_then(Value::as_array)
+        .and_then(|links| {
+            links
+                .iter()
+                .find(|l| {
+                    matches!(
+                        l.get("rel").and_then(Value::as_str),
+                        Some("approve") | Some("payer-action")
+                    )
+                })
+                .and_then(|l| l.get("href"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_string);
+    match (order_id, approve) {
+        (Some(session_id), Some(url)) => Ok(Charge {
+            provider: "paypal".to_string(),
+            session_id,
+            url,
+            raw: json!({ "id": answer.get("id"), "status": answer.get("status") }),
+        }),
+        _ => Err(AppError::FailedDependency(
+            "PayPal did not return a page to pay on, so nothing was charged. Please try again."
+                .to_string(),
+        )),
+    }
+}
+
+/// Step three of the PayPal rail: turn the buyer's APPROVED order into a real capture.
+///
+/// Called only from the browser's return hop, with the order id this app itself created. It does
+/// NOT seat a plan — PayPal's signed webhook does that (the same contract NMI's step three keeps),
+/// so a replayed return URL can never grant an entitlement.
+pub async fn capture_paypal(
+    slot: &Slot,
+    order_id: &str,
+) -> Result<(String, i64, String), AppError> {
+    let (status, captured_cents, capture_id) = paypal_capture_once(slot, order_id).await?;
+    Ok((status, captured_cents, capture_id))
+}
+
+/// One capture attempt. PayPal answers 422 (`ORDER_ALREADY_CAPTURED`) when a buyer refreshes the
+/// return page; that is not a refusal, so it is read back as the sale it already is.
+async fn paypal_capture_once(
+    slot: &Slot,
+    order_id: &str,
+) -> Result<(String, i64, String), AppError> {
+    let token = paypal_token(slot).await?;
+    let url = format!("{}/v2/checkout/orders/{order_id}/capture", api_base(slot));
+    let resp = http_client()?
+        .post(&url)
+        .bearer_auth(&token)
+        .header("Prefer", "return=representation")
+        .json(&json!({}))
+        .send()
+        .await
+        .map_err(|e| unreachable("paypal", e))?;
+    let code = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !code.is_success() {
+        if code.as_u16() == 422 && text.to_ascii_uppercase().contains("ORDER_ALREADY_CAPTURED") {
+            return paypal_read_order(slot, order_id).await;
+        }
+        return Err(refused("paypal", code.as_u16(), &text));
+    }
+    let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let status = answer
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let capture = answer
+        .get("purchase_units")
+        .and_then(Value::as_array)
+        .and_then(|u| u.first())
+        .and_then(|u| u.get("payments"))
+        .and_then(|p| p.get("captures"))
+        .and_then(Value::as_array)
+        .and_then(|c| c.first());
+    let capture_id = capture
+        .and_then(|c| c.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let cents = capture
+        .and_then(|c| c.get("amount"))
+        .and_then(|a| a.get("value"))
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|v| (v * 100.0).round() as i64)
+        .unwrap_or(0);
+    Ok((status, cents, capture_id))
+}
+
+/// Read an order back (used only for a refresh after capture) and reduce it to the same shape.
+async fn paypal_read_order(slot: &Slot, order_id: &str) -> Result<(String, i64, String), AppError> {
+    let token = paypal_token(slot).await?;
+    let url = format!("{}/v2/checkout/orders/{order_id}", api_base(slot));
+    let resp = http_client()?
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| unreachable("paypal", e))?;
+    let code = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !code.is_success() {
+        return Err(refused("paypal", code.as_u16(), &text));
+    }
+    let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let status = answer
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_uppercase();
+    let capture = answer
+        .get("purchase_units")
+        .and_then(Value::as_array)
+        .and_then(|u| u.first())
+        .and_then(|u| u.get("payments"))
+        .and_then(|p| p.get("captures"))
+        .and_then(Value::as_array)
+        .and_then(|c| c.first());
+    let capture_id = capture
+        .and_then(|c| c.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let cents = capture
+        .and_then(|c| c.get("amount"))
+        .and_then(|a| a.get("value"))
+        .and_then(Value::as_str)
+        .and_then(|v| v.parse::<f64>().ok())
+        .map(|v| (v * 100.0).round() as i64)
+        .unwrap_or(0);
+    Ok((status, cents, capture_id))
+}
+
+/// Verify a PayPal delivery with PAYPAL, not with a shared secret (their published scheme: PayPal
+/// re-signs the transmission and answers whether it is genuine). The tenant's own webhook id is the
+/// missing piece, so a row without one is an operator gap and is refused in words.
+pub async fn verify_paypal_transmission(
+    slot: &Slot,
+    headers: &[(&str, String)],
+    raw_body: &str,
+) -> Result<bool, AppError> {
+    let token = paypal_token(slot).await?;
+    let webhook_id = slot
+        .metadata
+        .get("webhook_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| slot.secret("webhook_id").map(str::to_string))
+        .ok_or_else(|| {
+            AppError::FailedDependency(
+                "This PayPal connection has no webhook id yet, so its payment events cannot be \
+                 verified. Nothing was recorded."
+                    .to_string(),
+            )
+        })?;
+    let field = |name: &str| -> String {
+        headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let event: Value = serde_json::from_str(raw_body).unwrap_or(Value::Null);
+    let body = json!({
+        "auth_algo": field("paypal-auth-algo"),
+        "cert_url": field("paypal-cert-url"),
+        "transmission_id": field("paypal-transmission-id"),
+        "transmission_sig": field("paypal-transmission-sig"),
+        "transmission_time": field("paypal-transmission-time"),
+        "webhook_id": webhook_id,
+        "webhook_event": event,
+    });
+    let url = format!(
+        "{}/v1/notifications/verify-webhook-signature",
+        api_base(slot)
+    );
+    let resp = http_client()?
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| unreachable("paypal", e))?;
+    let code = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !code.is_success() {
+        return Err(refused("paypal", code.as_u16(), &text));
+    }
+    let answer: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    Ok(answer
+        .get("verification_status")
+        .and_then(Value::as_str)
+        .map(|s| s.eq_ignore_ascii_case("SUCCESS"))
+        .unwrap_or(false))
+}
+
 /// Create a payment on the slot's own processor. The only dispatch point in the app.
 pub async fn create_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, AppError> {
     if req.amount_cents <= 0 {
@@ -500,9 +821,10 @@ pub async fn create_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, A
         "stripe" => stripe_charge(slot, req).await,
         "epi" => epi_charge(slot, req).await,
         "nmi" => nmi_charge(slot, req).await,
+        "paypal" => paypal_charge(slot, req).await,
         other => Err(AppError::ServiceUnavailable(format!(
             "{} is not a payment processor this app can charge on. Nothing was charged.",
-            provider_name(other)
+            rail_label(other)
         ))),
     }
 }

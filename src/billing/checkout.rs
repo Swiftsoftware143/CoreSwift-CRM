@@ -36,6 +36,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::models::Claims;
+use crate::billing::rails::{self, Rail};
 use crate::errors::{ApiResult, AppError};
 use crate::payment_processors::adapters::{self, Charge, ChargeRequest};
 use crate::payment_processors::slots;
@@ -78,6 +79,15 @@ pub fn app_url() -> String {
 /// "we are waiting for the processor's confirmation" without trusting anything the buyer carries.
 pub fn return_urls(app_url: &str, reference: Uuid, provider: &str) -> (String, String) {
     let base = app_url.trim_end_matches('/');
+    if provider == "paypal" {
+        // PayPal sends the buyer's browser back with `?token=<order id>&PayerID=…` appended to this
+        // URL. The hop CAPTURES the approved order server-side (that is what moves the money) and
+        // never seats a plan: PayPal's verified webhook does that, exactly as NMI's does.
+        return (
+            format!("{base}/api/payment-webhooks/paypal-return?s={reference}"),
+            format!("{base}/dashboard?checkout=cancelled&rail=paypal"),
+        );
+    }
     if provider == "nmi" {
         // NMI's Three-Step Redirect needs a server hop to complete the sale with the token it issued;
         // that hop is NOT the confirmation (the webhook is), and it charges nothing twice.
@@ -100,6 +110,11 @@ pub struct SessionRequest {
     pub plan_id: Option<Uuid>,
     #[serde(default)]
     pub interval: Option<String>,
+    /// WHICH RAIL the buyer chose at the till: "card" or "paypal". Required — a purchase never
+    /// silently picks a rail, and PayPal is never the default (the card discount is how the
+    /// business recovers card cost, so PayPal pays list).
+    #[serde(default)]
+    pub rail: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -112,7 +127,14 @@ pub struct SessionResponse {
     pub reference: Uuid,
     pub plan: String,
     pub interval: String,
+    /// WHAT IS CHARGED on the chosen rail (card = list − 5%, paypal = list).
     pub amount_cents: i64,
+    /// The list price this purchase was quoted at, and the discount given off it.
+    pub list_cents: i64,
+    pub discount_cents: i64,
+    /// The rail chosen at the till: "card" or "paypal".
+    pub rail: String,
+    /// The processor key that took the money. A back-office fact: the page never prints it.
     pub provider: String,
 }
 
@@ -140,18 +162,13 @@ pub async fn create_session(
 
     // `plans.price_monthly` / `price_yearly` are NUMERIC; the cast is in the SQL because a NUMERIC
     // column decoded into `Option<f64>` fails at DECODE time with a 500.
-    type Row = (
-        Uuid,
-        String,
-        String,
-        Option<f64>,
-        Option<f64>,
-        bool,
-        Option<String>,
-    );
+    // Money is read in CENTS straight from the NUMERIC column (`price × 100`), so the plan price
+    // never passes through a binary float on its way to a charge or a list price.
+    type Row = (Uuid, String, String, bool, Option<String>, i64, i64);
     let plan: Option<Row> = sqlx::query_as(
-        "SELECT id, slug, name, price_monthly::float8, price_yearly::float8, is_active, \
-                payment_processor \
+        "SELECT id, slug, name, is_active, payment_processor, \
+                round(COALESCE(price_monthly, 0) * 100)::bigint, \
+                round(COALESCE(price_yearly, 0) * 100)::bigint \
            FROM plans \
           WHERE ($1::text IS NOT NULL AND slug = $1) OR ($2::uuid IS NOT NULL AND id = $2) \
           LIMIT 1",
@@ -161,7 +178,7 @@ pub async fn create_session(
     .fetch_optional(&s.db)
     .await?;
 
-    let (plan_id, plan_slug, plan_name, monthly, yearly, active, chosen) = plan
+    let (plan_id, plan_slug, plan_name, active, chosen, monthly_cents, yearly_cents) = plan
         .ok_or_else(|| AppError::NotFound("No plan with that slug on this install.".to_string()))?;
 
     if !active {
@@ -171,34 +188,62 @@ pub async fn create_session(
         )));
     }
 
+    // ── THE RAIL IS CHOSEN AT THE TILL ──────────────────────────────────────────────────────────
+    // No cookie, no remembered preference, no default. A purchase that does not say how it is paying
+    // is refused in words, before anything is created.
+    let rail = req.rail.as_deref().and_then(Rail::parse).ok_or_else(|| {
+        AppError::BadRequest(
+            "Choose how you are paying — by card, or with PayPal — then try again. Nothing was \
+                 charged."
+                .to_string(),
+        )
+    })?;
+
     let interval = interval_of(req.interval.as_deref());
-    let cents = amount_cents(monthly, yearly, interval).ok_or_else(|| {
-        AppError::Conflict(format!(
+    // TODAY'S PRICE, in exact cents straight from the NUMERIC column — this is what the card rail
+    // charges and what the list price is derived from.
+    let cents = if interval == "year" {
+        yearly_cents
+    } else {
+        monthly_cents
+    };
+    if cents <= 0 {
+        return Err(AppError::Conflict(format!(
             "The {plan_name} plan has no {} price on this install, so nothing was charged.",
             if interval == "year" {
                 "yearly"
             } else {
                 "monthly"
             }
-        ))
-    })?;
+        )));
+    }
 
-    // ── WHICH PROCESSOR: the plan's own, else the platform's active one ──────────────────────────
-    let provider = match chosen.filter(|p| slots::is_known(p)) {
-        Some(p) => p,
-        None => {
-            let platform = slots::platform_tenant(&s.db).await;
-            let inherited = match platform {
-                Some(p) => slots::active_for(&s.db, p).await.map(|(x, _)| x),
-                None => None,
-            };
-            inherited.ok_or_else(|| {
-                AppError::ServiceUnavailable(format!(
-                    "{}: the {plan_name} plan has no payment processor chosen and the platform has no \
-                     active one. Nothing was charged.",
-                    slots::NOT_SET_UP
-                ))
-            })?
+    // WHAT THIS BUYER PAYS: card = list − 5% (= today's price), paypal = list. One function, one
+    // place, integer cents — `plans.price_monthly` is untouched.
+    let prices = rails::prices_for(rail, cents);
+
+    // ── WHICH PROCESSOR: the rail decides first ─────────────────────────────────────────────────
+    // The PayPal rail is its own slot; a card purchase uses the plan's own card processor, else the
+    // platform's active one. A plan can never name PayPal as its processor (`slots::is_known`).
+    let provider = if rail == Rail::Paypal {
+        slots::PAYPAL.to_string()
+    } else {
+        match chosen.filter(|p| slots::is_known(p)) {
+            Some(p) => p,
+            None => {
+                let platform = slots::platform_tenant(&s.db).await;
+                let inherited = match platform {
+                    Some(p) => slots::active_for(&s.db, p).await.map(|(x, _)| x),
+                    None => None,
+                };
+                inherited.ok_or_else(|| {
+                    AppError::ServiceUnavailable(format!(
+                        "{}: the {plan_name} plan has no payment processor chosen and the platform \
+                         has no active one. Nothing was charged.",
+                        slots::NOT_SET_UP
+                    ))
+                })?
+            }
         }
     };
 
@@ -211,7 +256,8 @@ pub async fn create_session(
     let charge = adapters::create_charge(
         &slot,
         &ChargeRequest {
-            amount_cents: cents,
+            // WHAT THE RAIL CHARGES — the card price (list − 5%) or the list price on PayPal.
+            amount_cents: prices.charged_cents,
             currency: "usd".to_string(),
             description: format!("CoreSwift CRM — {plan_name} ({interval})"),
             reference,
@@ -225,22 +271,29 @@ pub async fn create_session(
 
     // The row exists only AFTER the processor answered, so a refusal leaves nothing behind.
     let recorded: Result<(), sqlx::Error> = sqlx::query(
+        // THE SALE RECORD carries the rail and the discount, not just the amount — so a later
+        // reconciliation can answer "what did this PayPal customer pay, and why".
         "INSERT INTO plan_checkout_sessions \
-             (id, tenant_id, plan_id, provider, provider_session_id, amount_cents, currency, \
-              billing_interval, status, checkout_url, metadata) \
-         VALUES ($1, $2, $3, $4, $5, $6, 'usd', $7, 'pending', $8, $9)",
+             (id, tenant_id, plan_id, provider, rail, provider_session_id, amount_cents, \
+              list_amount_cents, discount_cents, currency, billing_interval, status, checkout_url, \
+              metadata) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'usd', $10, 'pending', $11, $12)",
     )
     .bind(reference)
     .bind(tid)
     .bind(plan_id)
     .bind(&provider)
+    .bind(&provider)
     .bind(&charge.session_id)
-    .bind(cents)
+    .bind(prices.charged_cents)
+    .bind(prices.list_cents)
+    .bind(prices.discount_cents)
     .bind(interval)
     .bind(&charge.url)
     .bind(json!({
         "credential_source": credential_source,
         "plan_slug": plan_slug,
+        "rail": rail.as_str(),
         "provider_answer": charge.raw,
     }))
     .execute(&s.db)
@@ -268,11 +321,14 @@ pub async fn create_session(
         plan_id = %plan_id,
         provider,
         interval,
-        amount_cents = cents,
+        rail = rail.as_str(),
+        list_cents = prices.list_cents,
+        discount_cents = prices.discount_cents,
+        amount_cents = prices.charged_cents,
         provider_session = %charge.session_id,
         credential_source,
         reference = %reference,
-        "payment created by the plan's processor"
+        "payment created at the till"
     );
 
     Ok(Json(SessionResponse {
@@ -281,7 +337,10 @@ pub async fn create_session(
         reference,
         plan: plan_slug,
         interval: interval.to_string(),
-        amount_cents: cents,
+        amount_cents: prices.charged_cents,
+        list_cents: prices.list_cents,
+        discount_cents: prices.discount_cents,
+        rail: rail.as_str().to_string(),
         provider,
     }))
 }
@@ -480,6 +539,112 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
     }
 }
 
+/// `GET /api/payment-webhooks/paypal-return?s=<reference>&token=<order id>&PayerID=…` — PayPal step
+/// three, the twin of `nmi_return`.
+///
+/// The hop CAPTURES the order the buyer approved on PayPal's page (that is the call that moves the
+/// money), using this app's own credential and the order id this app itself created. It never seats a
+/// plan — PayPal's VERIFIED webhook does that — so a replayed return URL grants nothing. A buyer who
+/// refreshes the page is answered as the sale it already is (`ORDER_ALREADY_CAPTURED`).
+pub async fn paypal_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>) -> Response {
+    let app = app_url();
+    let base = app.trim_end_matches('/');
+    let cancelled = format!("{base}/dashboard?checkout=cancelled&rail=paypal");
+    let Some(reference) = q.s.as_deref().and_then(|v| Uuid::parse_str(v).ok()) else {
+        return Redirect::to(&cancelled).into_response();
+    };
+    type Row = (Uuid, String, i64, String, String);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT tenant_id, provider, amount_cents, status, provider_session_id \
+           FROM plan_checkout_sessions WHERE id = $1",
+    )
+    .bind(reference)
+    .fetch_optional(&s.db)
+    .await
+    .unwrap_or(None);
+
+    let Some((tenant_id, provider, amount_cents, status, session_id)) = row else {
+        return Redirect::to(&cancelled).into_response();
+    };
+    if provider != slots::PAYPAL {
+        // Not a PayPal purchase: this row belongs to another rail, which has its own return hop.
+        return Redirect::to(&format!(
+            "{base}/dashboard?checkout=success&session_id={reference}"
+        ))
+        .into_response();
+    }
+    if status != "pending" {
+        return Redirect::to(&format!(
+            "{base}/dashboard?checkout=success&session_id={reference}&rail=paypal"
+        ))
+        .into_response();
+    }
+
+    let Some(order_id) = q.token.clone().filter(|t| !t.trim().is_empty()) else {
+        return Redirect::to(&cancelled).into_response();
+    };
+    if !order_id.trim().eq_ignore_ascii_case(&session_id) {
+        tracing::warn!(reference = %reference, "PayPal return carried an order that is not this payment's");
+        return Redirect::to(&cancelled).into_response();
+    }
+
+    let slot = match slots::resolve_slot(&s.db, tenant_id, slots::PAYPAL).await {
+        Ok((slot, _)) => slot,
+        Err(e) => {
+            tracing::warn!(error = %e, "PayPal return: no PayPal credential to capture the sale");
+            return Redirect::to(&format!(
+                "{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"
+            ))
+            .into_response();
+        }
+    };
+
+    match adapters::capture_paypal(&slot, &order_id).await {
+        Ok((state, captured, capture_id)) if state == "COMPLETED" => {
+            if captured != amount_cents {
+                tracing::warn!(
+                    reference = %reference,
+                    expected = amount_cents,
+                    captured,
+                    "PayPal captured a different amount than the quote — inspect this sale"
+                );
+            }
+            let _ = sqlx::query(
+                "UPDATE plan_checkout_sessions SET provider_transaction_id = $2 \
+                  WHERE id = $1 AND provider_transaction_id IS NULL",
+            )
+            .bind(reference)
+            .bind(&capture_id)
+            .execute(&s.db)
+            .await;
+            tracing::info!(
+                reference = %reference,
+                capture = %capture_id,
+                amount_cents = captured,
+                "PayPal step three captured the sale"
+            );
+            Redirect::to(&format!(
+                "{base}/dashboard?checkout=success&session_id={reference}&rail=paypal"
+            ))
+            .into_response()
+        }
+        Ok((state, _, _)) => {
+            tracing::warn!(reference = %reference, state = %state, "PayPal did not complete the capture");
+            Redirect::to(&format!(
+                "{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"
+            ))
+            .into_response()
+        }
+        Err(e) => {
+            tracing::warn!(reference = %reference, error = %e, "PayPal refused the capture");
+            Redirect::to(&format!(
+                "{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"
+            ))
+            .into_response()
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct ReturnQuery {
     pub s: Option<String>,
@@ -530,6 +695,30 @@ pub async fn session_status(
 #[derive(Debug, Default, Deserialize)]
 pub struct StatusQuery {
     pub session: Option<String>,
+}
+
+/// "Is the PayPal rail open?" — true only when THIS install holds a PayPal credential AND the webhook
+/// id that lets a delivery be verified. Without both, the till offers no PayPal button: a rail that
+/// cannot complete a sale is not offered (David, 2026-12-11).
+pub async fn paypal_ready(db: &sqlx::PgPool) -> bool {
+    let Some(platform) = slots::platform_tenant(db).await else {
+        return false;
+    };
+    let Ok(Some(slot)) = slots::load(db, platform, slots::PAYPAL).await else {
+        return false;
+    };
+    if !slot.configured() || !slot.api_key.contains(':') {
+        return false;
+    }
+    slot.metadata
+        .get("webhook_id")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        || slot
+            .secret("webhook_id")
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
 }
 
 /// "Is any card till wired?" — true only when some processor is both configured and the platform's

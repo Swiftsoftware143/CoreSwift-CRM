@@ -20,8 +20,15 @@ use sqlx::Row;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
-/// The three processors this app can hold, in the order the console shows them.
+/// The card processors this app can hold, in the order the console shows them. A PLAN names one of
+/// these (or none, to inherit the platform's); the PayPal rail is not a card processor and is never
+/// offered as a plan's processor.
 pub const PROVIDERS: [&str; 3] = ["stripe", "nmi", "epi"];
+
+/// The second rail at the till (David, 2026-12-11). It holds its own credentials in the same
+/// `provider_keys` table but is NOT selectable as a plan's card processor: a plan is priced and the
+/// RAIL is chosen per purchase.
+pub const PAYPAL: &str = "paypal";
 
 /// The workspace that holds the PLATFORM's own provider keys (CoreSwift selling CoreSwift). A workspace
 /// with no selection of its own inherits that selection, and a workspace with no key of its own may use
@@ -39,11 +46,17 @@ pub fn is_known(provider: &str) -> bool {
     PROVIDERS.contains(&provider)
 }
 
+/// Every provider a SLOT may exist for: the three card processors plus the PayPal rail.
+pub fn is_known_slot(provider: &str) -> bool {
+    is_known(provider) || provider == PAYPAL
+}
+
 pub fn provider_name(provider: &str) -> &'static str {
     match provider {
         "stripe" => "Stripe",
         "nmi" => "NMI",
         "epi" => "Electronic Payments (EPI)",
+        "paypal" => "PayPal",
         _ => "That payment processor",
     }
 }
@@ -257,11 +270,10 @@ pub async fn resolve_slot(
     tenant_id: Uuid,
     provider: &str,
 ) -> Result<(Slot, &'static str), AppError> {
-    if !is_known(provider) {
-        return Err(AppError::BadRequest(format!(
-            "{} is not a payment processor this app supports. Nothing was charged.",
-            provider_name(provider)
-        )));
+    if !is_known_slot(provider) {
+        return Err(AppError::BadRequest(
+            "That is not a way to pay this app supports. Nothing was charged.".to_string(),
+        ));
     }
     if let Some(platform) = platform_tenant(db).await {
         if let Some(slot) = load(db, platform, provider).await?.filter(Slot::configured) {
@@ -274,11 +286,14 @@ pub async fn resolve_slot(
     {
         return Ok((slot, "workspace"));
     }
-    Err(AppError::ServiceUnavailable(format!(
-        "{NOT_SET_UP}: {} is the chosen processor for this purchase but its keys are missing. Nothing \
-         was charged.",
-        provider_name(provider)
-    )))
+    // A BUYER NEVER LEARNS THE GATEWAY (David, 2026-12-11): the sentence names the RAIL they pressed,
+    // never the processor behind it.
+    Err(AppError::ServiceUnavailable(if provider == PAYPAL {
+        "PayPal is not open on this workspace yet, so no payment was taken. Nothing was charged."
+            .to_string()
+    } else {
+        format!("{NOT_SET_UP}: the card rail has no working credentials. Nothing was charged.")
+    }))
 }
 
 /// The persisted result of a Test connection: `Some(true)` = the last test PASSED, `Some(false)` = it

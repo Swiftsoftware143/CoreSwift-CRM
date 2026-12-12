@@ -109,11 +109,74 @@ pub async fn list_plans(
     // offers a card button only when the answer is yes; the session route names the exact refusal
     // (plan processor unset, untested, or keys missing) the moment a buyer presses it.
     let card_checkout = crate::billing::checkout::any_processor_ready(&s.db).await;
+    // …and does it have the PayPal rail? Two rails, two switches: each is offered only when it can
+    // actually take money (David, 2026-12-11).
+    let paypal_ready = crate::billing::checkout::paypal_ready(&s.db).await;
 
-    Ok(Json(
-        json!({"plans": plans, "total": total, "page": page, "per_page": per_page,
-               "card_checkout": card_checkout}),
-    ))
+    // THE TWO NUMBERS, SIDE BY SIDE. Each priced plan answers with its list price and its card price
+    // in integer cents, derived by `billing::rails` — the page prints arithmetic it was given and
+    // never computes money itself. `plans.price_monthly` is the CARD price (today's price).
+    let cent_rows: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+        "SELECT id, round(COALESCE(price_monthly, 0) * 100)::bigint, \
+                round(COALESCE(price_yearly, 0) * 100)::bigint \
+           FROM plans WHERE ($1 OR is_active = true)",
+    )
+    .bind(include_inactive)
+    .fetch_all(&s.db)
+    .await?;
+    let price_cents: std::collections::HashMap<Uuid, (i64, i64)> = cent_rows
+        .into_iter()
+        .map(|(id, monthly, yearly)| (id, (monthly, yearly)))
+        .collect();
+
+    let mut plans_json = serde_json::to_value(&plans).unwrap_or_else(|_| json!([]));
+    if let Some(rows) = plans_json.as_array_mut() {
+        for row in rows.iter_mut() {
+            let plan_id = row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|v| Uuid::parse_str(v).ok());
+            let Some((monthly_cents, yearly_cents)) =
+                plan_id.and_then(|id| price_cents.get(&id).copied())
+            else {
+                continue;
+            };
+            let month =
+                crate::billing::rails::prices_for(crate::billing::rails::Rail::Card, monthly_cents);
+            let year =
+                crate::billing::rails::prices_for(crate::billing::rails::Rail::Card, yearly_cents);
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert(
+                    "pricing".to_string(),
+                    json!({
+                        "monthly": {
+                            "list_cents": month.list_cents,
+                            "card_cents": month.charged_cents,
+                            "discount_cents": month.discount_cents,
+                        },
+                        "yearly": {
+                            "list_cents": year.list_cents,
+                            "card_cents": year.charged_cents,
+                            "discount_cents": year.discount_cents,
+                        },
+                    }),
+                );
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "plans": plans_json,
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "card_checkout": card_checkout,
+        "rails": {
+            "card": {"available": card_checkout},
+            "paypal": {"available": paypal_ready},
+        },
+        "discount_copy": crate::billing::rails::CARD_DISCOUNT_COPY,
+    })))
 }
 
 /// POST /api/billing/plans — Create a plan (admin only)

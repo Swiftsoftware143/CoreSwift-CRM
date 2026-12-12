@@ -8,6 +8,7 @@ pub mod credits;
 pub mod handlers;
 pub mod lines;
 pub mod models;
+pub mod rails;
 pub mod readiness;
 pub mod revenue;
 

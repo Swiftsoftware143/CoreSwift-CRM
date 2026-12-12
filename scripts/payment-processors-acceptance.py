@@ -157,12 +157,20 @@ def main() -> int:
 
     # ── 4. checkout refuses in words, and writes nothing ────────────────────────────────────────────
     before_plans = int(db.one(f"SELECT count(*) FROM tenant_plans WHERE tenant_id='{a['tenant']}'"))
+    # A PURCHASE NAMES ITS RAIL (2026-12-11): "card" or "paypal", chosen at the till. This probe is
+    # about the missing-processor refusal on the CARD rail, so it says so.
     st, body = http("POST", f"{base}/api/billing/checkout/session",
-                    {"plan_slug": paid_plan, "interval": "month"}, token)
+                    {"plan_slug": paid_plan, "interval": "month", "rail": "card"}, token)
     sentence = json.dumps(body)
     after_plans = int(db.one(f"SELECT count(*) FROM tenant_plans WHERE tenant_id='{a['tenant']}'"))
     check("checkout with no processor chosen refuses in words", st == 503 and
           "Payments are not set up for this workspace yet" in sentence, f"status={st} body={sentence[:160]}")
+    # And a purchase that names NO rail is refused before anything is priced, from either side.
+    st_norail, body_norail = http("POST", f"{base}/api/billing/checkout/session",
+                                  {"plan_slug": paid_plan, "interval": "month"}, token)
+    check("checkout with no rail chosen refuses in words",
+          st_norail == 400 and "Choose how you are paying" in json.dumps(body_norail),
+          f"status={st_norail} body={json.dumps(body_norail)[:160]}")
     check("the refusal created no plan row and no webhook/order evidence",
           before_plans == after_plans and events(a["tenant"], "stripe") == 0,
           f"plans {before_plans}->{after_plans}")

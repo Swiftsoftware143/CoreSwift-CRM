@@ -1304,6 +1304,9 @@ async function payByCard(idx, btn) {
   const plans = window.__csUpgradePlans || [];
   const p = plans[idx];
   if (!p) return;
+  // WHICH RAIL (David, 2026-12-11): the button pressed says it. Never a remembered preference, and
+  // never a default that quietly picks PayPal.
+  const rail = (btn && btn.getAttribute('data-pay-rail') === 'paypal') ? 'paypal' : 'card';
   const note = document.querySelector('[data-pay-note="' + idx + '"]');
   const wantYearly = !!(btn && btn.getAttribute('data-pay-interval') === 'year');
   const interval = wantYearly ? 'yearly' : 'monthly';
@@ -1316,7 +1319,7 @@ async function payByCard(idx, btn) {
   if (note) { note.style.display = 'none'; note.textContent = ''; }
   try {
     const d = await API.call('POST', '/billing/checkout/session',
-      { plan_slug: p.slug || '', interval: interval });
+      { plan_slug: p.slug || '', interval: interval, rail: rail });
     const url = d && typeof d.url === 'string' ? d.url.trim() : '';
     if (!url) { say('The checkout did not return a payment page, so nothing was charged. Press "Request this plan" and our team will take it from here.'); return; }
     // The provider's own page. A redirect that the browser refuses (a bad URL) must never leave the
@@ -1340,6 +1343,13 @@ async function openUpgradeModal() {
     // checkout straight from the plan row. True means every active paid tier can be paid for by
     // card without the operator pasting a hosted link anywhere, so the card door is offered.
     const cardCheckout = !!(plansRes && plansRes.card_checkout);
+    // Two rails, two switches (David, 2026-12-11). `rails` says which can take money right now; the
+    // prices arrive in cents, so this file never computes a price.
+    const rails = (plansRes && plansRes.rails) || {};
+    const cardRail = !!(rails.card && rails.card.available) || cardCheckout;
+    const paypalRail = !!(rails.paypal && rails.paypal.available);
+    const discountCopy = (plansRes && plansRes.discount_copy) || '5% off when you pay by card';
+    const cents = (c) => { const n = Number(c); return isFinite(n) ? '$' + (n / 100).toFixed(2) : '$0.00'; };
     // The Inbox door ($1/mo, $10/yr): a STANDALONE plan, not a rung of the CRM ladder. It ships
     // inactive until a payment page exists, so `GET /plans` (active only) never returns it — the
     // console still has to SHOW it, with its own annual price and a request path, or the receive-only
@@ -1380,11 +1390,22 @@ async function openUpgradeModal() {
       // with a button that cannot work. Free is included with every account (Cancel subscription is
       // the door back to it), so a $0 card says that instead of asking.
       const priced = (Number(p.price_monthly) || 0) > 0 || yearly > 0;
+      // THE TWO NUMBERS, SIDE BY SIDE (David, 2026-12-11): the card price (list − 5%) and the list
+      // price PayPal pays, both printed before any payment page opens.
+      const pr = (p.pricing && typeof p.pricing === 'object') ? p.pricing : {};
+      const mPr = pr.monthly || null;
+      const yPr = pr.yearly || null;
+      const monthCard = mPr ? Number(mPr.card_cents) || 0 : Math.round(price * 100);
+      const monthList = mPr ? Number(mPr.list_cents) || monthCard : monthCard;
+      const yearCard = yPr ? Number(yPr.card_cents) || 0 : (yearly > 0 ? yearly * 100 : 0);
+      const yearList = yPr ? Number(yPr.list_cents) || yearCard : yearCard;
       const priceLine = isInbox
         ? `${price}<span>/mo</span><div style="font-size:12px;opacity:.75;margin-top:2px">$${p.price_yearly || 10}/yr — two months free</div>`
-        : `${price}<span>/mo</span>` + (yearly > 0
-            ? `<div style="font-size:12px;opacity:.75;margin-top:2px">or $${yearly}/yr — two months free</div>`
-            : '');
+        : `${cents(monthCard)}<span>/mo by card</span>`
+            + `<div style="font-size:12px;opacity:.75;margin-top:2px">list ${cents(monthList)} — ${escapeHtml(discountCopy)} · ${cents(monthList)}/mo with PayPal</div>`
+            + (yearly > 0
+              ? `<div style="font-size:12px;opacity:.75;margin-top:2px">or ${cents(yearCard)}/yr by card — list ${cents(yearList)}</div>`
+              : '');
       plansHtml += `<div class="plan-card${isCurrent?' current':''}">
         ${isCurrent ? '<span class="badge badge-primary plan-badge">Current</span>' : ''}
         <div class="plan-name">${escapeHtml(p.name)}</div>
@@ -1398,12 +1419,17 @@ async function openUpgradeModal() {
             + (yearly > 0
               ? `<button class="btn btn-secondary btn-sm" data-request-plan="${i}" data-pay-interval="year" style="margin-top:8px;display:inline-block">Request yearly — $${yearly}/yr</button>`
               : ''))}
-        ${(!isCurrent && p.is_active !== false && cardCheckout
-            && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0))
-          ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" style="margin-top:8px;display:inline-block">Pay by card</button>`
-          : ''}
-        ${(!isCurrent && p.is_active !== false && cardCheckout && yearly > 0)
-          ? `<button class="btn btn-secondary btn-sm" data-card-pay="${i}" data-pay-interval="year" style="margin-top:8px;display:inline-block">Pay yearly — $${yearly}</button>`
+        ${(!isCurrent && p.is_active !== false && priced && (cardRail || paypalRail))
+          ? `<div style="margin-top:8px">`
+            + (cardRail ? `<button class="btn btn-primary btn-sm" data-card-pay="${i}" data-pay-rail="card">Credit card — ${cents(monthCard)}/mo</button>` : '')
+            + (paypalRail ? ` <button class="btn btn-secondary btn-sm" data-card-pay="${i}" data-pay-rail="paypal">PayPal — ${cents(monthList)}/mo</button>` : '')
+            + `</div>`
+            + (yearCard > 0
+              ? `<div style="margin-top:6px">`
+                + (cardRail ? `<button class="btn btn-ghost btn-sm" data-card-pay="${i}" data-pay-rail="card" data-pay-interval="year">Credit card — ${cents(yearCard)}/yr</button>` : '')
+                + (paypalRail ? ` <button class="btn btn-ghost btn-sm" data-card-pay="${i}" data-pay-rail="paypal" data-pay-interval="year">PayPal — ${cents(yearList)}/yr</button>` : '')
+                + `</div>`
+              : '')
           : ''}
         <div data-pay-note="${i}" style="display:none;font-size:12px;color:var(--text-secondary);margin-top:6px"></div>
         ${(!isCurrent && p.is_active === false)
@@ -1444,8 +1470,8 @@ async function openUpgradeModal() {
         && ((Number(p.price_monthly) || 0) > 0 || (Number(p.price_yearly) || 0) > 0);
     });
     plansHtml += '<p style="color:var(--text-secondary);font-size:13px;margin-top:14px;text-align:center">'
-      + (cardDoor
-        ? '<strong>Pay by card</strong> takes you to our secure card checkout for the plan you picked, and your account is switched onto that plan once the payment lands. Prefer to pay another way, or want our team to do it? Press <strong>Request this plan</strong>.'
+      + (cardDoor || paypalRail
+        ? 'Pay by card and you pay the lower price — ' + escapeHtml(discountCopy) + '. PayPal pays the list price. Both prices are shown before you pay, both pages are secure, and your account is switched onto the plan once the payment lands. Prefer our team to do it? Press <strong>Request this plan</strong>.'
         : 'Plan changes are made by CoreSwift for your account. Press <strong>Request this plan</strong> \u2014 or <strong>Request yearly</strong> where the annual price is shown \u2014 and it reaches our team with the price you picked.')
       + '</p>';
     plansHtml += '<p id="planRequestNote" data-plan-request-note style="display:none;color:var(--success);font-size:13px;margin-top:8px;text-align:center"></p>';

@@ -34,6 +34,15 @@ pub fn router(state: AppState) -> axum::Router<AppState> {
         .route("/stripe", post(stripe))
         .route("/nmi", post(nmi))
         .route("/epi", post(epi))
+        // The PayPal rail (David, 2026-12-11). Verified with PAYPAL's own API, because PayPal does not
+        // share an HMAC secret: the receiver asks PayPal whether the transmission is genuine.
+        .route("/paypal", post(paypal))
+        // PayPal's browser return hop: captures the approved order (moves the money). It never seats a
+        // plan — the verified receiver above does that.
+        .route(
+            "/paypal-return",
+            axum::routing::get(crate::billing::checkout::paypal_return),
+        )
         // NMI's Three-Step Redirect sends the buyer's BROWSER back here with the token it issued; this is
         // the only provider hop that needs our server, and it never seats a plan (the signed receiver
         // above does that). Public for the same reason the receivers are.
@@ -412,6 +421,240 @@ pub async fn nmi(State(state): State<AppState>, headers: HeaderMap, body: Bytes)
 /// `POST /api/billing/webhooks/epi`
 pub async fn epi(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     receive(&state, "epi", &EPI, &headers, &body).await
+}
+
+/// The money step for a delivery that has ALREADY verified: record it once, then apply it. A replay
+/// is refused here, before `fulfil` can see it, and `fulfil` is guarded on pending/unpaid as well.
+async fn settle_verified(
+    state: &AppState,
+    tenant_id: Uuid,
+    provider: &str,
+    payload: &Value,
+    event_id: Option<&str>,
+    event_type: Option<&str>,
+    replay_key: Option<&str>,
+) -> Response {
+    match slots::record_event(
+        &state.db, tenant_id, provider, event_id, event_type, replay_key, payload,
+    )
+    .await
+    {
+        Ok(true) => {
+            let outcome = match crate::payment_processors::fulfil::after_verified(
+                state, tenant_id, provider, payload,
+            )
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    tracing::error!(
+                        tenant = %tenant_id,
+                        provider,
+                        error = %e,
+                        "a verified payment could not be applied — an operator must check this event"
+                    );
+                    return reply(
+                        StatusCode::OK,
+                        json!({
+                            "received": true,
+                            "provider": provider,
+                            "event": event_id,
+                            "type": event_type,
+                            "recorded": true,
+                            "fulfilment": "failed",
+                            "error": "the payment verified but could not be applied — see the server log",
+                        }),
+                    );
+                }
+            };
+            tracing::info!(
+                tenant = %tenant_id,
+                provider,
+                event = event_id.unwrap_or("(no id)"),
+                event_type = event_type.unwrap_or("(no type)"),
+                fulfilment = outcome.as_str(),
+                "payment webhook verified and applied"
+            );
+            reply(
+                StatusCode::OK,
+                json!({
+                    "received": true,
+                    "provider": provider,
+                    "event": event_id,
+                    "type": event_type,
+                    "recorded": true,
+                    "fulfilment": outcome.as_str(),
+                }),
+            )
+        }
+        Ok(false) => refuse(
+            StatusCode::CONFLICT,
+            provider,
+            "This exact delivery was already received and recorded; it was refused as a replay. \
+             Nothing was recorded twice.",
+            "replay",
+        ),
+        Err(e) => {
+            tracing::error!(provider, error = %e, "payment webhook: could not record a verified event");
+            refuse(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                provider,
+                "The delivery verified but could not be recorded just now. Nothing about money changed.",
+                "record_failed",
+            )
+        }
+    }
+}
+
+/// `POST /api/payment-webhooks/paypal` — the PayPal rail's receiver.
+///
+/// PayPal does not sign with a secret this app holds; it signs the TRANSMISSION and publishes an API
+/// (`verify-webhook-signature`) that answers whether that signature is genuine. So verification here is
+/// one authenticated call per candidate workspace, and the delivery is refused unless PayPal says
+/// SUCCESS. A workspace with no PayPal row, or a row with no webhook id, verifies nothing.
+async fn paypal(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let provider = "paypal";
+    if body.len() > MAX_BODY {
+        return refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            provider,
+            "The delivery is larger than this receiver accepts, so it was refused unread. Nothing was recorded.",
+            "body_too_large",
+        );
+    }
+    let raw = String::from_utf8_lossy(&body).to_string();
+    let names = [
+        "paypal-auth-algo",
+        "paypal-cert-url",
+        "paypal-transmission-id",
+        "paypal-transmission-sig",
+        "paypal-transmission-time",
+    ];
+    let hdrs: Vec<(&str, String)> = names
+        .iter()
+        .map(|name| {
+            (
+                *name,
+                headers
+                    .get(*name)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    if hdrs
+        .iter()
+        .all(|(name, value)| *name != "paypal-transmission-id" || value.trim().is_empty())
+    {
+        return refuse(
+            StatusCode::UNAUTHORIZED,
+            provider,
+            "The delivery carried no PayPal signature headers, so it was refused unverified. \
+             Nothing was recorded.",
+            "unsigned",
+        );
+    }
+
+    let tenants: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT tenant_id FROM provider_keys \
+          WHERE provider = 'paypal' AND COALESCE(is_active, true)",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    if tenants.is_empty() {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            provider,
+            "PayPal is not connected on this install, so nothing could verify this delivery. \
+             Nothing was recorded.",
+            "no_paypal_slot",
+        );
+    }
+
+    let mut matched: Option<Uuid> = None;
+    let mut last_error: Option<String> = None;
+    for tenant_id in tenants {
+        let Some(slot) = slots::load(&state.db, tenant_id, provider)
+            .await
+            .ok()
+            .flatten()
+            .filter(|s| s.configured())
+        else {
+            continue;
+        };
+        match crate::payment_processors::adapters::verify_paypal_transmission(&slot, &hdrs, &raw)
+            .await
+        {
+            Ok(true) => {
+                matched = Some(tenant_id);
+                break;
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "PayPal could not verify a delivery for one workspace");
+                last_error = Some(e.to_string());
+            }
+        }
+    }
+
+    let Some(tenant_id) = matched else {
+        if let Some(error) = last_error {
+            return refuse(
+                StatusCode::FAILED_DEPENDENCY,
+                provider,
+                &format!(
+                    "PayPal could not be asked to verify this delivery ({error}), so it was refused. \
+                     Nothing was recorded."
+                ),
+                "not_verifiable",
+            );
+        }
+        return refuse(
+            StatusCode::UNAUTHORIZED,
+            provider,
+            "PayPal did not confirm this delivery's signature, so it was refused. Nothing was recorded.",
+            "bad_signature",
+        );
+    };
+
+    let slot_live = slots::load(&state.db, tenant_id, provider)
+        .await
+        .ok()
+        .flatten()
+        .map(|slot| slot.is_active)
+        .unwrap_or(false);
+    if !slot_live {
+        return refuse(
+            StatusCode::CONFLICT,
+            provider,
+            "PayPal is switched off on this workspace, so its payment events are refused. Even a \
+             genuine delivery changes nothing until it is switched back on.",
+            "processor_off",
+        );
+    }
+
+    let payload: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let event_id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let event_type = payload
+        .get("event_type")
+        .or_else(|| payload.get("type"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    settle_verified(
+        &state,
+        tenant_id,
+        provider,
+        &payload,
+        event_id.as_deref(),
+        event_type.as_deref(),
+        event_id.as_deref(),
+    )
+    .await
 }
 
 #[cfg(test)]
