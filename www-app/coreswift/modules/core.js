@@ -683,6 +683,43 @@ function showApp() {
   loadWorkspaces();
   loadNotifCount();
   startNotifPoll();
+  showCheckoutReceipt();
+}
+
+// ── THE RECEIPT ON THE WAY BACK FROM A PAYMENT ────────────────────────────────────────────────
+// The return hop sends the buyer to ?checkout=success|failed|cancelled&session_id=<our reference>
+// (&rail=card|paypal). The page reads the sale back from the server — what was charged, the list
+// price, the discount and the rail — and never names the gateway (a back-office fact, David
+// 2026-12-11). The rail is in the query string because it is the buyer's OWN choice on this page;
+// it is never stored, so the next purchase starts with the same two buttons.
+async function showCheckoutReceipt() {
+  let q;
+  try { q = new URLSearchParams(window.location.search); } catch (_) { return; }
+  const outcome = q.get('checkout');
+  if (!outcome) return;
+  const railWord = (r) => (r === 'paypal' ? 'PayPal' : 'card');
+  if (outcome === 'cancelled') {
+    toast('Payment cancelled — nothing was charged.', 'info');
+    return;
+  }
+  const session = q.get('session_id');
+  if (!session) { toast(outcome === 'failed' ? 'The payment did not go through. Nothing was charged.' : 'Payment received.', outcome === 'failed' ? 'error' : 'success'); return; }
+  try {
+    const r = await API.call('GET', '/billing/checkout/status?session=' + encodeURIComponent(session));
+    const money = (c) => '$' + (Number(c || 0) / 100).toFixed(2);
+    if (r && r.confirmed) {
+      const off = Number(r.discount_cents || 0) > 0
+        ? ' — ' + money(r.discount_cents) + ' off the ' + money(r.list_cents) + ' list price' : '';
+      toast('Paid ' + money(r.amount_cents) + ' by ' + railWord(r.rail) + off + '.', 'success');
+    } else {
+      toast('We have not had the confirmation for the ' + money(r && r.amount_cents) + ' payment by '
+        + railWord(r && r.rail) + ' yet — it will show as paid as soon as it is confirmed.', 'info');
+    }
+  } catch (_) {
+    toast(outcome === 'failed' ? 'The payment did not go through. Nothing was charged.'
+      : 'Payment received — the receipt will appear on this screen once it is confirmed.',
+      outcome === 'failed' ? 'error' : 'success');
+  }
 }
 
 // Sidebar

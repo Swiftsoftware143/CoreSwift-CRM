@@ -171,38 +171,74 @@ pub async fn load(
     }))
 }
 
+/// The PLATFORM tenant id — the workspace whose plans this install sells.
+///
+/// CROSS-TENANT BY DESIGN, and therefore read under the SERVICE scope: a buyer's request is scoped
+/// to the buyer's own workspace (`app.tenant_id`), and `tenants` is behind RLS, so a tenant-scoped
+/// session sees NO row here. Without the service scope this answered `None` for every real buyer,
+/// which silently switched both rails off exactly when a customer was at the till (measured
+/// 2026-12-12 by scripts/dual-rail-paypal-stub-proof.py with a PayPal slot configured).
 pub async fn platform_tenant(db: &sqlx::PgPool) -> Option<Uuid> {
-    sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE slug = $1 LIMIT 1")
-        .bind(PLATFORM_TENANT_SLUG)
-        .fetch_optional(db)
+    crate::tenant_context::service(async move {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM tenants WHERE slug = $1 LIMIT 1")
+            .bind(PLATFORM_TENANT_SLUG)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+    })
+    .await
+}
+
+/// The processor the PLATFORM chose, read in the service scope (see [`platform_tenant`]).
+pub async fn platform_active(db: &sqlx::PgPool) -> Option<String> {
+    let platform = platform_tenant(db).await?;
+    crate::tenant_context::service(chosen_for(db, platform)).await
+}
+
+/// The PLATFORM's own slot for one processor, read in the service scope.
+///
+/// Deliberately narrow: one provider, the operator's row, nothing else. A caller in a tenant
+/// request cannot see this row without it, which is why the platform fallback never resolved.
+pub async fn load_platform(db: &sqlx::PgPool, provider: &str) -> Option<Slot> {
+    let platform = platform_tenant(db).await?;
+    crate::tenant_context::service(load(db, platform, provider))
         .await
         .ok()
         .flatten()
 }
 
+/// Which processors the PLATFORM has proved with a Test connection, read in the service scope.
+pub async fn tested_processors_platform(db: &sqlx::PgPool) -> Vec<String> {
+    let Some(platform) = platform_tenant(db).await else {
+        return Vec::new();
+    };
+    crate::tenant_context::service(tested_processors(db, platform)).await
+}
+
+/// The processor one workspace chose for itself (no fallback). `None` = it never chose.
+async fn chosen_for(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT active_provider FROM payment_processor_settings WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .map(|p| p.trim().to_ascii_lowercase())
+    .filter(|p| is_known(p))
+}
+
 /// The processor this workspace chose, falling back to the platform's own choice. `None` = nobody chose.
 pub async fn active_for(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<(String, &'static str)> {
-    async fn chosen(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<String> {
-        sqlx::query_scalar::<_, String>(
-            "SELECT active_provider FROM payment_processor_settings WHERE tenant_id = $1",
-        )
-        .bind(tenant_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-        .map(|p| p.trim().to_ascii_lowercase())
-        .filter(|p| is_known(p))
-    }
-
-    if let Some(p) = chosen(db, tenant_id).await {
+    if let Some(p) = chosen_for(db, tenant_id).await {
         return Some((p, "workspace"));
     }
-    let platform = platform_tenant(db).await?;
-    if platform == tenant_id {
+    if platform_tenant(db).await == Some(tenant_id) {
         return None;
     }
-    chosen(db, platform).await.map(|p| (p, "platform"))
+    platform_active(db).await.map(|p| (p, "platform"))
 }
 
 /// The one answer a checkout needs: WHICH processor, and the credential that will be used.
@@ -240,10 +276,7 @@ pub async fn resolve_for_checkout(
 
     if let Some(platform) = platform_tenant(db).await {
         if platform != tenant_id {
-            if let Some(slot) = load(db, platform, &provider)
-                .await?
-                .filter(Slot::configured)
-            {
+            if let Some(slot) = load_platform(db, &provider).await.filter(Slot::configured) {
                 return Ok(Resolved {
                     provider,
                     slot,
@@ -275,10 +308,8 @@ pub async fn resolve_slot(
             "That is not a way to pay this app supports. Nothing was charged.".to_string(),
         ));
     }
-    if let Some(platform) = platform_tenant(db).await {
-        if let Some(slot) = load(db, platform, provider).await?.filter(Slot::configured) {
-            return Ok((slot, "platform"));
-        }
+    if let Some(slot) = load_platform(db, provider).await.filter(Slot::configured) {
+        return Ok((slot, "platform"));
     }
     if let Some(slot) = load(db, tenant_id, provider)
         .await?

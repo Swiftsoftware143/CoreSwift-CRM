@@ -116,14 +116,15 @@ def main() -> int:
     db = Db()
 
     # ── a probe workspace, minted the way the other acceptance scripts do ─────────────────────────
-    tid = db.one(
-        "WITH t AS (INSERT INTO tenants (name, slug, probe_harness) "
-        f"VALUES ('Rail Probe {stamp}', 'probe-rail-{stamp}', '{HARNESS}') RETURNING id), "
-        f"u AS (INSERT INTO users (tenant_id, email, password_hash, name) "
-        f"SELECT id, 'probe-rail-{stamp}@example.invalid', 'x', 'Rail Probe' FROM t RETURNING tenant_id) "
-        "SELECT id FROM t")
+    tid = str(uuid.uuid4())
+    uid = str(uuid.uuid4())
+    db.sql("SET app.service='on'; INSERT INTO tenants (id, name, slug, probe_harness) VALUES "
+           f"('{tid}', 'Rail Probe {stamp}', 'probe-rail-{stamp}', '{HARNESS}') RETURNING id")
+    db.sql("SET app.service='on'; INSERT INTO users (id, tenant_id, email, password_hash, name) VALUES "
+           f"('{uid}', '{tid}', 'probe-rail-{stamp}@example.invalid', 'x', 'Rail Probe') RETURNING id")
+    # Registered for cleanup the moment it exists: a run that dies mid-way still leaves the id in
+    # this list for the cleanup leg, and the residue check below fails loudly if a delete is missed.
     CREATED_TENANTS.append(tid)
-    uid = db.one(f"SELECT id FROM users WHERE tenant_id='{tid}' LIMIT 1")
     token = jwt(db.secret, uid, tid)
 
     # ── 1. both prices, before any payment ──────────────────────────────────────────────────────
@@ -162,7 +163,11 @@ def main() -> int:
           all(w not in body_text for w in ("surcharge", "card fee", "convenience fee", "processing fee")))
 
     # ── 2 + 3. a purchase must name its rail, and an unready rail takes no money ────────────────
-    plan_slug = (priced[0].get("slug") if priced else "")
+    # The till under test is the monthly one: pick a plan that is actually on sale monthly, so a
+    # free (or yearly-only) plan cannot answer "no monthly price" in place of the rail refusal.
+    buyable = [p for p in priced if isinstance(((p.get("pricing") or {}).get("monthly")), dict)
+               and int(((p.get("pricing") or {}).get("monthly") or {}).get("card_cents") or 0) > 0]
+    plan_slug = (buyable[0].get("slug") if buyable else "")
     before = int(db.one(f"SELECT count(*) FROM plan_checkout_sessions WHERE tenant_id='{tid}'"))
 
     st, body = http("POST", f"{base}/api/billing/checkout/session",
@@ -233,6 +238,51 @@ def main() -> int:
         f"SELECT count(*) FROM plan_checkout_sessions WHERE tenant_id='{tid}'"))
     check("the constraint probes left no row behind", residue == 0, f"{residue} row(s)")
 
+    # ── 4b. THE RECEIPT the buyer reads back (the invoice clause) ───────────────────────────────
+    # A sale that happened is read back through the buyer's own route: the rail they pressed and
+    # what that rail charged. Two sales are planted on the probe workspace — one card, one PayPal —
+    # and the receipt must name the RAIL, never the gateway (`rail` stores nmi/edi/stripe/paypal).
+    def plant(rail_col: str, charged: int, lista: int, disc: int) -> str:
+        sid = str(uuid.uuid4())
+        db.sql(
+            "BEGIN; SET LOCAL app.service='on'; INSERT INTO plan_checkout_sessions "
+            "(id, tenant_id, plan_id, provider, rail, provider_session_id, amount_cents, "
+            " list_amount_cents, discount_cents, status, paid_at) VALUES "
+            f"('{sid}', '{tid}', '{plan_id}', '{rail_col}', '{rail_col}', 'probe-receipt-{stamp}', "
+            f"{charged}, {lista}, {disc}, 'paid', NOW()); COMMIT;")
+        return sid
+
+    card_sid = plant("nmi", 2900, 3053, 153)
+    pp_sid = plant("paypal", 3053, 3053, 0)
+    st, card_receipt = http("GET", f"{base}/api/billing/checkout/status?session={card_sid}", token=token)
+    check("the receipt reads back a card sale", st == 200, f"status={st}")
+    check("the receipt says the CARD rail, never the gateway",
+          card_receipt.get("rail") == "card" and "nmi" not in json.dumps(card_receipt).lower(),
+          json.dumps(card_receipt)[:200])
+    check("the receipt carries charged, list and discount",
+          (card_receipt.get("amount_cents"), card_receipt.get("list_cents"),
+           card_receipt.get("discount_cents")) == (2900, 3053, 153),
+          json.dumps(card_receipt)[:200])
+    check("the receipt carries NO provider field",
+          "provider" not in json.dumps(card_receipt).lower(), json.dumps(card_receipt)[:160])
+    st, pp_receipt = http("GET", f"{base}/api/billing/checkout/status?session={pp_sid}", token=token)
+    check("the receipt reads back a PayPal sale at the full list, no discount",
+          st == 200 and pp_receipt.get("rail") == "paypal"
+          and pp_receipt.get("amount_cents") == 3053 and pp_receipt.get("discount_cents") == 0,
+          json.dumps(pp_receipt)[:200])
+    # Another workspace's sale is invisible to its neighbour: a REAL second probe workspace, with its
+    # own owner, asking for this sale by id gets "not found" (the receipt is tenant-gated).
+    tid2 = str(uuid.uuid4())
+    uid2 = str(uuid.uuid4())
+    db.sql("SET app.service='on'; INSERT INTO tenants (id, name, slug, probe_harness) VALUES "
+           f"('{tid2}', 'Rail Neighbour {stamp}', 'probe-rail-nb-{stamp}', '{HARNESS}') RETURNING id")
+    db.sql("SET app.service='on'; INSERT INTO users (id, tenant_id, email, password_hash, name) VALUES "
+           f"('{uid2}', '{tid2}', 'probe-rail-nb-{stamp}@example.invalid', 'x', 'Rail Neighbour') RETURNING id")
+    CREATED_TENANTS.append(tid2)
+    st, _ = http("GET", f"{base}/api/billing/checkout/status?session={card_sid}",
+                 token=jwt(db.secret, uid2, tid2))
+    check("a sale is readable only by its own workspace", st == 404, f"status={st}")
+
     # ── 5. the shipped console copy ─────────────────────────────────────────────────────────────
     banned = ("surcharge", "card fee", "convenience fee", "processing fee")
     for rel in ("www-app/coreswift/modules/billing.js", "www-app/coreswift/modules/core.js"):
@@ -246,9 +296,17 @@ def main() -> int:
               "5% off when you pay by card" in text or "discount_copy" in text)
 
     # ── cleanup ─────────────────────────────────────────────────────────────────────────────────
+    # USERS FIRST: `users.tenant_id` is a RESTRICT foreign key, so deleting the tenant alone fails
+    # and — with the failure swallowed — leaves a probe workspace behind on every run (measured
+    # 2026-12-12: three probe tenants from three runs). The residue is then ASSERTED, not hoped for.
     for probe in CREATED_TENANTS:
-        db.sql(f"SET app.service='on'; DELETE FROM tenants WHERE id='{probe}' AND "
-               f"probe_harness='{HARNESS}'", expect_error=True)
+        db.sql(f"SET app.service='on'; DELETE FROM plan_checkout_sessions WHERE tenant_id='{probe}'")
+        db.sql(f"SET app.service='on'; DELETE FROM users WHERE tenant_id='{probe}'")
+        db.sql(f"SET app.service='on'; DELETE FROM tenants WHERE id='{probe}' "
+               f"AND probe_harness='{HARNESS}'")
+    left = int(db.one(f"SELECT count(*) FROM tenants WHERE probe_harness='{HARNESS}' "
+                      f"AND id IN ({','.join(chr(39) + p + chr(39) for p in CREATED_TENANTS) or 'NULL'})"))
+    check("the probe workspace is gone (no residue)", left == 0, f"{left} left")
     print()
     if FAILED:
         print(f"{len(FAILED)} check(s) FAILED: " + "; ".join(FAILED))

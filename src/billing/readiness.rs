@@ -95,30 +95,20 @@ pub async fn payment_readiness(
     .fetch_all(&s.db)
     .await?;
 
-    let platform = slots::platform_tenant(&s.db).await;
-    let platform_active = match platform {
-        Some(t) => slots::active_for(&s.db, t).await.map(|(p, _)| p),
-        None => None,
-    };
-    let (tested, configured) = match platform {
-        Some(t) => {
-            let tested = slots::tested_processors(&s.db, t).await;
-            let mut configured = Vec::new();
-            for provider in slots::PROVIDERS {
-                if slots::load(&s.db, t, provider)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|slot| slot.configured())
-                    .unwrap_or(false)
-                {
-                    configured.push(provider.to_string());
-                }
-            }
-            (tested, configured)
+    let platform_active = slots::platform_active(&s.db).await;
+    // The platform's own rows, read in the service scope (the admin console request is
+    // tenant-scoped, so RLS would otherwise answer "nothing configured").
+    let tested = slots::tested_processors_platform(&s.db).await;
+    let mut configured = Vec::new();
+    for provider in slots::PROVIDERS {
+        if slots::load_platform(&s.db, provider)
+            .await
+            .map(|slot| slot.configured())
+            .unwrap_or(false)
+        {
+            configured.push(provider.to_string());
         }
-        None => (Vec::new(), Vec::new()),
-    };
+    }
 
     let mut plans: Vec<Value> = Vec::with_capacity(paid.len());
     let mut unpayable: Vec<String> = Vec::new();

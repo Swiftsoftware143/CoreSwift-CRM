@@ -70,8 +70,13 @@ SRV_SECRET = env_of_container("CORESWIFT_SECRET")
 
 
 def psql(sql: str, expect_error: bool = False) -> str:
+    # The app's tables are behind RLS: a bare psql session sees ZERO rows and every read/write of a
+    # row it does not own silently matches nothing. The container runs with `app.service=on` (its
+    # own service role), so this harness must too — set once per session in PGOPTIONS so it never
+    # pollutes the `-tA` output the callers parse.
+    env = dict(os.environ, PGOPTIONS="-c app.service=on")
     r = subprocess.run(["psql", DB, "-X", "-q", "-tAF|", "-v", "ON_ERROR_STOP=1", "-c", sql],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
     if r.returncode != 0:
         if expect_error:
             return "ERROR: " + (r.stderr or "").strip()
@@ -220,9 +225,9 @@ def main() -> int:
             "api_key = EXCLUDED.api_key, metadata = EXCLUDED.metadata, is_active = true")
 
         # ── a probe buyer ─────────────────────────────────────────────────────────────────────────
-        psql("INSERT INTO tenants (id, name, slug, probe_harness) VALUES "
+        psql("SET app.service='on'; INSERT INTO tenants (id, name, slug, probe_harness) VALUES "
              f"('{tid}', 'Rail Paypal {stamp}', 'probe-rail-pp-{stamp}', '{HARNESS}')")
-        psql("INSERT INTO users (id, tenant_id, email, password_hash, name) VALUES "
+        psql("SET app.service='on'; INSERT INTO users (id, tenant_id, email, password_hash, name) VALUES "
              f"('{uid}', '{tid}', 'probe-rail-pp-{stamp}@example.invalid', 'x', 'Rail Paypal')")
         token = mint(uid, tid)
 
@@ -268,7 +273,7 @@ def main() -> int:
         # ── 3. the return hop CAPTURES the money, and seats nothing ─────────────────────────────
         st, _, headers = call("GET", f"/api/payment-webhooks/paypal-return?s={sid}&token={ORDER_ID}",
                               base=base)
-        location = (headers or {}).get("Location", "")
+        location = next((v for k, v in (headers or {}).items() if k.lower() == "location"), "")
         check("the return hop redirects the buyer back to the app",
               bool(st in (302, 303, 307) and location), f"status={st} location={location[:120]}")
         check("the return hop reports the PayPal rail", "rail=paypal" in location, location[:120])
@@ -347,6 +352,9 @@ def main() -> int:
     finally:
         psql(f"DELETE FROM plan_checkout_sessions WHERE tenant_id='{tid}'", expect_error=True)
         psql(f"DELETE FROM payment_webhook_events WHERE tenant_id='{tid}'", expect_error=True)
+        # USERS BEFORE THE TENANT: `users.tenant_id` is RESTRICT, so the tenant delete alone fails
+        # and leaves the probe workspace behind (its residue assertion below then fails loudly).
+        psql(f"SET app.service='on'; DELETE FROM users WHERE tenant_id='{tid}'", expect_error=True)
         psql(f"SET app.service='on'; DELETE FROM tenants WHERE id='{tid}' AND probe_harness='{HARNESS}'",
              expect_error=True)
         psql(f"DELETE FROM provider_keys WHERE tenant_id='{platform}' AND provider='paypal' "

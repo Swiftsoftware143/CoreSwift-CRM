@@ -145,6 +145,11 @@ pub async fn list_plans(
                 crate::billing::rails::prices_for(crate::billing::rails::Rail::Card, monthly_cents);
             let year =
                 crate::billing::rails::prices_for(crate::billing::rails::Rail::Card, yearly_cents);
+            // A plan with no price is not priced in two ways: it carries no `pricing` block at all,
+            // so the page can never print "$0.00 — 5% off" on the free plan.
+            if monthly_cents <= 0 && yearly_cents <= 0 {
+                continue;
+            }
             if let Some(obj) = row.as_object_mut() {
                 obj.insert(
                     "pricing".to_string(),
@@ -248,10 +253,7 @@ async fn plan_processor_for_write(
 
     let requested = requested.map(str::trim).filter(|p| !p.is_empty());
     let Some(name) = requested else {
-        let Some(platform) = slots::platform_tenant(&state.db).await else {
-            return Ok(None);
-        };
-        return Ok(slots::active_for(&state.db, platform).await.map(|(p, _)| p));
+        return Ok(slots::platform_active(&state.db).await);
     };
     let provider = name.to_ascii_lowercase();
     if !slots::is_known(&provider) {
@@ -260,13 +262,9 @@ async fn plan_processor_for_write(
              Nothing was changed."
         )));
     }
-    let platform = slots::platform_tenant(&state.db).await;
-    let proved = match platform {
-        Some(tid) => slots::tested_processors(&state.db, tid)
-            .await
-            .contains(&provider),
-        None => false,
-    };
+    let proved = slots::tested_processors_platform(&state.db)
+        .await
+        .contains(&provider);
     if !proved {
         return Err(AppError::BadRequest(format!(
             "{} cannot be chosen for a plan yet: its Test connection has not passed. Open Integration \

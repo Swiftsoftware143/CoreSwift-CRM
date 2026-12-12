@@ -97,8 +97,8 @@ pub fn return_urls(app_url: &str, reference: Uuid, provider: &str) -> (String, S
         );
     }
     (
-        format!("{base}/dashboard?checkout=success&session_id={reference}&provider={provider}"),
-        format!("{base}/dashboard?checkout=cancelled&provider={provider}"),
+        format!("{base}/dashboard?checkout=success&session_id={reference}&rail=card"),
+        format!("{base}/dashboard?checkout=cancelled&rail=card"),
     )
 }
 
@@ -231,11 +231,9 @@ pub async fn create_session(
         match chosen.filter(|p| slots::is_known(p)) {
             Some(p) => p,
             None => {
-                let platform = slots::platform_tenant(&s.db).await;
-                let inherited = match platform {
-                    Some(p) => slots::active_for(&s.db, p).await.map(|(x, _)| x),
-                    None => None,
-                };
+                // The platform's own choice, read in the service scope: a buyer's request cannot
+                // see the operator's setting row through RLS.
+                let inherited = slots::platform_active(&s.db).await;
                 inherited.ok_or_else(|| {
                     AppError::ServiceUnavailable(format!(
                         "{}: the {plan_name} plan has no payment processor chosen and the platform \
@@ -476,7 +474,7 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
     };
     if provider != "nmi" || status != "pending" {
         return Redirect::to(&format!(
-            "{base}/dashboard?checkout=success&session_id={reference}&provider=nmi"
+            "{base}/dashboard?checkout=success&session_id={reference}&rail=card"
         ))
         .into_response();
     }
@@ -525,14 +523,14 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
             .await;
             tracing::info!(reference = %reference, txn = %txn, "NMI step three completed the sale");
             Redirect::to(&format!(
-                "{base}/dashboard?checkout=success&session_id={reference}&provider=nmi"
+                "{base}/dashboard?checkout=success&session_id={reference}&rail=card"
             ))
             .into_response()
         }
         Err(e) => {
             tracing::warn!(reference = %reference, error = %e, "NMI step three refused the card");
             Redirect::to(&format!(
-                "{base}/dashboard?checkout=failed&session_id={reference}&provider=nmi"
+                "{base}/dashboard?checkout=failed&session_id={reference}&rail=card"
             ))
             .into_response()
         }
@@ -670,25 +668,38 @@ pub async fn session_status(
             "Name the payment: ?session=<id>".to_string(),
         ));
     };
-    let row = sqlx::query_as::<_, (String, String, i64, Option<chrono::DateTime<chrono::Utc>>)>(
-        "SELECT provider, status, amount_cents, paid_at FROM plan_checkout_sessions \
-          WHERE id = $1 AND tenant_id = $2",
+    type SaleRow = (
+        String,
+        String,
+        i64,
+        i64,
+        i64,
+        Option<chrono::DateTime<chrono::Utc>>,
+    );
+    let row: Option<SaleRow> = sqlx::query_as(
+        "SELECT CASE WHEN rail = 'paypal' THEN 'paypal' ELSE 'card' END, status, amount_cents, \
+                COALESCE(list_amount_cents, amount_cents), COALESCE(discount_cents, 0), paid_at \
+           FROM plan_checkout_sessions WHERE id = $1 AND tenant_id = $2",
     )
     .bind(raw)
     .bind(tid)
     .fetch_optional(&s.db)
     .await?;
-    let Some((provider, status, amount_cents, paid_at)) = row else {
+    let Some((rail, status, amount_cents, list_cents, discount_cents, paid_at)) = row else {
         return Err(AppError::NotFound(
             "No payment with that reference on this workspace.".to_string(),
         ));
     };
+    // THE RECEIPT SAYS WHAT THE BUYER PAID AND ON WHICH RAIL — never the gateway's name, which is a
+    // back-office fact (David, 2026-12-11). The rail is `card` or `paypal`: the two buttons they saw.
     Ok(Json(json!({
-        "provider": provider,
+        "rail": rail,
         "status": status,
         "amount_cents": amount_cents,
+        "list_cents": list_cents,
+        "discount_cents": discount_cents,
         "paid_at": paid_at,
-        "confirmed_by": if status == "paid" { "processor_webhook" } else { "not_yet" },
+        "confirmed": status == "paid",
     })))
 }
 
@@ -701,10 +712,9 @@ pub struct StatusQuery {
 /// id that lets a delivery be verified. Without both, the till offers no PayPal button: a rail that
 /// cannot complete a sale is not offered (David, 2026-12-11).
 pub async fn paypal_ready(db: &sqlx::PgPool) -> bool {
-    let Some(platform) = slots::platform_tenant(db).await else {
-        return false;
-    };
-    let Ok(Some(slot)) = slots::load(db, platform, slots::PAYPAL).await else {
+    // The PayPal slot lives on the PLATFORM workspace; a buyer's request is tenant-scoped, so this
+    // must be read in the service scope or it answers "not open" for every real customer.
+    let Some(slot) = slots::load_platform(db, slots::PAYPAL).await else {
         return false;
     };
     if !slot.configured() || !slot.api_key.contains(':') {
@@ -724,16 +734,11 @@ pub async fn paypal_ready(db: &sqlx::PgPool) -> bool {
 /// "Is any card till wired?" — true only when some processor is both configured and the platform's
 /// active one. Never used to price or dispatch a charge.
 pub async fn any_processor_ready(db: &sqlx::PgPool) -> bool {
-    let Some(platform) = slots::platform_tenant(db).await else {
+    let Some(provider) = slots::platform_active(db).await else {
         return false;
     };
-    let Some((provider, _)) = slots::active_for(db, platform).await else {
-        return false;
-    };
-    slots::load(db, platform, &provider)
+    slots::load_platform(db, &provider)
         .await
-        .ok()
-        .flatten()
         .map(|slot| slot.configured())
         .unwrap_or(false)
 }
@@ -769,13 +774,30 @@ mod tests {
         let reference = Uuid::from_u128(0xabc);
         let (ok, cancel) = return_urls("https://app.example/", reference, "stripe");
         assert!(ok.contains(&reference.to_string()));
-        assert!(ok.contains("provider=stripe"));
+        // A BUYER'S RETURN URL NAMES THE RAIL, NEVER THE GATEWAY (David, 2026-12-11): the provider is
+        // a back-office fact, and a name in the address bar is a leak into screenshots, history and
+        // nginx logs. The receipt reads the sale back from the server instead.
+        assert!(ok.contains("rail=card"));
+        assert!(!ok.contains("provider="));
+        assert!(!ok.contains("stripe"));
         assert_eq!(
             cancel,
-            "https://app.example/dashboard?checkout=cancelled&provider=stripe"
+            "https://app.example/dashboard?checkout=cancelled&rail=card"
         );
         // NMI's hop is the server route, because step three needs the token on our side.
-        let (nmi_ok, _) = return_urls("https://app.example", reference, "nmi");
+        let (nmi_ok, nmi_cancel) = return_urls("https://app.example", reference, "nmi");
         assert!(nmi_ok.contains("/api/payment-webhooks/checkout-return"));
+        assert!(!nmi_ok.contains("stripe"));
+        assert_eq!(
+            nmi_cancel,
+            "https://app.example/dashboard?checkout=cancelled"
+        );
+        // PayPal's hop returns through its own capture route, and its cancel URL names the rail only.
+        let (pp_ok, pp_cancel) = return_urls("https://app.example", reference, "paypal");
+        assert!(pp_ok.contains("/api/payment-webhooks/paypal-return"));
+        assert_eq!(
+            pp_cancel,
+            "https://app.example/dashboard?checkout=cancelled&rail=paypal"
+        );
     }
 }
