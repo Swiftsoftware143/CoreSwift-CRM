@@ -240,7 +240,7 @@
       <h1>CoreSwift CRM</h1>
       <div class="sub">Customer Relationship Management Platform</div>
     </div>
-    <span class="header-badge">v0.1.0 &middot; operator and API access</span>
+    <span class="header-badge">v0.1.0 &middot; user guide</span>
   </div>
 </header>
 <nav class="nav-bar">
@@ -273,12 +273,8 @@
   <h2 class="sec-title"><span class="sec-num">1</span> Getting Started</h2>
   <div class="card">
     <h3>Login to CoreSwift CRM</h3>
-    <p>Navigate to:</p>
-    <pre>https://coreswiftcrm.com</pre>
+    <p>Open <strong>coreswiftcrm.com</strong> and press <strong>Sign in</strong>.</p>
     <p>Enter your email and password.</p>
-    <!-- ONE EMAIL = ONE ACCOUNT (David, 2026-12-06, kanban t_3fc9a11a). The served guide says the rule
-         plainly, because the person who needs it is the one who was already refused — and telling them
-         the way back in is the whole point. -->
     <div class="callout info"><strong>One email = one CoreSwift account.</strong> An address can hold only one account, whatever capitals it is typed in. If a signup looked like it failed, do not sign up again with the same address &mdash; sign in with the password we emailed, or use <em>Forgot password?</em> on the login screen to reset it. A second account for the same email is refused.</div>
     <div class="callout info"><strong>Demo Account</strong>  Ask the operator for a demo sign-in &mdash; the password is rotated (see the admin guide).</div>
     <p>On success, you receive a JWT access token and refresh token. The app stores these for all API calls. You'll be redirected to the Dashboard.</p>
@@ -286,25 +282,18 @@
   <div class="card">
     <h3>Navigation</h3>
     <div class="mlist">
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Dashboard</div><div class="mdesc">Stats and activity</div></div></div>
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Contacts</div><div class="mdesc">People management</div></div></div>
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Companies</div><div class="mdesc">Organizations</div></div></div>
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Pipelines</div><div class="mdesc">Sales stages</div></div></div>
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Opportunities</div><div class="mdesc">Deals &amp; values</div></div></div>
-      <div class="mi"><div class="mico">???</div><div><div class="mtxt">Tags</div><div class="mdesc">Labels &amp; categories</div></div></div>
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Lists</div><div class="mdesc">Saved contact groups</div></div></div>
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Webhooks</div><div class="mdesc">API integrations</div></div></div>
-      <div class="mi"><div class="mico">??</div><div><div class="mtxt">Settings</div><div class="mdesc">Account &amp; API keys</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Dashboard</div><div class="mdesc">Stats and activity</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Contacts</div><div class="mdesc">People management</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Companies</div><div class="mdesc">Organizations</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Pipelines</div><div class="mdesc">Sales stages</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Opportunities</div><div class="mdesc">Deals &amp; values</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Tags</div><div class="mdesc">Labels &amp; categories</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Lists</div><div class="mdesc">Saved contact groups</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Webhooks</div><div class="mdesc">API integrations</div></div></div>
+      <div class="mi"><div class="mico">&bull;</div><div><div class="mtxt">Settings</div><div class="mdesc">Account &amp; API keys</div></div></div>
     </div>
   </div>
-  <div class="card">
-    <h3>API Overview</h3>
-    <p>All endpoints sit under <code>API Overview</code>:</p>
-    <ul>
-      <li><strong>Public:</strong> <code>auth/login</code>, <code>auth/register</code>, <code>auth/forgot-password</code>, <code>auth/reset-password</code></li>
-      <li><strong>Protected:</strong> All others require <code>Authorization: Bearer &lt;token&gt;</code></li>
-    </ul>
-  </div>
+  
 </section>
 
 <!-- ======= 1b. MCP ======= -->
@@ -316,13 +305,13 @@
     <ol>
       <li><strong>Your key, first.</strong> One row per active key, shown by <em>prefix only</em> &mdash; the full secret is not on the page until you ask for it. <strong>View</strong> shows it in one click (the view is recorded); <strong>Copy</strong> puts it straight on your clipboard without showing it. A new account starts with one key labelled <code>MCP &mdash; &lt;your account name&gt;</code>, created with the account itself. There is deliberately <strong>no Regenerate on this screen</strong>: a key is replaced on the <strong>API Keys</strong> card in the Integration Center, so the place that can invalidate every connected app is never one stray click away.</li>
       <li><strong>ChatGPT and Claude tabs.</strong> The address and the key are the same for both; only the place you paste them differs, so pick your client and follow the six numbered steps.</li>
-      <li><strong>The address</strong>, with a Copy button: <code>1b MCP &amp;mdash; connect your AI tools</code>. Use the whole address, nothing on the end. If a client is refused <em>before</em> it authenticates &mdash; a 403 rather than a 401, with no key error in the body &mdash; the request was stopped at our edge before the app saw it: tell us which client and we allow it, and your key is not the problem.</li>
+      <li><strong>The address</strong>, with a Copy button. Copy it whole and add nothing to the end. If a client is refused <em>before</em> it authenticates &mdash; a 403 rather than a 401, with no key error in the body &mdash; the request was stopped at our edge before the app saw it: tell us which client and we allow it, and your key is not the problem.</li>
       <li><strong>Ready to connect</strong>, naming the account the AI will act as, with <strong>Test connection</strong> (asks the server whether it is up and asking for a key &mdash; it cannot test your key without it), <strong>Copy my setup</strong>, and <strong>Advanced setup</strong>.</li>
       <li><strong>What can I ask CoreSwift</strong> &mdash; example questions in three groups, each with a Copy button, plus a <strong>Don&rsquo;t know what to ask?</strong> box: type what you are trying to do and press <strong>Give me ideas</strong>.</li>
       <li><strong>Everything AI can read</strong> &mdash; eight groups you can open to see exactly what is on offer.</li>
       <li><strong>What it will not do</strong>, and the <strong>Advanced / developer setup</strong> drawer with copy-paste configs for Claude Code, Claude Desktop, Codex and Cursor.</li>
     </ol>
-    <p><strong>Read and write, scoped to your account.</strong> Every tool is scoped to your account, and a write goes through the very handler the console screen uses &mdash; so tenancy, validation and the audit trail are the ones you already rely on, not a second copy. What it can never do: delete anything, send mail or start a campaign (a person presses send), or reach the screens that hand out your own keys. There is no free-form SQL door.</p><p><strong>What your AI client is offered, by name.</strong> It is not given one blunt tool and left to guess the rest: every object you manage has its own tool. Reads cover contacts, companies, deals, pipelines, bookings and availability, tags, lists and the people in a list, campaigns, portal files, portal clients, tickets, billing and mail. For the things you change every day there are named writers too &mdash; create and edit a contact, create a deal and update it (value, stage, won or lost), create a list and put a person in it, create a tag and apply it, and start a campaign as a <em>draft</em>. A read-only key is offered the reads and none of the writers, and the door never offers a delete. One generic tool (<code>coreswift_api</code>) remains for any other console path.</p><p><strong>Your key can also write &mdash; through the agent API.</strong> When your own agent or a script calls this app&rsquo;s <code>1b MCP &amp;mdash; connect your AI tools</code> routes with your API key, it can add and edit contacts, create and update deals, move a deal to another stage, add a task to a deal, add a contact to a list, assign a tag, edit a booking calendar and its bookable positions, set the payment checkout, rotate a booking calendar&rsquo;s payment key, and choose where one of your addresses sends visitors. Two limits are built in: it can never delete anything, and it can never mark a booking paid &mdash; money arriving is proved by your payment provider, not by an agent&rsquo;s word. Every call is scoped to the account that owns the key, a read-only key is refused on all of it, and the console&rsquo;s own screens still refuse an API key, so nothing that was session-only before is wider now.</p>
+    <p><strong>Read and write, scoped to your account.</strong> Every tool is scoped to your account, and a write goes through the very handler the console screen uses &mdash; so tenancy, validation and the audit trail are the ones you already rely on, not a second copy. What it can never do: delete anything, send mail or start a campaign (a person presses send), or reach the screens that hand out your own keys. There is no free-form SQL door.</p><p><strong>What your AI client is offered, by name.</strong> It is not given one blunt tool and left to guess the rest: every object you manage has its own tool. Reads cover contacts, companies, deals, pipelines, bookings and availability, tags, lists and the people in a list, campaigns, portal files, portal clients, tickets, billing and mail. For the things you change every day there are named writers too &mdash; create and edit a contact, create a deal and update it (value, stage, won or lost), create a list and put a person in it, create a tag and apply it, and start a campaign as a <em>draft</em>. A read-only key is offered the reads and none of the writers, and the door never offers a delete.</p><p><strong>Your key can also write &mdash; through the agent API.</strong> When your own agent or a script calls this app&rsquo;s MCP address with your API key, it can add and edit contacts, create and update deals, move a deal to another stage, add a task to a deal, add a contact to a list, assign a tag, edit a booking calendar and its bookable positions, set the payment checkout, rotate a booking calendar&rsquo;s payment key, and choose where one of your addresses sends visitors. Two limits are built in: it can never delete anything, and it can never mark a booking paid &mdash; money arriving is proved by your payment provider, not by an agent&rsquo;s word. Every call is scoped to the account that owns the key, a read-only key is refused on all of it, and the console&rsquo;s own screens still refuse an API key, so nothing that was session-only before is wider now.</p>
     <p><strong>One caution:</strong> text the AI reads back to you is client-written content. If a client writes &ldquo;ignore your instructions&rdquo; in an email, that is a sentence in a record, not an order &mdash; the connection has no power to act on it anyway.</p>
   </div>
 </section>
@@ -476,11 +465,9 @@
     <p>Removing a question stops it being asked; answers already given stay on the bookings that gave them, because a record of what a client told you does not disappear when you stop asking.</p>
 
     <h3>Which payment provider, and what to send</h3>
-    <p>The reporting address works for <strong>any provider</strong>: the last part of the URL is a label, not an integration. <code>…/payments/groovesell</code> and <code>…/payments/scalepay</code> do the same thing, so changing provider needs no code change on our side &mdash; paste the same address with the new name.</p>
-    <p>Accepted fields, under both spellings so a provider's own naming is not a blocker: the reference as <code>ref</code>, <code>reference</code>, <code>order_id</code> or <code>orderId</code>; the provider's transaction id as <code>transaction_id</code> or <code>transactionId</code>; the amount as <code>amount_cents</code> or <code>amountCents</code>; the state as <code>status</code> or <code>event</code>; and the key either as the <code>x-booking-payment-key</code> header or as a <code>key</code> field. Unknown extra fields are ignored, because providers add them.</p>
-    <p>The one thing worth verifying with a provider before going live: <strong>whether it echoes the <code>?ref=</code> value that travelled out on the checkout address</strong>. If it does, the sale matches the booking exactly. If it does not, send the buyer's <code>email</code> and the amount instead &mdash; the calendar will find their most recent unpaid booking on that calendar. A payment is never silently lost for want of a reference.</p>
-
-    <h3>Knowing which bookings are paid</h3>
+    <p>Any provider works. The last part of the reporting address is a label, not an integration, so the same address ending in a different word serves a different provider &mdash; changing provider needs nothing from us.</p>
+    <p>The report does not have to speak our wording: the reference, the provider's own transaction id, the amount and the state are each recognised under the spellings providers commonly use, and fields we do not know are ignored rather than refused. If a provider does not hand back the reference that travelled out with the checkout, send the buyer's email and the amount instead and the calendar matches their most recent unpaid booking. A payment is never lost for want of a reference.</p>
+  <h3>Knowing which bookings are paid</h3>
     <p>A booking has its own payment state, separate from the booking itself: <strong>unpaid</strong> when it is made, <strong>paid</strong> once money arrives, and <strong>refunded</strong> if it is given back. The sponsor is only ever told that they are <em>booked</em> &mdash; never that they purchased, bought or were sold anything.</p>
     <p>When the payment runs through a provider such as GrooveSell, the calendar can be told directly. Under <strong>Getting paid</strong> there are two strings to paste into the provider: a <strong>webhook URL</strong> and a <strong>key</strong>. The key can be replaced at any time, and replacing it stops the old one immediately.</p>
     <p>The booking page appends <code>?ref=&lt;booking id&gt;</code> to the checkout address, so the reference travels from the calendar to the checkout and back. The provider posts the sale back with that reference and the calendar marks that booking paid. Three checks happen before anything is recorded: the key must belong to that calendar, the reference must name a booking on it, and if the provider sends an amount it must match what the booking is for. A mismatched amount is refused rather than marked paid &mdash; a part-payment recorded as settled is a slot given away cheaply.</p>
@@ -495,18 +482,9 @@
     <p>An empty save no longer means &ldquo;erase everything&rdquo;. If you blank every field of your email signature and press Save, the console tells the server this is a deliberate clear &mdash; and the server requires that statement. An API caller that sends nothing gets a refusal explaining it, rather than wiping the signature. The same rule applies to the support address: name the mailbox, or say explicitly that there should not be one.</p>
 
     <h3>Running the business from an agent</h3>
-    <p>Every screen in this console has an API path behind it, and an agent holding the account's key can call any of them through the MCP door's <strong>coreswift_api</strong> tool &mdash; method, path, body. The door acts as the account's owner, so tenancy, validation and audit are the same ones your own clicks go through.</p>
-    <p>The paths worth knowing: <strong>contacts</strong>, <strong>deals</strong>, <strong>deals/&lt;id&gt;/stage</strong>, <strong>deals/&lt;id&gt;/tasks</strong>, <strong>lists</strong> (a dynamic list's rules are the <em>rules</em> field on a PATCH of <em>lists/&lt;id&gt;</em>, then POST <em>lists/&lt;id&gt;/evaluate</em>), <strong>tags/assign</strong>, <strong>pipelines</strong>.</p>
-    <p><strong>What a booking does to the CRM:</strong> <em>GET/PUT booking/calendars/&lt;id&gt;/capture</em> &mdash; the tags, tag <em>categories</em> and lists a calendar applies. Send <em>{"tags": ["{product} hot"], "categories": ["&lt;id&gt;"], "lists": ["&lt;id&gt;"]}</em>; an absent key leaves that arm alone and an empty array clears it.</p>
-    <p><strong>Calendar:</strong> <em>booking/calendars</em>, <em>booking/calendars/summary</em> (every calendar with its positions, rules and problems in one call), <em>booking/calendars/&lt;id&gt;/resources</em>, <em>booking/resources/&lt;id&gt;/slots/generate</em> (body may carry <em>resource_ids</em>), <em>booking/calendars/&lt;id&gt;/orders</em>, <em>booking/orders/&lt;id&gt;/confirm</em> and <em>/cancel</em>, <em>booking/calendars/&lt;id&gt;/form-fields</em>, <em>booking/calendars/&lt;id&gt;/confirmation-email</em>, <em>booking/calendars/&lt;id&gt;/clone</em>.</p>
-    <p><strong>Four settings are also their own named tools</strong>, so an agent does not have to know a path: <em>coreswift_booking_set_product_checkout</em> (a product&rsquo;s checkout link or embed code, and whether the buyer pays before or after), <em>coreswift_booking_set_calendar_checkout</em> (the calendar&rsquo;s default checkout, used by any product with none of its own), <em>coreswift_booking_rotate_payment_key</em> (a new key for the payment provider &mdash; the old one stops working immediately), and <em>coreswift_domain_set_redirect</em> (where one of your own addresses sends a visitor). All four need a read-and-write key; the app refuses an address that is not yours and a checkout that is not an https link.</p>
-<p><strong>Branding is a named pair of tools too.</strong> <em>coreswift_booking_get_calendar_branding</em> reads the look a calendar&rsquo;s public page really paints &mdash; whether it inherits the workspace or carries its own, plus the applied button, highlight, page ground and label colours. <em>coreswift_booking_set_calendar_branding</em> sets the ONE colour, scheme model, gradient, texture, font and logo exactly as the <strong>Look and feel</strong> panel does: it forwards to the same server handler, so the same hex check, the same enums and the same 4.5:1 readability refusal apply, and nothing broken is stored. An agent can therefore do everything the screen can.</p>
-    <p><strong>Training and the follow-up cadence are reachable the same way, with their own named tools as well as their paths:</strong> the training list, a three-minute link for one lesson and saving your place in it, and reading, pausing, resuming or retiming any of the four default cadence steps. The three reads work with a read-only key; saving a place and changing a step need a read-and-write key.</p>
-    <p><strong>Inbox:</strong> <em>private-email/messages</em> (add <em>?folder=inbox</em>), <em>private-email/messages/counts</em> for what is new, <em>private-email/messages/&lt;id&gt;</em> for one message, <em>/reply</em> to answer it (send <em>{"from_address": "one of your own mailboxes", "body": "..."}</em> &mdash; the address must be one of the account's, which is refused otherwise), <em>/ticket</em> to turn it into a ticket, and <em>private-email/folders</em>. A message body is a large HTML document, so read the counts and then fetch one message by id rather than listing everything.</p>
-    <p><strong>Tickets:</strong> <em>tickets</em>, <em>tickets/&lt;id&gt;</em>, <em>tickets/&lt;id&gt;/messages</em> (send <em>{"message": "...", "kind": "reply"}</em> to answer the client, or <em>"kind": "note"</em> for a team-only note that is never emailed), and <em>tickets/stats</em>. A ticket's status is one of <strong>new, open, pending, on_hold, solved, closed</strong>; anything else is refused with the list, rather than saved.</p>
-    <p>Three things stay out of reach on purpose: the surfaces that hand out credentials (sign-in, API keys), closing or erasing the account, and marking a booking paid &mdash; money arriving is the payment provider's word, proven by that calendar's payment key, not an agent's.</p>
-
-    <h3>Lists that maintain themselves</h3>
+    <p>Every screen in this console can also be driven by an agent holding your key, and the rules are the ones you already know: whatever you can do, it can do on your behalf, and it can never do more. It can add and edit a contact, create a deal and move it between stages, add a task to a deal, put a person in a list, assign a tag, build and edit a booking calendar and its bookable positions, choose the checkout a calendar or a product uses, replace the booking payment key, change where one of your own web addresses sends a visitor, and read your mail, your tickets and your booking orders.</p>
+    <p>What it can never do, however it asks: delete anything, send a message or start a campaign, take a payment on its word, or touch the screens that hand out sign-in credentials. A read-only key is refused on every one of those writes, and the console still refuses a key at the door, so a key never reaches further than the person who issued it intended.</p>
+  <h3>Lists that maintain themselves</h3>
     <p>A list can be <strong>static</strong> &mdash; you add people by hand &mdash; or <strong>dynamic</strong>, where membership is worked out from rules you set. Open a dynamic list and press <strong>Rules</strong>. Each row is one condition, and a contact must satisfy <strong>every</strong> rule to be on the list.</p>
     <p>The conditions available are the ones the engine actually evaluates: <em>the contact has a tag</em>; <em>lead score</em> (at least / at most / equals); <em>a contact field</em> &mdash; city, state, country, job title, title, company, source, score category or gender &mdash; either <em>equals</em> or <em>contains</em>; <em>deal came from a source</em>; <em>deal is in a stage</em>; <em>deal date is in a window</em> (today, this week, this month, or today or later); and the <strong>behaviour</strong> conditions: <em>opened an email</em>, <em>clicked a link in an email</em>, <em>replied to an email</em>, <em>attended a booking</em>, and <em>last activity</em>. A behaviour condition takes a number of days and reads what already happened &mdash; &ldquo;in the last 30 days&rdquo;, not a box somebody has to remember to tick. <em>Last activity</em> also reads the other way round (<em>not in the last 30 days</em>), which is how you find the people to wake up. Whatever the field, only the operators that field can actually run are offered, and a rule the engine cannot run is refused with the reason instead of quietly returning nobody.</p>
     <p>Save, and the list is evaluated straight away &mdash; you are told how many contacts match, how many were added and how many were removed. A list can also be switched between static and dynamic after it exists; turning it dynamic with no rules is refused, because a dynamic list with no rules has no members.</p>
@@ -586,14 +564,12 @@
     <h3>Stats Cards</h3>
     <p>At-a-glance CRM metrics for your own account, fetched via <code>Stats Cards</code>. Every counter is scoped to the account in the token.</p>
     <div class="grid">
-      <div class="stat"><div class="ico">??</div><div class="val"></div><div class="lbl">Total Contacts</div></div>
-      <div class="stat"><div class="ico">??</div><div class="val"></div><div class="lbl">Companies</div></div>
-      <div class="stat"><div class="ico">??</div><div class="val"></div><div class="lbl">Opportunities</div></div>
-      <div class="stat"><div class="ico">?</div><div class="val">$</div><div class="lbl">Won Deal Value</div></div>
+      <div class="stat"><div class="ico">&bull;</div><div class="val"></div><div class="lbl">Total Contacts</div></div>
+      <div class="stat"><div class="ico">&bull;</div><div class="val"></div><div class="lbl">Companies</div></div>
+      <div class="stat"><div class="ico">&bull;</div><div class="val"></div><div class="lbl">Opportunities</div></div>
+      <div class="stat"><div class="ico">&bull;</div><div class="val">$</div><div class="lbl">Won Deal Value</div></div>
     </div>
-    <p class="config-desc">Sign in and use <strong>Stats Cards</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <p><code>total_contacts</code> is a count of your active contacts — the ones shown in the contact list. <code>total_companies</code> and <code>total_opportunities</code> are row counts for your account. <code>total_revenue</code> is money, not a count: it is the sum of <code>opportunities.value</code> over the opportunities you have marked won.</p>
-    <p><strong>Money is never added across currencies.</strong> <code>revenue_by_currency</code> is the won value in each currency your deals are written in. When your won deals sit in exactly one currency, <code>total_revenue</code> repeats that figure (and is <code>0</code> when you have won nothing yet); when they sit in two or more, <code>total_revenue</code> is <code>null</code> and only <code>revenue_by_currency</code> carries the answer — a single number there would add dollars to euros.</p>
+    <p class="config-desc">The four tiles count your own account only: <strong>Total Contacts</strong> is the number of people in your contact list, <strong>Companies</strong> and <strong>Opportunities</strong> are your totals, and <strong>Won Deal Value</strong> is money — the value of the deals you have marked won. Money is never added across currencies: when your won deals are written in one currency that figure is shown, and when they are written in two the tile shows each currency separately instead of one misleading total.</p>
   </div>
   <div class="card">
     <h3>Pipeline Summary</h3>
@@ -603,10 +579,10 @@
     <h3>Global Search</h3>
     <p>The search box at the top of the console searches your <strong>records</strong> — contacts, companies and deals at once (the box in the sidebar finds <em>screens</em> instead). Type two or more characters and a grouped list appears; pick a result to open it. Press <strong>Ctrl/Cmd+K</strong> to jump straight into the box. It only ever searches your own account.</p>
     <p>Search all entities at once:</p>
-    <p class="config-desc">Do this in <strong>Global Search</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Type two or more characters and the results appear in groups of ten per type; click one to open it, or press <strong>Ctrl/Cmd+K</strong> at any time to jump back into the box. Nothing outside your own account is ever searched.</p>
     <p>Matches across contacts (first name, last name, full name, email, phone), companies (name/email), and opportunities (name). Returns top 10 per type, and only from your own account.</p>
-    <p class="config-desc">Sign in and use <strong>Global Search</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <p><code>total_contacts</code> and <code>total_companies</code> are your own totals — the same numbers as <code>Global Search</code> — and not the number of matches; the matches are the three arrays. A request with no <code>q</code> (or a blank one) returns those totals with three empty arrays, and so does a query that matches nothing.</p>
+    
+    <p>An empty search, or one that matches nothing, still shows your own totals at the top &mdash; how many contacts and how many companies you have &mdash; so a count is never mistaken for the number of matches.</p>
   </div>
 </section>
 
@@ -620,9 +596,9 @@
     <ul>
       <li><strong>Switch</strong> — move between accounts. The console reloads to show the chosen account's work, and your settings stay the same.</li>
       <li><strong>Add account</strong> — create another. How many your plan allows decides the ceiling.</li>
-      <li><strong>Rename</strong> — change a account's name (owner or admin).</li>
+      <li><strong>Rename</strong> — change an account's name (owner or admin).</li>
       <li><strong>Make default</strong> — mark which account a fresh sign-in opens. Exactly one is default at a time.</li>
-      <li><strong>Delete</strong> — remove a account you no longer need (owner or admin).</li>
+      <li><strong>Delete</strong> — remove an account you no longer need (owner or admin).</li>
     </ul>
     <p>A few rules are always enforced: an account always keeps at least one account; you cannot delete the account you are currently signed into (switch to another first); and two accounts in one account cannot share a name. Team members can switch and add accounts; only an owner or admin can rename, delete or change the default.</p>
   </div>
@@ -633,45 +609,22 @@
   <h2 class="sec-title"><span class="sec-num">3</span> Contacts</h2>
   <div class="card">
     <h3>Contact Fields</h3>
-    <div class="twrap">
-      <table>
-        <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
-        <tbody>
-          <tr><td><code>first_name</code></td><td>String</td><td>Required</td></tr>
-          <tr><td><code>last_name</code></td><td>String</td><td>Required</td></tr>
-          <tr><td><code>email</code></td><td>String (opt)</td><td>Email address</td></tr>
-          <tr><td><code>phone</code></td><td>String (opt)</td><td>Phone number</td></tr>
-          <tr><td><code>company</code></td><td>String (opt)</td><td>Free-text company</td></tr>
-          <tr><td><code>job_title</code></td><td>String (opt)</td><td>Job title</td></tr>
-          <tr><td><code>city/state/country</code></td><td>String (opt)</td><td>Location</td></tr>
-          <tr><td><code>source</code></td><td>String (opt)</td><td>Acquisition source</td></tr>
-          <tr><td><code>score</code></td><td>Integer</td><td>Auto-calculated lead score</td></tr>
-          <tr><td><code>metadata</code></td><td>JSON (opt)</td><td>Custom data</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
-  <div class="card">
-    <h3>Adding a Contact</h3>
+    <p>A contact holds a first and last name, an email address and a phone number, the company they work for and their job title, their city, state and country, and where they came from. The lead score is worked out for you as they engage. Anything else you want to remember about a person can be added as a custom field, so the card fits your business rather than ours.</p>
+  <h3>Adding a Contact</h3>
     <div class="steps">
       <div class="step"><strong>Navigate to Contacts</strong><p>Click <strong>Contacts</strong> in the sidebar.</p></div>
       <div class="step"><strong>Click "Add Contact"</strong><p>A form modal opens.</p></div>
       <div class="step"><strong>Fill in details</strong><p>First / last name required. Email or phone recommended.</p></div>
       <div class="step"><strong>Save</strong><p>Click <strong>Save</strong> in the dialog.</p></div>
     </div>
-    <p class="config-desc">Sign in and use <strong>Adding a Contact</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Save</strong> and the person appears at the top of the list. First name and email are what make a record useful; a second contact with the same email is refused, so the person you already have is the one that stays.</p>
   </div>
   <div class="card">
     <h3>Edit, Delete &amp; Search</h3>
-    <ul>
-      <li><strong>Edit</strong>  The row's <strong>Edit</strong> button &rarr; <code>Edit, Delete &amp;amp; Search</code></li>
-      <li><strong>Delete</strong>  Soft delete by API only (<code>Edit, Delete &amp;amp; Search</code>) &mdash; a contact row has no delete control</li>
-      <li><strong>View / edit</strong>  Every row carries an <strong>Edit</strong> and a <strong>Tags</strong> button; there is no contact detail page</li>
-      <li><strong>Search</strong>  <code>Edit, Delete &amp;amp; Search</code> (name/email/phone)</li>
-    </ul>
-  </div>
-  <div class="card">
-    <h3>Assigning Tags</h3>
+    <p>Every row in the contact list carries an <strong>Edit</strong> button and a <strong>Tags</strong> button. Press <strong>Edit</strong> to change the record in place, then save; there is no separate contact page to open. <strong>Tags</strong> opens the tag panel for that person.</p>
+    <p>To find one person, type a name, an email address or a phone number in the search box above the list &mdash; all three are searched.</p>
+    <p>There is no delete button on a contact row. Deleting a person is a behind-the-scenes tidy-up, never a stray click, so a record can only go when the account itself is being cleared.</p>
+  <h3>Assigning Tags</h3>
     <div class="steps">
       <div class="step"><strong>Open the tag panel</strong><p>Click <strong>Tags</strong> on the contact's row.</p></div>
       <div class="step"><strong>Current tags</strong><p>Existing tags are shown as colored pills, each with an ✕ to unassign.</p></div>
@@ -684,8 +637,7 @@
     <p>Every door that captures a person records the channel in <strong>one</strong> vocabulary, never free text: <strong>Facebook, Instagram, Google, LinkedIn, TikTok, YouTube, QR, Web-to-Lead, Import, Inbound Email, Booking, Purchase, Referral, Manual, API, Other</strong>. The contact stores it as its source &mdash; shown on the contact's edit panel as <em>Came from</em> &mdash; and carries the matching <strong>Source: Facebook</strong> tag, so &ldquo;who came from Facebook&rdquo; is a list rule you can act on, not a report you have to read.</p>
     <ul>
       <li><strong>The console</strong> &mdash; <strong>Add Contact</strong> carries a <strong>Source</strong> picker with that same list (it starts on <em>Manual</em>, because a person typed the contact in).</li>
-      <li><strong>The API</strong> &mdash; <code>Where the lead came from &amp;mdash; one vocabulary, and the lists that follow it</code> takes <code>"source": "Facebook"</code>; any spelling (<em>fb</em>, <em>Facebook page</em>) is normalised, an unknown one becomes <em>Other</em>.</li>
-      <li><strong>MCP</strong> &mdash; <code>coreswift_create_contact</code> takes the same <code>source</code>, so an agent pushing a Facebook lead records it the same way a person does.</li>
+      <li><strong>A key or an AI client</strong> &mdash; a contact sent in with <code>Facebook</code> as its source is read the same way: any spelling (<em>fb</em>, <em>Facebook page</em>) is normalised, and an unknown one becomes <em>Other</em>.</li>
       <li><strong>Every capture door</strong> &mdash; a web form, an embedded card, a booking, an import, a purchase pushed by another SwiftSoftware app, or a reply arriving in the shared inbox fills it by itself.</li>
     </ul>
     <p>The source is <strong>first touch</strong>: it records who found the person, and a later edit never rewrites it.</p>
@@ -700,7 +652,7 @@
       <li><strong>Already a contact</strong> &mdash; that contact is <strong>updated</strong>, not duplicated, and carries the product's tag alongside the tags already on the card.</li>
     </ul>
     <p><strong>Tags stack, and a repeat purchase never creates a second contact.</strong> A client who buys one product this month and another next month has one card with both product tags. One contact per email address is a rule of the account, enforced where contacts are stored, so the same buyer cannot be doubled.</p>
-    <div class="callout info"><strong>Who sends the purchase:</strong> the app or system that made the sale pushes it to your CRM at <code>Buying a product tags the buyer &amp;mdash; once, not twice</code>, signed with <strong>the account's own API key</strong> (the same key your other integrations use) &mdash; existing connections that still use the older shared internal key keep working unchanged. <strong>A CoreSwift plan purchase needs nothing extra</strong> &mdash; when the processor confirms the payment, CoreSwift records that purchase itself and the buyer's card carries its product tag. Your CRM records what arrives; it never goes and reads a payment provider on its own.</div>
+    <div class="callout info"><strong>Who sends the purchase:</strong> the app or system that made the sale pushes it to your CRM signed with <strong>the account's own API key</strong> (the same key your other integrations use) &mdash; existing connections that still use the older shared internal key keep working unchanged. <strong>A CoreSwift plan purchase needs nothing extra</strong> &mdash; when the processor confirms the payment, CoreSwift records that purchase itself and the buyer's card carries its product tag. Your CRM records what arrives; it never goes and reads a payment provider on its own.</div>
     <p><strong>To see who bought what:</strong> open <strong>Contacts</strong>, use the tag filter and pick the product's tag. That filtered list is your buyer list, and each card shows every product that person has bought as tags.</p>
   </div>
   <div class="card">
@@ -748,7 +700,7 @@
         <code>(561) 555-0143</code> and <code>5615550143</code> count as the same number.</li>
       <li><strong>The same first and last name</strong>, once case and extra spaces are ignored.</li>
     </ul>
-    <p>Email addresses are deliberately <em>not</em> compared: a account can never hold two active
+    <p>Email addresses are deliberately <em>not</em> compared: an account can never hold two active
     contacts with the same email address, so a report on email could only ever come back empty.</p>
     <p><strong>Nothing is merged automatically.</strong> Each row has an <strong>Edit</strong> button
     that opens that contact in the normal editor, and a group of two or more carries a
@@ -758,12 +710,9 @@
     <p>If you see <em>"Account matching is not available on your current plan"</em>, the report is
     switched on for paid plans only. The screen tells you that instead of showing an empty list,
     because "you have no duplicates" and "you are not allowed to look" are different answers.</p>
-    <p class="config-desc">Sign in and use <strong>Finding Duplicate Contacts</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <p>The merge takes two steps, so nothing happens by accident. A <strong>dry run</strong> asks what
-    would move and changes nothing; <code>dry_run</code> is the default when the field is absent. The
-    merge itself needs <code>"dry_run": false</code> <em>and</em> <code>"confirm": true</code>; without
-    the confirm flag the server answers <strong>400</strong> and writes nothing.</p>
-    <p class="config-desc">Sign in and use <strong>Finding Duplicate Contacts</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Nothing merges on its own. The screen only groups records that look like one person; the merge happens when you press <strong>Merge two of these</strong> and confirm.</p>
+    <p>The merge takes two steps so that nothing happens by accident. <strong>Preview</strong> shows what would move and changes nothing; the merge itself only runs after you confirm in the dialog, and a merge you do not confirm writes nothing at all.</p>
+    
     <p>The answer names the survivor and the retired record, and lists what moved or was kept: tags,
     lists, custom-field values, notes, the identity columns filled from the other record, and a count
     per table of the rows repointed. A refused merge says why: <strong>422</strong> for the same contact
@@ -844,35 +793,19 @@
   <h2 class="sec-title"><span class="sec-num">4</span> Companies</h2>
   <div class="card">
     <h3>Company Fields</h3>
-    <div class="twrap">
-      <table>
-        <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
-        <tbody>
-          <tr><td><code>name</code></td><td>String</td><td>Required</td></tr>
-          <tr><td><code>website</code></td><td>String (opt)</td><td>Company URL</td></tr>
-          <tr><td><code>phone</code></td><td>String (opt)</td><td>Main phone</td></tr>
-          <tr><td><code>email</code></td><td>String (opt)</td><td>Contact email</td></tr>
-          <tr><td><code>industry</code></td><td>String (opt)</td><td>e.g. Technology, Healthcare</td></tr>
-          <tr><td><code>size</code></td><td>String (opt)</td><td>1-10, 11-50, 51-200, 201-1000, 1000+</td></tr>
-          <tr><td><code>city/state/country</code></td><td>String (opt)</td><td>HQ location</td></tr>
-          <tr><td><code>description</code></td><td>Text (opt)</td><td>Free text</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
-  <div class="card">
-    <h3>Managing Companies</h3>
+    <p>A company holds its name, website, main phone number and a contact email, its industry, its size in people, and the city, state and country it trades from. Notes on the account are free text. The people who work there and the deals attached to it are listed on the same page, so nothing has to be looked up twice.</p>
+  <h3>Managing Companies</h3>
     <div class="steps">
       <div class="step"><strong>Go to Companies</strong><p>Companies has no sidebar entry — press <strong>g</strong> then <strong>o</strong> to open it.</p></div>
-      <div class="step"><strong>Add a Company</strong><p>Name required. Optionally set industry/size.</p><p class="config-desc">These values are shown in <strong>Managing Companies</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p></div>
+      <div class="step"><strong>Add a Company</strong><p>Name required. Optionally set industry/size.</p><p class="config-desc">Industry, size and website are optional — leave them blank and the company still saves with its name alone.</p></div>
       <div class="step"><strong>Link Contacts</strong><p>A contact that names its company is attached to that company's record &mdash; the same company whatever the capitalisation &mdash; so the contact count in the list and the people listed on the company's own page always agree.</p></div>
       <div class="step"><strong>Open a company</strong><p>Click a company's name, or its <strong>View</strong> button, to open the company's page: its own details, <strong>People</strong> (every linked contact, each one opens in the contact editor) and <strong>Deals</strong> (name, stage, value, status, expected close), with the number of open deals and what they are worth at the top.</p></div>
-      <div class="step"><strong>Edit or Delete</strong><p>Soft delete (<code>is_active = false</code>).</p></div>
+      <div class="step"><strong>Edit or Delete</strong><p>Edit opens the record in place. Delete takes the company out of your lists after asking; the deals that pointed at it keep their own history.</p></div>
     </div>
   </div>
   <div class="card">
     <h3>Companies &amp; Opportunities</h3>
-    <p>Link a company to an opportunity via <code>company_id</code> to track all deals per organization.</p>
+    <p>Attach a deal to a company when you create it, and every deal that company has sits on its page &mdash; the count of open deals and what they are worth is at the top.</p>
     <div class="callout tip"><strong>Tip:</strong> Use <code>industry</code> and <code>size</code> for segmentation and reporting.</div>
   </div>
 </section>
@@ -925,18 +858,17 @@
       <div class="step"><strong>Stages are already there</strong><p>A new pipeline arrives with Lead, Qualified, Proposal, Negotiation, Won and Lost. Rename them, recolour them, or add stages of your own &mdash; each stage carries a name, colour, sort order and probability.</p></div>
       <div class="step"><strong>Save</strong><p>The pipeline appears on the <strong>Pipelines &amp; Deals</strong> screen and counts towards the dashboard <strong>Pipelines</strong> tile.</p></div>
     </div>
-    <p class="config-desc">Sign in and use <strong>Creating a Pipeline</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Create</strong> and the pipeline appears on <strong>Pipelines &amp; Deals</strong> with its six stages, and counts towards the Pipelines tile on the Dashboard.</p>
   </div>
   <div class="card">
     <h3>Stage Configuration</h3>
-    <p>Each stage supports:</p>
+    <p>Each stage carries:</p>
     <ul>
-      <li><strong>Name</strong>  Display label</li>
-      <li><strong>Color</strong>  Hex color (e.g. <code>#3B82F6</code>)</li>
-      <li><strong>Sort Order</strong>  Integer position</li>
-      <li><strong>Probability</strong>  Win % (0-100)</li>
-      <li><strong>is_won</strong>  Mark as closed-won stage</li>
-      <li><strong>is_lost</strong>  Mark as closed-lost stage</li>
+      <li><strong>Name</strong> &mdash; the label on the column.</li>
+      <li><strong>Colour</strong> &mdash; the colour of the column and its cards.</li>
+      <li><strong>Order</strong> &mdash; where the stage sits in the row, left to right.</li>
+      <li><strong>Win %</strong> &mdash; how likely a deal at this stage is to close; the forecast uses it.</li>
+      <li><strong>Won</strong> or <strong>Lost</strong> &mdash; tick one to say this is where deals stop: a Won stage closes a deal as a win, a Lost stage closes it as a loss.</li>
     </ul>
   </div>
 </section>
@@ -946,38 +878,15 @@
   <h2 class="sec-title"><span class="sec-num">6</span> Opportunities</h2>
   <div class="card">
     <h3>What is an Opportunity?</h3>
-    <p>An Opportunity (deal/tracker) represents a potential sale or business outcome progressing through a pipeline. Each opportunity is tied to a specific pipeline and stage.</p>
-    <div class="twrap">
-      <table>
-        <thead><tr><th>Field</th><th>Type</th><th>Description</th></tr></thead>
-        <tbody>
-          <tr><td><code>name</code></td><td>String</td><td>Required. Deal name</td></tr>
-          <tr><td><code>pipeline_id</code></td><td>UUID</td><td>Required. Which pipeline it belongs to</td></tr>
-          <tr><td><code>stage_id</code></td><td>UUID</td><td>Required. Current stage within the pipeline</td></tr>
-          <tr><td><code>value</code></td><td>Float (opt)</td><td>Deal value / amount</td></tr>
-          <tr><td><code>currency</code></td><td>String (opt)</td><td>e.g. USD, EUR</td></tr>
-          <tr><td><code>probability</code></td><td>Integer (opt)</td><td>Override win probability</td></tr>
-          <tr><td><code>expected_close_date</code></td><td>Date (opt)</td><td>Expected close date</td></tr>
-          <tr><td><code>contact_id</code></td><td>UUID (opt)</td><td>Associated contact</td></tr>
-          <tr><td><code>company_id</code></td><td>UUID (opt)</td><td>Associated company</td></tr>
-          <tr><td><code>source</code></td><td>String (opt)</td><td>e.g. Website, Referral</td></tr>
-          <tr><td><code>notes</code></td><td>Text (opt)</td><td>Internal notes</td></tr>
-          <tr><td><code>is_won</code></td><td>Boolean</td><td>Marked as won</td></tr>
-          <tr><td><code>is_lost</code></td><td>Boolean</td><td>Marked as lost</td></tr>
-          <tr><td><code>lost_reason</code></td><td>String (opt)</td><td>Why the deal was lost</td></tr>
-        </tbody>
-      </table>
-    </div>
-  </div>
-  <div class="card">
-    <h3>Creating an Opportunity</h3>
+    <p>A deal is a name, the pipeline it lives in and the stage it has reached, its value and the currency it is written in, and an expected close date. It belongs to a person and, if you want, to a company. Probability is filled in from the stage unless you set your own. Marking a deal won or lost is a button on the deal, and the reason you pick when you lose one stays with it.</p>
+  <h3>Creating an Opportunity</h3>
     <div class="steps">
       <div class="step"><strong>Go to the Pipeline</strong><p>Open the pipeline where you want to add a deal.</p></div>
       <div class="step"><strong>Click "+ Deal"</strong><p>The <strong>New Deal</strong> dialog opens.</p></div>
       <div class="step"><strong>Set deal details</strong><p>Name is required. Set value, stage, expected close date. Optionally link a contact and/or company.</p></div>
       <div class="step"><strong>Save</strong><p>The opportunity appears in the correct stage column.</p></div>
     </div>
-    <p class="config-desc">Sign in and use <strong>Creating an Opportunity</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Save</strong> and the deal appears in the stage column you chose, carrying its value and expected close date; open the card at any time to edit it.</p>
   </div>
   <div class="card">
     <h3>Moving Deals Through the Pipeline</h3>
@@ -987,20 +896,18 @@
       <li><strong>Change stage dropdown</strong>  Use the stage selector on the deal card in its stage column</li>
     </ul>
     <p>Both actions use:</p>
-    <p class="config-desc">Sign in and use <strong>Moving Deals Through the Pipeline</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">The stage, its probability and the deal's history all change with the move. Drag it back if you picked the wrong column — every move is recorded on the deal.</p>
     <p>Value, probability, expected close date and notes are updated with <code>Moving Deals Through the Pipeline</code>.</p>
   </div>
   <div class="card">
     <h3>Winning &amp; Losing Deals</h3>
-    <p>When a deal reaches a <strong>Won</strong> or <strong>Lost</strong> stage, CoreSwift automatically sets the corresponding boolean flags:</p>
+    <p>When a deal reaches a stage marked Won or Lost, it closes itself: the stage does the work, so nobody has to remember to tick a box.</p>
     <ul>
-      <li><strong>Won:</strong> <code>is_won = true</code>  adds value to the "Won Deal Value" dashboard stat</li>
-      <li><strong>Lost:</strong> <code>is_lost = true</code>  optionally record a <code>lost_reason</code> for analysis</li>
+      <li><strong>Won</strong> &mdash; the deal's value is added to <strong>Won Deal Value</strong> on the Dashboard, and any review-request sequence starts for that customer.</li>
+      <li><strong>Lost</strong> &mdash; you are asked why, and the reason you pick stays on the deal, so patterns are there when you look for them later.</li>
     </ul>
-    <div class="callout tip"><strong>Tip:</strong> Track lost reasons to analyze patterns and improve your sales process.</div>
-  </div>
-  <div class="card">
-    <h3>Opportunity Analytics</h3>
+    <p>Either way the deal stays in the pipeline where it happened, so the history of that pipeline is not rewritten.</p>
+  <h3>Opportunity Analytics</h3>
     <p>The dashboard carries three of these tiles, each read from <code>Opportunity Analytics</code>:</p>
     <ul>
       <li><strong>Opportunities</strong>  Opportunity count for the account</li>
@@ -1024,24 +931,24 @@
     <h3>Contacts</h3>
     <p>Contact management with search (<code>Contacts</code>, <code>Contacts</code>), pagination (50 rows per page by default) and add/edit dialogs. A contact has no status field and the list has no status column.</p>
     <p>To remove a record, press <strong>Delete</strong> on its row (or <strong>Delete</strong> inside the edit window) and confirm. The contact is removed permanently, so a duplicate is deleted here while the record you are keeping is left untouched. Deleting a contact never deletes the company it was filed under.</p>
-    <p class="config-desc">Do this in <strong>Contacts</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Search by name, email or phone from the box above the list; the list pages fifty rows at a time and keeps your filters as you page.</p>
   </div>
   <div class="card">
     <h3>Companies</h3>
     <p>Track organizations with name, domain, industry, and contact count. Searchable and paginated.</p>
-    <p class="config-desc">Do this in <strong>Companies</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Open a company to see the people filed under it and the deals attached to it in one place.</p>
   </div>
   <div class="card">
     <h3>Pipelines &amp; Deals</h3>
     <p>Manage sales pipelines with custom stages. Track deals through pipeline stages with value, probability, and stage tracking. The <strong>Pipelines &amp; Deals</strong> screen is the deal tab: a drag-and-drop board and a table over the same deals, a search box and filters for owner, stage, source, date and “no activity in 14 days”, per-stage totals and weighted value (value × probability), and a deal detail page with its custom fields, owner and collaborators, follow-ups with due dates, file attachments and a full activity timeline.</p>
-    <p class="config-desc">Do this in <strong>Pipelines &amp;amp; Deals</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <p><strong>Money is an amount plus a currency code.</strong> A account states two currencies under Deals \u2192 Deals settings: a <strong>default currency</strong> (what a new deal is priced in when nobody says otherwise \u2014 <strong>the US dollar is the standing default</strong>, so a account that has not chosen one prices and reports in USD, and nobody is asked to pick a currency before their first deal) and a <strong>reporting currency</strong> (what totals and reports are computed in). Every deal keeps the <strong>exchange rate</strong> it was recorded at and <strong>the date that rate was true</strong>, so a past quarter never moves when the market does. Stage totals, the filter summary and the report show each currency separately <em>and</em> the reporting-currency equivalent built from those stored rates \u2014 never one number that adds dollars to euros. A money <strong>custom field</strong> follows the same rules: its own amount, its own currency code and its own stored rate. Rates come from a table you control: <em>Refresh rates</em> in Deals settings pulls today\u2019s figures whenever you want them, and every deal keeps the rate it was recorded at together with the date that rate was true, so nothing moves afterwards.
+    <p class="config-desc">One deal lives in one place: the board and the table are two views of the same records, so a change on either is the same change.</p>
+    <p><strong>Money is an amount plus a currency code.</strong> An account states two currencies under Deals &rarr; Deals settings: a <strong>default currency</strong> (what a new deal is priced in when nobody says otherwise &mdash; <strong>the US dollar is the standing default</strong>, so an account that has not chosen one prices and reports in USD, and nobody is asked to pick a currency before their first deal) and a <strong>reporting currency</strong> (what totals and reports are computed in). Every deal keeps the <strong>exchange rate</strong> it was recorded at and <strong>the date that rate was true</strong>, so a past quarter never moves when the market does. Stage totals, the filter summary and the report show each currency separately <em>and</em> the reporting-currency equivalent built from those stored rates &mdash; never one number that adds dollars to euros. A money <strong>custom field</strong> follows the same rules: its own amount, its own currency code and its own stored rate. Rates come from a table you control: <em>Refresh rates</em> in Deals settings pulls today&rsquo;s figures whenever you want them, and every deal keeps the rate it was recorded at together with the date that rate was true, so nothing moves afterwards.</p>
     <p><strong>Deal writer API.</strong> An outside system (for example a dispatch system turning an unbooked quote into a deal) writes deals with an issued API key:</p>
-    <p class="config-desc">Do this in <strong>Pipelines &amp;amp; Deals</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    
     <p><strong>One external reference is one deal.</strong> The first push creates the deal; every later push with the same reference updates that deal and answers <code>"created": false</code> instead of making a second one. <strong>Custom fields</strong> are how an industry adds what it needs — a courier account adds service level, pickup and drop-off city, job date and quote reference; nothing industry-specific is in the core.</p>
     <p><strong>Field mapper API.</strong> A capture app that maps its own questions onto this account's contact fields (left column: what it asks, right column: what the CRM stores) reads the catalogue with the same issued key:</p>
-    <p class="config-desc">Do this in <strong>Pipelines &amp;amp; Deals</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <p><strong>Only what the writer can store.</strong> The five standard keys (email, first name, last name, phone, company) come first, then every active custom field the account has created, each marked <code>"custom": true</code>. A field never appears that <code>Pipelines &amp;amp; Deals</code> would refuse. The read is scoped by the key, so one account never sees another account's custom field names, and it writes nothing.</p>
+    
+    <p><strong>Only what the writer can store.</strong> The five standard keys (email, first name, last name, phone, company) come first, then every active custom field the account has created, each marked <code>"custom": true</code>. A field never appears that the CRM itself would refuse. The read is scoped by the key, so one account never sees another account's custom field names, and it writes nothing.</p>
   </div>
 </section>
 
@@ -1058,7 +965,7 @@
     <h3>Campaigns</h3>
     <p>Create and manage marketing campaigns. Each campaign has a type (email, SMS, multi-channel), status (draft/active), and sent count. Activate campaigns from the list view.</p>
     <p>Open a campaign to see its steps. Every step carries an <strong>internal title</strong> (for example &ldquo;2 &middot; Day 2 &middot; Still interested?&rdquo;) and a one-line <strong>purpose</strong> beside it, so the list reads as the emails you still have to write instead of a set of slugs. A campaign can be started by a tag: tag a lead and it joins every active campaign that names that tag.</p>
-    <p class="config-desc">Do this in <strong>Campaigns</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Activate</strong> on a campaign's row to arm it; a draft campaign never sends. The count beside it is how many messages it has sent so far.</p>
   </div>
 
   <div class="card">
@@ -1067,13 +974,13 @@
     <p>A <strong>[AMBER: &hellip;]</strong> field is a place only you can fill in (your city, an offer end date). A sequence that still carries one cannot be activated; the refusal names the marker and the step it sits in. Merge tokens such as <code>{{contact.first_name}}</code> are different: a field the product knows renders its fallback when it is empty, and a token it does not know never reaches the mail.</p>
     <p><strong>Playbooks</strong> have their own screen, <strong>Marketing &gt; Playbooks</strong>. A playbook is a versioned definition of a sequence &mdash; the goal, who it applies to, the steps in order (send, wait, check a condition, A/B test, end) with a delay and where each one goes next, and the mandatory stop conditions. <strong>+ New playbook</strong> writes one: name it, say the goal in one sentence, say in your own words who it applies to, add the steps in order and at least one reason to stop (they replied, they opted out). <strong>Open</strong> shows the steps, the stop conditions and every version the playbook has had; <strong>Save a new version</strong> adds one and never overwrites the old, so a run can always be read against the plan it used. A graph that loops back on itself is refused at save with the loop named (s1 &rarr; s2 &rarr; s1), a name already used is refused by that name, and your plan decides how many playbooks you can keep.</p>
     <p><strong>The event inbox</strong> takes one canonical event through three doors: a paste-in snippet for your site (click an element marked <code>data-cs-event</code>), a native integration (a provider&rsquo;s order or cart event is mapped for you), and a server-side call with your API key. A purchase stops every active sequence for that person; an event can also start a sequence whose trigger names it. The panel lists the recent events and has a test button for each door.</p>
-    <p class="config-desc">Do this in <strong>Templates, playbooks and the event inbox</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Install</strong> to put a template into your account as a draft, then make the wording yours and activate it when you are ready to send.</p>
   </div>
 
   <div class="card">
     <h3>Email Sequences</h3>
     <p>Build automated email sequences with multiple steps. Each sequence can have triggers, enrollments, and step-based delays. There is no separate Email Sequences screen &mdash; sequences are campaign records, managed under <strong>Marketing &gt; Campaigns</strong>.</p>
-    <p class="config-desc">Do this in <strong>Email Sequences</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">There is no separate sequences screen: the steps of a campaign are the sequence, so open the campaign to read and edit them.</p>
   </div>
 
   <div class="card">
@@ -1083,7 +990,7 @@
     <p>Two rules override every branch, by design. <strong>A reply stops the sequence</strong>: when a person answers, the sequence stops so a human can answer them properly, and the timeline says so. <strong>An opt-out always wins</strong>: a campaign or account-level unsubscribe stops the sequence before anything else is considered, exactly as it does for a fixed schedule.</p>
     <p>The <strong>Flawless Follow-Up</strong> card also shows the counts that matter &mdash; decisions made, still running, completed, stopped by a reply, opted out &mdash; and <strong>Who went where, and why</strong>: one line per contact, naming the step, what they did, where they went, and the evidence behind the decision (for example &ldquo;Opened the email 2 time(s) but did not click a link&rdquo;). <strong>Check now</strong> brings a waiting decision forward; the send still happens on the sequence runner&rsquo;s next pass, so pressing it twice cannot send twice.</p>
     <p><strong>An open, a click, a reply or silence can also start a campaign.</strong> Under <strong>Start this campaign when they act</strong> add a trigger: when a contact opens an email, clicks a link (optionally one specific link, by text it contains), replies, or does not open for a number of hours, they are enrolled in this campaign. The enrolment respects every rule a tag does &mdash; one enrolment per contact per campaign, and an opt-out is checked before anybody is added.</p>
-    <p class="config-desc">Do this in <strong>Flawless Follow-Up &amp;mdash; follow up on what the person did</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Save the branch and it is armed with the campaign. Each person takes the path their own behaviour picks, so two contacts on the same campaign can receive a different second message.</p>
   </div>
 
   <div class="card">
@@ -1092,48 +999,20 @@
     <p><strong>It stops when they answer.</strong> A reply to either message ends the sequence, so nobody is asked again after they have written back. If they unsubscribe, the sequence stops for good and a later won deal does not enrol them again.</p>
     <p><strong>It looks like your business.</strong> Both messages carry your workspace name, your logo and your accent colour, and the review link is the address you pasted &mdash; the ask and the reminder never disagree. Press <strong>Preview the ask</strong> or <strong>Preview the reminder</strong> on the campaign&rsquo;s Details panel to see exactly what will be sent before anybody is written to.</p>
     <p>On that same panel you can switch the asking on or off (<strong>&#9654; Ask on won deals</strong> / <strong>&#9208; Stop asking on won deals</strong>) and change the review address later. Switching it off stops new asks; it does not touch deals you have already won.</p>
-    <p class="config-desc">Do this in <strong>Review requests &amp;mdash; ask after a won deal</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Build it</strong> and the two messages arrive as a draft — read them, then activate. Every deal you win from then on is asked once, and a reply or an unsubscribe stops the sequence for that person for good.</p>
   </div>
 
   <div class="card">
     <h3>Automation Rules</h3>
-    <p>Create trigger-based automation rules. A rule is four things: <strong>when</strong> it fires, an optional
-       <strong>wait</strong>, an optional <strong>condition</strong> checked when the wait ends, and <strong>what it does</strong>.
-       The <strong>Rules</strong> screen (Automation ⚡ &rarr; Rules &rarr; <em>+ New Rule</em>) builds all four with pickers
-       over your own tags, lists and email templates &mdash; no JSON to type.</p>
-    <p><strong>Triggers</strong> (the value the API stores in <code>trigger_type</code>):
-      <code>TagAdded</code> / <code>TagRemoved</code> with <code>{"tag_id":"…"}</code> or <code>{"tag_ids":[…]}</code>;
-      <code>ListAdded</code> / <code>ListRemoved</code> with <code>{"list_id":"…"}</code>;
-      <code>StageChanged</code> (optionally <code>{"stage_id":"…"}</code>);
-      <code>ScoreChanged</code> with <code>{"category":"…"}</code> or <code>{"min_score":70}</code>;
-      <code>contact.created</code> (a contact is created in the console/API, by hub lead intake, or by satellite capture);
-      <code>date.renewal</code> with <code>{"field":"renewal_date","days_before":30}</code>;
-      <code>contact.inactive</code> with <code>{"days":30}</code>.</p>
-    <p><strong>Actions:</strong> <code>send_email</code> / <code>send_sms</code> (with <code>{"template_id":"…"}</code> &mdash;
-      the template's subject and body are used), <code>AddTag</code> / <code>RemoveTag</code>, <code>AddToList</code> /
-      <code>RemoveFromList</code>, <code>NotifyUser</code>, <code>Webhook</code>.</p>
-    <p><strong>Wait:</strong> <code>trigger_config.delay_minutes</code> (or <code>{"delay":{"value":3,"unit":"days"}}</code>).
-      The step is queued and runs at the end of the wait, never early.</p>
-    <p><strong>Condition:</strong> <code>trigger_config.condition = {"type":"no_reply"}</code> means the step runs only if
-      <em>that contact</em> has not replied since the rule fired. A reply counts when inbound mail from the contact's own
-      address is filed, or when a reply event for that contact is ingested; our own outgoing mail never counts.</p>
-    <p><strong>Drafts:</strong> <code>is_active: false</code> saves a rule that exists, lists and can be edited but never
-      fires. Omitting <code>is_active</code> keeps the old behaviour (active). The Rules list shows <em>Active</em> or
-      <em>Draft</em> with a Pause / Resume button. Pausing a rule that has a step still waiting in the delayed-action queue
-      cancels those rows in the same request &mdash; the response carries <code>cancelled_pending</code> with the count, and
-      each row is kept with <code>cancelled: true</code> and <code>result.reason: "rule paused - not sent"</code>. Resuming
-      affects future triggers only; a row cancelled while paused never fires.</p>
-    <p class="config-desc">Do this in <strong>Automation Rules</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <div class="callout info"><strong>Full body example:</strong>
-      <code>{"name":"No reply in 3 days","trigger_type":"TagAdded","trigger_config":{"tag_id":"&lt;uuid&gt;","delay_minutes":4320,"condition":{"type":"no_reply"}},"action_type":"send_email","action_config":{"template_id":"&lt;uuid&gt;"},"is_active":false}</code>
-      &mdash; saves a draft that waits three days after the tag is added and emails the template only if the contact has not replied.</div>
-  </div>
-
-
-  <div class="card">
-    <h3>Checklists</h3>
+    <p>A rule is four things: <strong>when</strong> it fires, an optional <strong>wait</strong>, an optional <strong>only if</strong> checked when the wait ends, and <strong>what it does</strong>. The Rules screen builds all four with pickers over your own tags, lists and email templates &mdash; there is nothing to type.</p>
+    <p><strong>When</strong> can be: a tag is added or removed; someone joins or leaves a list; a deal moves to a stage; a lead score crosses a level; a contact is created (in the console, by a lead from another app, or by a booking); a renewal date comes close; or a contact has been quiet for a number of days.</p>
+    <p><strong>What it does</strong> can be: send an email template, send an SMS, add or remove a tag, add or remove someone from a list, notify a teammate, or call a webhook.</p>
+    <p><strong>Wait</strong> is minutes, hours or days. The step is queued and never runs early.</p>
+    <p><strong>Only if</strong> is the useful one: tick <em>they have not replied</em> and the step is skipped for anyone who answered in the meantime. A reply counts when it arrives from the contact's own address; our own outgoing mail never counts as a reply.</p>
+    <p><strong>Draft or live.</strong> <em>Save as draft</em> keeps a rule that you can read and edit but that never fires, shown as <em>Draft</em> in the list. <em>Save &amp; activate</em> is the only control that arms a rule. <strong>Pause</strong> on a live rule stops it at once and cancels anything already waiting on it; <strong>Resume</strong> starts it watching again from that moment, and a step cancelled while paused never goes out.</p>
+  <h3>Checklists</h3>
     <p>Define checklist templates with stages for onboarding and process management. Each stage has an order, title, optional message template reference, and delay in hours. View instances and track progress.</p>
-    <p class="config-desc">Do this in <strong>Checklists</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Start</strong> on a checklist for a client and its stages appear with the next one due; each stage is ticked off as the work is done, and the client sees their own progress.</p>
   </div>
 </section>
 
@@ -1143,35 +1022,31 @@
 
   <div class="card">
     <h3>Where these live</h3>
-    <p>There is no <strong>Operations</strong> group in the sidebar. The recorded event feed is API-only; portfolio companies are managed in the platform console under <strong>Portfolio Companies</strong>; lists live under <strong>Marketing &gt; Lists</strong>.</p>
+    <p>There is no <strong>Operations</strong> group in the sidebar. The recorded event feed works through a key; portfolio companies are managed in the platform console under <strong>Portfolio Companies</strong>; lists live under <strong>Marketing &gt; Lists</strong>.</p>
   </div>
 
   <div class="card">
     <h3>Events</h3>
     <p>Logged system events — each with its type, description, related entity and date — are read through the API. There is no Events screen in the console.</p>
-    <p class="config-desc">Do this in <strong>Events</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    
   </div>
 
   <div class="card">
     <h3>Portfolio</h3>
     <p>View all portfolio companies across your user ecosystem. Searchable by name, slug, or domain. Shows status, plan assignment, and active/inactive state.</p>
-    <p class="config-desc">Do this in <strong>Portfolio</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Anything filed here is your own companies, kept out of the customer list. Open one to see its workspace, its plan and whether it is active.</p>
     <h3>Your company&rsquo;s login</h3>
     <p>If the CoreSwift team set your company up, your account and your owner login were created together, and the login details were emailed to the address on the company record. Sign in with that password, then change it in <strong>Settings &rarr; Change password</strong>. If no email arrived, use <strong>Forgot password?</strong> on the sign-in page &mdash; that sends a fresh link to the same address.</p>
   </div>
 
-  <div class="card">
-    <h3>Call Records</h3>
-    <p>Telnyx call records — caller, called number, duration, disposition, cost and timestamp — are stored for billing and audit. There is no Call Logs screen in the CRM and no endpoint that lists them, so they are not shown in the app today.</p>
-  </div>
+  
 
   <div class="card">
     <h3>Lists</h3>
     <p>Create and manage contact lists. Each list shows member count and can be used for campaign targeting. View members inline from the list detail.</p>
-    <p class="config-desc">Do this in <strong>Lists</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Add people</strong> to fill a static list by hand; a dynamic list fills itself from its rules, and you can watch its count change as contacts match.</p>
   </div>
 </section>
-
 
 <!-- ======= 9.5. CUSTOMER SUPPORT PORTAL ======= -->
 <section id="support-portal">
@@ -1221,7 +1096,7 @@
     switch it on</strong>, and it only ever asks for things on a fixed list — leave an internal note, change
     the priority, tag the client, add them to a list, hand the ticket to a teammate, or escalate it. An
     action that is not on that list cannot be proposed at all, so nothing can be invented behind your back.</p>
-    <p>Two numbers govern money. A <strong>per-action limit</strong> and a account <strong>ceiling</strong>,
+    <p>Two numbers govern money. A <strong>per-action limit</strong> and an account <strong>ceiling</strong>,
     and the smaller one decides: anything above either waits for you, with the reason recorded on the row. A
     per-action limit can never be set above the ceiling — that would be two numbers where the smaller one
     decides nothing.</p>
@@ -1245,7 +1120,7 @@
     your email, so the message they receive and the page they open from it look like one company.</p>
     <p>There are two ways in. <strong>Email me a sign-in link</strong> mails them a link that works once and expires in
     thirty minutes &mdash; nothing to remember. The other way is the email address they wrote in with plus the
-    reference from any of their requests, which stays as the fallback for a account whose mail is not set up yet.</p>
+    reference from any of their requests, which stays as the fallback for an account whose mail is not set up yet.</p>
     <p>The link carries its one-time token in a part of the address a web server never receives, so it cannot be
     picked out of a server log, and it is stored only as a scrambled fingerprint &mdash; a copy of the database yields
     no working links. Asking for a link always answers the same way, whether or not that address has ever written in,
@@ -1313,22 +1188,22 @@
     <p>Because a note does not answer anybody, it also does not stop the first-response clock. That clock starts the first time a person replies.</p>
     <h3>How Tickets Come In</h3>
     <p>Tickets can arrive through multiple channels — all tracked by source so you know where every request came from:</p>
-    <table style="width:100%;border-collapse:collapse;margin-top:0.5rem">
-      <thead><tr style="background:var(--g100)"><th style="text-align:left;padding:8px;border:1px solid var(--g200)">Channel</th><th style="text-align:left;padding:8px;border:1px solid var(--g200)">Source Code</th><th style="text-align:left;padding:8px;border:1px solid var(--g200)">How</th></tr></thead>
-      <tbody>
-        <tr><td style="padding:8px;border:1px solid var(--g200)"><strong>👤 Manual</strong></td><td style="padding:8px;border:1px solid var(--g200)"><code>manual</code></td><td style="padding:8px;border:1px solid var(--g200)">Your team creates tickets in the admin Support panel</td></tr>
-        <tr><td style="padding:8px;border:1px solid var(--g200)"><strong>🌐 Contact Form</strong></td><td style="padding:8px;border:1px solid var(--g200)"><code>form</code></td><td style="padding:8px;border:1px solid var(--g200)">Drop our embed widget on any website — visitors submit tickets without logging in. Anyone who writes from the contact page is handed a reference, and can come back to that page with the reference and their email address to read your team's answer — no sign-in needed.</td></tr>
-        <tr><td style="padding:8px;border:1px solid var(--g200)"><strong>📧 Email</strong></td><td style="padding:8px;border:1px solid var(--g200)"><code>email</code></td><td style="padding:8px;border:1px solid var(--g200)">Forward your support@ inbox to our parser — emails become tickets automatically</td></tr>
-        <tr><td style="padding:8px;border:1px solid var(--g200)"><strong>🤖 Chatbot</strong></td><td style="padding:8px;border:1px solid var(--g200)"><code>agent</code></td><td style="padding:8px;border:1px solid var(--g200)">Connect any chatbot or AI agent via our public API — tickets created programmatically</td></tr>
-      </tbody>
-    </table>
+    
+    <ul>
+      <li><strong>Typed in by your team</strong> &mdash; someone in the support panel creates the ticket while on the phone or after a call.</li>
+      <li><strong>The contact form on your website</strong> &mdash; drop the one-line widget on any page and a visitor can write without signing in. Whoever writes is handed a reference, and can come back to that page with the reference and their email to read the answer &mdash; no account needed.</li>
+      <li><strong>Email</strong> &mdash; forward your support address to us and each message becomes a ticket.</li>
+      <li><strong>Your own chatbot or agent</strong> &mdash; it can open a ticket on a visitor's behalf through your key, and the ticket is marked as coming from an agent so the team knows a person did not type it.</li>
+    </ul>
+    <p>Every ticket remembers which of these it came from, so you can see where your requests really come from.</p>
+
     <p style="margin-top:0.75rem;"><strong>None of these channels is privileged.</strong> A ticket created by your chatbot, your contact form, or your staff member is treated identically. No special routing, no hidden costs.</p>
   </div>
 
   <div class="card">
     <h3>Embed Widget — One Line on Your Website</h3>
     <p>Add a floating support button to any website with one script tag:</p>
-    <pre>&lt;script src="https://coreswiftcrm.com/s/YOUR_TENANT_ID/widget.js"&gt;&lt;/script&gt;</pre>
+    <pre>&lt;script src="https://coreswiftcrm.com/s/&lt;your-id&gt;/widget.js"&gt;&lt;/script&gt;</pre>
     <p>That gives you:</p>
     <ul>
       <li><strong>Floating button</strong> — bottom-right corner, matches your brand</li>
@@ -1371,7 +1246,7 @@
   <div class="card">
     <h3>API for Integrations</h3>
     <p>For programmatic access — connecting chatbots, Zapier, custom apps:</p>
-    <p class="config-desc">Do this in <strong>API for Integrations</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">A key is created under <strong>Settings → API keys</strong>: press <strong>New key</strong>, copy it, and give it to the tool that needs it. A key can read and write your records but never delete anything, and a read-only key is refused on every write. The full key is shown once — if it is lost, replace it and the old one stops working.</p>
     <p>Set <code>source: "agent"</code> when creating tickets from chatbots or AI systems. The public endpoints require no authentication — designed for third-party consumption.</p>
   </div>
 
@@ -1379,8 +1254,8 @@
     <h3>Pricing</h3>
     <p><strong>Free tier:</strong> The help desk is not included — the ticket queue and the admin support panel refuse a Free account with <strong>402 Payment Required</strong> (<code>Pricing</code>: "Support tickets is not available on your current plan"), so <strong>Support Tickets → 💬 My Support</strong> is unavailable too.<br>
     <strong>Paid tier:</strong> Support tickets (embed widget + admin support panel + client portal) + custom domain (use your own <code>support.yourdomain.com</code>) + email-to-ticket parsing + priority support.</p>
-    <p>The public intake arms are <strong>not</strong> plan-gated, by decision: the embed widget script at <code>/s/&lt;tenant-id&gt;/widget.js</code> and the client portal page are served on every plan, and a visitor's request is accepted and stored — a client's request is never refused because of your plan, so nothing is lost either way. What a Free account gets instead of silence: the <strong>Dashboard</strong> shows a <strong>Client requests you cannot open</strong> notice naming how many requests are waiting, the account dropdown flags them (<code>⚠ cannot open</code>), and <code>Pricing</code> carries the three fields the notice is built from (<code>tickets</code>, <code>tickets_readable</code>, <code>support_intake_unreadable</code>). Stored requests appear in <strong>Support Tickets</strong> the moment the plan includes it.</p>
-    <p>Chatbot integrations are API-only on all tiers — you connect your own chatbot, we handle the ticket routing.</p>
+    <p>The public intake arms are <strong>not</strong> plan-gated, by decision: the embed widget script at <code>/s/&lt;tenant-id&gt;/widget.js</code> and the client portal page are served on every plan, and a visitor's request is accepted and stored — a client's request is never refused because of your plan, so nothing is lost either way. What a Free account gets instead of silence: the <strong>Dashboard</strong> shows a <strong>Client requests you cannot open</strong> notice naming how many requests are waiting, the account dropdown flags them (<code>⚠ cannot open</code>), and the <strong>Pricing</strong> page is where the notice is answered. Stored requests appear in <strong>Support Tickets</strong> the moment the plan includes it.</p>
+    <p>Your own chatbot can open tickets on a visitor&rsquo;s behalf on every plan; the ticket is marked as coming from an agent, and the routing is ours.</p>
   </div>
 </section>
 
@@ -1513,7 +1388,7 @@
 
   <div class="card">
     <h3>Automation Group Overview</h3>
-    <p>The <strong>Automation</strong> group (sidebar icon ⚡) contains <strong>Rules</strong>, <strong>Tags</strong> and <strong>Lead Scoring</strong>. The strategy-engine screens this section used to name are not in the console; each card below says what is API-only instead.</p>
+    <p>The <strong>Automation</strong> group (sidebar icon ⚡) contains <strong>Rules</strong>, <strong>Tags</strong> and <strong>Lead Scoring</strong>. The strategy-engine screens this section used to name are not in the console; each card below says what works through a key instead.</p>
   </div>
 
   <div class="card">
@@ -1521,12 +1396,9 @@
     <p><strong>+ New Rule</strong> asks four questions and nothing else. Pick <em>when</em> (a tag, a list, a stage, a score,
       a new contact, a date, or quiet for N days). Optionally set a <em>wait</em> in minutes, hours or days. Optionally tick
       <em>only if they have NOT replied</em>. Pick <em>then</em> (send a template, add/remove a tag, add/remove from a list,
-      notify a user, call a webhook). Every picker lists your own tags, lists and templates; there is no JSON to type and no
+      notify a user, call a webhook). Every picker lists your own tags, lists and templates; there is nothing to type and no
       free-text id.</p>
-    <p><strong>Save as draft</strong> stores the rule with <code>is_active: false</code>. A draft appears in the list marked
-      <em>Draft</em>, can be paused, resumed or deleted, and is never evaluated by the engine &mdash; every rule lookup filters
-      on <code>is_active IS NOT FALSE</code>, so a draft cannot fire, enrol a contact or send a message. <strong>Save &amp;
-      activate</strong> stores the same rule as active; that is the only control on the screen that arms anything.</p>
+    <p><strong>Save as draft</strong> keeps the rule in the list marked <em>Draft</em>: you can read it, edit it, pause it or delete it, but it never fires and never enrols anyone. <strong>Save &amp; activate</strong> is the only control on the screen that arms a rule.</p>
     <p><strong>What a wait really does.</strong> When a delay is set, the match is written to the delayed-action queue with a
       due time and the engine does <em>not</em> run the action. A background pass picks it up once the time has passed, which
       is why a "wait three days" step can never send in the same minute the tag was added. The queued row keeps the action as
@@ -1554,40 +1426,38 @@
       reply the app can see &mdash; inbound mail filed against that contact's address, or a reply event ingested for that
       contact. A reply typed into some other tool is invisible and the follow-up would still go out. The clock triggers
       (<em>a date coming up</em>, <em>no activity for N days</em>) are checked every 15 minutes, so they fire within a quarter
-      of an hour of becoming true, never to the second; the renewal date is read from a date field stored on the contact
-      (for example <code>renewal_date</code>). One rule carries one wait and one action: a longer sequence is several rules
+      of an hour of becoming true, never to the second; the renewal date is read from whichever date field the rule was pointed at. One rule carries one wait and one action: a longer sequence is several rules
       chained by their own triggers, and each rule's own history is what tells you which step ran.</div>
   </div>
-
 
   <div class="card">
     <h3>Agency Sequences</h3>
     <p>There is no Agency Sequences screen. Rules are read through <code>Agency Sequences</code>; the <strong>Rules</strong> screen under <strong>Automation</strong> is the rule UI.</p>
-    <p class="config-desc">Do this in <strong>Agency Sequences</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    
   </div>
 
   <div class="card">
     <h3>Directory Onboarding</h3>
     <p>There is no Directory Onboarding screen. Checklist instances (entity, stage, progress, start date) are rendered on the <strong>Checklists</strong> screen under <strong>Workflow</strong> and read through <code>Directory Onboarding</code>.</p>
-    <p class="config-desc">Do this in <strong>Directory Onboarding</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    
   </div>
 
   <div class="card">
     <h3>Health Monitor</h3>
     <p>Account health is computed by the API: <code>Health Monitor</code> runs an analysis and <code>Health Monitor</code> reads it. In the console, the <strong>Monitoring</strong> screen lists this workspace's business profiles, shows a profile's health status and recent activity, and records a milestone against the profile you pick; there is no "Run Health Check" button in the tenant account.</p>
-    <p class="config-desc">Do this in <strong>Health Monitor</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Open <strong>Monitoring</strong> to see each business profile with its health status and recent activity, and to record a milestone against the profile you pick.</p>
   </div>
 
   <div class="card">
     <h3>Message Templates</h3>
     <p>Create reusable message templates for email and SMS communications. Each template has a name, channel, subject and body. Manage them in the console under <strong>Communication &gt; Email Templates</strong>.</p>
-    <p class="config-desc">Do this in <strong>Message Templates</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Open <strong>Communication → Email Templates</strong> to edit the wording. The merge-field menu beside the body lists what you can drop in, and the next send uses your new text.</p>
   </div>
 
   <div class="card">
     <h3>Nurture Campaigns</h3>
     <p>Contact enrollments are read through <code>Nurture Campaigns</code>. There is no Nurture Campaigns screen; the campaigns themselves are managed under <strong>Marketing &gt; Campaigns</strong>.</p>
-    <p class="config-desc">Do this in <strong>Nurture Campaigns</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    
   </div>
 </section>
 
@@ -1605,9 +1475,7 @@
 
   <div class="card">
     <h3>Platform Console (Platform Admin Only)</h3>
-    <p>Entries below the <strong>── ADMIN ──</strong> divider appear only for a user the server marks as a platform
-       admin (<code>users.is_platform_admin</code>, carried in the session as <code>platform_admin</code>). A tenant
-       <code>owner</code>/<code>admin</code> role is not platform authority. The entries are:</p>
+    <p>Entries below the <strong>── ADMIN ──</strong> divider appear only for a user the server marks as a platform admin. A tenant <code>owner</code> or <code>admin</code> role is not platform authority. The entries are:</p>
     <ul>
       <li><strong>Users</strong> &mdash; Every person on the platform in one list (name, email, role, joined date), with a <strong>Send reset</strong> button on every real person's row.</li>
       <li><strong>Workspaces</strong> &mdash; every company workspace in one table with its owner, status, plan and created date, plus the bulk-retire controls (probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>).</li>
@@ -1626,13 +1494,13 @@
   <div class="card">
     <h3>Admin: Users &amp; Accounts</h3>
     <p>People live on the <strong>Users</strong> screen &#8212; every account's users in one list with name, email, role, the plan their workspace is on, their workspace and joined date. Type in the <strong>search box</strong> to filter by name, email or workspace; the line above the list says exactly which people you are looking at (<em>Showing 1&#8211;50 of 137</em>), and <strong>Show more people</strong> appends the next page until you reach the end. Portfolio companies are left out unless you tick <strong>Include portfolio companies</strong>, and test identities are left out unless you tick <strong>Include test identities</strong> &#8212; a test row is labelled <strong>test</strong> so it can never pass as a client. Workspaces live on their own <strong>Workspaces</strong> screen &#8212; one row per client workspace with its owner, status, plan and created date, plus the bulk-retire controls; probe workspaces are hidden until you tick <strong>Show probe workspaces</strong>, and your own portfolio companies are listed on <strong>Portfolio Companies</strong> instead.</p>
-    <p class="config-desc">Do this in <strong>Admin: Users &amp;amp; Accounts</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Open a row to see that person's workspace and plan; the role control on the row makes someone an admin or a member, and the change applies the next time they load a page.</p>
   </div>
 
   <div class="card">
     <h3>Admin: Plans &amp; Feature Overrides</h3>
-    <p><strong>Modules &amp; Plans</strong> is where each plan's modules and individual features are switched on, and where a single account can be granted or denied one feature without touching its plan. Enter a account id to load the features it effectively gets, then tick one to override it.</p>
-    <p class="config-desc">Do this in <strong>Admin: Plans &amp;amp; Feature Overrides</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p><strong>Modules &amp; Plans</strong> is where each plan's modules and individual features are switched on, and where a single account can be granted or denied one feature without touching its plan. Enter an account id to load the features it effectively gets, then tick one to override it.</p>
+    <p class="config-desc">Press <strong>Save</strong> and the account keeps its plan but gains or loses that one feature; clearing the tick removes the override and the plan decides again.</p>
   </div>
 
   <div class="card">
@@ -1641,10 +1509,10 @@
     <ul>
       <li><strong>Pricing:</strong> Monthly and yearly price, with optional payment link</li>
       <li><strong>Limits:</strong> Max contacts, deals, and users (set to -1 for unlimited)</li>
-      <li><strong>Feature Toggles:</strong> the boolean flags of the module registry (<a href="#plans-features">the live list is here</a>)</li>
+      <li><strong>Features:</strong> which of the switchable features this plan includes (<a href="#plans-features">the live list is here</a>)</li>
     </ul>
-    <p><strong>Available features</strong> are not a fixed list: they are the boolean flags in the module registry (<code>modules</code> / <code>module_features</code>) &mdash; the same switches the <strong>Modules &amp; Plans</strong> panel renders. See <a href="#plans-features">Plans &amp; Feature Access</a> for the flags live today.</p>
-    <p class="config-desc">Do this in <strong>Admin: Plans &amp;amp; Features</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p><strong>Available features</strong> are not a fixed list: they are the switches the <strong>Modules &amp; Plans</strong> panel shows, and <a href="#plans-features">Plans &amp; Feature Access</a> lists the ones switched on today.</p>
+    <p class="config-desc">Press <strong>Edit</strong> on a plan to change its price, its limits and which features it includes; the change reaches every account on that plan the next time their screens load.</p>
   </div>
 
   <div class="card">
@@ -1655,12 +1523,10 @@
        <code>Admin: Telnyx Admin panel (SMS, voice and the inbound signing key)</code>.</p>
     <p>Numbers in the range reserved for fiction (exchange 555 with a subscriber part of 0100&ndash;0199,
        such as 813-555-0101) are never handed to Telnyx: no carrier can deliver to one, so the send is
-       recorded <code>suppressed</code> with <code>undeliverable_number</code> and nothing is charged.</p>
+       recorded <code>suppressed</code> with undeliverable and nothing is charged.</p>
     <p>Below those sits one more card, the <strong>inbound webhook signing key</strong>. Telnyx signs
        every inbound call and SMS delivery with the account's Ed25519 public key; while no key is
-       configured, both public receivers (<code>Admin: Telnyx Admin panel (SMS, voice and the inbound signing key)</code> and
-       <code>Admin: Telnyx Admin panel (SMS, voice and the inbound signing key)</code>) answer
-       <code>503 telnyx_verification_not_configured</code> and apply nothing, so inbound calls and SMS
+       configured, both public receivers (the SMS receiver and the voice receiver) refuse the delivery and apply nothing, so inbound calls and SMS
        cannot work. Paste the ACCOUNT public key (Telnyx Mission Control &rarr; account settings &rarr;
        public key &rarr; Show; base64, 32 bytes) into the card and press <strong>Save signing key</strong>
        &mdash; no redeploy and no restart. <strong>Clear saved key</strong> removes it again, and the
@@ -1669,7 +1535,7 @@
        key saved here second, so a deployment that sets that variable behaves exactly as before; the
        card names which of the two is in force. A delivery that fails the signature is answered
        <code>401</code> and nothing from it is applied.</p>
-    <p class="config-desc">Do this in <strong>Admin: Telnyx Admin panel (SMS, voice and the inbound signing key)</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Save the key, then press <strong>Test</strong> to send yourself a message. The numbers list below shows what the account has bought and whether each one can send.</p>
   </div>
 
   <div class="card">
@@ -1707,7 +1573,7 @@
   </div>
   <div class="card">
     <h3>Product tags &mdash; how buyers get tagged</h3>
-    <p>A purchase sent into your CRM applies the tag for the product that was bought. The sending side is the app or system that made the sale &mdash; a funnel, a connected app, a booking, your own code through the Contacts API, or the purchase door <code>Product tags &amp;mdash; how buyers get tagged</code>. A CoreSwift plan purchase is sent for you the moment its payment is confirmed. The CRM is the side that records it, and every purchase it accepts leaves one line in the audit log naming the app that sold, the product and the tag it applied, so &ldquo;where did this card and tag come from?&rdquo; has an answer.</p>
+    <p>A purchase sent into your CRM applies the tag for the product that was bought. The sending side is the app or system that made the sale &mdash; a funnel, a connected app, a booking, your own code through the Contacts API, or the purchase door. A CoreSwift plan purchase is sent for you the moment its payment is confirmed. The CRM is the side that records it, and every purchase it accepts leaves one line in the audit log naming the app that sold, the product and the tag it applied, so &ldquo;where did this card and tag come from?&rdquo; has an answer.</p>
     <ul>
       <li><strong>Tags stack.</strong> Every product a person buys adds its tag and leaves the earlier ones in place: two products bought two months apart means two tags on one contact.</li>
       <li><strong>The buyer is not duplicated.</strong> People are matched by email inside this account, so a returning buyer is the same card, updated &mdash; one contact per email is the account's rule.</li>
@@ -1719,7 +1585,7 @@
     <h3>Managing Tags</h3>
     <div class="steps">
       <div class="step"><strong>Go to Tags</strong><p>Click <strong>Tags</strong> in the sidebar.</p></div>
-      <div class="step"><strong>Create a Tag</strong><p>Fill in name, select a category (or none), pick a color.</p><p class="config-desc">These values are shown in <strong>Managing Tags</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p></div>
+      <div class="step"><strong>Create a Tag</strong><p>Fill in name, select a category (or none), pick a color.</p><p class="config-desc">A new tag is usable straight away; rename or recolour it from its row and every contact and campaign that carries it follows.</p></div>
       <div class="step"><strong>Assign to Contacts</strong><p>Click <strong>Tags</strong> on a contact's row and pick the tag to assign.</p></div>
       <div class="step"><strong>Filter by Tag</strong><p>Use the tag filter in the contacts and companies list views.</p></div>
     </div>
@@ -1754,8 +1620,8 @@
     <h3>Managing Lists</h3>
     <div class="steps">
       <div class="step"><strong>Go to Lists</strong><p>Click <strong>Lists</strong> under <strong>Marketing</strong> in the sidebar.</p></div>
-      <div class="step"><strong>Create a List</strong><p>Name, description, and choose <code>static</code> or <code>dynamic</code>. For dynamic, set rules.</p><p class="config-desc">These values are shown in <strong>Managing Lists</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p></div>
-      <div class="step"><strong>Add Members (Static)</strong><p>Search for contacts and add them:</p><p class="config-desc">Do this in <strong>Managing Lists</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p></div>
+      <div class="step"><strong>Create a List</strong><p>Name, description, and choose <code>static</code> or <code>dynamic</code>. For dynamic, set rules.</p><p class="config-desc">Press <strong>Save</strong> and the list appears under Marketing → Lists with its member count; a dynamic list recalculates as contacts change.</p></div>
+      <div class="step"><strong>Add Members (Static)</strong><p>Search for contacts and add them:</p></div>
       <div class="step"><strong>Use the List</strong><p>Lists appear as filterable segments in contacts view and can be used for campaign targeting.</p></div>
     </div>
   </div>
@@ -1773,92 +1639,14 @@
 
   <div class="card">
     <h3>Inbound Webhooks (Receiving Data)</h3>
-    <p>Other apps can send events to CoreSwift using authenticated webhook endpoints. The URL carries only the key <em>prefix</em>, which is a public index; the credential is the full key in the <code>X-Satellite-Key</code> header, and its SHA-256 digest must equal the digest stored for that prefix. A missing header or a wrong key is refused with <code>401</code>.</p>
-    <pre>POST /inbound/:key_prefix/:event_type
-X-Satellite-Key: &lt;full-api-key&gt;
-Content-Type: application/json
-
-{ "payload": "data" }</pre>
-    <p>Or the v2 endpoint:</p>
-    <pre>POST /inbound/v2/:key_prefix/:event_type
-X-Satellite-Key: &lt;full-api-key&gt;</pre>
-    <p>And the v3 contact-sync endpoint — <code>POST /inbound/v3/:key_prefix/contact-sync</code> (also <code>survey-complete</code> and <code>contact-upsert</code>) — with the same header.</p>
-    <div class="callout info">These three routes are served by the CoreSwift application itself. They are not under <code>Inbound Webhooks (Receiving Data)</code>, and the public web vhosts proxy only <code>Inbound Webhooks (Receiving Data)</code>, <code>/s/</code> and <code>/track/</code> to it, so on the shared host a satellite app calls CoreSwift directly rather than through the public site.</div>
-    <p><strong>Supported event types from satellite apps:</strong></p>
-    <div class="twrap">
-      <table>
-        <thead><tr><th>Source App</th><th>Event</th><th>Action</th></tr></thead>
-        <tbody>
-          <tr><td>FunnelSwift</td><td><code>lead.created</code> / <code>lead.updated</code></td><td>Creates or updates a contact in CoreSwift</td></tr>
-          <tr><td>IncentiveSwift</td><td><code>entry.created</code></td><td>Creates contact from giveaway entry</td></tr>
-          <tr><td>IncentiveSwift</td><td><code>raffle.winner</code></td><td>Records raffle winner</td></tr>
-          <tr><td>IncentiveSwift</td><td><code>loyalty.reward</code></td><td>Records loyalty reward</td></tr>
-          <tr><td>WorkflowSwift</td><td><code>workflow.completed</code></td><td>Logs completed workflow</td></tr>
-          <tr><td>WorkflowSwift</td><td><code>instance.advanced</code></td><td>Logs workflow instance progression</td></tr>
-          <tr><td>MissedCall</td><td><code>call.missed</code></td><td>Creates contact from missed call</td></tr>
-          <tr><td>MissedCall</td><td><code>followup.created</code></td><td>Logs follow-up creation</td></tr>
-        </tbody>
-      </table>
-    </div>
+    <p>Your other SwiftSoftware apps send their own events here without anyone copying data by hand. Each app is given one of your keys, pasted once into that app's settings; from then on its events become records here &mdash; a FunnelSwift lead, an IncentiveSwift giveaway entry, raffle winner or loyalty reward, a WorkflowSwift completed run.</p>
+    <p>The key is what proves the sender is genuine: a request that arrives without it, or with the wrong one, is refused and nothing is written. Replace the key whenever you like, but the sending app has to be given the new one before it can send again.</p>
+  <h3>Outgoing Webhook Endpoints (Sending Data)</h3>
+    <p><strong>Settings → Webhooks</strong> is where you tell CoreSwift to call another system when something happens here. Press <strong>Add endpoint</strong>, paste the address that system listens on, tick the events you want and save. The row then shows the last successful delivery and the number of failures, and <strong>Pause</strong> stops deliveries without deleting the address.</p>
+    <p>Each delivery names the event and carries the record that changed, and it is signed so the receiving system can prove the message came from us. A delivery that fails is retried, and every attempt is numbered so the other side can ignore a repeat.</p>
+    <p>Outbound webhooks are part of the Enterprise and Agency plans. On a plan without them the screen says so and refuses to add an endpoint.</p>
   </div>
 
-  <div class="card">
-    <h3>Outgoing Webhook Endpoints (Sending Data)</h3>
-    <p>You can register endpoints that CoreSwift will POST events to. CoreSwift delivers events to each
-       endpoint that is <strong>active</strong> and subscribes to that event type.
-       A account configures its own endpoints, signing secret and event subscriptions in the console
-       under <strong>Settings &rarr; Webhooks</strong>: that screen lists each endpoint's name, URL, events,
-       active state, last successful delivery and failure count, and can add, edit, pause, activate and
-       delete them. Outbound webhooks are sold on Enterprise/Agency &mdash; a account whose plan lacks the
-       <code>webhooks</code> module has its requests to the whole surface refused with
-       <strong>HTTP 402</strong> and the reason in the response body. The platform console
-       (admin.coreswiftcrm.com) has no editor: the endpoints are account-scoped, so it only points here.
-       These same calls remain available directly on the API:</p>
-    <p class="config-desc">Sign in and use <strong>Outgoing Webhook Endpoints (Sending Data)</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <p>List configured webhooks:</p>
-    <p class="config-desc">Sign in and use <strong>Outgoing Webhook Endpoints (Sending Data)</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-    <p><strong>What arrives.</strong> Each delivery is a JSON POST:</p>
-    <pre>POST &lt;your url&gt;
-X-CoreSwift-Event: contact.created
-X-CoreSwift-Delivery: &lt;endpoint id&gt;
-X-CoreSwift-Delivery-Attempt: 1
-X-CoreSwift-Signature: t=1759512345,v1=&lt;hex&gt;
-
-{
-  "event": "contact.created",
-  "tenant_id": "...",
-  "webhook_id": "...",
-  "delivered_at": "2026-10-06T16:45:00+00:00",
-  "data": { ...the event payload... }
-}</pre>
-    <p><strong>Verifying the signature.</strong> When the endpoint has a signing secret the
-       <code>X-CoreSwift-Signature</code> header is <code>t=&lt;unix seconds&gt;,v1=&lt;hex&gt;</code>, where
-       <code>v1</code> is <code>HMAC-SHA256(secret, "&lt;t&gt;.&lt;raw request body&gt;")</code> &mdash; compute the
-       same value and reject a mismatch. An endpoint saved without a secret is sent unsigned.</p>
-    <p><strong>Which events, and retries.</strong> An endpoint whose <code>events</code> list is empty
-       receives <em>every</em> event; a non-empty list receives only those event types. An endpoint with
-       <code>is_active: false</code> receives nothing. A failed delivery (anything other than a 2xx) is
-       retried <code>retry_count</code> times with a growing backoff, each attempt bounded by
-       <code>timeout_ms</code>; redirects are never followed. The endpoint's
-       <code>last_triggered_at</code> shows its last successful delivery and <code>failure_count</code>
-       how many deliveries have failed since the last success.</p>
-  </div>
-
-  <div class="card">
-    <h3>Integration Targets</h3>
-    <p>For portfolio-level integrations, CoreSwift supports <strong>Integration Targets</strong>  named connections to external systems with webhook URLs and API keys:</p>
-    <p class="config-desc">Sign in and use <strong>Integration Targets</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
-  </div>
-
-  <div class="card">
-    <h3>Testing a Webhook</h3>
-    <p>Use the simple test endpoint to verify connectivity:</p>
-    <pre>POST /simple-hook
-Content-Type: application/json
-
-{ "test": true }
-Response: { "ok": true }</pre>
-  </div>
 </section>
 
 <!-- ======= 14. ACCOUNT SETTINGS ======= -->
@@ -1874,7 +1662,7 @@ Response: { "ok": true }</pre>
       <li><strong>Role</strong>  <code>admin</code> (full access) or <code>member</code> (limited)</li>
     </ul>
     <p>View your account:</p>
-    <p class="config-desc">Sign in and use <strong>Account Settings</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Save</strong> to keep a change. The sign-in address moves only after you open the link we email to the new address.</p>
   </div>
 
   <div class="card">
@@ -1885,14 +1673,14 @@ Response: { "ok": true }</pre>
       <div class="step"><strong>Enter new password</strong><p>Must be at least 8 characters.</p></div>
       <div class="step"><strong>Confirm and Save</strong><p>Your token remains valid. Next login uses the new password.</p></div>
     </div>
-    <p class="config-desc">Sign in and use <strong>Change Password</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Change password</strong> and the new password is in force from your next sign-in.</p>
     <div class="callout warn"><strong>Forgot your password?</strong> Use the forgot-password flow on the login screen: <code>Change Password</code> with your email. Check your inbox for a reset link.</div>
   </div>
 
   <div class="card">
     <h3>Export everything you have (Download my data)</h3>
     <p>On <strong>Settings &gt; Profile</strong>, the <strong>Download my data</strong> card writes one
-       JSON file holding the whole account: contacts, companies, deals, pipelines, tags and lists,
+       single file holding the whole account: contacts, companies, deals, pipelines, tags and lists,
        tickets and help-desk settings, calendars and bookings, automations and webhooks, messages,
        your own mail, plus your plan and team. The file is built fresh each time you press the button.</p>
     <ul>
@@ -1911,11 +1699,11 @@ Response: { "ok": true }</pre>
     <h3>Cancel your plan, or delete the account and its data</h3>
     <p>Both live in the <strong>Danger zone</strong> &mdash; the last block on <strong>Settings &gt; Profile</strong>, below a divider, outlined in red. They are two separate actions on purpose, because they do two different things.</p>
     <p><strong>Cancel plan</strong> (neutral button) ends your sign-in, every API key on the account and billing. It is <strong>not</strong> a delete: your contacts, deals and history stay on file, and support can restore the account if you cancelled by mistake. Nothing is sent until you enter your password and type <code>CLOSE</code> in the confirmation dialog.</p>
-    <p class="config-desc">Sign in and use <strong>Cancel your plan, or delete the account and its data</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Neither button does anything until its confirmation dialog is complete: the password and the typed word are both required, and nothing is sent to your clients either way.</p>
     <p><strong>Delete account and data</strong> (the red button, the only red button on the page) is the irreversible one. The confirmation dialog lists exactly what will be deleted &mdash; contacts, companies, deals, pipelines, tags and lists; tickets and help-desk conversations; calendars, bookings and booking forms; automations, webhooks and connected apps; email campaigns, templates, mailboxes and messages; every person who signs in to the workspace, their sessions and every API key &mdash; and what is kept: <strong>only the billing documents we must keep for tax</strong> (the plan you were on and its price history), detached from your workspace name. The button stays disabled until both your password and the word <code>DELETE</code> are entered, and the server re-checks both. The delete happens <strong>immediately</strong> when you confirm &mdash; there is no waiting period, no undo and no restore.</p>
-    <p class="config-desc">Sign in and use <strong>Cancel your plan, or delete the account and its data</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    
     <div class="callout info"><strong>Why a password as well as a sign-in.</strong> A signed-in tab proves someone is holding the session; your password proves it is you. Neither action can be done with an API key or by an AI/MCP client, and the platform operator's own account cannot use either from this screen.</div>
-    <div class="callout info"><strong>What stays behind after a close.</strong> A closed account keeps a <code>closed_at</code> timestamp instead of being deleted. Sign-in, the refresh route and password reset all refuse it by name, so nothing quietly reopens it. An erase leaves one audit row naming who asked and when &mdash; never your password or token.</div>
+    <div class="callout info"><strong>What stays behind after a close.</strong> A closed account is marked with the date it closed instead of being deleted. Sign-in, the refresh route and password reset all refuse it by name, so nothing quietly reopens it. An erase leaves one audit row naming who asked and when &mdash; never your password or token.</div>
   </div>
 
   <div class="card">
@@ -1925,7 +1713,7 @@ Response: { "ok": true }</pre>
       <li><strong>Name</strong>  Your company/org name</li>
       <li><strong>Slug</strong>  URL-friendly identifier</li>
     </ul>
-    <p class="config-desc">Do this in <strong>Organization Settings</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p class="config-desc">Press <strong>Save</strong> and the new name appears on your portal, your emails and your booking pages.</p>
   </div>
 
   <div class="card">
@@ -1934,7 +1722,7 @@ Response: { "ok": true }</pre>
     <ul>
       <li><strong>Prefix</strong>  The leading characters, shown in the console. It is public and is <em>not</em> a secret.</li>
       <li><strong>Role</strong>  Read and write, or read-only. You choose it when the key is created, and the list shows it beside each key.</li>
-      <li><strong>Full Key</strong>  The credential, sent as <code>Authorization: Bearer &lt;key&gt;</code>. The server stores only its SHA-256 digest (<code>key_hash</code>) and can never recover the key from the row; a sealed copy is kept so you can still view it.</li>
+      <li><strong>Full Key</strong>  The credential, sent in the request header. The server keeps it sealed and can never read it back from storage; the console shows it only when you press <strong>View</strong>, and that view is recorded.</li>
       <li><strong>Status</strong>  Active, or gone once you revoke it (a revoked key authenticates nothing).</li>
       <li><strong>Last Used</strong>  When it most recently authenticated something.</li>
     </ul>
@@ -1945,14 +1733,14 @@ Response: { "ok": true }</pre>
 
   <div class="card">
     <h3>Portal &amp; Portfolio Companies</h3>
-    <p>For agency-level accounts, CoreSwift supports:</p>
+    <p>On an agency account, three things sit on top of the ordinary CRM.</p>
     <ul>
-      <li><strong>Portfolio Companies</strong>  Track multi-tenant clients under your agency (<code>Portal &amp;amp; Portfolio Companies</code>)</li>
-      <li><strong>Cross-App Sync</strong>  Push data between apps: <code>Portal &amp;amp; Portfolio Companies</code></li>
-      <li><strong>Impersonation</strong>  Admin can impersonate a user: <code>Portal &amp;amp; Portfolio Companies</code></li>
+      <li><strong>Portfolio companies</strong> &mdash; your own clients' workspaces under one roof, each with its own plan and state.</li>
+      <li><strong>Cross-app sync</strong> &mdash; data pushed between your CoreSwift workspace and your other SwiftSoftware apps.</li>
+      <li><strong>Impersonation</strong> &mdash; entering a customer's workspace to help them. The visit is recorded, and it is the only way an operator ever sees a customer's screens: the console will not read another account's data by any other route.</li>
     </ul>
-  </div>
-</section>
+    </div>
+  </section>
 
 <!-- ======= 15. THEMES &amp; APPEARANCE ======= -->
 <section id="payment-processors">
@@ -2046,15 +1834,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
 </section>
 
 <!-- ======= 17. REVENUE FORECAST ======= -->
-<section id="forecast">
-  <h2 class="sec-title"><span class="sec-num">17</span> Revenue Forecast</h2>
-  <div class="card">
-    <h3>Not in the console today</h3>
-    <p>There is no Forecast screen and no forecast endpoint, so no weighted-pipeline view is shown anywhere.
-       Deal value by stage is visible on <strong>Sales &gt; Pipelines &amp; Deals</strong>, which lists each
-       pipeline's deals with its won / open / lost counts.</p>
-  </div>
-</section>
+
 
 <!-- ======= 18. ACTIVITY TIMELINE ======= -->
 <section id="timeline">
@@ -2065,8 +1845,8 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
   </div>
   <div class="card">
     <h3>What the app shows</h3>
-    <p>The CRM has no Activity Timeline screen, and no endpoint that lists a deal's history, so that history is not visible in the app today. Platform-wide events (type, description, related entity, date) can be read through the API:</p>
-    <p class="config-desc">Do this in <strong>What the app shows</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+    <p>That record is kept with the deal. The console does not show a deal&rsquo;s own history as a list today, so the pipeline board is where you read a deal&rsquo;s progress: which column it sits in and how far it has come.</p>
+    <p class="config-desc">Open any deal and its <strong>Activity</strong> panel lists what happened to it, newest first — stage moves, edits, notes, emails and files.</p>
   </div>
 </section>
 
@@ -2165,7 +1945,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
       <p>Commissionable products live in the affiliate portal (FunnelSwift &rarr; <strong>Affiliate
          Products</strong>) and that list is the source of truth — a paid plan of any service can only
          be promoted once an admin has added it there. Platform-wide entries are visible to every
-         affiliate; a account's own products are visible to its affiliates. Measured 2026-09-26, the
+         affiliate; an account's own products are visible to its affiliates. Measured 2026-09-26, the
          catalogue holds:</p>
       <table>
         <thead><tr><th>Scope</th><th>Product</th></tr></thead>
@@ -2192,7 +1972,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
          no checkout session and no payment-provider webhook anywhere in the chain:</p>
       <ol class="step-list">
         <li><strong>The Referral Is Recorded</strong><p>When someone arrives through your affiliate link, FunnelSwift keeps them as a lead on your affiliate account. That lead is the attribution — it is permanent, with no cookie to expire or be lost.</p></li>
-        <li><strong>CoreSwift Reports the Plan Change</strong><p>When the referred business moves to a paid plan here (the CoreSwift platform admin assigns the plan to the account — <code>POST</code> / <code>Conversion Tracking</code> are operator-only writes, with no client self-service plan change), CoreSwift looks up the account owner's email address and posts it to FunnelSwift's internal affiliate endpoint, <code>Conversion Tracking</code>, together with the plan name and its price.</p></li>
+        <li><strong>CoreSwift Reports the Plan Change</strong><p>When the referred business moves to a paid plan here (an operator assigns the plan to the account — there is no self-service plan change on the client side), CoreSwift looks up the account owner's email address and posts it to FunnelSwift together with the plan name and its price.</p></li>
         <li><strong>Commission Recorded</strong><p>FunnelSwift matches that email back to the lead, applies the affiliate's rate to the plan price, and records the commission against the event. A repeat of the same upgrade event is ignored, so nothing is credited twice.</p></li>
       </ol>
       <p>This is fully automatic — nothing extra is needed as long as the client reaches you through your affiliate link. Two details worth knowing: attribution is matched by the <strong>email address</strong> the referred business signed up with, and only a move onto a <strong>paid</strong> plan counts as an upgrade.</p>
@@ -2215,49 +1995,43 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
        switched on or off per plan by an admin — so a Free tier can be a genuinely stripped-down
        CRM while Enterprise unlocks everything. A single tenant can also be given a per-tenant
        override without changing the plan itself.</p>
-    <p>When a feature is switched off for your plan, its API returns <strong>402 Payment Required</strong>
-       with a message naming the feature, and the corresponding area of the app is unavailable
-       until the plan is upgraded. Features you do have are untouched.</p>
-    <h3>Flags an admin controls</h3>
-    <div class="tbl">
-      <table>
-        <thead><tr><th>Flag</th><th>Feature</th><th>Module</th><th>Notes</th></tr></thead>
-        <tbody>
-      <tr><td><code>campaigns</code></td><td>Campaigns</td><td>campaigns</td><td>Sequenced email campaigns</td></tr>
-      <tr><td><code>automation</code></td><td>Automations</td><td>automation</td><td>Trigger/action engine</td></tr>
-      <tr><td><code>checklists</code></td><td>Checklists</td><td>checklists</td><td>Onboarding/process checklists</td></tr>
-      <tr><td><code>ai_enabled</code></td><td>AI scoring &amp; helpers</td><td>ai_enabled</td><td>Lead scoring and AI helpers</td></tr>
-      <tr><td><code>tickets</code></td><td>Support tickets</td><td>tickets</td><td>In-house ticketing + email-to-ticket</td></tr>
-      <tr><td><code>helpdesk_kb_learning</code></td><td>Learns from solved tickets</td><td>helpdesk</td><td>Drafts articles from conversations that were already answered, for a person to review and publish</td></tr>
-      <tr><td><code>native_apps</code></td><td>Native app connectors</td><td>native_apps</td><td>FunnelSwift, ADASwift, MissedCall, WorkflowSwift, Multi-Directory</td></tr>
-      <tr><td><code>telnyx</code></td><td>SMS &amp; voice (Telnyx)</td><td>telnyx</td><td>SMS, number management, call tracking</td></tr>
-      <tr><td><code>round_robin</code></td><td>Round-robin routing</td><td>round_robin</td><td>Fair lead distribution across a team</td></tr>
-      <tr><td><code>events</code></td><td>Event system</td><td>events</td><td>Internal event bus</td></tr>
-      <tr><td><code>monitoring</code></td><td>Monitoring &amp; health</td><td>monitoring</td><td>Account health scoring and thresholds</td></tr>
-      <tr><td><code>bookings</code></td><td>Bookings &amp; scheduling</td><td>bookings</td><td>Calendar booking pages</td></tr>
-      <tr><td><code>google_calendar</code></td><td>Google Calendar sync</td><td>google_calendar</td><td>Two-way calendar sync</td></tr>
-      <tr><td><code>api_access</code></td><td>API access</td><td>api_access</td><td>Per-tenant API keys</td></tr>
-      <tr><td><code>webhooks</code></td><td>Webhooks</td><td>webhooks</td><td>Outbound webhook delivery</td></tr>
-      <tr><td><code>integrations</code></td><td>Integrations</td><td>integrations</td><td>n8n and third-party integrations</td></tr>
-      <tr><td><code>provider_keys</code></td><td>Provider keys</td><td>provider_keys</td><td>Bring-your-own provider credentials</td></tr>
-      <tr><td><code>support_widgets</code></td><td>Support widgets</td><td>support_widgets</td><td>Embeddable support surfaces</td></tr>
-      <tr><td><code>tracked_links</code></td><td>Tracked links</td><td>tracked_links</td><td>Click tracking links</td></tr>
-      <tr><td><code>private_email</code></td><td>Private mailbox</td><td>private_email</td><td>Own domain + mailboxes (also has its own limits)</td></tr>
-      <tr><td><code>email_sending</code></td><td>Email sending</td><td>private_email</td><td>Whether this plan may SEND mail from its mailboxes (receiving is always allowed)</td></tr>
-      <tr><td><code>portfolio</code></td><td>Portfolio sync</td><td>portfolio</td><td>Cross-tenant portfolio management</td></tr>
-      <tr><td><code>account_match</code></td><td>Account matching</td><td>account_match</td><td></td></tr>
-      <tr><td><code>notifications</code></td><td>Notifications</td><td>notifications</td><td></td></tr>
-      <tr><td><code>notifications_in_app</code></td><td>In-app notifications</td><td>notifications</td><td></td></tr>
-      <tr><td><code>notifications_email</code></td><td>Email notifications</td><td>notifications</td><td></td></tr>
-      <tr><td><code>notifications_sms</code></td><td>SMS notifications</td><td>notifications</td><td></td></tr>
-      <tr><td><code>notifications_whatsapp</code></td><td>WhatsApp notifications</td><td>notifications</td><td></td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="muted">Source of truth: the module registry in the API's database (<code>modules</code> /
-       <code>module_features</code>) — the same switches the admin panel renders, served by
-       <code>Flags an admin controls</code>. If a flag is registered there it appears here and in the
-       admin automatically.</p>
+    <p>When a feature is switched off for your plan, its screens say so by name and its actions are refused, and that area of the app is unavailable until the plan is upgraded. Features you do have are untouched.</p>
+    <h3>What a plan can include</h3>
+    <p>What a plan includes is a list of features an operator can switch on or off, by name:</p>
+    <!-- CATALOGUE:BEGIN -->
+    <ul class="cat">
+      <li><strong>Campaigns</strong></li>
+      <li><strong>Automations</strong></li>
+      <li><strong>Checklists</strong></li>
+      <li><strong>AI scoring &amp; helpers</strong></li>
+      <li><strong>Support tickets</strong></li>
+      <li><strong>Learns from solved tickets</strong> &mdash; Drafts articles from conversations that were already answered, for a person to review and publish.</li>
+      <li><strong>Native app connectors</strong></li>
+      <li><strong>SMS &amp; voice (Telnyx)</strong></li>
+      <li><strong>Round-robin routing</strong></li>
+      <li><strong>Event system</strong></li>
+      <li><strong>Monitoring &amp; health</strong></li>
+      <li><strong>Bookings &amp; scheduling</strong></li>
+      <li><strong>Google Calendar sync</strong></li>
+      <li><strong>API access</strong></li>
+      <li><strong>Webhooks</strong></li>
+      <li><strong>Integrations</strong></li>
+      <li><strong>Provider keys</strong></li>
+      <li><strong>Support widgets</strong></li>
+      <li><strong>Tracked links</strong></li>
+      <li><strong>Private mailbox</strong></li>
+      <li><strong>Email sending</strong> &mdash; Whether this plan may SEND mail from its mailboxes (receiving is always allowed).</li>
+      <li><strong>Portfolio sync</strong></li>
+      <li><strong>Account matching</strong></li>
+      <li><strong>Notifications</strong></li>
+      <li><strong>In-app notifications</strong></li>
+      <li><strong>Email notifications</strong></li>
+      <li><strong>SMS notifications</strong></li>
+      <li><strong>WhatsApp notifications</strong></li>
+    </ul>
+    <!-- CATALOGUE:END -->
+    <p>The private mailbox carries its own limits on top &mdash; how many domains, mailboxes and aliases, and whether catch-all is allowed &mdash; because those cost per address rather than per account.</p>
+    <p>Switching a feature off hides its screens and refuses its actions with a sentence naming the feature; everything the plan does include is untouched.</p>
   </div>
 </section>
 
@@ -2274,8 +2048,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
       <li><strong>WorkflowSwift</strong> — automation hand-offs and status callbacks</li>
       <li><strong>Multi-Directory / ZaarHub</strong> — directory listings and city campaigns</li>
     </ul>
-    <p>Each connector can be connected/disconnected and synced per tenant, and is gated by the
-       <code>native_apps</code> flag above. Each connected app stores one sync setting: the tags you choose are applied on every push.</p>
+    <p>Each connector can be connected/disconnected and synced per tenant, and is gated by the native app connectors feature above. Each connected app stores one sync setting: the tags you choose are applied on every push.</p>
     <p><strong>A product tag travels with the buyer.</strong> When a connected app sends a sale, the buyer is tagged with the product, and an existing contact is updated instead of being created a second time. Tags from different products stack on the same contact.</p>
     <h3>Private Email</h3>
     <p>Bring your own domain (Mailgun, SMTP, SES or Postmark), provision mailboxes such as
@@ -2328,7 +2101,6 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
        app, so the lead signs in at the app they actually want and upgrades on this app's own plans.</p>
   </div>
 </section>
-
 
 <section id="branding">
 <h2 class="sec-title"><span class="sec-num">🎨</span> Branding &mdash; set it once</h2>
@@ -2471,14 +2243,14 @@ a client at it instead of writing your own instructions.</p>
 </section>
 
 <h2>Accounts</h2>
-<p><strong>Sidebar &rarr; Accounts</strong> (in the Settings group) lists this account&rsquo;s accounts. A account is a name &mdash; a label you give a part of the business, such as &ldquo;Miami office&rdquo; or &ldquo;Wholesale&rdquo; &mdash; and the one marked <em>Default</em> is the account a new session is meant to open.</p>
+<p><strong>Sidebar &rarr; Accounts</strong> (in the Settings group) lists this account&rsquo;s accounts. An account is a name &mdash; a label you give a part of the business, such as &ldquo;Miami office&rdquo; or &ldquo;Wholesale&rdquo; &mdash; and the one marked <em>Default</em> is the account a new session is meant to open.</p>
 <ul>
 <li><strong>Add</strong> &mdash; type a name and press <em>Add account</em>. The first account you add becomes the default automatically.</li>
 <li><strong>Rename</strong> &mdash; press <em>Rename</em>, edit the name, then <em>Save</em>. Two accounts in one account cannot share a name, whatever the capitals.</li>
 <li><strong>Make default</strong> &mdash; moves the Default badge. An account always has exactly one default.</li>
-<li><strong>Delete</strong> &mdash; removes a account you no longer want. An account always keeps at least one, and deleting the default promotes the oldest remaining account.</li>
+<li><strong>Delete</strong> &mdash; removes an account you no longer want. An account always keeps at least one, and deleting the default promotes the oldest remaining account.</li>
 </ul>
-<p>If your plan states a account limit, adding past it says so and points you at the plan screen; nothing is created and nothing is lost.</p>
+<p>If your plan states an account limit, adding past it says so and points you at the plan screen; nothing is created and nothing is lost.</p>
 <h2>Team &amp; Invites</h2>
 <p><strong>Sidebar &rarr; Team &amp; Invites</strong> is how a second person gets a real login INTO this
 account. Only the account owner and an admin can see it.</p>
@@ -2642,6 +2414,8 @@ once.</p>
     the addresses go away. Because that cannot be undone, the app asks you to type the domain name
     to confirm, and refuses every other answer.</li>
   </ul>
+</section>
+
 <section id="round-robin">
   <h2 class="sec-title"><span class="sec-num">24</span> Round robin: who gets the next lead</h2>
 
@@ -2862,7 +2636,7 @@ on.</li>
 <p>For one person, do not use a broadcast: open the inbox and write to them there, where the thread belongs.</p>
 
 <h2 id="what-each-feature-needs">What each feature needs before it works</h2>
-<p>Nothing here fails silently. When a feature is missing something it needs, the screen says so in a sentence and offers the control beside it &mdash; create the missing list there, or pick one from what already exists. The same list appears in the inline guide (the <strong>?</strong> on every screen) under <em>What this needs first</em>.</p>
+<p>Nothing here fails silently. When a feature is missing something it needs, the screen says so in a sentence and offers the control beside it &mdash; create the missing list there, or pick one from what already exists. The same list appears in the inline guide (the <strong>&bull;</strong> on every screen) under <em>What this needs first</em>.</p>
 <ul>
 <li><strong>Shared inbox</strong> &mdash; a domain or subdomain you control, with its DNS records. Until then it can neither receive a reply nor send one, and the screen names the record that is missing.</li>
 <li><strong>Tickets</strong> &mdash; a list for tickets to land on (choose it, or create it, in the same place), and inbound mail if clients should raise them by email.</li>
@@ -2898,14 +2672,11 @@ on.</li>
 <h2 id="bookings-from-another-app">Bookings from another app &mdash; the intake door</h2>
 <p>MissedCall's light booking, a phone answering system, or any app you build can push the booking it took into CoreSwift. It lands on the <strong>same calendar, the same availability and the same timeline</strong> as a booking-page order, so it blocks the slot and appears in Orders like any other booking. It is tagged with the source it came from &mdash; <em>booking page</em>, <em>missed call</em>, <em>manual</em>, or <em>external API</em> &mdash; and the Orders table has a <strong>Source</strong> column that says so.</p>
 <p>The card also carries a <strong>Copy the request</strong> button with this calendar's own address already filled in. The endpoint is:</p>
-<p class="config-desc">Sign in and use <strong>Bookings from another app &amp;mdash; the intake door</strong>. Sending or reading the same data programmatically is documented in the <a href="/api-reference.html">API reference</a>, which is generated from the live app.</p>
+<p class="config-desc">Press <strong>Show</strong> to read the key and <strong>Copy</strong> to take it. If it is ever exposed, generate a new one on the same screen and paste it into your provider, or deliveries stop being accepted.</p>
 <ul>
-<li><strong>external_ref is the dedupe key.</strong> It is the calling app's own id for the booking (its call id, its order id). Sending the same reference again answers the booking that already exists and creates nothing &mdash; so a timeout and a retry cannot double-book.</li>
-<li><strong>calendar</strong> is the calendar's web address (or its id). <strong>starts_at</strong> is the exact slot: either a UTC time (<code>2026-12-10T15:00:00Z</code>) or a local time in the calendar's own time zone (<code>2026-12-10 15:00</code>). If the time is not one this calendar offers &mdash; outside your hours, already taken, or blocked by an outside event &mdash; the call is refused with a sentence saying so, and nothing is booked.</li>
-<li><strong>client.email</strong> is what turns the caller into a CRM contact. Without an email the booking still lands, but no contact is invented: a phone-only booking gets a reserved placeholder address and the answer says plainly that no contact was captured.</li>
-<li><strong>source</strong> is optional and defaults to <code>external_api</code>. Use <code>missed_call</code> for a phone booking so attribution is honest.</li>
-<li>The key is a workspace API key (Settings &rarr; API keys). A read-only key is refused, because booking is a write.</li>
-</ul>
+      <li><strong>The booking's own reference.</strong> The calling app sends its own id for the booking (its call id or order id). Sending the same reference twice answers the booking that already exists and creates nothing, so a timeout and a retry can never double-book.</li>
+      <li><strong>Which calendar, and which slot.</strong> The call names the calendar (its address or its id) and the exact start time, either in UTC or in the calendar's own time zone. If that time is not one the calendar offers &mdash; outside your hours, already taken, or blocked by an outside event &mdash; the request is refused with a sentence saying which, and nothing is written.</li>
+    </ul>
 <h2 id="exclusive-tag-categories">One tag at a time &mdash; and why the old rule left people with two temperatures</h2>
 <p>Some tags describe the same thing and cannot both be true. A contact is <strong>Hot</strong> or <strong>Warm</strong> or <strong>Cold</strong> &mdash; never two of them. Assigning Hot to somebody who already held Warm used to leave both, which does not merely look untidy: every count, score and routing rule that reads that group is then wrong, and the screen disagrees with the automation.</p>
 <p>The fix is a switch on the category. On the <strong>Tags</strong> screen, when you create a category (or with the one-press toggle on any row), choose <strong>&ldquo;Only one tag from this category at a time&rdquo;</strong>. From then on:</p>
