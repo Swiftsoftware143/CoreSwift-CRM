@@ -638,7 +638,7 @@
     <ul>
       <li><strong>The console</strong> &mdash; <strong>Add Contact</strong> carries a <strong>Source</strong> picker with that same list (it starts on <em>Manual</em>, because a person typed the contact in).</li>
       <li><strong>A key or an AI client</strong> &mdash; a contact sent in with <code>Facebook</code> as its source is read the same way: any spelling (<em>fb</em>, <em>Facebook page</em>) is normalised, and an unknown one becomes <em>Other</em>.</li>
-      <li><strong>Every capture door</strong> &mdash; a web form, an embedded card, a booking, an import, a purchase pushed by another SwiftSoftware app, or a reply arriving in the shared inbox fills it by itself.</li>
+      <li><strong>Every capture door</strong> &mdash; a web form, a FunnelSwift kinetic card, a booking, an import, a purchase pushed by another SwiftSoftware app, or a reply arriving in the shared inbox fills it by itself.</li>
     </ul>
     <p>The source is <strong>first touch</strong>: it records who found the person, and a later edit never rewrites it.</p>
     <p><strong>Two lists maintain themselves:</strong> <strong>All Prospects</strong> is the rule &ldquo;tag <em>Prospect</em>&rdquo; &mdash; every captured lead lands on it (including one you add by hand or an agent pushes) unless the card is already a client &mdash; and <strong>Dead</strong> is the rule &ldquo;tag <em>Dead</em>&rdquo; for someone who will never buy. <em>Churned</em> is the same tag under its old name: applying it lands on <strong>Dead</strong>, and there is no third spelling. You never add people to either list by hand; apply the tag and the list follows.</p>
@@ -1639,7 +1639,7 @@
 
   <div class="card">
     <h3>Inbound Webhooks (Receiving Data)</h3>
-    <p>Your other SwiftSoftware apps send their own events here without anyone copying data by hand. Each app is given one of your keys, pasted once into that app's settings; from then on its events become records here &mdash; a FunnelSwift lead, an IncentiveSwift giveaway entry, raffle winner or loyalty reward, a WorkflowSwift completed run.</p>
+    <p>Your other SwiftSoftware apps send their own events here without anyone copying data by hand. Each app is given one of your keys, pasted once into that app's settings; from then on its events become records here &mdash; a lead captured by a FunnelSwift funnel or kinetic card, an IncentiveSwift giveaway entry, raffle winner or loyalty reward, a WorkflowSwift completed run.</p>
     <p>The key is what proves the sender is genuine: a request that arrives without it, or with the wrong one, is refused and nothing is written. Replace the key whenever you like, but the sending app has to be given the new one before it can send again.</p>
   <h3>Outgoing Webhook Endpoints (Sending Data)</h3>
     <p><strong>Settings → Webhooks</strong> is where you tell CoreSwift to call another system when something happens here. Press <strong>Add endpoint</strong>, paste the address that system listens on, tick the events you want and save. The row then shows the last successful delivery and the number of failures, and <strong>Pause</strong> stops deliveries without deleting the address.</p>
