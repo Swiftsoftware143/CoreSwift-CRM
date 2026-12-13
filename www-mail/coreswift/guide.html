@@ -254,6 +254,7 @@
     <a href="#support-portal">Support</a>
     <a href="#email-compliance">Email compliance</a>
     <a href="#automation-features">Automation</a>
+    <a href="#approvals">Agent approvals</a>
     <a href="#tags-lists">Tags &amp; Lists</a>
     <a href="#tag-to-free-account">Tag to free account</a>
     <a href="#webhooks">Webhooks</a>
@@ -1462,6 +1463,60 @@
     <h3>Nurture Campaigns</h3>
     <p>Contact enrollments are read through <code>Nurture Campaigns</code>. There is no Nurture Campaigns screen; the campaigns themselves are managed under <strong>Marketing &gt; Campaigns</strong>.</p>
     
+  </div>
+</section>
+
+<!-- ======= OPERATOR AGENTS & APPROVALS ======= -->
+<section id="approvals">
+  <h2 class="sec-title"><span class="sec-num">📥</span> Operator agents &amp; approvals</h2>
+
+  <div class="card">
+    <h3>One queue, and approval is what sends</h3>
+    <p>CoreSwift can run four <strong>operator agents</strong> for your own business &mdash; a
+       <strong>Content</strong> agent, an <strong>Outreach</strong> agent, a <strong>Podcast</strong> agent and an
+       <strong>Ads</strong> agent. Each one writes <em>drafts</em>. None of them can send anything: an agent has no
+       door to a mailbox, a social account or an ad platform. Its output waits on the <strong>Approvals</strong>
+       screen until a person decides.</p>
+    <p><strong>Approval is what sends.</strong> When you press <strong>Approve</strong>:</p>
+    <ul>
+      <li>On an <strong>email</strong> or <strong>newsletter</strong> draft, the message is queued on your own mail
+          lane &mdash; the same lane an automation uses &mdash; and the row then shows the delivery status the
+          provider reports, beside the draft it came from.</li>
+      <li>On a <strong>LinkedIn</strong>, <strong>blog</strong>, <strong>podcast</strong> or <strong>ad copy</strong>
+          draft, nothing is posted: the draft is marked approved as <em>copy-out</em>, the screen says so in words,
+          and the text is copied for you to take where it belongs.</li>
+    </ul>
+    <p>Declining keeps your reason with the draft, so the agent's own review shows what was refused and why.</p>
+  </div>
+
+  <div class="card">
+    <h3>What the queue shows</h3>
+    <p>Every draft, newest first, with the agent that wrote it, the channel, the title, who it is for and when it was
+       drafted. Open a draft to read the whole text without leaving the screen. Two sections: what is
+       <strong>waiting for you</strong>, and <strong>Approved &amp; sent</strong> with the delivery status of each
+       queued message.</p>
+    <p>A strip at the top shows each agent's activity: drafts written in the last 24 hours against its
+       <strong>daily cap</strong>, drafts still waiting, what was approved, sent and declined today, and its tokens for
+       the month against its <strong>monthly ceiling</strong> with an estimated spend. Those ceilings are enforced:
+       an agent that has used its daily drafts, or its monthly tokens, is refused with a sentence naming the cap
+       instead of quietly producing nothing.</p>
+  </div>
+
+  <div class="card">
+    <h3>Drafting with an agent (API key)</h3>
+    <p>An agent works through an API key of its own, under <strong>Integration Center &gt; API Keys</strong>, with the
+       <strong>workspace</strong> role. The same endpoints the console uses are open to that key:</p>
+    <ul>
+      <li><code>POST /api/agent-drafts/generate</code> with <code>{"agent":"content","channel":"newsletter","brief":"&hellip;"}</code>
+          &mdash; the agent's job description is loaded from your own agent record, one draft is written and stored
+          against your workspace's own AI provider, and the tokens are recorded under that agent.</li>
+      <li><code>GET /api/agent-drafts?status=draft</code> &mdash; the global queue. No contact id is needed, which is
+          what makes it one list instead of one list per person.</li>
+      <li><code>GET /api/agent-drafts/summary</code> &mdash; each agent's caps and today's counts, so a runner can read
+          its ceiling before it writes.</li>
+      <li><code>POST /api/agent-drafts/:id/approve</code> and <code>POST /api/agent-drafts/:id/decline</code> &mdash; the
+          decision. A <strong>read-only</strong> key is refused here, because approval is the thing that sends.</li>
+    </ul>
   </div>
 </section>
 
