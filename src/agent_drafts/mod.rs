@@ -254,7 +254,7 @@ async fn agent_def(db: &sqlx::PgPool, tenant: Uuid, slug: &str) -> Result<AgentD
     .await?;
     def.ok_or_else(|| {
         AppError::Validation(format!(
-            "The {slug} agent is not configured for this workspace, so nothing was written. \
+            "The '{slug}' agent is not configured for this workspace, so nothing was written. \
              An operator adds it under Approvals first."
         ))
     })
@@ -266,7 +266,7 @@ async fn agent_def(db: &sqlx::PgPool, tenant: Uuid, slug: &str) -> Result<AgentD
 async fn enforce_caps(db: &sqlx::PgPool, tenant: Uuid, def: &AgentDef) -> Result<(), AppError> {
     if !def.enabled {
         return Err(AppError::ServiceUnavailable(format!(
-            "The {} agent is switched off for this workspace, so nothing was drafted.",
+            "The {} is switched off for this workspace, so nothing was drafted.",
             def.display_name
         )));
     }
@@ -280,7 +280,7 @@ async fn enforce_caps(db: &sqlx::PgPool, tenant: Uuid, def: &AgentDef) -> Result
     .await?;
     if recent >= i64::from(def.daily_cap) {
         return Err(AppError::RateLimited(format!(
-            "The {} agent has reached its daily cap of {} drafts in the last 24 hours, so nothing was \
+            "The {} has reached its daily cap of {} drafts in the last 24 hours, so nothing was \
              drafted. It can write again once its oldest draft is more than 24 hours old, or an \
              operator can raise the cap on this workspace's agent record.",
             def.display_name, def.daily_cap
@@ -296,7 +296,7 @@ async fn enforce_caps(db: &sqlx::PgPool, tenant: Uuid, def: &AgentDef) -> Result
     .await?;
     if tokens >= i64::from(def.monthly_token_cap) {
         return Err(AppError::RateLimited(format!(
-            "The {} agent has spent its monthly token cap of {} tokens for this month, so nothing was \
+            "The {} has spent its monthly token cap of {} tokens for this month, so nothing was \
              drafted. It writes again when the month turns, or an operator can raise the ceiling on \
              this workspace's agent record.",
             def.display_name, def.monthly_token_cap

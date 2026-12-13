@@ -80,7 +80,8 @@ function apAgentStrip() {
       a.sent_today + ' sent',
       a.declined_today + ' declined',
       a.tokens_today.toLocaleString() + ' / ' + a.monthly_token_cap.toLocaleString() + ' tokens this month',
-      '≈ $' + a.est_spend_usd.toFixed(2) + ' today'
+      (a.est_spend_usd >= 0.01 ? '≈ $' + a.est_spend_usd.toFixed(2)
+        : (a.tokens_today > 0 ? '< $0.01' : '≈ $0.00')) + ' today'
     ];
   });
   return card('Your agents — what each one may write today',
