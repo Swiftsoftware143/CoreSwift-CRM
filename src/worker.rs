@@ -49,7 +49,14 @@ pub async fn start_worker(
     // send lands at ~60s rather than somewhere in 60–120s. The 60-second job above stays the
     // backstop (a restart loses the timer, never the row).
     let dbw = db.clone();
-    tokio::spawn(async move {
+    // IN THE SERVICE SCOPE, like every other background job here (kanban t_ea3474c1). The pool sets
+    // `app.tenant_id` / `app.service` from this task's scope on every checkout, and a bare
+    // `tokio::spawn` inherits NOTHING — so this loop ran fail-closed (`Deny`: no tenant, service
+    // off), `evaluate_pending_delayed_actions` saw zero rows and returned without a log line, and the
+    // due-instant wake silently did nothing. Measured 2026-12-12: a 60-second welcome queued at
+    // :18 executed at the next :00 pass, 88s later — exactly the 60s-becomes-120s defect the timer
+    // exists to remove.
+    crate::tenant_context::spawn_service(async move {
         loop {
             crate::automation::wake::wait_for_due(std::time::Duration::from_secs(300)).await;
             evaluate_pending_delayed_actions(&dbw).await;

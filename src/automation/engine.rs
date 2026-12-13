@@ -532,7 +532,19 @@ pub async fn fire_list_trigger(
                         let due = now + chrono::Duration::seconds(wait);
                         if let Value::Object(cfg) = &mut rule.trigger_config {
                             if due < allowed {
-                                let deferred = (allowed - now).num_seconds().max(0);
+                                // ROUND THE WAIT UP, never down (kanban t_ea3474c1). The queue row's
+                                // due time is `now + delay_seconds`, so truncating the sub-second
+                                // part of the wait scheduled a 09:00 text at 08:59:59 — one second
+                                // before the window the deferral exists to respect. Measured
+                                // 2026-12-12: an evening join deferred to 08:59:59 local.
+                                let remaining = allowed - now;
+                                let whole = remaining.num_seconds();
+                                let deferred = if remaining > chrono::Duration::seconds(whole) {
+                                    whole + 1
+                                } else {
+                                    whole
+                                }
+                                .max(0);
                                 cfg.insert("delay_seconds".into(), json!(deferred));
                                 cfg.insert("deferred_for_quiet_hours".into(), json!(true));
                                 cfg.insert("deferred_until".into(), json!(allowed.to_rfc3339()));
