@@ -250,9 +250,14 @@ async function lsMembers(listId) {
       dataTable(['Contact', 'Added', 'Manually', 'SMS', 'Actions'],
         members.map(function (m) {
           // WHY a welcome text did or did not go: a number alone is not consent.
-          var sms = m.sms_state === 'consent' ? 'consent on record'
-            : m.sms_state === 'no_consent' ? 'SMS: no consent'
-            : 'no number';
+          var sms;
+          if (m.sms_state === 'consent') sms = 'consent on record';
+          else if (m.sms_state === 'no_consent') sms = 'SMS: no consent';
+          else sms = 'no number';
+          if (m.sms_scheduled_for) {
+            sms += ' · ' + (m.sms_deferred_for_quiet_hours ? 'text waits for ' : 'text due ') +
+              new Date(m.sms_scheduled_for).toLocaleString();
+          }
           return [
             fh(m.name || m.email || m.contact_id),
             m.added_at ? new Date(m.added_at).toLocaleDateString() : '—',

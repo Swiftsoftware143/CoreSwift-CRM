@@ -536,6 +536,17 @@ pub async fn fire_list_trigger(
                                 cfg.insert("delay_seconds".into(), json!(deferred));
                                 cfg.insert("deferred_for_quiet_hours".into(), json!(true));
                                 cfg.insert("deferred_until".into(), json!(allowed.to_rfc3339()));
+                                // The queue row keeps the reason: `condition.timeout` with the deferral
+                                // beside it, so the console can say "text queued for 09:00" instead of
+                                // the row looking late for no reason.
+                                cfg.insert(
+                                    "condition".into(),
+                                    json!({
+                                        "type": "timeout",
+                                        "deferred_for_quiet_hours": true,
+                                        "deferred_until": allowed.to_rfc3339(),
+                                    }),
+                                );
                             }
                         }
                     }

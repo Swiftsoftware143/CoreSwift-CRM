@@ -301,12 +301,20 @@ pub async fn list_members(
     // only `contact_id`, so every list — and a behaviour list above all, where nobody chose the
     // members by hand — showed a column of hex. The name and address travel WITH the row now, joined
     // through the same tenant so a member can never print another workspace's contact.
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool, chrono::DateTime<chrono::Utc>, String, Option<String>, Option<String>, bool, Option<chrono::DateTime<chrono::Utc>>)>(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool, chrono::DateTime<chrono::Utc>, String, Option<String>, Option<String>, bool, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, Option<String>)>(
         "SELECT m.id, m.contact_id, m.added_manually, m.added_at, \
                 trim(both ' ' from coalesce(c.first_name,'') || ' ' || coalesce(c.last_name,'')) AS name, \
-                c.email, c.phone, c.sms_opt_in, c.sms_opt_in_at \
+                c.email, c.phone, c.sms_opt_in, c.sms_opt_in_at, sched.execute_at, sched.deferred_until \
            FROM list_members m \
            JOIN contacts c ON c.id = m.contact_id AND c.tenant_id = m.tenant_id \
+           LEFT JOIN LATERAL ( \
+                SELECT da.execute_at, da.condition_config->>'deferred_until' AS deferred_until \
+                  FROM delayed_actions da \
+                  JOIN automation_rules ar ON ar.id = da.source_rule_id \
+                 WHERE ar.list_id = m.list_id AND ar.action_type = 'send_sms' \
+                   AND da.entity_id = m.contact_id AND da.executed = false AND da.cancelled = false \
+                 ORDER BY da.created_at DESC LIMIT 1 \
+           ) sched ON true \
           WHERE m.list_id = $1 AND m.tenant_id = $2 \
           ORDER BY m.added_at DESC",
     )
@@ -317,7 +325,19 @@ pub async fn list_members(
     let members: Vec<serde_json::Value> = rows
         .into_iter()
         .map(
-            |(mid, cid, manual, added_at, name, email, phone, sms_opt_in, sms_opt_in_at)| {
+            |(
+                mid,
+                cid,
+                manual,
+                added_at,
+                name,
+                email,
+                phone,
+                sms_opt_in,
+                sms_opt_in_at,
+                sms_due,
+                deferred_until,
+            )| {
                 json!({
                     "id": mid,
                     "list_id": id,
@@ -336,6 +356,10 @@ pub async fn list_members(
                     } else {
                         "no_number"
                     },
+                    // A text that arrived outside the contact's 09:00-20:00 window is WAITING: say
+                    // when it goes, so a quiet-hours deferral never looks like a lost text.
+                    "sms_scheduled_for": deferred_until.clone().or(sms_due.map(|d| d.to_rfc3339())),
+                    "sms_deferred_for_quiet_hours": deferred_until.is_some(),
                     "added_manually": manual,
                     "added_at": added_at,
                 })
