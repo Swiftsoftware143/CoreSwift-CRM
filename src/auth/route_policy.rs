@@ -888,6 +888,17 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/sequence-events",
     "/api/v1/sequence-events/doors",
     "/api/v1/sequence-events/test",
+    // THE OPERATOR AGENTS' DRAFT QUEUE (kanban t_ab92eb5a). An agent holds its own workspace key
+    // (`agent:content` …) and writes drafts; a PERSON approves them. Both credentials reach the same
+    // handlers through `agent_drafts::key_or_session`, the workspace comes from the key (no route
+    // takes a workspace argument), and the ONE role gate in `refused_for_role` is what refuses a
+    // `read_only` key every write arm — approve included, which is the card's proof arm. Approval is
+    // the only path to a transport, so a key that could approve would be a key that can send.
+    "/api/agent-drafts",
+    "/api/agent-drafts/generate",
+    "/api/agent-drafts/summary",
+    "/api/agent-drafts/:id/approve",
+    "/api/agent-drafts/:id/decline",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1152,6 +1163,14 @@ mod tests {
         // The FEEDBACK queue (2026-12-04): two paths (`/` submit+read, `/:id` the operator's state
         // change), both behind the router's own auth middleware. A mount the table cannot see is a
         // surface nobody checks, so it is listed even though neither path joins an allowlist.
+        // The OPERATOR AGENTS' draft queue (kanban t_ab92eb5a): five paths, both credentials, role
+        // gate from the one decision. Listed here because a mount this table cannot see is a surface
+        // nobody checks — and these five are on the key allowlist above.
+        Nest {
+            prefix: "/api/agent-drafts",
+            src: include_str!("../agent_drafts/mod.rs"),
+            func: "router",
+        },
         Nest {
             prefix: "/api/feedback",
             src: include_str!("../feedback.rs"),
@@ -2476,17 +2495,23 @@ mod tests {
     /// behind the same auth middleware as every sibling, so it joins no allowlist. Re-measured from
     /// the router: 781 mounted `.route(..)` calls / 759 on `/api**` (781 = 759 /api + the 22
     /// root-level mounts).
+    ///
+    /// +5 mounts / +5 paths (2026-12-13, kanban t_ab92eb5a — the operator agents' draft queue):
+    /// `/api/agent-drafts` (GET queue + POST insert), `/generate`, `/summary`, `/:id/approve` and
+    /// `/:id/decline`, all on `agent_drafts::router` and all on the key allowlist above. Re-measured
+    /// from the router: 786 mounted `.route(..)` calls / 764 on `/api**` (786 = 764 /api + the 22
+    /// root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            781,
+            786,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 759,
+            api, 764,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

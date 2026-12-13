@@ -12,6 +12,10 @@ pub mod admin_actions;
 pub mod affiliate_provision;
 pub mod agent;
 pub mod agent_api;
+/// Operator agents: the channel-neutral draft store and the ONE approval queue (kanban
+/// t_ab92eb5a). Session OR the workspace's own `csk_` key on every route — see
+/// `src/agent_drafts/mod.rs`.
+pub mod agent_drafts;
 pub mod ai;
 mod alerts;
 pub mod analytics;
@@ -1533,6 +1537,11 @@ pub fn build_router(state: AppState) -> Router {
             "/api/agent",
             agent::router(state.clone()).merge(agent_api::router(state.clone())),
         )
+        // THE OPERATOR AGENTS' DRAFT QUEUE (kanban t_ab92eb5a): an agent holding its own workspace
+        // key writes a draft, a person approves it, and approval is the only path that sends. Its
+        // own mount because the queue is channel-neutral (LinkedIn, blog, podcast, ads) and GLOBAL
+        // — no contact id — which is exactly what the per-contact outreach drafts could not be.
+        .nest("/api/agent-drafts", agent_drafts::router(state.clone()))
         .nest("/api/ai", ai::router(state.clone()))
         // Billing (plan tiers, feature toggles)
         .nest("/api/campaigns", campaigns::router(state.clone()))

@@ -13,6 +13,18 @@
 
 use uuid::Uuid;
 
+/// One answered call, with the facts a caller needs to record on ITS OWN row: which provider and
+/// model answered, and how many tokens it cost. `route_to_llm_tracked` throws these away because
+/// most features only want the text; the operator agents' drafts store them per draft, so the
+/// console can say what one draft cost (kanban t_ab92eb5a).
+pub struct TrackedAnswer {
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    pub tokens_in: i32,
+    pub tokens_out: i32,
+}
+
 /// Route a prompt to the workspace's own provider chain, and record who paid for it.
 ///
 /// This is the entry point every feature uses. Each attempt writes a row to `ai_usage` — including
@@ -27,6 +39,22 @@ pub async fn route_to_llm_tracked(
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<String, String> {
+    route_to_llm_tracked_usage(db, tenant_id, feature, primary, system_prompt, user_prompt)
+        .await
+        .map(|a| a.text)
+}
+
+/// The same call, answering with the provider, the model and the token counts as well as the text.
+/// ONE implementation: [`route_to_llm_tracked`] is this function with the metadata dropped, so the
+/// fallback chain, the platform-key accounting and the usage ledger cannot drift between them.
+pub async fn route_to_llm_tracked_usage(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    feature: &str,
+    primary: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<TrackedAnswer, String> {
     let ws = crate::ai::registry::load(db, tenant_id).await;
 
     // THE ASKED-FOR PROVIDER GOES FIRST — but only if this workspace can actually call it. The
@@ -71,7 +99,13 @@ pub async fn route_to_llm_tracked(
                 )
                 .await;
                 tracing::info!(provider = %provider, model = %model, feature, on_platform, "LLM call succeeded");
-                return Ok(answer.text);
+                return Ok(TrackedAnswer {
+                    text: answer.text,
+                    provider,
+                    model,
+                    tokens_in: answer.tokens_in,
+                    tokens_out: answer.tokens_out,
+                });
             }
             Err(e) => {
                 record_usage(

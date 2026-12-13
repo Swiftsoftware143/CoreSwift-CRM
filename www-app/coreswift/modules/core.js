@@ -803,6 +803,10 @@ const MENU = [
   // THE ACTION AGENT (ticketing suite item 1). Its own screen because what it does — acting on a
   // customer's record — deserves to be visible, with its limits and its waiting list in one place.
   { id:'agent', icon:'🤖', label:'Agent' },
+  // THE OPERATOR AGENTS' QUEUE (kanban t_ab92eb5a). Sits next to Agent because it is the other half
+  // of the same story: Agent acts on a record inside its limits, Approvals is where a HUMAN decides
+  // whether what an agent wrote ever leaves the building.
+  { id:'approvals', icon:'📥', label:'Approvals' },
   { id:'knowledge', icon:'📚', label:'Knowledge Base' },
   // The CoreSwift course (kanban t_98a8cc86): the customer half of the private-bucket training
   // library. Every paid plan includes it; a Free workspace sees the entry with an Upgrade badge and
