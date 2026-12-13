@@ -44,6 +44,18 @@ pub async fn start_worker(
     })?;
     sched.add(job1).await?;
 
+    // Job 1a: THE DUE-INSTANT WAKE (David, 2026-12-11). A 60-second welcome arms a timer; when it
+    // fires this drains the queue immediately instead of waiting for the next minute mark, so the
+    // send lands at ~60s rather than somewhere in 60–120s. The 60-second job above stays the
+    // backstop (a restart loses the timer, never the row).
+    let dbw = db.clone();
+    tokio::spawn(async move {
+        loop {
+            crate::automation::wake::wait_for_due(std::time::Duration::from_secs(300)).await;
+            evaluate_pending_delayed_actions(&dbw).await;
+        }
+    });
+
     // Job 1b: Every 60 seconds — drain the follow-up queue into the outbound pipeline.
     // Measured 2026-10-02: this queue had writers and dashboards and NO consumer, so follow-ups were
     // queued and never delivered. Same cadence as the delayed-action pass, which is the sibling queue.

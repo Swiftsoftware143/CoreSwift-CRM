@@ -166,11 +166,18 @@ pub async fn create(
     let rules = r
         .rules
         .map(|r| serde_json::to_value(r).unwrap_or(serde_json::Value::Array(vec![])));
-    Ok((StatusCode::CREATED, Json(json!(sqlx::query_as::<_,List>("INSERT INTO lists(id,tenant_id,name,description,list_type,dynamic_rules) VALUES($1,$2,$3,$4,$5,$6) RETURNING *")
-        .bind(Uuid::new_v4()).bind(t).bind(&r.name).bind(&r.description).bind(&lt).bind(&rules).fetch_one(&s.db).await.map_err(|e| {
+    // THE LIST AND ITS WELCOME AUTOMATION ARE ONE WRITE (David, 2026-12-11). A list that exists
+    // without a welcome automation is an incomplete list, so both rows commit together — a failure
+    // minting the automation rolls the list back rather than leaving one half-built.
+    let mut tx = s.db.begin().await?;
+    let list = sqlx::query_as::<_,List>("INSERT INTO lists(id,tenant_id,name,description,list_type,dynamic_rules) VALUES($1,$2,$3,$4,$5,$6) RETURNING *")
+        .bind(Uuid::new_v4()).bind(t).bind(&r.name).bind(&r.description).bind(&lt).bind(&rules).fetch_one(&mut *tx).await.map_err(|e| {
             if let sqlx::Error::Database(ref d) = e { if d.constraint() == Some("idx_lists_name_tenant") { return AppError::Duplicate(format!("List '{}' exists", r.name)); } }
             AppError::Database(e)
-        })?))))
+        })?;
+    super::welcome::ensure_for_list(&mut *tx, t, list.id, &list.name).await?;
+    tx.commit().await?;
+    Ok((StatusCode::CREATED, Json(json!(list))))
 }
 pub async fn get(
     State(s): State<AppState>,
@@ -294,10 +301,10 @@ pub async fn list_members(
     // only `contact_id`, so every list — and a behaviour list above all, where nobody chose the
     // members by hand — showed a column of hex. The name and address travel WITH the row now, joined
     // through the same tenant so a member can never print another workspace's contact.
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool, chrono::DateTime<chrono::Utc>, String, Option<String>)>(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, bool, chrono::DateTime<chrono::Utc>, String, Option<String>, Option<String>, bool, Option<chrono::DateTime<chrono::Utc>>)>(
         "SELECT m.id, m.contact_id, m.added_manually, m.added_at, \
                 trim(both ' ' from coalesce(c.first_name,'') || ' ' || coalesce(c.last_name,'')) AS name, \
-                c.email \
+                c.email, c.phone, c.sms_opt_in, c.sms_opt_in_at \
            FROM list_members m \
            JOIN contacts c ON c.id = m.contact_id AND c.tenant_id = m.tenant_id \
           WHERE m.list_id = $1 AND m.tenant_id = $2 \
@@ -309,17 +316,31 @@ pub async fn list_members(
     .await?;
     let members: Vec<serde_json::Value> = rows
         .into_iter()
-        .map(|(mid, cid, manual, added_at, name, email)| {
-            json!({
-                "id": mid,
-                "list_id": id,
-                "contact_id": cid,
-                "name": if name.is_empty() { None } else { Some(name) },
-                "email": email,
-                "added_manually": manual,
-                "added_at": added_at,
-            })
-        })
+        .map(
+            |(mid, cid, manual, added_at, name, email, phone, sms_opt_in, sms_opt_in_at)| {
+                json!({
+                    "id": mid,
+                    "list_id": id,
+                    "contact_id": cid,
+                    "name": if name.is_empty() { None } else { Some(name) },
+                    "email": email,
+                    "phone": phone,
+                    // The list screen shows WHY a welcome text did or did not go out: a number alone is
+                    // not consent, so the row says which it is rather than leaving a silent gap.
+                    "sms_opt_in": sms_opt_in,
+                    "sms_opt_in_at": sms_opt_in_at,
+                    "sms_state": if sms_opt_in {
+                        "consent"
+                    } else if phone.is_some() {
+                        "no_consent"
+                    } else {
+                        "no_number"
+                    },
+                    "added_manually": manual,
+                    "added_at": added_at,
+                })
+            },
+        )
         .collect();
     Ok(Json(json!({ "members": members })))
 }
@@ -377,4 +398,68 @@ pub async fn evaluate_list(
     Ok(Json(json!(
         crate::lists::evaluator::evaluate_dynamic_list(&s.db, &list).await?
     )))
+}
+
+/// GET /api/lists/:id/welcome — what this list's welcome automation IS, both channels.
+pub async fn get_welcome(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    ensure_list_owned(&s, t, id).await?;
+    Ok(Json(
+        super::welcome::state(&s.db, t, id)
+            .await
+            .map_err(AppError::Database)?,
+    ))
+}
+
+/// PUT /api/lists/:id/welcome — edit ONE list's email or SMS channel.
+///
+/// Body: `{"email": {"on": true, "delay_seconds": 60, "template_id": "...", "subject": "...",
+/// "body": "..."}, "sms": {...}}`. Every field optional; only the channels present are written.
+pub async fn put_welcome(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<serde_json::Value>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    ensure_list_owned(&s, t, id).await?;
+    for (key, action_type) in [
+        ("email", super::welcome::CHANNEL_EMAIL),
+        ("sms", super::welcome::CHANNEL_SMS),
+    ] {
+        let Some(channel) = body.get(key) else {
+            continue;
+        };
+        let written = super::welcome::update_channel(&s.db, t, id, action_type, channel)
+            .await
+            .map_err(|e| match e {
+                sqlx::Error::RowNotFound => AppError::Validation(format!(
+                    "the {key} template named does not belong to this workspace"
+                )),
+                other => AppError::Database(other),
+            })?;
+        if written.is_none() {
+            return Err(AppError::NotFound(format!(
+                "this list has no welcome {key} channel"
+            )));
+        }
+    }
+    Ok(Json(super::welcome::state(&s.db, t, id).await?))
+}
+
+async fn ensure_list_owned(s: &AppState, tenant_id: Uuid, list_id: Uuid) -> ApiResult<()> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lists WHERE id = $1 AND tenant_id = $2)")
+            .bind(list_id)
+            .bind(tenant_id)
+            .fetch_one(&s.db)
+            .await?;
+    if !exists {
+        return Err(AppError::NotFound(format!("List {list_id} not found")));
+    }
+    Ok(())
 }

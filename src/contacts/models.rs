@@ -47,6 +47,13 @@ pub struct Contact {
     /// the `PATCH` `RETURNING *` (2026-09-23). `list`/`search` only looked immune because both filter
     /// `WHERE is_active = true`. Decoded as what the column is: NULL is data, not an error.
     pub is_active: Option<bool>,
+    /// SMS consent, mirrored from the fleet gateway's record (see `lists::welcome`). A number alone
+    /// is not consent, so this is what a welcome text is gated on.
+    pub sms_opt_in: Option<bool>,
+    pub sms_opt_in_at: Option<DateTime<Utc>>,
+    pub sms_opt_in_source: Option<String>,
+    /// IANA timezone for the 09:00–20:00 text window; NULL falls back to the workspace's calendar.
+    pub timezone: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -107,4 +114,12 @@ pub struct UpdateContactRequest {
     pub notes: Option<String>,
     pub metadata: Option<serde_json::Value>,
     pub is_active: Option<bool>,
+    /// SMS CONSENT (David, 2026-12-11). A number is not permission: recording this requires a
+    /// phone number on the row, and it is mirrored to the fleet SMS gateway so the one consent
+    /// record every app reads says the same thing. Unticking it records an explicit refusal.
+    pub sms_opt_in: Option<bool>,
+    /// The door that collected the consent: form · checkout · import · manual.
+    pub sms_opt_in_source: Option<String>,
+    /// The contact's own timezone (IANA name), used for the 09:00–20:00 text window.
+    pub timezone: Option<String>,
 }

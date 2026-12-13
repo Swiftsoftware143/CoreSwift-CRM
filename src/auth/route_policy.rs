@@ -2470,20 +2470,23 @@ mod tests {
     /// routes were MOUNTED all along — `every_allowlist_entry_names_a_mounted_route` was simply red
     /// about them, which is exactly the "a mount this table cannot see is a surface nobody reviews"
     /// case the NESTS table exists for. Re-measured from the router, never incremented.
+    ///
+    /// +1 mount / +1 path (2026-12-12, kanban t_ea3474c1 — the list Welcome automation):
+    /// `GET|PUT /api/lists/:id/welcome` (one `.route(..)` call, two methods) on the lists router,
+    /// behind the same auth middleware as every sibling, so it joins no allowlist. Re-measured from
+    /// the router: 781 mounted `.route(..)` calls / 759 on `/api**` (781 = 759 /api + the 22
+    /// root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            780,
-            "mounted route count moved — update the census in the module docs.\
-             The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the \
-             router itself. scripts/route-census.py is a partial PARSER and a LOWER BOUND (it missed 23 \
-             mounts on 2026-11-25); never pin its total."
+            781,
+            "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 758,
+            api, 759,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus

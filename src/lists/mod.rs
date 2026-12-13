@@ -1,6 +1,7 @@
 pub mod evaluator;
 pub mod handlers;
 pub mod models;
+pub mod welcome;
 
 use crate::AppState;
 use axum::{middleware, Router};
@@ -21,6 +22,12 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/:id/evaluate",
             axum::routing::post(handlers::evaluate_list),
+        )
+        // THE WELCOME AUTOMATION, per list (David, 2026-12-11). Read shows both channels with
+        // their wait and wording; the write edits THIS list only.
+        .route(
+            "/:id/welcome",
+            axum::routing::get(handlers::get_welcome).put(handlers::put_welcome),
         )
         .layer(axum::middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),

@@ -4,6 +4,7 @@ pub mod engine;
 pub mod handlers;
 pub mod models;
 pub mod scan;
+pub mod wake;
 
 use crate::AppState;
 use axum::{middleware, Router};

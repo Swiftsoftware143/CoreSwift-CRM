@@ -31,6 +31,18 @@ pub fn delay_minutes(cfg: &Value) -> i64 {
     raw.clamp(0, 5_256_000)
 }
 
+/// The rule's wait in SECONDS.
+///
+/// `trigger_config.delay_seconds` is the exact spelling a list welcome automation writes (60 means
+/// 60), so a 60-second welcome is not rounded up to a minute and then delayed again by the sender's
+/// tick. Every other rule keeps the historical `delay_minutes` spelling.
+pub fn delay_seconds(cfg: &Value) -> i64 {
+    if let Some(s) = cfg.get("delay_seconds").and_then(|v| v.as_i64()) {
+        return s.clamp(0, 31_536_000);
+    }
+    delay_minutes(cfg).saturating_mul(60)
+}
+
 /// The rule's condition, read from `trigger_config.condition`.
 ///
 /// `{"type":"no_reply"}` means "only act if THIS contact has not replied since the trigger". A
@@ -92,10 +104,33 @@ pub async fn fire_rule(
     entity_id: Uuid,
     force_schedule: bool,
 ) -> Result<FireOutcome, AppError> {
-    let delay = delay_minutes(&rule.trigger_config);
+    let delay = delay_seconds(&rule.trigger_config);
     let condition = condition_of(&rule.trigger_config);
 
     if force_schedule || delay > 0 || condition.is_some() {
+        // A WELCOME AUTOMATION FIRES AT MOST ONCE PER CONTACT PER LIST (David, 2026-12-11: "joining
+        // twice does not send twice"). The rule IS the list+channel, so the ledger key is
+        // (rule, contact) and a contact who was removed and re-added does not get a second welcome.
+        // Every other rule keeps its existing semantics — the scan triggers deliberately re-queue
+        // after their recheck window.
+        if crate::lists::welcome::is_welcome_rule(rule) {
+            let seen: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM delayed_actions \
+                  WHERE source_rule_id = $1 AND entity_id = $2)",
+            )
+            .bind(rule.id)
+            .bind(entity_id)
+            .fetch_one(db)
+            .await
+            .unwrap_or(false);
+            if seen {
+                tracing::info!(
+                    rule = %rule.id, contact = %entity_id,
+                    "welcome automation already handled this contact on this list — not queued again"
+                );
+                return Ok(FireOutcome::Scheduled);
+            }
+        }
         let (condition_type, mut condition_config) = match condition {
             Some((t, extra)) => (t, extra),
             None => ("timeout".to_string(), json!({})),
@@ -117,14 +152,15 @@ pub async fn fire_rule(
             cfg.insert("expected_event".into(), json!("email.reply"));
         }
 
+        let queued_id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO delayed_actions \
                 (id, tenant_id, source_rule_id, action_type, action_config, entity_type, entity_id, \
                  condition_type, condition_config, execute_at, created_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
-                     now() + make_interval(mins => $10), now(), now())",
+                     now() + make_interval(secs => $10), now(), now())",
         )
-        .bind(Uuid::new_v4())
+        .bind(queued_id)
         .bind(tenant_id)
         .bind(rule.id)
         .bind(&rule.action_type)
@@ -137,8 +173,20 @@ pub async fn fire_rule(
         .execute(db)
         .await?;
 
+        // WAKE AT THE DUE INSTANT. The 60-second worker pass is the backstop, but a 60-second
+        // welcome read by that pass alone lands somewhere in 60–120s, and David's whole point is
+        // that under a minute feels immediate. A short wait therefore gets its own timer; a long
+        // one (days) is left to the pass so a restart cannot leave thousands of sleeping tasks.
+        if delay <= 600 {
+            let secs = delay.max(0) as u64;
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                crate::automation::wake::wake_due();
+            });
+        }
+
         tracing::info!(
-            rule = %rule.id, delay_minutes = delay, condition = %condition_type,
+            rule = %rule.id, delay_seconds = delay, condition = %condition_type,
             entity = %entity_id, "Automation queued (delay/condition), not executed now"
         );
         return Ok(FireOutcome::Scheduled);
@@ -249,6 +297,51 @@ pub(crate) async fn automations_enabled(db: &PgPool, tenant_id: Uuid) -> bool {
 /// the tenant, so buying the builder is still what lets you write your own rules.
 pub(crate) fn rule_allowed(automations: bool, rule: &AutomationRule) -> bool {
     automations || super::defaults::is_default_cadence(rule)
+}
+
+/// Whether this workspace can send a text at all, and where through.
+///
+/// The fleet has ONE SMS door — MissedCall Respondr's `POST /api/v1/sms/send` — and CoreSwift
+/// reaches it with the workspace's own stored connection. The list screen shows this verbatim, so
+/// "SMS is on but nothing went" always has a visible reason instead of looking like a bug.
+pub async fn sms_gateway_ready(db: &PgPool, tenant_id: Uuid) -> Value {
+    let row: Option<(String, Value, Option<String>)> = sqlx::query_as(
+        "SELECT status, credentials, NULLIF(credentials->>'base_url', '') \
+           FROM app_connections \
+          WHERE tenant_id = $1 AND app_slug IN \
+                ('missedcall-responder', 'missedcallrespondr', 'missedcall_responder') \
+          ORDER BY (status = 'connected') DESC, updated_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+
+    match row {
+        Some((status, credentials, base_url)) => {
+            let has_key = crate::native_apps::credentials::has_secret(&credentials);
+            let connected = status == "connected" && has_key && base_url.is_some();
+            json!({
+                "connected": connected,
+                "base_url": base_url,
+                "reason": if connected {
+                    Value::Null
+                } else if !has_key {
+                    json!("the MissedCall Respondr connection has no stored API key")
+                } else if base_url.is_none() {
+                    json!("the MissedCall Respondr connection has no address")
+                } else {
+                    json!(format!("the MissedCall Respondr connection is {}", status))
+                },
+            })
+        }
+        None => json!({
+            "connected": false,
+            "base_url": Value::Null,
+            "reason": "this workspace has not connected the fleet SMS gateway (MissedCall Respondr)",
+        }),
+    }
 }
 
 pub async fn evaluate_tag_triggers(
@@ -410,6 +503,42 @@ pub async fn fire_list_trigger(
         if let Some(lid_str) = rule.trigger_config.get("list_id").and_then(|v| v.as_str()) {
             if let Ok(conf_lid) = Uuid::parse_str(lid_str) {
                 if conf_lid == list_id {
+                    // A WELCOME TEXT'S TWO GATES, BEFORE ANYTHING IS QUEUED (David, 2026-12-11).
+                    // A phone number alone is not consent (TCPA), and a 60-second welcome that
+                    // lands at 23:40 must wait for the contact's morning — visible on the schedule,
+                    // never silently dropped.
+                    let mut rule = rule.clone();
+                    if crate::lists::welcome::is_welcome_rule(&rule)
+                        && rule.action_type == crate::lists::welcome::CHANNEL_SMS
+                    {
+                        let subject =
+                            crate::lists::welcome::sms_subject(db, tenant_id, contact_id).await;
+                        let Ok(Some(subject)) = subject else { continue };
+                        if subject.phone.is_none() || !subject.sms_opt_in {
+                            tracing::info!(
+                                rule = %rule.id, contact = %contact_id,
+                                "welcome text not queued: no number or no recorded SMS opt-in"
+                            );
+                            continue;
+                        }
+                        let now = chrono::Utc::now();
+                        let tz = match subject.timezone.as_deref() {
+                            Some(t) => t.to_string(),
+                            None => crate::lists::welcome::workspace_tz(db, tenant_id).await,
+                        };
+                        let allowed = crate::lists::welcome::next_allowed_instant(now, &tz);
+                        let wait =
+                            crate::lists::welcome::wait_seconds(&rule.trigger_config.clone());
+                        let due = now + chrono::Duration::seconds(wait);
+                        if let Value::Object(cfg) = &mut rule.trigger_config {
+                            if due < allowed {
+                                let deferred = (allowed - now).num_seconds().max(0);
+                                cfg.insert("delay_seconds".into(), json!(deferred));
+                                cfg.insert("deferred_for_quiet_hours".into(), json!(true));
+                                cfg.insert("deferred_until".into(), json!(allowed.to_rfc3339()));
+                            }
+                        }
+                    }
                     if let Err(e) =
                         fire_rule(db, &rule, tenant_id, "contact", contact_id, false).await
                     {

@@ -374,8 +374,28 @@ fn is_reply_event(name: &str) -> bool {
 /// `result.reason = "rule paused - not sent"`, so the queue stays a ledger. Resuming affects
 /// FUTURE triggers only: this row is already past its due time and must not resurrect.
 pub async fn evaluate_delayed_action(db: &PgPool, action_id: Uuid) {
+    // CLAIM THE ROW FIRST (2026-12-12). A due row used to be read, evaluated and then marked, with
+    // nothing stopping two evaluators — the 60-second pass and the wake-at-due instant a 60-second
+    // welcome arms — from running the same row and sending twice. This conditional UPDATE is the
+    // claim: exactly one caller can move `executed` false->true, and the other returns at once.
+    let claimed = sqlx::query_scalar::<_, Uuid>(
+        "UPDATE delayed_actions SET executed = true, updated_at = NOW() \
+          WHERE id = $1 AND executed = false AND cancelled = false RETURNING id",
+    )
+    .bind(action_id)
+    .fetch_optional(db)
+    .await;
+    match claimed {
+        Ok(Some(_)) => {}
+        Ok(None) => return, // another evaluator already owns it, or it was cancelled
+        Err(e) => {
+            tracing::warn!(error = %e, "Failed to claim delayed action");
+            return;
+        }
+    }
+
     let action = match sqlx::query_as::<_, crate::events::models::DelayedAction>(
-        "SELECT * FROM delayed_actions WHERE id = $1 AND executed = false AND cancelled = false",
+        "SELECT * FROM delayed_actions WHERE id = $1",
     )
     .bind(action_id)
     .fetch_optional(db)

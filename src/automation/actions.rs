@@ -646,18 +646,24 @@ async fn exec_send_sms(
         .get("template_id")
         .and_then(|v| v.as_str());
 
-    // Get contact phone
-    let contact_phone: Option<String> = if entity_type == "contact" {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT phone FROM contacts WHERE id=$1 AND tenant_id=$2",
+    // ── THE FLEET'S ONE SMS DOOR, NOT A CARRIER ────────────────────────────────────────────────
+    // David, 2026-12-11: the welcome text goes through MissedCall Respondr, never a carrier SDK and
+    // never a second vendor. The gateway owns 10DLC, consent, STOP/HELP/START, the SHAFT copy
+    // filter, the business-name + first-message footer and quiet hours. This function owns the two
+    // questions the gateway cannot answer for us: is there a recorded opt-in for THIS contact, and
+    // has this workspace spent its monthly ceiling.
+    let (contact_phone, sms_opt_in) = if entity_type == "contact" {
+        sqlx::query_as::<_, (Option<String>, bool)>(
+            "SELECT NULLIF(trim(phone), ''), sms_opt_in FROM contacts \
+              WHERE id=$1 AND tenant_id=$2",
         )
         .bind(entity_id)
         .bind(tenant_id)
         .fetch_optional(db)
         .await?
-        .flatten()
+        .unwrap_or((None, false))
     } else {
-        None
+        (None, false)
     };
 
     let to = rule
@@ -668,13 +674,75 @@ async fn exec_send_sms(
         .or(contact_phone)
         .ok_or_else(|| AppError::Validation("No recipient phone available".into()))?;
 
+    // A NUMBER IS NOT CONSENT (TCPA). Nothing is queued or sent without a recorded opt-in.
+    if !sms_opt_in {
+        return Err(AppError::Validation(
+            "SMS: no consent — this contact has no recorded SMS opt-in, so nothing was sent."
+                .into(),
+        ));
+    }
+
+    // THE MONTHLY CEILING: a text costs money per send; stop at the cap with a visible reason.
+    let (price_cents, cap_cents) = crate::lists::welcome::sms_settings(db, tenant_id).await?;
+    let sent_this_month = crate::lists::welcome::sms_sent_this_month(db, tenant_id).await?;
+    let allowed = if price_cents > 0 {
+        (cap_cents as i64) / (price_cents as i64)
+    } else {
+        i64::MAX
+    };
+    if sent_this_month >= allowed {
+        return Err(AppError::Validation(format!(
+            "SMS stopped at this workspace's monthly cap: {} texts sent, the ceiling is ${:.2} \
+             ({} texts at {}¢ each). Nothing was sent; raise the cap to continue.",
+            sent_this_month,
+            cap_cents as f64 / 100.0,
+            allowed,
+            price_cents
+        )));
+    }
+
+    let gateway = crate::automation::engine::sms_gateway_ready(db, tenant_id).await;
+    if gateway.get("connected").and_then(|v| v.as_bool()) != Some(true) {
+        let reason = gateway
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("the fleet SMS gateway is not connected");
+        return Err(AppError::Validation(format!(
+            "SMS: {reason}. Nothing was sent."
+        )));
+    }
+    let base_url = gateway
+        .get("base_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_string();
+    let (api_key, base_url) = match crate::lists::welcome::gateway_credential(db, tenant_id).await {
+        Some((k, b)) => (k, b.trim_end_matches('/').to_string()),
+        None => (
+            String::new(),
+            if base_url.is_empty() {
+                String::new()
+            } else {
+                base_url
+            },
+        ),
+    };
+    if api_key.is_empty() || base_url.is_empty() {
+        return Err(AppError::Validation(
+            "SMS: the MissedCall Respondr connection's key or address could not be read, so nothing \
+             was sent. Reconnect the app."
+                .into(),
+        ));
+    }
+
     let body = rule
         .action_config
         .get("body")
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let body_text = if !body.is_empty() {
+    let raw_body = if !body.is_empty() {
         body.to_string()
     } else if let Some(tid) = template_id {
         sqlx::query_scalar::<_, Option<String>>(
@@ -685,39 +753,152 @@ async fn exec_send_sms(
         .fetch_optional(db)
         .await?
         .flatten()
-        .unwrap_or_else(|| "No template body".to_string())
+        .unwrap_or_default()
     } else {
-        "Automated message".to_string()
+        String::new()
     };
+    if raw_body.trim().is_empty() {
+        return Err(AppError::Validation(
+            "SMS: this text's template is empty, so nothing was sent. Write the message first."
+                .into(),
+        ));
+    }
+    let vars = merge_vars(db, tenant_id, entity_type, entity_id, &to).await;
+    let contact_vars = if entity_type == "contact" {
+        crate::merge_tokens::ContactVars::load(db, tenant_id, entity_id).await
+    } else {
+        None
+    };
+    let token_vars = crate::merge_tokens::build_vars(
+        db,
+        tenant_id,
+        contact_vars.as_ref(),
+        &serde_json::json!({}),
+    )
+    .await;
+    let token_value = token_vars.to_value();
+    let (body_text, _) = crate::merge_tokens::render(
+        &crate::email::render_template(&raw_body, &vars),
+        &token_value,
+    );
 
+    // The outbound row is written BEFORE the call, so a text that the gateway refuses is still a
+    // visible row with the gateway's own sentence — not a message that vanished.
     let msg_id = Uuid::new_v4();
     let _ = sqlx::query(
-        "INSERT INTO outbound_messages(id, tenant_id, channel, to_address, body, status)
-         VALUES($1, $2, 'sms', $3, $4, 'queued')",
+        "INSERT INTO outbound_messages(id, tenant_id, contact_id, channel, to_address, body, status) \
+         VALUES($1, $2, $3, 'sms', $4, $5, 'queued')",
     )
     .bind(msg_id)
     .bind(tenant_id)
+    .bind(if entity_type == "contact" {
+        Some(entity_id)
+    } else {
+        None
+    })
     .bind(&to)
     .bind(&body_text)
     .execute(db)
     .await;
 
-    let cfg = crate::communications::providers::load_delivery_config(
-        db, msg_id, tenant_id, "sms", &to, None, &body_text,
+    let client = reqwest::Client::new();
+    let payload = serde_json::json!({
+        "to_number": to,
+        "body": body_text,
+        "source_app": "coreswift",
+        "sequence_id": rule.id.to_string(),
+        "node_id": "list_welcome",
+    });
+    let sent = client
+        .post(format!("{base_url}/api/v1/sms/send"))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .header("Content-Type", "application/json")
+        .json(&payload)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await;
+
+    let (status, provider, note) = match sent {
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let text = resp.text().await.unwrap_or_default();
+            let parsed: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::json!({}));
+            let verdict = parsed
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let reason = parsed
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let hold_until = parsed
+                .get("hold_until")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            match (code, verdict.as_str()) {
+                (200, "sent") | (200, "queued") => ("sent", "missedcallrespondr", String::new()),
+                (200, "held") => (
+                    "held",
+                    "missedcallrespondr",
+                    format!("held by the SMS gateway until {hold_until} (quiet hours)"),
+                ),
+                (200, "skipped") => (
+                    "refused",
+                    "missedcallrespondr",
+                    format!("the gateway skipped this text: {reason}"),
+                ),
+                (409, _) | (422, _) => (
+                    "refused",
+                    "missedcallrespondr",
+                    parsed
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("the SMS gateway refused this text")
+                        .to_string(),
+                ),
+                _ => (
+                    "failed",
+                    "missedcallrespondr",
+                    format!(
+                        "the SMS gateway answered {code}: {}",
+                        parsed
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(text.trim())
+                    ),
+                ),
+            }
+        }
+        Err(e) => (
+            "failed",
+            "missedcallrespondr",
+            format!("the SMS gateway could not be reached: {e}"),
+        ),
+    };
+
+    let _ = sqlx::query(
+        "UPDATE outbound_messages SET status = $2, provider = $3, \
+            error_message = NULLIF($4, ''), sent_at = CASE WHEN $2 = 'sent' THEN NOW() END \
+          WHERE id = $1",
     )
+    .bind(msg_id)
+    .bind(status)
+    .bind(provider)
+    .bind(&note)
+    .execute(db)
     .await;
-    // Deliver once, and let the shared policy record the result. Discarding the outcome used to
-    // leave the row 'queued' after an inline send, so the worker poll sent the same message a
-    // second time.
-    let outcome =
-        crate::communications::providers::deliver(db, &cfg, crate::mail_compliance::CLASS_BULK)
-            .await;
-    let _ = crate::communications::providers::record_attempt(db, msg_id, &outcome).await;
 
     let _ = sqlx::query(
         "UPDATE automation_rules SET execution_count = execution_count + 1, last_executed_at = NOW() WHERE id = $1"
     ).bind(rule.id).execute(db).await;
 
+    if status == "failed" {
+        return Err(AppError::Validation(note));
+    }
     Ok(())
 }
 

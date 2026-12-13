@@ -543,6 +543,36 @@ pub async fn update(
     }
 
     let existing_id = id;
+    // SMS CONSENT NEEDS A NUMBER (TCPA). Recording consent on a row with no phone is a record of
+    // nothing; refuse it with a sentence rather than storing a tick that can never be acted on.
+    if req.sms_opt_in == Some(true) {
+        let has_phone = if let Some(p) = req.phone.as_deref() {
+            !p.trim().is_empty()
+        } else {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT phone FROM contacts WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(account_id)
+            .fetch_optional(&state.db)
+            .await?
+            .flatten()
+            .map(|p| !p.trim().is_empty())
+            .unwrap_or(false)
+        };
+        if !has_phone {
+            return Err(AppError::Validation(
+                "A phone number must be on the contact before SMS consent can be recorded.".into(),
+            ));
+        }
+    }
+    let consent_source = req.sms_opt_in.is_some().then(|| {
+        req.sms_opt_in_source
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "manual".to_string())
+    });
     // `company` is the free-text employer the product displays (decision on t_fbb30c16). NULL =
     // not mentioned -> keep the stored value; a blank string = clear it -> NULL, so "no company"
     // has one representation. Same normalisation for email/phone here and in `create`: a stored
@@ -566,6 +596,14 @@ pub async fn update(
             metadata = COALESCE($15, metadata),
             company = CASE WHEN $16 IS NULL THEN company ELSE NULLIF(btrim($16), '') END,
             is_active = COALESCE($17, is_active),
+            sms_opt_in = COALESCE($20, sms_opt_in),
+            sms_opt_in_at = CASE WHEN $20 IS TRUE THEN COALESCE(sms_opt_in_at, NOW())
+                                 WHEN $20 IS FALSE THEN NULL
+                                 ELSE sms_opt_in_at END,
+            sms_opt_in_source = CASE WHEN $20 IS TRUE THEN COALESCE($21, sms_opt_in_source, 'manual')
+                                     WHEN $20 IS FALSE THEN NULL
+                                     ELSE sms_opt_in_source END,
+            timezone = CASE WHEN $22 IS NULL THEN timezone ELSE NULLIF(btrim($22), '') END,
             updated_at = NOW()
            WHERE id = $18 AND tenant_id = $19
            RETURNING *"#,
@@ -589,9 +627,27 @@ pub async fn update(
     .bind(req.is_active)
     .bind(id)
     .bind(account_id)
+    .bind(req.sms_opt_in)
+    .bind(consent_source.as_deref())
+    .bind(&req.timezone)
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::NotFound(format!("Contact {} not found", id)))?;
+
+    // Mirror a consent change to the fleet SMS gateway — the ONE consent record every app reads.
+    // The stored phone wins, so a consent tick without a new number still names the right one.
+    if let Some(opt_in) = req.sms_opt_in {
+        if let Some(phone) = contact.phone.as_deref().filter(|p| !p.trim().is_empty()) {
+            crate::lists::welcome::record_consent_with_gateway(
+                &state.db,
+                account_id,
+                phone,
+                opt_in,
+                consent_source.as_deref().unwrap_or("manual"),
+            )
+            .await;
+        }
+    }
 
     // Log audit event
     audit::logger::log_event(
