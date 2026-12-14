@@ -104,7 +104,7 @@ fn describe(op: &str, args: &Value, message_subject: &str) -> String {
             let priority = args
                 .get("priority")
                 .and_then(Value::as_str)
-                .unwrap_or("normal");
+                .unwrap_or("medium");
             format!("A support ticket will be opened: \"{title}\" (priority {priority}).")
         }
         "assign_ticket" => {
@@ -179,7 +179,7 @@ pub async fn preview(
          {{\"op\":\"file_message\",\"folder\":\"<existing or created folder>\"}}\n\
          {{\"op\":\"mark_read\",\"read\":true|false}}\n\
          {{\"op\":\"star\",\"starred\":true|false}}\n\
-         {{\"op\":\"open_ticket\",\"title\":\"<short title>\",\"priority\":\"low|normal|high|urgent\"}}\n\
+         {{\"op\":\"open_ticket\",\"title\":\"<short title>\",\"priority\":\"low|medium|high|urgent\"}}\n\
          {{\"op\":\"assign_ticket\",\"assignee_email\":\"<one of the people listed>\"}}\n\
          Reply shape: {{\"actions\":[ ...steps in the order they must run... ]}}\n\
          Rules: use ONLY those ops; if the instruction also asks for something outside them, leave it out \
@@ -299,9 +299,9 @@ pub async fn preview(
                 let priority = args
                     .get("priority")
                     .and_then(Value::as_str)
-                    .unwrap_or("normal")
+                    .unwrap_or("medium")
                     .to_lowercase();
-                if !["low", "normal", "high", "urgent"].contains(&priority.as_str()) {
+                if !["low", "medium", "high", "urgent"].contains(&priority.as_str()) {
                     refusals.push(json!({"step": step, "reason": format!("\"{priority}\" is not a ticket priority.")}));
                     continue;
                 }
@@ -534,7 +534,7 @@ pub async fn apply(
                 let priority = args
                     .get("priority")
                     .and_then(Value::as_str)
-                    .unwrap_or("normal");
+                    .unwrap_or("medium");
                 // The message's own sender becomes the ticket's contact details, so the ticket is not
                 // an orphan: whoever wrote the email is who the ticket is about.
                 let sender: Option<(String, Option<String>)> = match message_id {
