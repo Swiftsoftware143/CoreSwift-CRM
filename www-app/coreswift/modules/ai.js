@@ -68,10 +68,16 @@ async function sendChat() {
       // WHOLE MAILBOX, NOT JUST THE INBOX (David 2026-12-13). The scope controls say where to look;
       // an empty folder list means every folder, which is the default because a question about an
       // invoice filed in a folder must not be answered with "I only read the inbox".
+      const kind = document.getElementById('aiScopeKind');
       const scope = document.getElementById('aiScopeFolder');
       const days = document.getElementById('aiScopeDays');
-      if (scope && scope.value) body.folders = [scope.value];
-      if (days && days.value) body.since_days = parseInt(days.value, 10) || undefined;
+      body.scope = (kind && kind.value) || 'mail';
+      // Folder and date scopes are MAIL ideas; a ticket question ignores them rather than pretending to
+      // filter tickets by a mailbox folder.
+      if (body.scope !== 'tickets') {
+        if (scope && scope.value) body.folders = [scope.value];
+        if (days && days.value) body.since_days = parseInt(days.value, 10) || undefined;
+      }
       body.limit = 25;
     }
     const d = await API.post('/ai/assistant', body);
@@ -290,6 +296,12 @@ function aiShell() {
       // These are sent with the question, so "search everything" is what actually happens rather
       // than a promise printed under a box that only ever read the ten newest inbox messages.
       '<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+        '<label style="font-size:13px;color:var(--text-secondary)">Ask about</label>' +
+        '<select id="aiScopeKind" style="padding:7px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary)">' +
+          '<option value="mail" selected>Mail</option>' +
+          '<option value="tickets">Tickets</option>' +
+          '<option value="all">Mail and tickets</option>' +
+        '</select>' +
         '<label style="font-size:13px;color:var(--text-secondary)">Look in</label>' +
         '<select id="aiScopeFolder" style="padding:7px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary);max-width:220px">' +
           '<option value="">Every folder</option>' +

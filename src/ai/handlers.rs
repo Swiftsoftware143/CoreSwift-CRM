@@ -718,6 +718,199 @@ pub async fn assistant(
             "The assistant can answer a question or draft a reply — nothing else.".into(),
         ));
     }
+    // TICKETS (David 2026-12-13). The helpdesk already had AI for drafting a reply and for learning
+    // from resolved tickets, but nothing that ANSWERS a question about the queue itself. This arm reads
+    // the account's own ticket rows — never another account's — and hands the model a listing with the
+    // number, status, priority, assignee and last activity so "what is overdue" can be answered rather
+    // than guessed at.
+    let scope = r.scope.as_deref().unwrap_or("mail").trim().to_lowercase();
+    if scope != "mail" && scope != "tickets" && scope != "all" {
+        return Err(AppError::Validation(
+            "Ask about mail, tickets, or both — nothing else.".into(),
+        ));
+    }
+    if scope == "tickets" || scope == "all" {
+        let limit = r.limit.unwrap_or(25).clamp(1, 50);
+        const STOPS: &[&str] = &[
+            "what",
+            "when",
+            "where",
+            "which",
+            "who",
+            "whom",
+            "whose",
+            "why",
+            "how",
+            "did",
+            "does",
+            "was",
+            "were",
+            "has",
+            "have",
+            "had",
+            "the",
+            "and",
+            "for",
+            "from",
+            "with",
+            "that",
+            "this",
+            "these",
+            "those",
+            "about",
+            "anything",
+            "anyone",
+            "everything",
+            "someone",
+            "please",
+            "tell",
+            "show",
+            "find",
+            "give",
+            "there",
+            "their",
+            "them",
+            "they",
+            "into",
+            "over",
+            "under",
+            "than",
+            "then",
+            "some",
+            "much",
+            "many",
+            "last",
+            "next",
+            "says",
+            "said",
+            "ticket",
+            "tickets",
+            "open",
+            "closed",
+            "email",
+            "mail",
+            "messages",
+            "message",
+        ];
+        let raw: Vec<String> = match r.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => q.split_whitespace().map(str::to_string).collect(),
+            None => question
+                .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                .filter(|w| w.chars().count() >= 4)
+                .filter(|w| !STOPS.contains(&w.to_lowercase().as_str()))
+                .map(str::to_string)
+                .collect(),
+        };
+        let mut pats: Vec<String> = Vec::new();
+        for term in raw.iter().take(8) {
+            let escaped = term
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pat = format!("%{escaped}%");
+            if !pats.contains(&pat) {
+                pats.push(pat);
+            }
+        }
+        let needles: Option<Vec<String>> = if pats.is_empty() { None } else { Some(pats) };
+
+        let rows = sqlx::query(
+            "SELECT t.number, t.subject, t.status, t.priority,                     coalesce(u.email, '') AS assignee, t.created_at, t.updated_at,                     coalesce(t.sentiment, '') AS sentiment,                     left(coalesce(t.description, ''), 400) AS excerpt                FROM tickets t LEFT JOIN users u ON u.id = t.assigned_to               WHERE t.tenant_id = $1                 AND ($2::text[] IS NULL OR t.subject ILIKE ANY($2)                      OR coalesce(t.description, '') ILIKE ANY($2)                      OR coalesce(t.contact_email, '') ILIKE ANY($2))               ORDER BY t.updated_at DESC NULLS LAST, t.created_at DESC               LIMIT $3",
+        )
+        .bind(tid)
+        .bind(needles.clone())
+        .bind(limit)
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::Database)?;
+
+        let counts: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE status <> 'closed' AND status <> 'solved')::int8,                     count(*)::int8 FROM tickets WHERE tenant_id = $1",
+        )
+        .bind(tid)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(AppError::Database)?;
+        let (still_open, total) = counts.unwrap_or((0, 0));
+
+        let mut listed = String::new();
+        for row in &rows {
+            let number: Option<i32> = row.try_get("number").ok();
+            let subject: String = row.try_get("subject").unwrap_or_default();
+            let status: String = row.try_get("status").unwrap_or_default();
+            let priority: String = row.try_get("priority").unwrap_or_default();
+            let assignee: String = row.try_get("assignee").unwrap_or_default();
+            let sentiment: String = row.try_get("sentiment").unwrap_or_default();
+            let updated: Option<chrono::DateTime<chrono::Utc>> = row.try_get("updated_at").ok();
+            let excerpt: String = row.try_get("excerpt").unwrap_or_default();
+            let excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+            listed.push_str(&format!(
+                "- #{} [{}] {} — priority {}, {}, updated {}, {}\n  {}\n",
+                number
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "(no number)".into()),
+                status,
+                if subject.trim().is_empty() {
+                    "(no subject)"
+                } else {
+                    subject.trim()
+                },
+                priority,
+                if assignee.is_empty() {
+                    "unassigned".to_string()
+                } else {
+                    assignee
+                },
+                updated
+                    .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                    .unwrap_or_else(|| "never".into()),
+                if sentiment.is_empty() {
+                    "no sentiment".to_string()
+                } else {
+                    sentiment
+                },
+                if excerpt.is_empty() {
+                    "(no description stored)"
+                } else {
+                    excerpt.as_str()
+                }
+            ));
+        }
+        let listed = if listed.trim().is_empty() {
+            "(no stored ticket matched this question)".to_string()
+        } else {
+            listed
+        };
+
+        let mut context = serde_json::Map::new();
+        context.insert("kind".into(), json!("tickets"));
+        context.insert("tickets_read".into(), json!(rows.len()));
+        context.insert("open_tickets".into(), json!(still_open));
+        context.insert("all_tickets".into(), json!(total));
+
+        let ticket_prompt = format!(
+            "The owner's question: {question}\n\nHelpdesk right now: {still_open} open of {total} ticket(s) in              total. The {} most recently touched ticket(s) matching this question, listed as number, status,              subject, priority, assignee, last update, sentiment and the first 400 characters of the              description:\n\n{listed}\n\nAnswer ONLY from these rows. If the answer is not in them, say which              ticket to open instead of guessing.",
+            rows.len()
+        );
+        let system = "You answer questions about a helpdesk queue from the rows you are given. Never invent a                       ticket number, a status, an assignee or a promise. Nothing you say changes a ticket.";
+        let answer = crate::ai::router::route_to_llm_tracked(
+            &s.db,
+            tid,
+            "ticket_assistant",
+            "deepseek",
+            system,
+            &ticket_prompt,
+        )
+        .await
+        .map_err(AppError::Validation)?;
+        return Ok(Json(json!({
+            "answer": answer,
+            "kind": "tickets",
+            "tickets_read": rows.len(),
+            "open_tickets": still_open,
+            "all_tickets": total,
+        })));
+    }
     if mode == "draft_reply" && r.message_id.is_none() {
         return Err(AppError::Validation(
             "Pick a message first, then the assistant can draft a reply to it.".into(),

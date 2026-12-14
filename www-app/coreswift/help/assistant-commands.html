@@ -81,6 +81,28 @@
 </section>
 
 <section>
+  <h2>Asking about tickets</h2>
+  <p>Set <strong>Ask about → Tickets</strong> and the assistant reads your helpdesk instead of your mail. It answers only from the ticket rows, and it never changes one.</p>
+  <ul>
+    <li>“What is overdue?”</li>
+    <li>“Which open tickets are about billing?”</li>
+    <li>“What did we promise on ticket 4021?”</li>
+    <li>“Who has the most open tickets right now?”</li>
+    <li>“Any ticket where the customer sounds angry?”</li>
+  </ul>
+  <p>Choose <strong>Mail and tickets</strong> to let it look at both and tell you which is which. Each answer states how many tickets it read and how many are open, so a thin answer is visible as a thin answer.</p>
+  <h3>What it does with tickets already</h3>
+  <ul>
+    <li><strong>Drafts a reply</strong> to a ticket (text only — nothing is sent).</li>
+    <li><strong>Learns</strong> from resolved tickets to build your knowledge base and canned replies.</li>
+    <li><strong>Opens</strong> a ticket from an email, and assigns it to a colleague, as part of a confirmed plan.</li>
+  </ul>
+  <pre><code>curl -s https://app.coreswiftcrm.com/api/ai/assistant \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"question":"what is overdue","scope":"tickets","limit":25}'</code></pre>
+</section>
+
+<section>
   <h2>Doing several things at once</h2>
   <p>Pick a message, say what you want done, press <strong>Preview plan</strong>. The assistant writes the plan and shows it. <strong>Nothing is changed until you press Confirm.</strong></p>
   <h3>What it can put in a plan</h3>

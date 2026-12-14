@@ -166,4 +166,11 @@ pub struct AssistantRequest {
     /// How many messages to put in front of the model. Capped at 50 so one question cannot pull the
     /// whole mailbox into a paid call.
     pub limit: Option<i64>,
+    /// WHAT THE QUESTION IS ABOUT: `mail` (default), `tickets`, or `all`.
+    ///
+    /// David 2026-12-13: "does this AI assistant deal with the tickets too". It drafted ticket replies
+    /// and learned from resolved ones, but it could not ANSWER anything about the helpdesk — so "what is
+    /// overdue" or "what did we promise on ticket 4021" had no door. `tickets` points the same retrieval
+    /// at the ticket rows, and `all` looks at both and says which is which.
+    pub scope: Option<String>,
 }
