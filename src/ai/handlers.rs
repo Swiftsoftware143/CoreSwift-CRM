@@ -876,8 +876,78 @@ pub async fn assistant(
                 }
             ));
         }
+        // A WORD THAT MATCHES NOTHING MUST NOT HIDE THE QUEUE (measured 2026-12-13: "what is open and
+        // overdue" filtered every row out on the word "overdue", so the model could only say no ticket
+        // matched - exactly the moment a person most wants to see the queue). If the search found nothing
+        // but tickets exist, fall back to the most recently touched rows and SAY that is what happened,
+        // so the model judges from real rows instead of apologising.
+        let mut rows = rows;
+        let mut matched_nothing = false;
+        if rows.is_empty() && needles.is_some() && total > 0 {
+            matched_nothing = true;
+            rows = sqlx::query(
+                "SELECT t.number, t.subject, t.status, t.priority, \
+                        coalesce(u.email, '') AS assignee, t.created_at, t.updated_at, \
+                        coalesce(t.sentiment, '') AS sentiment, \
+                        left(coalesce(t.description, ''), 400) AS excerpt \
+                   FROM tickets t LEFT JOIN users u ON u.id = t.assigned_to \
+                  WHERE t.tenant_id = $1 \
+                  ORDER BY t.updated_at DESC NULLS LAST, t.created_at DESC \
+                  LIMIT $2",
+            )
+            .bind(tid)
+            .bind(limit)
+            .fetch_all(&s.db)
+            .await
+            .map_err(AppError::Database)?;
+            listed.clear();
+            for row in &rows {
+                let number: Option<i32> = row.try_get("number").ok();
+                let subject: String = row.try_get("subject").unwrap_or_default();
+                let status: String = row.try_get("status").unwrap_or_default();
+                let priority: String = row.try_get("priority").unwrap_or_default();
+                let assignee: String = row.try_get("assignee").unwrap_or_default();
+                let sentiment: String = row.try_get("sentiment").unwrap_or_default();
+                let updated: Option<chrono::DateTime<chrono::Utc>> = row.try_get("updated_at").ok();
+                let excerpt: String = row.try_get("excerpt").unwrap_or_default();
+                let excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+                listed.push_str(&format!(
+                    "- #{} [{}] {} — priority {}, {}, updated {}, {}\n  {}\n",
+                    number
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| "(no number)".into()),
+                    status,
+                    if subject.trim().is_empty() {
+                        "(no subject)"
+                    } else {
+                        subject.trim()
+                    },
+                    priority,
+                    if assignee.is_empty() {
+                        "unassigned".to_string()
+                    } else {
+                        assignee
+                    },
+                    updated
+                        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_else(|| "never".into()),
+                    if sentiment.is_empty() {
+                        "no sentiment".to_string()
+                    } else {
+                        sentiment
+                    },
+                    if excerpt.is_empty() {
+                        "(no description stored)"
+                    } else {
+                        excerpt.as_str()
+                    }
+                ));
+            }
+        }
         let listed = if listed.trim().is_empty() {
-            "(no stored ticket matched this question)".to_string()
+            "(no stored ticket matched this question and the queue is empty)".to_string()
+        } else if matched_nothing {
+            format!("(no ticket matched the words in the question, so these are the most recently touched rows instead)\n{listed}")
         } else {
             listed
         };
@@ -1204,6 +1274,33 @@ pub async fn assistant(
                 .await
                 .map_err(AppError::Database)?;
 
+            // THE SAME TRAP AS THE TICKET ARM (2026-12-13): a word that matches nothing must not hide the
+            // mailbox. "What did anyone say about the retainer" filtered to zero rows on "retainer" and the
+            // honest-but-useless answer was "no message matched". When the words find nothing, fall back to
+            // the newest messages IN THE SAME SCOPE and say so, so the model reasons over real mail.
+            let mut rows = rows;
+            let mut matched_nothing = false;
+            if rows.is_empty() && needles.is_some() {
+                matched_nothing = true;
+                rows = sqlx::query(
+                    "SELECT folder, subject, from_address, from_name, received_at, \
+                            left(coalesce(body_plain, snippet, ''), 500) AS excerpt \
+                       FROM private_email_messages \
+                      WHERE tenant_id = $1 \
+                        AND ($2::text[] IS NULL OR folder LIKE ANY($2)) \
+                        AND ($3::timestamptz IS NULL OR received_at >= $3) \
+                      ORDER BY received_at DESC \
+                      LIMIT $4",
+                )
+                .bind(tid)
+                .bind(patterns.clone())
+                .bind(since)
+                .bind(limit)
+                .fetch_all(&s.db)
+                .await
+                .map_err(AppError::Database)?;
+            }
+
             let searched = if requested.is_empty() {
                 "every folder".to_string()
             } else {
@@ -1244,7 +1341,9 @@ pub async fn assistant(
             // A model handed an empty list will answer anyway; say so instead of letting it fill the
             // silence with a plausible-sounding mailbox.
             let listed = if listed.trim().is_empty() {
-                format!("(no stored message matched this question in {searched})")
+                format!("(no stored message matched this question in {searched}, and there is no mail in that scope)")
+            } else if matched_nothing {
+                format!("(no stored message matched the words in the question, so these are the newest messages in {searched} instead)\n{listed}")
             } else {
                 listed
             };
