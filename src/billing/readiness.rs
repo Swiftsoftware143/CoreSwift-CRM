@@ -96,6 +96,16 @@ pub async fn payment_readiness(
     .await?;
 
     let platform_active = slots::platform_active(&s.db).await;
+    // THE OTHER TILL AT THE SAME COUNTER (2026-12-14, t_85e3eab3). David's 2026-12-11 decision gave
+    // the till TWO rails: card at list − 5%, PayPal at list (`billing::rails`). `checkout.rs` already
+    // switches the PayPal rail on from the platform's own PayPal slot (`paypal_ready`), and the public
+    // plan payload already advertises it — but this read, the ONE answer to "can a buyer pay right
+    // now?", only ever looked at card processors and the operator's words. Measured on this install:
+    // a configured + webhook-bearing PayPal slot that sells every paid plan still answered
+    // `can_sell: false`, `payment_path: "none"`, and kept the dashboard's red "Buyers cannot pay"
+    // card on screen — a false alarm an operator cannot clear by any action the console offers, and
+    // the reason this card could never be closed through the cheapest rail.
+    let paypal_ready = crate::billing::checkout::paypal_ready(&s.db).await;
     // The platform's own rows, read in the service scope (the admin console request is
     // tenant-scoped, so RLS would otherwise answer "nothing configured").
     let tested = slots::tested_processors_platform(&s.db).await;
@@ -113,6 +123,7 @@ pub async fn payment_readiness(
     let mut plans: Vec<Value> = Vec::with_capacity(paid.len());
     let mut unpayable: Vec<String> = Vec::new();
     let mut ok_count = 0usize;
+    let mut payable_count = 0usize;
     for (slug, plan_processor) in &paid {
         let (reason, detail) = verdict(
             plan_processor.as_deref(),
@@ -120,16 +131,25 @@ pub async fn payment_readiness(
             &tested,
             &configured,
         );
-        if reason != "ok" {
-            unpayable.push(slug.clone());
-        } else {
+        // A plan a buyer can pay for on the PayPal rail is NOT unpayable, whatever its card verdict.
+        let card_ok = reason == "ok";
+        let payable = card_ok || paypal_ready;
+        if card_ok {
             ok_count += 1;
+        }
+        if payable {
+            payable_count += 1;
+        } else {
+            unpayable.push(slug.clone());
         }
         plans.push(json!({
             "slug": slug,
             "processor": detail,
             "reason": reason,
             "has_processor": plan_processor.is_some(),
+            // The second rail, stated per plan so a reader never has to infer it from the top level.
+            "payable_by_paypal": paypal_ready,
+            "payable": payable,
             // Kept so an older caller reading the link era does not print a wrong claim.
             "has_link": false,
             "link_ok": Value::Null,
@@ -156,9 +176,14 @@ pub async fn payment_readiness(
     // the money CAN pay, so that is what `can_sell` answers; `card_checkout` keeps the narrower
     // "a card till is wired" fact, and `payment_path` names which door is open.
     let card_all_ok = !paid.is_empty() && ok_count == paid.len();
-    let visitor_can_pay = card_all_ok || how_to_pay_written;
+    // The PayPal rail takes every paid plan at list price, so one proved PayPal slot means a buyer
+    // can complete a purchase on every plan — the same "all plans" bar the card rail is held to.
+    let paypal_all_ok = !paid.is_empty() && paypal_ready;
+    let visitor_can_pay = card_all_ok || paypal_all_ok || how_to_pay_written;
     let payment_path = if card_all_ok {
         "card"
+    } else if paypal_all_ok {
+        "paypal"
     } else if how_to_pay_written {
         "instructions"
     } else {
@@ -176,7 +201,18 @@ pub async fn payment_readiness(
         "can_sell": visitor_can_pay,
         // "the card till is wired at all" — one working processor beside the plans that use it.
         "card_checkout": ok_count > 0,
+        // "the PayPal rail can take money" — a configured, webhook-bearing PayPal slot on the
+        // platform, the same condition `checkout.rs` switches the rail on with.
+        "paypal_checkout": paypal_ready,
         "all_plans_have_card": card_all_ok,
+        // Plans a buyer can complete on SOME rail (card processor proved, or PayPal ready).
+        "plans_payable": payable_count,
+        // The rails a buyer can actually pay on, in the order the till offers them.
+        "payable_rails": {
+            "card": card_all_ok,
+            "paypal": paypal_all_ok,
+            "instructions": how_to_pay_written,
+        },
         // Can a VISITOR on the public price list be told how to send the money, by either door?
         "how_to_pay": {
             "written": how_to_pay_written,
