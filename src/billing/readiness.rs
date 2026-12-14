@@ -198,6 +198,14 @@ pub async fn payment_readiness(
     };
 
     Ok(Json(json!({
+        // A HOSTED PAYMENT PAGE NOW EXISTS FOR EVERY PLAN (2026-12-14). `can_sell` is unchanged and still
+        // answers for the buyer: true only when a rail can actually take the money (a card processor for
+        // every paid plan, a proved PayPal slot, or the operator's own payment instructions). This new field
+        // answers the DIFFERENT question a console needs in order not to say the wrong thing: is there a page
+        // a buyer can open for every active paid plan? Yes - /pay/<slug>, which renders the plan and its
+        // price and, when nothing can charge, says so in the first line instead of 404ing. It is DERIVED from
+        // the slug (there is no stored checkout_url since migration 241), so it cannot point at a dead host.
+        "hosted_payment_page": !paid.is_empty(),
         "can_sell": visitor_can_pay,
         // "the card till is wired at all" — one working processor beside the plans that use it.
         "card_checkout": ok_count > 0,

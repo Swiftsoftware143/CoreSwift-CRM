@@ -1435,7 +1435,7 @@ pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl Into
     .fetch_all(&s.db)
     .await?;
 
-    let plans: Vec<serde_json::Value> = rows
+    let mut plans: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
             // The plan's OWN ceilings, read from the `features` object the software ENFORCES
@@ -1496,6 +1496,27 @@ pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl Into
     } else {
         None
     };
+
+    // THE PAYMENT LINK, COMPUTED NOT STORED (CEO card 2026-12-14: "write verified checkout URLs into Plans &
+    // Billing"). `plans.checkout_url` was dropped by migration 241 because a pasted external URL is a link
+    // nobody can verify and it had rotted to 404 on every plan. The hosted page at /pay/<slug> is the
+    // destination now, so the URL is DERIVED from the slug that is already in the row: it cannot go stale,
+    // cannot point at another plan, and is the same string the browser is actually served.
+    let app_url = std::env::var("APP_BASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| crate::billing::checkout::DEFAULT_APP_URL.to_string());
+    let app_url = app_url.trim_end_matches('/').to_string();
+    for plan in plans.iter_mut() {
+        if let Some(obj) = plan.as_object_mut() {
+            if let Some(slug) = obj.get("slug").and_then(|v| v.as_str()).map(str::to_string) {
+                obj.insert(
+                    "checkout_url".to_string(),
+                    json!(format!("{app_url}/pay/{slug}")),
+                );
+            }
+        }
+    }
 
     Ok(Json(json!({
         "plans": plans,
