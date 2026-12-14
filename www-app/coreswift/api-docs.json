@@ -15,7 +15,7 @@
       "bearerAuth": {
         "type": "http",
         "scheme": "bearer",
-        "description": "Your workspace API key — create or rotate it in the console under API keys. Never share it."
+        "description": "Your workspace API key \u2014 create or rotate it in the console under API keys. Never share it."
       }
     }
   },
@@ -407,6 +407,130 @@
         ]
       }
     },
+    "/api/agent-drafts": {
+      "get": {
+        "summary": "GET /api/agent-drafts",
+        "tags": [
+          "Other"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "POST /api/agent-drafts",
+        "tags": [
+          "Other"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/agent-drafts/generate": {
+      "post": {
+        "summary": "POST /api/agent-drafts/generate",
+        "tags": [
+          "Other"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/agent-drafts/summary": {
+      "get": {
+        "summary": "GET /api/agent-drafts/summary",
+        "tags": [
+          "Other"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/agent-drafts/{id}/approve": {
+      "post": {
+        "summary": "POST /api/agent-drafts/{id}/approve",
+        "tags": [
+          "Other"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/agent-drafts/{id}/decline": {
+      "post": {
+        "summary": "POST /api/agent-drafts/{id}/decline",
+        "tags": [
+          "Other"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/agent/actions": {
       "get": {
         "summary": "GET /api/agent/actions",
@@ -553,6 +677,48 @@
     "/api/agent/redirects": {
       "put": {
         "summary": "PUT /api/agent/redirects",
+        "tags": [
+          "Automation & AI"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/ai/actions/apply": {
+      "post": {
+        "summary": "POST /api/ai/actions/apply",
+        "tags": [
+          "Automation & AI"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/ai/actions/preview": {
+      "post": {
+        "summary": "POST /api/ai/actions/preview",
         "tags": [
           "Automation & AI"
         ],
@@ -7292,6 +7458,46 @@
         ]
       }
     },
+    "/api/lists/{id}/welcome": {
+      "get": {
+        "summary": "GET /api/lists/{id}/welcome",
+        "tags": [
+          "Contacts & companies"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "put": {
+        "summary": "PUT /api/lists/{id}/welcome",
+        "tags": [
+          "Contacts & companies"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/mail-compliance/addresses.csv": {
       "get": {
         "summary": "GET /api/mail-compliance/addresses.csv",
@@ -7478,6 +7684,27 @@
       },
       "put": {
         "summary": "PUT /api/mail-compliance/unsubscribe-page",
+        "tags": [
+          "Email"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/mail/needs-reply": {
+      "get": {
+        "summary": "GET /api/mail/needs-reply",
         "tags": [
           "Email"
         ],
@@ -15153,231 +15380,6 @@
         "tags": [
           "Analytics"
         ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/agent-drafts": {
-      "get": {
-        "summary": "GET /api/agent-drafts",
-        "description": "The global approval queue: every draft the operator agents wrote for this workspace, newest first. No contact id is required. `?status=draft` (default) | `approved` | `sent` | `declined` | `all`, and `?agent=content|outreach|podcast|ads`. Email and newsletter rows carry the join to `outbound_messages` as `delivery_status`, `delivered_at` and `delivery_error`.",
-        "tags": [
-          "Operator agents"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      },
-      "post": {
-        "summary": "POST /api/agent-drafts",
-        "description": "Write a draft by hand for review. Refuses an unknown agent, an unknown channel, an empty body, or a cap breach (429 with the sentence naming the cap). Channels: email, newsletter, linkedin, blog, podcast, ads. A draft sends nothing until it is approved.",
-        "tags": [
-          "Operator agents"
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "agent",
-                  "channel",
-                  "body"
-                ],
-                "properties": {
-                  "agent": {
-                    "type": "string"
-                  },
-                  "channel": {
-                    "type": "string"
-                  },
-                  "title": {
-                    "type": "string"
-                  },
-                  "subject": {
-                    "type": "string"
-                  },
-                  "body": {
-                    "type": "string"
-                  },
-                  "audience": {
-                    "type": "object",
-                    "description": "{} | {contact_id} | {list_id} | {recipients:[emails]}"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          },
-          "201": {
-            "description": "Draft created"
-          },
-          "429": {
-            "description": "The agent has reached its daily draft cap or its monthly token ceiling; the sentence names which"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/agent-drafts/generate": {
-      "post": {
-        "summary": "POST /api/agent-drafts/generate",
-        "description": "Ask one operator agent to write a draft. The agent's own job description (from your operator_agents record) is the system prompt; the call goes to THIS workspace's own AI provider and is recorded in ai_usage under `agent:<slug>`. Stores the answer as a draft. Refused with 429 when the agent has used its daily draft cap or its monthly token ceiling, and with 422 when the workspace has no AI provider connected.",
-        "tags": [
-          "Operator agents"
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "agent",
-                  "channel",
-                  "brief"
-                ],
-                "properties": {
-                  "agent": {
-                    "type": "string"
-                  },
-                  "channel": {
-                    "type": "string"
-                  },
-                  "brief": {
-                    "type": "string"
-                  },
-                  "subject": {
-                    "type": "string"
-                  },
-                  "audience": {
-                    "type": "object"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          },
-          "201": {
-            "description": "Draft created"
-          },
-          "429": {
-            "description": "Cap reached; the sentence names it"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/agent-drafts/summary": {
-      "get": {
-        "summary": "GET /api/agent-drafts/summary",
-        "description": "Per agent: drafts in the last 24 hours against the daily cap, waiting/approved/sent/declined today, tokens today against the monthly ceiling, and an estimated spend. The caps are the same rows generate enforces. Answers 200 with zero drafts.",
-        "tags": [
-          "Operator agents"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/agent-drafts/{id}/approve": {
-      "post": {
-        "summary": "POST /api/agent-drafts/{id}/approve",
-        "description": "THE ONLY SEND DOOR. An email or newsletter draft is queued on the account's own mail lane through the one existing send path and the row becomes `sent` with its outbound message id; every other channel becomes `approved` as copy-out and the response sentence says that nothing was sent. Refused 403 for a read-only key, 409 when the draft is no longer a draft, 422 when the audience names nobody to send to.",
-        "tags": [
-          "Operator agents"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
-    "/api/agent-drafts/{id}/decline": {
-      "post": {
-        "summary": "POST /api/agent-drafts/{id}/decline",
-        "description": "Decline a draft, keeping the reason with it. Nothing is sent.",
-        "tags": [
-          "Operator agents"
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "reason": {
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Success"
