@@ -917,25 +917,14 @@ pub async fn assistant(
         ));
     }
 
-    // NO KEY, NO PRETENDED ANSWER — but "no key" means NO KEY ANYWHERE (2026-12-13).
-    //
-    // This gate used to require the ACCOUNT's own provider key, while the router it then calls falls back to
-    // the platform key, and `/api/ai/usage` reports `ai_running = own key || platform key`. Measured live: the
-    // assistant answered 503 "add a key" on an account where the multi-action preview on the same screen
-    // answered 200 and returned a real plan from the platform key — two doors of one product disagreeing about
-    // whether the feature exists. A refusal is only honest if NOTHING can answer, so the rule is now the one
-    // the usage screen already states.
-    let mk = crate::provider_keys::model_keys_with_source(&s.db, tid).await;
-    let platform_available = ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
-        .iter()
-        .any(|v| {
-            std::env::var(v)
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false)
-        });
-    if mk.keys.is_empty() && !platform_available {
-        return Err(AppError::ServiceUnavailable(NO_AI_KEY_SENTENCE.into()));
-    }
+    // NO DUPLICATED READINESS LOGIC (2026-12-13). This handler used to decide for itself whether the
+    // account could run AI, and got it wrong twice: first it demanded the ACCOUNT's key while the router
+    // falls back to the platform credential, so the assistant refused 503 "add a key" on an account where
+    // the multi-action preview on the same screen answered 200 on the platform key. Then it grew its own
+    // copy of the platform-env list, which still missed how the router resolves a credential, and refused
+    // again on the live build. The router ALREADY answers with NO_AI_KEY_SENTENCE when nothing is
+    // connected, so the honest rule is: do not pre-gate, call it, and turn that one sentence into a 503.
+    // One owner for readiness means the two doors cannot disagree again.
 
     // ── CONTEXT: stored rows, tenant-scoped, built here and never supplied by the caller ──
     let mut context = serde_json::Map::new();
@@ -1327,6 +1316,10 @@ pub async fn assistant(
             "sent": false,
             })))
         }
+        // THE ROUTER'S OWN SENTENCE GOES OUT VERBATIM when nothing is connected: "add a key in Settings"
+        // tells a person what to do, while "the provider did not answer" makes them think it is broken.
+        // Any other failure keeps the wrapped sentence, because then it really is a provider problem.
+        Err(e) if e == NO_AI_KEY_SENTENCE => Err(AppError::ServiceUnavailable(e)),
         Err(e) => Err(AppError::ServiceUnavailable(format!(
             "The AI provider did not answer, so there is no {}: {}",
             if mode == "draft_reply" {
