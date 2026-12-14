@@ -2499,19 +2499,20 @@ mod tests {
     /// +5 mounts / +5 paths (2026-12-13, kanban t_ab92eb5a — the operator agents' draft queue):
     /// `/api/agent-drafts` (GET queue + POST insert), `/generate`, `/summary`, `/:id/approve` and
     /// `/:id/decline`, all on `agent_drafts::router` and all on the key allowlist above. Re-measured
-    /// from the router: 786 mounted `.route(..)` calls / 764 on `/api**` (786 = 764 /api + the 22
-    /// root-level mounts).
+    /// from the router: 789 mounted `.route(..)` calls / 767 on `/api**` (789 = 767 /api + the 22
+    /// root-level mounts). +3 on 2026-12-13 for the mail assistant's new arms: `POST /api/ai/actions/preview`,
+    /// `POST /api/ai/actions/apply` and `GET /api/mail/needs-reply`.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            786,
+            789,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 764,
+            api, 767,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus
