@@ -1544,10 +1544,19 @@ pub fn build_router(state: AppState) -> Router {
         // — no contact id — which is exactly what the per-contact outreach drafts could not be.
         .nest("/api/agent-drafts", agent_drafts::router(state.clone()))
         // WHAT STILL NEEDS A REPLY (roadmap idea 3): one read of the unanswered threads, computed from
-        // the stored mail rather than remembered. Beside the mail routes it describes.
+        // the stored mail rather than remembered. Beside the mail routes it describes. It carries
+        // `auth_middleware` ITSELF (as the broadcast arms above do): the boundary outside this stack
+        // only refuses an anonymous caller — it does not put the signed-in Claims on the request, so
+        // without this layer the handler's `Extension<Claims>` is absent and a real session is
+        // answered 500 "Missing request extension: Claims".
         .route(
             "/api/mail/needs-reply",
-            axum::routing::get(mail_digest::needs_reply),
+            axum::routing::get(mail_digest::needs_reply).layer(
+                axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    crate::auth::middleware::auth_middleware,
+                ),
+            ),
         )
         .nest("/api/ai", ai::router(state.clone()))
         // Billing (plan tiers, feature toggles)
