@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CoreSwift CRM — Pay for your plan</title>
+<style>
+  :root{ --bg:#f9fafb; --surface:#fff; --text:#1f2937; --muted:#6b7280; --border:#e5e7eb; --brand:#1d4ed8; --brand-soft:#eff6ff; --ok:#059669; --warn:#d97706; }
+  html[data-theme="dark"]{ --bg:#0b1220; --surface:#111a2b; --text:#e5e7eb; --muted:#94a3b8; --border:#1f2b3f; --brand:#60a5fa; --brand-soft:#16233b; --ok:#34d399; --warn:#fbbf24; }
+  html[data-theme="dark"]{color-scheme:dark} html[data-theme="light"]{color-scheme:light}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.55}
+  header{background:linear-gradient(135deg,var(--brand),#1e3a8a);color:#fff;padding:26px 20px}
+  header h1{font-size:22px} header p{opacity:.9;font-size:13px;margin-top:4px}
+  main{max-width:760px;margin:0 auto;padding:22px 18px 60px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:20px 22px;margin-bottom:16px}
+  .price{font-size:34px;font-weight:700;margin:10px 0 2px}
+  .price small{font-size:14px;font-weight:400;color:var(--muted)}
+  .row{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding:8px 0;font-size:14px}
+  .row:last-child{border-bottom:0}
+  .row span:first-child{color:var(--muted)}
+  .btn{display:inline-block;background:var(--brand);color:#fff;text-decoration:none;padding:12px 20px;border-radius:10px;font-weight:600;border:0;cursor:pointer;font-size:15px}
+  .btn.secondary{background:transparent;color:var(--brand);border:1px solid var(--brand)}
+  .note{background:var(--brand-soft);border-left:3px solid var(--brand);padding:12px 14px;border-radius:9px;font-size:14px;margin:12px 0}
+  .warn{background:rgba(217,119,6,.14);border-left:3px solid var(--warn);padding:12px 14px;border-radius:9px;font-size:14px;margin:12px 0}
+  pre.words{white-space:pre-wrap;font-family:inherit;background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:12px;font-size:14px}
+  .muted{color:var(--muted);font-size:13px}
+  .loading{padding:26px;text-align:center;color:var(--muted)}
+</style>
+<script>
+  (function(){
+    function c(){try{var m=document.cookie.match(/(?:^|;\s*)cs_theme=(dark|light)/);return m?m[1]:null;}catch(e){return null;}}
+    var t=c(); if(!t){try{t=localStorage.getItem('cs_theme');}catch(e){}}
+    if(!t){try{t=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';}catch(e){t='light';}}
+    document.documentElement.setAttribute('data-theme',t);
+  })();
+</script>
+</head>
+<body>
+<header>
+  <h1>Pay for your CoreSwift plan</h1>
+  <p id="sub">Loading this plan…</p>
+</header>
+<main>
+  <div id="out" class="card"><div class="loading">Loading…</div></div>
+  <p class="muted">Prices are the operator's own list, read live from this installation. Nothing on this page charges you: the payment is taken by the processor named here, on their own page.</p>
+</main>
+<script>
+(function () {
+  var out = document.getElementById('out');
+  var sub = document.getElementById('sub');
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"'`]/g, function (c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;'}[c]; }); }
+  function money(v){ var n = Number(v || 0); return '$' + n.toFixed(2); }
+
+  var slug = (location.pathname.replace(/^\/pay\/?/, '').split('/')[0] || '').replace(/[^a-zA-Z0-9_-]/g, '');
+
+  if (!slug) {
+    sub.textContent = 'No plan chosen';
+    out.innerHTML = '<h2>Which plan?</h2><p class="muted">This address needs a plan in it, for example <code>/pay/agency</code>. ' +
+      'The full list with prices is on the <a href="https://coreswiftcrm.com/pricing">price list</a>.</p>';
+    return;
+  }
+
+  fetch('/api/v1/public/plans', { headers: { 'Accept': 'application/json' } })
+    .then(function (r) { if (!r.ok) throw new Error('the price list answered ' + r.status); return r.json(); })
+    .then(function (d) {
+      var plans = d.plans || [];
+      var plan = null;
+      for (var i = 0; i < plans.length; i++) { if (plans[i].slug === slug) { plan = plans[i]; break; } }
+      if (!plan) {
+        sub.textContent = 'No plan called "' + slug + '"';
+        out.innerHTML = '<h2>That plan is not on this installation</h2>' +
+          '<p class="muted">Nothing was charged. Plans you can buy: ' +
+          plans.map(function (p) { return '<a href="/pay/' + esc(p.slug) + '">' + esc(p.name) + '</a>'; }).join(', ') + '.</p>';
+        return;
+      }
+      sub.textContent = plan.name + ' — ' + money(plan.price_monthly) + ' a month';
+      var lim = plan.limits || {};
+      var rows = '';
+      function row(label, val) { if (val !== null && val !== undefined && val !== '' && val !== 0) {
+        rows += '<div class="row"><span>' + esc(label) + '</span><span>' + esc(val) + '</span></div>'; } }
+      row('Team members', lim.max_users);
+      row('Contacts', lim.max_contacts);
+      row('Pipelines', lim.pipelines);
+      row('Integrations', lim.integrations);
+      row('Storage', lim.storage_gb ? lim.storage_gb + ' GB' : '');
+      row('AI features', lim.ai_enabled ? 'included' : '');
+      row('API calls a day', lim.api_calls_per_day);
+
+      var can = d.can_pay || {};
+      var free = Number(plan.price_monthly || 0) <= 0;
+      var html = '<h2>' + esc(plan.name) + '</h2>' +
+        '<div class="price">' + money(plan.price_monthly) + ' <small>a month</small></div>' +
+        (Number(plan.price_yearly || 0) > 0 ? '<div class="muted">or ' + money(plan.price_yearly) + ' a year</div>' : '') +
+        '<div style="margin:14px 0">' + rows + '</div>';
+
+      if (free) {
+        html += '<div class="note">This plan is free. Create an account and it is yours — there is nothing to pay.</div>' +
+                '<a class="btn" href="/register/?plan=' + esc(plan.slug) + '">Create my account</a>';
+      } else if (can.any) {
+        var how = can.card && can.paypal ? 'by card or with PayPal' : (can.card ? 'by card' : 'with PayPal');
+        html += '<div class="note">You can pay ' + how + (can.card_rail ? ' (' + esc(can.card_rail) + ')' : '') +
+                '. Payment is taken on the processor\'s own page; your plan switches on when they confirm it.</div>' +
+                '<a class="btn" id="go" href="/register/?plan=' + esc(plan.slug) + '">Continue</a>' +
+                '<p class="muted" style="margin-top:8px">Already have an account? Sign in and the same plan is under Billing.</p>';
+      } else {
+        html += '<div class="warn"><strong>Card payments are not switched on yet on this installation.</strong> ' +
+                'Nothing has been charged and nothing will be taken from your card on this page.</div>';
+        if (d.payment_instructions) {
+          html += '<h3 style="margin-top:14px">How to pay</h3><pre class="words">' + esc(d.payment_instructions) + '</pre>' +
+                  '<a class="btn" href="/register/?plan=' + esc(plan.slug) + '">Create my account</a>' +
+                  '<p class="muted" style="margin-top:8px">Create the account, then follow the instructions above — your plan is switched on once the payment lands.</p>';
+        } else {
+          html += '<a class="btn secondary" href="https://app.coreswiftcrm.com/contact.html">Ask about this plan</a>' +
+                  '<p class="muted" style="margin-top:10px">The operator has not written payment instructions yet, so this page will not pretend there is a way to pay.</p>';
+        }
+      }
+      out.innerHTML = html;
+
+      // Signed in? Then the console's own Billing screen is the door to the same plan, not signup.
+      var go = document.getElementById('go');
+      if (go) {
+        fetch('/api/billing/subscription', { headers: { 'Accept': 'application/json' } })
+          .then(function (r) { if (r.ok) { go.href = '/#billing'; go.textContent = 'Open Billing in my console'; } })
+          .catch(function () {});
+      }
+    })
+    .catch(function (e) {
+      sub.textContent = 'Could not read the price list';
+      out.innerHTML = '<h2>This page could not load the plan</h2><p class="muted">' + esc(e.message) +
+        '. Nothing was charged. Please try again, or use the <a href="https://coreswiftcrm.com/pricing">price list</a>.</p>';
+    });
+})();
+</script>
+</body>
+</html>

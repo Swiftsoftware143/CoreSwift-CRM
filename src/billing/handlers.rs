@@ -1483,10 +1483,30 @@ pub async fn public_list_plans(State(s): State<AppState>) -> ApiResult<impl Into
     // provider is configured. Empty or absent keeps every surface exactly as it shipped.
     let payment_instructions = crate::billing_instructions::load(&s.db).await;
 
+    // CAN A BUYER PAY RIGHT NOW? (CEO finding 2026-12-14: "paid plans' hosted payment pages answer not
+    // found ... with no processor, the page should still render and refuse honestly the way the checkout
+    // rails do"). A visitor page cannot ask the authenticated processor read, so the two honest answers
+    // travel WITH the price list: whether a card till is wired (a configured AND active processor) and
+    // whether the PayPal rail can take money. NO keys, NO processor ids - two booleans and the rail's
+    // NAME, so a page can say "card payments are on" or "nothing is charged yet and here is how to pay".
+    let card_ready = crate::billing::checkout::any_processor_ready(&s.db).await;
+    let paypal_ready = crate::billing::checkout::paypal_ready(&s.db).await;
+    let card_rail: Option<String> = if card_ready {
+        crate::payment_processors::slots::platform_active(&s.db).await
+    } else {
+        None
+    };
+
     Ok(Json(json!({
         "plans": plans,
         "total": plans.len(),
         "payment_instructions": payment_instructions,
+        "can_pay": {
+            "card": card_ready,
+            "card_rail": card_rail,
+            "paypal": paypal_ready,
+            "any": card_ready || paypal_ready,
+        },
     })))
 }
 
