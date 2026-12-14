@@ -147,7 +147,6 @@ pub async fn provision(
                 crate::auth::signup::MintRequest {
                     email: company.email,
                     name: company.name,
-                    password: &password,
                     account_name: Some(company.name),
                     account_slug: Some(company.slug),
                     invite_token: None,
@@ -194,12 +193,14 @@ pub async fn provision(
         if already_matches(&stored, &password) {
             out.password_already_correct = true;
         } else {
-            sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
-                .bind(&password_hash)
-                .bind(user_id)
-                .execute(pool)
-                .await
-                .map_err(AppError::Database)?;
+            sqlx::query(
+                "UPDATE users SET password_hash = $1, password_set_at = NOW() WHERE id = $2",
+            )
+            .bind(&password_hash)
+            .bind(user_id)
+            .execute(pool)
+            .await
+            .map_err(AppError::Database)?;
             out.password_aligned = true;
         }
     }
@@ -253,16 +254,35 @@ pub async fn provision(
     let may_mail =
         mail_if_never_sent && already_mailed.is_none() && !company.email.trim().is_empty();
     if may_mail {
-        // THE PORTFOLIO WELCOME MAIL, not the customer one: same login and password, plus the key PREFIX so the
-        // owner can tell which key is live. The customer welcome stays login-and-password only (David 2026-11-15).
+        // THE PORTFOLIO WELCOME MAIL, not the customer one: the single-use link to choose a
+        // password plus the key PREFIX so the owner can tell which key is live. NEVER a password
+        // (David, 2026-12-14; fleet rule bus seq 5597). A fresh account's link is minted here; an
+        // account that already has a password gets the "Forgot password?" page instead.
+        let link = if out.user_created {
+            match crate::auth::account_claim::mint_token(pool, user_id).await {
+                Ok(token) => crate::auth::account_claim::claim_link(&token),
+                Err(e) => {
+                    tracing::warn!(error = %e, "portfolio welcome: could not mint the set-password link");
+                    format!(
+                        "{}/forgot-password.html",
+                        crate::auth::account_claim::APP_URL
+                    )
+                }
+            }
+        } else {
+            format!(
+                "{}/forgot-password.html",
+                crate::auth::account_claim::APP_URL
+            )
+        };
         let vars = serde_json::json!({
             "name": company.name,
             "email": company.email,
-            "password": password,
+            "link": link,
             "account_name": company.name,
             "key_prefix": out.key_prefix.clone().unwrap_or_default(),
             "app_name": "CoreSwift CRM",
-            "app_url": "https://app.coreswiftcrm.com",
+            "app_url": crate::auth::account_claim::APP_URL,
         });
         out.mailed = match crate::email::send_template_email(
             pool,

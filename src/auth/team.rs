@@ -298,9 +298,11 @@ pub async fn mint_member(
         }
     }
 
-    // ── 4. the login: generated here, hashed here, mailed here, and never logged ─────────────────
-    let password = super::signup::generate_temp_password();
-    let password_hash = super::handlers::hash_password(&password)?;
+    // ── 4. the login: created with an UNKNOWABLE placeholder hash, never a mailed password ────
+    // ONE SIGN-UP PATTERN (David, 2026-12-14; fleet rule bus seq 5597): the seat is real, has no
+    // password anyone knows, and the way in is the single-use "set your password" link mailed
+    // right after the INSERT (`auth::account_claim::issue`).
+    let password_hash = super::handlers::hash_password(&super::account_claim::unknown_password())?;
 
     // `first_name`/`last_name` are written too: `/api/private-email/members` and the assignment
     // pickers read THOSE columns, and a row that carries only `name` renders as a blank person.
@@ -345,25 +347,11 @@ pub async fn mint_member(
     })?;
     debug_assert_eq!(inserted.rows_affected(), 1);
 
-    // ── 5. the credentials mail — the ONLY way the teammate learns the password ───────────────────
-    let tenant_name: String = sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")
-        .bind(tenant_id)
-        .fetch_optional(db)
-        .await
-        .map_err(AppError::Database)?
-        .unwrap_or_else(|| "your workspace".to_string());
-    let mail_sent = super::signup::send_credentials_email(
-        db,
-        tenant_id,
-        &tenant_name,
-        &email,
-        &name,
-        &password,
-    )
-    .await;
+    // ── 5. the set-password LINK mail — the ONLY way the teammate gets in ──────────────────
+    let mail_sent = super::account_claim::issue(db, tenant_id, user_id, &email, &name).await;
     if !mail_sent {
-        // The seat is real either way. Record that the password never left, which is the state the
-        // console reads to say "we could not email this person — set their first password here".
+        // The seat is real either way. Record that the link never left, which is the state the
+        // console reads to say "we could not email this person — send them a new link".
         sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
             .bind(user_id)
             .execute(db)
@@ -425,12 +413,16 @@ pub async fn invite_member(
         // instead of promising mail that never left.
         "mail_sent": invited.mail_sent,
         "message": if invited.mail_sent {
-            format!("{} has been added. We emailed {} their password for this workspace.", invited.name, invited.email)
+            format!(
+                "{} has been added. We emailed {} a single-use link to set their password for \
+                 this workspace — the link works once and expires in seven days.",
+                invited.name, invited.email
+            )
         } else {
             format!(
-                "{} has been added, but the email carrying the password could not be sent. Press \
-                 \"Email them a reset link\" beside their name in the team list to send a one-hour \
-                 sign-in link, or share the sign-in address and use \"Set a password\" in their profile.",
+                "{} has been added, but the email carrying their set-password link could not be \
+                 sent. Press \"Email them a reset link\" beside their name in the team list to \
+                 send a one-hour link, or ask them to use \"Forgot password?\" on the sign-in page.",
                 invited.name
             )
         },

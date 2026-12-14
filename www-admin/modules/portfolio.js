@@ -99,11 +99,11 @@ async function createPortfolioCompany() {
 
 function showPortfolioSyncModal() {
   showModal('Sync New Company — give a company its own account',
-    '<p style="color:var(--text-secondary);margin-bottom:12px">Creates an account, its owner login and the portfolio entry, then <strong>emails the login details and the password to the owner</strong>. ' +
+    '<p style="color:var(--text-secondary);margin-bottom:12px">Creates an account, its owner login and the portfolio entry, then <strong>emails the owner a single-use link to choose their password</strong>. ' +
     'If this company is already a portfolio record with no account behind it, this gives that record the account instead of making a second one. ' +
     'Running it again on a company that already has an account only refreshes its details — no second login is created and no email is sent.</p>' +
     '<div class="form-group"><label for="psName">Company name *</label><input type="text" id="psName" data-ops="ps-name"></div>' +
-    '<div class="form-group"><label for="psEmail">Owner email *</label><input type="email" id="psEmail" data-ops="ps-email"><div class="form-hint">The login and its password are emailed here. An address that already signs in to an account cannot be used a second time.</div></div>' +
+    '<div class="form-group"><label for="psEmail">Owner email *</label><input type="email" id="psEmail" data-ops="ps-email"><div class="form-hint">The single-use link to set their password is emailed here. An address that already signs in to an account cannot be used a second time.</div></div>' +
     '<div class="form-group"><label for="psPlan">Plan</label><select id="psPlan" data-ops="ps-plan"><option value="">Loading plans…</option></select><div class="form-hint">A portfolio company is an owner workspace, so it starts on the top plan. Pick a tier to seat it lower from the start.</div></div>' +
     '<div class="form-group"><label for="psDesc">Description</label><textarea id="psDesc" rows="3"></textarea></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
@@ -161,18 +161,18 @@ async function runPortfolioSync() {
       : (planSlug ? planSlug.charAt(0).toUpperCase() + planSlug.slice(1) : 'Free');
     let head;
     if (!synced) {
-      head = '<p><strong>' + who + ' already has an account.</strong> Nothing new was created — only its contact details were refreshed, so no password email was sent.</p>';
+      head = '<p><strong>' + who + ' already has an account.</strong> Nothing new was created — only its contact details were refreshed, so no set-password link was sent.</p>';
     } else if (emailed) {
-      head = '<p><strong>' + who + ' now has an account.</strong> The login details and the password were emailed to ' +
-        escapeHtml((res && res.email) || email) + '.</p>' +
-        '<p>Plan: <strong>' + escapeHtml(planLabel) + '</strong>. They sign in at app.coreswiftcrm.com and can change the password in Settings.</p>';
+      head = '<p><strong>' + who + ' now has an account.</strong> We emailed ' +
+        escapeHtml((res && res.email) || email) + ' a single-use link to choose their password (works once, expires in seven days).</p>' +
+        '<p>Plan: <strong>' + escapeHtml(planLabel) + '</strong>. They set their password from the link, then sign in at app.coreswiftcrm.com.</p>';
     } else {
       head = '<p><strong>' + who + ' now has an account, but the email did not go out.</strong> The owner has no password yet — ' +
-        'they can set one with &ldquo;Forgot password?&rdquo; on the sign-in page, or run this again once mail is working.</p>' +
+        'they can get a link with &ldquo;Forgot password?&rdquo; on the sign-in page once mail is working.</p>' +
         '<p>Plan: <strong>' + escapeHtml(planLabel) + '</strong> — it is seated already, so the workspace is on that tier as soon as the owner signs in.</p>';
     }
     toast(!synced ? 'Already has an account — details refreshed'
-      : (emailed ? 'Account created — login emailed' : 'Account created — email did NOT go out'),
+      : (emailed ? 'Account created — set-password link emailed' : 'Account created — email did NOT go out'),
       synced && !emailed ? 'error' : 'success');
     showModal('Sync Result', head +
       '<details style="margin-top:12px"><summary style="cursor:pointer;color:var(--text-secondary)">Technical detail</summary>' +

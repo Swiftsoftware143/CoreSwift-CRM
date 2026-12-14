@@ -45,10 +45,6 @@ use crate::AppState;
 /// `X-Timestamp` may be this far either way from our clock (contract: 300 s).
 const REPLAY_WINDOW_SECS: i64 = 300;
 
-/// A claim link that sits unopened for a week is still a person's own invitation; one that never
-/// expires is a permanent password grant on the internet.
-const SETUP_TOKEN_TTL_HOURS: i64 = 168;
-
 /// The one event this receiver accepts. Anything else is refused rather than guessed at, so a
 /// future flagship event cannot silently mint an account through the free-account path.
 const EVENT_FREE_ACCOUNT: &str = "provision.free_account";
@@ -203,37 +199,6 @@ async fn suppressed(db: &sqlx::PgPool, email: &str) -> Result<bool, AppError> {
     .fetch_optional(db)
     .await?;
     Ok(found.is_some())
-}
-
-/// The claim mail: the app's own renderer and queue, the app's own password page.
-///
-/// Awaited (not spawned) so the caller's 201 means the message is QUEUED — a send that could not be
-/// queued is logged and does not fail the provision, because the account and its token already
-/// exist and the console can resend. The link is the app's real page: nginx serves
-/// `/auth/reset-password?token=<one-time code>` on this host, the same surface the forgot-password
-/// mail uses.
-async fn send_claim_email(
-    db: &sqlx::PgPool,
-    tenant_id: Uuid,
-    email: &str,
-    name: &str,
-    token: &str,
-) {
-    let vars = json!({
-        "name": name,
-        "token": token,
-        "link": format!("https://app.coreswiftcrm.com/auth/reset-password?token={token}"),
-        "app_url": "https://app.coreswiftcrm.com",
-    });
-    if let Err(e) =
-        crate::email::send_template_email(db, tenant_id, email, "account_claim", &vars).await
-    {
-        tracing::warn!(
-            event = "affiliate_provision_claim_mail_failed",
-            error = %e,
-            "the account exists and its setup token is live, but the claim mail was not queued"
-        );
-    }
 }
 
 /// `POST /api/internal/provision`.
@@ -551,16 +516,15 @@ pub async fn handle_provision(
             .into_response());
     }
 
-    // 6b. A new account, minted by the app's ONE account writer. The password is random and
-    // discarded: the person sets their own through the claim link, so no password travels by mail.
-    let password = crate::tag_provision_handler::generate_password();
+    // 6b. A new account, minted by the app's ONE account writer. It carries an unknowable
+    // placeholder hash: the person sets their own through the single-use claim link
+    // (`auth::account_claim::issue`), so no password travels by mail (fleet rule 2026-12-14).
     let account = crate::auth::signup::create_account(
         &s.db,
         &mut tx,
         crate::auth::signup::MintRequest {
             email: &email,
             name: &name,
-            password: &password,
             account_name: workspace_name,
             account_slug: None,
             invite_token: None,
@@ -595,26 +559,6 @@ pub async fn handle_provision(
         .await?;
     }
 
-    // The customer holds no password: latch the state that makes the console offer the
-    // "choose your own password" door, exactly as it does for a credentials mail that failed.
-    sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
-        .bind(account.user.id)
-        .execute(&mut *tx)
-        .await?;
-
-    // The single-use setup token, in the table the reset/claim flow already uses.
-    let token = Uuid::new_v4().to_string();
-    let expires_at = chrono::Utc::now() + chrono::Duration::hours(SETUP_TOKEN_TTL_HOURS);
-    sqlx::query(
-        "INSERT INTO password_resets (id, user_id, token, expires_at) VALUES ($1, $2, $3, $4)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(account.user.id)
-    .bind(&token)
-    .bind(expires_at)
-    .execute(&mut *tx)
-    .await?;
-
     sqlx::query(
         "UPDATE processed_provisioning_events SET status = 'provisioned', tenant_id = $1 \
           WHERE event_id = $2",
@@ -637,8 +581,16 @@ pub async fn handle_provision(
         "provisioned a free account for a referred person; claim mail queued"
     );
 
-    // ── 7. The claim mail. Never a password; the link is the credential. ───────────────────────
-    send_claim_email(&s.db, tenant_id, &email, &name, &token).await;
+    // ── 7. The claim mail (ONE minter for every door). Never a password; the link is the
+    // credential. A send that failed latches `password_undelivered` so the console can say so. ──
+    let mailed =
+        crate::auth::account_claim::issue(&s.db, tenant_id, account.user.id, &email, &name).await;
+    if !mailed {
+        let _ = sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
+            .bind(account.user.id)
+            .execute(&s.db)
+            .await;
+    }
 
     Ok((
         StatusCode::CREATED,

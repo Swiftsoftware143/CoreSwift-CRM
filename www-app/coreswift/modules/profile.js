@@ -701,9 +701,9 @@ function teamPeopleHtml(d) {
       ? '<span style="color:var(--text-muted)">Removed</span>'
       : '<span style="color:var(--success,#34d399)">Active</span>';
     var warn = m.password_undelivered
-      ? '<div style="font-size:.75rem;color:var(--warning,#fbbf24)">The password email did not go out, so this person has no way in yet.' +
+      ? '<div style="font-size:.75rem;color:var(--warning,#fbbf24)">The set-password link email did not go out, so this person has no way in yet.' +
         (canManage && m.is_active !== false && !m.is_owner && !m.is_me
-          ? ' <button class="btn btn-ghost btn-xs" style="margin-left:4px" onclick="resendSeatLogin(\'' + escapeHtmlAttr(String(m.id)) + '\',\'' + escapeHtmlAttr(m.email || '') + '\',this)">Email them a reset link</button>'
+          ? ' <button class="btn btn-ghost btn-xs" style="margin-left:4px" onclick="resendSeatLogin(\'' + escapeHtmlAttr(String(m.id)) + '\',\'' + escapeHtmlAttr(m.email || '') + '\',this)">Send them a new link</button>'
           : ' Ask them to use "Forgot password".') +
         '</div>'
       : '';
@@ -1379,9 +1379,10 @@ TAB_RENDERERS['team'] = () => {
     }
     return pageHeader('Team & Invites', 'Bring your teammates into this account') +
       // ── THE REAL SECOND LOGIN (kanban t_5f314e9a) ──────────────────────────────────────────
-      // David 2026-11-11: the owner invites a teammate BY EMAIL, the system sets their password and
-      // emails it, and they sign in to the shared inbox. There is deliberately NO password field
-      // anywhere on this card — the owner never chooses (or learns) a teammate's password.
+      // David 2026-11-11, updated 2026-12-14 (fleet rule bus seq 5597): the owner invites a
+      // teammate BY EMAIL; the system creates the login with no usable password and emails a
+      // single-use link that chooses one. There is deliberately NO password field anywhere on
+      // this card, and no password is ever emailed.
       card('Add a teammate',
         '<div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">' +
           '<div style="flex:1 1 220px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Their email address</label>' +
@@ -1395,7 +1396,7 @@ TAB_RENDERERS['team'] = () => {
             '</select></div>' +
           '<button class="btn btn-primary" id="teamInviteBtn" onclick="inviteTeammate()">Send the invitation</button>' +
         '</div>' +
-        '<p style="color:var(--text-secondary);font-size:.82rem;margin:10px 0 0">We set their password and email it to that address, so there is nothing for them to choose here. They sign in at the normal login page and land in the shared inbox.</p>' +
+        '<p style="color:var(--text-secondary);font-size:.82rem;margin:10px 0 0">We email them a single-use link to set their own password — the link works once and expires in seven days. There is no password for them to choose here, and until they open the link the account cannot sign in. They then sign in at the normal login page and land in the shared inbox.</p>' +
         '<div id="teamInviteMsg" style="display:none;margin-top:12px;font-size:.88rem"></div>',
         'Only the owner or an admin of this account can add somebody.') +
       '<div id="teamPeopleWrap"><div class="loading-wrap"><div class="spinner"></div> Loading your team...</div></div>' +

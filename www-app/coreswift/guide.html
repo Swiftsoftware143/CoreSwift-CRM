@@ -277,7 +277,8 @@
     <h3>Login to CoreSwift CRM</h3>
     <p>Open <strong>coreswiftcrm.com</strong> and press <strong>Sign in</strong>.</p>
     <p>Enter your email and password.</p>
-    <div class="callout info"><strong>One email = one CoreSwift account.</strong> An address can hold only one account, whatever capitals it is typed in. If a signup looked like it failed, do not sign up again with the same address &mdash; sign in with the password we emailed, or use <em>Forgot password?</em> on the login screen to reset it. A second account for the same email is refused.</div>
+    <div class="callout info"><strong>Creating an account.</strong> Press <strong>Sign up</strong> and give your name, email and workspace name &mdash; there is no password field. We create the account and email a single-use link to choose your password; the link works once and expires after seven days. Until you open that link the account cannot be signed in to, whatever password is typed. If the link is lost or has expired, use <em>Forgot password?</em> on the login page to send a fresh one to the same address.</div>
+    <div class="callout info"><strong>One email = one CoreSwift account.</strong> An address can hold only one account, whatever capitals it is typed in. If a signup looked like it failed, do not sign up again with the same address &mdash; open the single-use link we emailed to set your password, or use <em>Forgot password?</em> on the login screen to send a fresh one. A second account for the same email is refused.</div>
     <div class="callout info"><strong>Demo Account</strong>  Ask the operator for a demo sign-in &mdash; the password is rotated (see the admin guide).</div>
     <p>When the details check out you are signed in and taken straight to the Dashboard.</p>
   </div>
@@ -1038,7 +1039,7 @@
     <p>View all portfolio companies across your user ecosystem. Searchable by name, slug, or domain. Shows status, plan assignment, and active/inactive state.</p>
     <p class="config-desc">Anything filed here is your own companies, kept out of the customer list. Open one to see its workspace, its plan and whether it is active.</p>
     <h3>Your company&rsquo;s login</h3>
-    <p>If the CoreSwift team set your company up, your account and your owner login were created together, and the login details were emailed to the address on the company record. Sign in with that password, then change it in <strong>Settings &rarr; Change password</strong>. If no email arrived, use <strong>Forgot password?</strong> on the sign-in page &mdash; that sends a fresh link to the same address.</p>
+    <p>If the CoreSwift team set your company up, your account and your owner login were created together, and a single-use link to choose your password was emailed to the address on the company record. Open that link to set your password (it works once and expires after seven days), then sign in; you can change it later in <strong>Settings &rarr; Change password</strong>. Until the link is used the account cannot sign in. If no email arrived, use <strong>Forgot password?</strong> on the sign-in page &mdash; that sends a fresh link to the same address.</p>
   </div>
 
   
@@ -2319,10 +2320,12 @@ account. Only the account owner and an admin can see it.</p>
 <li><strong>Add a teammate.</strong> Type their email address (their name is optional) and choose what
 they can do: <em>Member</em> works inside the account; <em>Admin</em> can also invite people and
 manage the account. Press <strong>Send the invitation</strong>.</li>
-<li><strong>We set their password and email it to them.</strong> There is no password field anywhere
-on this screen, and you never choose or see their password. They sign in at the normal login page
-with the address and password that email carries, and they land on the Dashboard; their mail is
-one press away in the Shared Inbox tab.</li>
+<li><strong>We email them a single-use link to set their own password.</strong> There is no password
+field anywhere on this screen, no password is ever emailed, and you never choose or see their
+password. The link works once and expires after seven days; they choose their password and sign in
+at the normal login page, and land on the Dashboard. Until they open the link the account cannot
+sign in at all. If the link goes missing they can use <strong>Forgot password?</strong> on the
+login page, or you can press <strong>Send them a new link</strong> beside their name.</li>
 <li><strong>They work in the same account.</strong> A member sees the account&rsquo;s contacts,
 pipeline and mail exactly as the owner does, except owner-only screens such as Team &amp; Invites.
 Mail is the member&rsquo;s job, not a privilege: they read, reply and send from the account&rsquo;s
@@ -2345,9 +2348,9 @@ where they are. The account owner cannot be removed this way.</p>
 seat is in use, <strong>Send the invitation</strong> answers with the plan that adds more seats and
 what it costs &mdash; for example, &ldquo;Your plan includes 1 person, and 1 is already in use.
 Starter raises that to 3 people, and you can invite them right away&rdquo; &mdash; and
-nothing is charged by itself. If the email carrying the password cannot be sent, the list of people
-says so next to that person, and they can use <strong>Forgot password</strong> on the login page to
-choose their own.</p>
+nothing is charged by itself. If the email carrying the set-password link cannot be sent, the list
+of people says so next to that person with a <strong>Send them a new link</strong> button, and they
+can use <strong>Forgot password?</strong> on the login page for the same thing.</p>
 <p><strong>A seat is one person who can sign in to this account, and the owner counts as one.</strong> On this plan ladder the number of people is: <strong>Free 1</strong>, <strong>Starter 3</strong>, <strong>Professional 15</strong>, <strong>Enterprise 20</strong>, <strong>Agency 100</strong>. <strong>Pro</strong> (5 seats) and the <strong>Inbox line</strong> are <strong>not on sale</strong> &mdash; neither appears in Plans &amp; Billing and neither can be bought today &mdash; and the Inbox line includes no second person. Removing a teammate frees their seat at once, so you can add somebody else the same day.</p>
 <p><strong>A link still works too.</strong> A teammate who would rather pick their own password can
 use <strong>Create invite link</strong> under the form: the link stays valid for 7 days and works

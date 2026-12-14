@@ -81,7 +81,7 @@ pub async fn list_intents() -> ApiResult<impl IntoResponse> {
                 "name": "create_tenant_account",
                 "description": "Create a basic plan tenant account in CRM Swift",
                 "required_fields": ["name", "email"],
-                "optional_fields": ["password", "tenant_name", "plan_slug"],
+                "optional_fields": ["tenant_name", "plan_slug"],
                 "auto_triggers": [
                     "Creates tenant",
                     "Creates user with owner role",
@@ -183,7 +183,6 @@ pub async fn mint_workspace_for_operator(
     let entry_plan_slug = crate::tag_provision_handler::read_provisioning_settings(db)
         .await?
         .entry_plan_slug;
-    let password = crate::tag_provision_handler::generate_password();
 
     let mut tx = db.begin().await?;
     let account = crate::auth::signup::create_account(
@@ -192,7 +191,6 @@ pub async fn mint_workspace_for_operator(
         crate::auth::signup::MintRequest {
             email: &email,
             name,
-            password: &password,
             account_name: Some(name),
             account_slug: None,
             invite_token: None,
@@ -204,18 +202,18 @@ pub async fn mint_workspace_for_operator(
     .await?;
     tx.commit().await?;
 
-    // The sign-in arrives by email — this press is the whole point of the mint. The mail reports
-    // whether it was actually queued (`false` while the deployment's sending pause is on), so the
-    // console can say the truth instead of promising a message that never left.
-    let credentials_emailed = crate::auth::signup::send_credentials_email(
-        db,
-        account.tenant_id,
-        &account.tenant_name,
-        &email,
-        name,
-        &password,
-    )
-    .await;
+    // NO mailed password (David, 2026-12-14; fleet rule bus seq 5597): the owner sets their own
+    // through the single-use link. The mail reports whether it was actually queued (`false` while
+    // the deployment's sending pause is on), so the console can say the truth.
+    let credentials_emailed =
+        crate::auth::account_claim::issue(db, account.tenant_id, account.user.id, &email, name)
+            .await;
+    if !credentials_emailed {
+        let _ = sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
+            .bind(account.user.id)
+            .execute(db)
+            .await;
+    }
 
     tracing::info!(
         tenant = %account.tenant_id,
@@ -320,15 +318,16 @@ async fn handle_create_tenant_account(
 
     let message = if minted.credentials_emailed {
         format!(
-            "Workspace '{}' created on the {} plan. The sign-in details were emailed to {}.",
+            "Workspace '{}' created on the {} plan. We emailed {} a single-use link to choose \
+             their password.",
             minted.tenant_name, minted.plan_slug, minted.login_email
         )
     } else {
         format!(
-            "Workspace '{}' created on the {} plan, but the sign-in email could not be sent \
-             (outbound mail is stopped). Switch sending on, then resend the credentials from the \
-             workspace's own screen.",
-            minted.tenant_name, minted.plan_slug
+            "Workspace '{}' created on the {} plan, but the email carrying their set-password \
+             link could not be sent (outbound mail is stopped). Switch sending on, then use \
+             \"Forgot password?\" on the sign-in page for {} to send a new link.",
+            minted.tenant_name, minted.plan_slug, minted.login_email
         )
     };
 
@@ -1517,21 +1516,10 @@ pub async fn cross_app_sync(
         .map(|r| r.slug.clone())
         .unwrap_or(derived_slug);
 
-    let generated_password = Uuid::new_v4()
-        .to_string()
-        .replace("-", "")
-        .chars()
-        .take(12)
-        .collect::<String>();
-    use argon2::password_hash::rand_core::OsRng;
-    use argon2::password_hash::SaltString;
-    use argon2::{Argon2, PasswordHasher};
-    let salt = SaltString::generate(&mut OsRng);
-    let argon2 = Argon2::default();
-    let password_hash = argon2
-        .hash_password(generated_password.as_bytes(), &salt)
-        .map_err(|e| AppError::Hash(e.to_string()))?
-        .to_string();
+    // NO password is minted or mailed (David, 2026-12-14; fleet rule bus seq 5597): the owner
+    // chooses their own through the single-use link minted after commit, exactly like a signup.
+    let password_hash =
+        crate::auth::handlers::hash_password(&crate::auth::account_claim::unknown_password())?;
 
     // ── One unit: workspace + its plan + its owner + the portfolio row ──────────────────────────
     // All four commit together or not at all. Split, a failure past the tenant commit left an
@@ -1659,20 +1647,12 @@ pub async fn cross_app_sync(
 
     tx.commit().await?;
 
-    // ── The credentials mail — the ONLY way the owner learns the password ───────────────────────
+    // ── The set-password LINK mail — the ONLY way the owner gets in ─────────────────────────────
     // Post-commit and AWAITED, exactly as `auth::handlers::register` and `auth::team::mint_member`
-    // do: the account is already real, so a slow or failing provider can never undo it — the worst
-    // case is this response saying the mail did not go out, which is true. A failed send latches
-    // `users.password_undelivered`, the state `POST /api/auth/initial-password` exists for.
-    let credentials_emailed = crate::auth::signup::send_credentials_email(
-        &s.db,
-        tenant_id,
-        &name,
-        &email,
-        &name,
-        &generated_password,
-    )
-    .await;
+    // do: the account is already real, so a slow or failing provider can never undo it. A failed
+    // send latches `users.password_undelivered`, so the console says so plainly.
+    let credentials_emailed =
+        crate::auth::account_claim::issue(&s.db, tenant_id, user_id, &email, &name).await;
     if !credentials_emailed {
         if let Err(e) = sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
             .bind(user_id)
@@ -1682,7 +1662,7 @@ pub async fn cross_app_sync(
             tracing::warn!(
                 error = %e,
                 user = %user_id,
-                "portfolio_sync: could not mark the undelivered credential"
+                "portfolio_sync: could not mark the undelivered password link"
             );
         }
     }
@@ -1698,9 +1678,9 @@ pub async fn cross_app_sync(
         "plan": seated_plan_slug,
         "credentials_emailed": credentials_emailed,
         "note": if credentials_emailed {
-            "Account created and the login details were emailed to the owner."
+            "Account created and a single-use link to set the owner's password was emailed to them."
         } else {
-            "The account was created but the login email could not be sent, so the owner still has no password. Use \"Forgot password\" for that address, or send the details again once mail is working."
+            "The account was created but the email carrying the set-password link could not be sent. Use \"Forgot password?\" for that address to send a new link once mail is working."
         }
     })))
 }

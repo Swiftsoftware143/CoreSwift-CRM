@@ -43,21 +43,6 @@ use crate::errors::AppError;
 
 use super::models::TeamMember;
 
-/// The first password the server mints when a signup supplies none (David's NAME + EMAIL model).
-/// 16 chars of entropy from the same `rand` thread RNG the Argon2 salt uses; the glyph set drops
-/// look-alikes (`0O1lI`) so the emailed value is easy to retype on a phone. Never logged.
-pub fn generate_temp_password() -> String {
-    use rand::Rng;
-    const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#";
-    let mut rng = rand::thread_rng();
-    (0..16)
-        .map(|_| {
-            let idx = rng.gen_range(0..CHARSET.len());
-            CHARSET[idx] as char
-        })
-        .collect()
-}
-
 /// What one mint produced — the owner, the workspace it owns, and whether this call created it.
 pub struct CreatedAccount {
     pub user: TeamMember,
@@ -86,7 +71,6 @@ pub struct CreatedAccount {
 pub struct MintRequest<'a> {
     pub email: &'a str,
     pub name: &'a str,
-    pub password: &'a str,
     /// A field carrying a real value (non-blank once trimmed) names/slugs the workspace
     /// explicitly; a field that is `None` or whitespace-only falls back to the signup's own auto
     /// arm — the name `"<owner>'s Workspace"`, the slug derived from the address (kanban
@@ -380,7 +364,12 @@ pub async fn create_account(
     .await?;
 
     // ── 4. the owner user ─────────────────────────────────────────────────────────────────────
-    let password_hash = super::handlers::hash_password(req.password)?;
+    // ONE SIGN-UP PATTERN (David, 2026-12-14; fleet rule bus seq 5597): the account is created
+    // with an UNKNOWABLE placeholder hash nobody is told. `users.password_set_at` stays NULL, so
+    // `login` refuses the row ("has not chosen a password yet") until the single-use
+    // "set your password" link is spent — the caller mails it through
+    // `auth::account_claim::issue` right after the mint commits.
+    let password_hash = super::handlers::hash_password(&super::account_claim::unknown_password())?;
 
     let is_first_user =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE tenant_id = $1")
@@ -456,125 +445,6 @@ pub async fn create_account(
         is_first_user,
         api_key,
     })
-}
-
-/// The ONE credentials mail both doors send: the app's existing `welcome` template, which is the
-/// template that carries the password line (`register` has always sent this one with the
-/// plaintext password in its variables).
-///
-/// Does the credentials mail actually leave? `true` ONLY when a message was queued, `false` when the
-/// send was suppressed (probe/harness class, kanban t_12a8d509), when this deployment's mailer is
-/// stopped (`EMAIL_SENDING_PAUSED`), or the send failed.
-/// A send failure is logged and swallowed — the account is already real, and a mail outage must
-/// not turn a completed mint into an error response. But it is now REPORTED: `register` turns a
-/// `false` on a MINTED password into `users.password_undelivered = true`, which is the state
-/// `/api/auth/initial-password` exists for (kanban t_d841df4f). Before this the value was an
-/// invisible `()`, so the page had to promise mail whether or not any had been sent.
-///
-/// ── PROBE / HARNESS ACCOUNTS NEVER SEND (kanban t_12a8d509) ─────────────────────────────────────
-/// This app was the only fleet app that mailed its own harnesses. Measured on the app's own
-/// transport (Mailgun events for `mail.coreswiftcrm.com`, 2026-10-09 20:41 UTC): the credentials
-/// mail `Welcome to CoreSwift CRM!` went to `csproof-1791578449@swiftsoftware.dev` — the address the
-/// profile-UI proof mints through `POST /api/auth/register` — and came back as a real hard bounce
-/// (`550 5.1.1 mailbox unavailable`, migadu). `swiftsoftware.dev` is a routable domain the fleet
-/// owns, so that message landed in the operator's own mailbox on its way to bouncing, and every such
-/// send burns a delivery against this account's sending reputation.
-///
-/// Two independent reasons suppress the queue, so silencing a probe needs no address change anywhere
-/// (the same shape the sibling apps ship):
-///   1. the recipient is on the fleet's own harness class — `security::probe_addr::harness_domain`,
-///      which also catches an ad-hoc probe that never learned to send the header; or
-///   2. the tenant carries a `probe_harness` marker — the value the `X-Swift-Harness` header wrote
-///      at creation (`auth::handlers::harness_marker`, migration 099), which is what silences a
-///      probe that addressed a routable domain this list does not know about.
-///
-/// The account itself is STILL created, with its generated password returned to the caller exactly
-/// as before — only the mail is withheld. A real customer (no header, a domain of their own) reaches
-/// the send below byte-identically to before this change.
-pub async fn send_credentials_email(
-    db: &PgPool,
-    tenant_id: Uuid,
-    tenant_name: &str,
-    email: &str,
-    name: &str,
-    password: &str,
-) -> bool {
-    // ── A STOPPED MAILER MUST NOT PROMISE A PASSWORD (measured 2026-11-25) ──────────────────────
-    // `EMAIL_SENDING_PAUSED=1` (the owner's 2026-11-20 bounce-rate stop) refuses every message at
-    // the transport, but it refuses it LATER, after the queue: the signup door queued the welcome
-    // mail, `send_template_email` answered Ok, and the response told the brand-new customer
-    // `credentials_emailed: true` while the worker recorded
-    // `permanent: Sending is paused for this deployment` — the exact lie `forgot-password` stopped
-    // telling the same day. The account's only password was then in nobody's inbox and
-    // `password_undelivered` was never set, so the "choose your own password" door never appeared.
-    // Answered here, before the queue, so a stop costs no row and the page can say the truth.
-    if crate::communications::providers::mail_sending_paused() {
-        tracing::warn!(
-            email = %email,
-            tenant = %tenant_id,
-            "credentials email NOT QUEUED — this deployment's mailer is stopped \
-             (EMAIL_SENDING_PAUSED); the account is real, the response reports \
-             credentials_emailed:false, and `password_undelivered` is latched so the customer can \
-             choose their own password."
-        );
-        return false;
-    }
-    if let Some(reason) = credentials_send_suppression(db, tenant_id, email).await {
-        tracing::info!(
-            email = %email,
-            tenant = %tenant_id,
-            reason = %reason,
-            "credentials email SUPPRESSED — probe/harness account. The account is real and the \
-             generated password was returned to the caller; no mail was queued."
-        );
-        return false;
-    }
-    let vars = serde_json::json!({
-        "name": name,
-        "email": email,
-        "password": password,
-        "account_name": tenant_name,
-        "app_url": "https://app.coreswiftcrm.com",
-    });
-    match crate::email::send_template_email(db, tenant_id, email, "welcome", &vars).await {
-        Ok(()) => true,
-        Err(e) => {
-            tracing::warn!(error = %e, "Welcome email via template failed");
-            false
-        }
-    }
-}
-
-/// Why this credentials mail must NOT be queued, or `None` when it must.
-///
-/// Read-only and deliberately fail-OPEN on the marker arm: if `tenants.probe_harness` cannot be
-/// read, the send proceeds. A database hiccup must never be the reason a real customer never
-/// receives their password — the address arm above it needs no query at all, and the transport
-/// chokepoint (`communications::providers::deliver_email`) refuses the class again before any
-/// provider traffic, so a marker read that fails open still cannot mail a harness address.
-async fn credentials_send_suppression(db: &PgPool, tenant_id: Uuid, email: &str) -> Option<String> {
-    if let Some(domain) = crate::security::probe_addr::harness_domain(email) {
-        return Some(format!("fleet harness domain {domain}"));
-    }
-    match sqlx::query_scalar::<_, Option<String>>("SELECT probe_harness FROM tenants WHERE id = $1")
-        .bind(tenant_id)
-        .fetch_optional(db)
-        .await
-    {
-        Ok(Some(Some(marker))) if !marker.trim().is_empty() => {
-            Some(format!("tenants.probe_harness = '{marker}'"))
-        }
-        // An ordinary account: no marker, no row, or a NULL/blank marker.
-        Ok(_) => None,
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                tenant = %tenant_id,
-                "could not read tenants.probe_harness; sending credentials normally"
-            );
-            None
-        }
-    }
 }
 
 /// The ONE predicate for "this app has a free plan with this slug". Shared by the seat below, the
@@ -917,7 +787,6 @@ mod tests {
             &MintRequest {
                 email: "probe-x@example.invalid",
                 name: "Bob",
-                password: "generated-by-the-server",
                 account_name,
                 account_slug,
                 invite_token: None,

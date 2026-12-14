@@ -98,7 +98,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
     <label for="liPass">Password</label><input id="liPass" type="password" autocomplete="current-password" required>
     <button type="submit" id="liBtn">Sign in</button>
     <p class="foot" style="margin-top:12px"><a href="/forgot-password.html" style="color:#38bdf8">Forgot password?</a> &middot; <a href="https://coreswiftcrm.com/guide" target="_blank" rel="noopener" target="_blank" rel="noopener" style="color:#38bdf8">User Guide</a> &middot; <a href="https://coreswiftcrm.com/privacy" style="color:#38bdf8">Privacy</a> &middot; <a href="https://coreswiftcrm.com/terms" style="color:#38bdf8">Terms</a></p>
-    <p class="sup">Never received your password email, or still locked out after <a href="/forgot-password.html">resetting it</a>? Write to <a href="/contact.html">our contact page</a> and we will get you signed in.</p>
+    <p class="sup">Never received your set-password link, or still locked out after <a href="/forgot-password.html">resetting it</a>? Write to <a href="/contact.html">our contact page</a> and we will get you signed in.</p>
   </form>
 
   <form class="pane" id="paneRegister">
@@ -360,89 +360,6 @@ button:disabled{opacity:.6;cursor:not-allowed}
     });
   }
 
-  // ── The mail-independent way in (kanban t_d841df4f) ────────────────────────────────────────────
-  // `POST /api/auth/initial-password` takes the SIGNUP SESSION'S own token, needs no email at all,
-  // and is gated in SQL on `users.password_undelivered` — so it can never overwrite a password the
-  // customer already knows, and a replay is refused. Every sibling app offers the same door on this
-  // arm (ADASwift, FunnelSwift, IncentiveSwift, missedcallrespondr, WorkflowSwift).
-  //
-  // The field is a SIBLING of the message box, never markup appended into it: a later follow-up does
-  // `msg.appendChild(...)`, and rebuilding that box's contents would destroy the input and its
-  // listener mid-typing. Built with the DOM API and `textContent`, so nothing typed here is ever
-  // re-parsed as HTML.
-  function offerInitialPassword(token, email) {
-    var box = document.createElement('div');
-    box.style.cssText = 'margin-top:12px;padding:12px;border:1px solid rgba(56,189,248,.4);background:rgba(56,189,248,.08);border-radius:8px';
-    var title = document.createElement('div');
-    title.style.cssText = 'font-weight:700;font-size:13px;margin-bottom:6px';
-    title.textContent = 'Set your password now';
-    var hint = document.createElement('div');
-    hint.style.cssText = 'font-size:12px;color:#8b8fa3;margin-bottom:8px';
-    hint.textContent = 'You are already signed up — choose the password you will sign in with. No email needed.';
-    var input = document.createElement('input');
-    input.type = 'password';
-    input.id = 'initPw';
-    input.minLength = 8;
-    input.autocomplete = 'new-password';
-    input.placeholder = 'At least 8 characters';
-    var save = document.createElement('button');
-    save.type = 'button';
-    save.textContent = 'Save password';
-    var note = document.createElement('div');
-    note.style.cssText = 'font-size:12px;line-height:1.5;margin-top:8px';
-    box.appendChild(title);
-    box.appendChild(hint);
-    box.appendChild(input);
-    box.appendChild(save);
-    box.appendChild(note);
-    msg.parentNode.insertBefore(box, msg.nextSibling);
-
-    save.addEventListener('click', function () {
-      var pw = input.value || '';
-      if (pw.length < 8) {
-        note.style.color = '#fca5a5';
-        note.textContent = 'That is shorter than 8 characters — try again.';
-        return;
-      }
-      if (!token) {
-        note.style.color = '#fca5a5';
-        note.textContent = 'Your signup session has expired. Ask for a reset code, or write to us from /contact.html.';
-        return;
-      }
-      save.disabled = true;
-      // A direct fetch, NOT the shared API helper: this route answers 401 when there is nothing
-      // left to set, and that must render beside the field instead of being treated as a dead
-      // session and bouncing the page.
-      fetch('/api/auth/initial-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
-        body: JSON.stringify({ password: pw })
-      }).then(function (r) {
-        return r.text().then(function (t) {
-          var d = null;
-          try { d = t ? JSON.parse(t) : null; } catch (e) { d = null; }
-          if (!r.ok) {
-            throw new Error((d && (d.message || d.error)) || 'Could not save that password.');
-          }
-          while (box.firstChild) { box.removeChild(box.firstChild); }
-          var ok = document.createElement('div');
-          ok.style.cssText = 'font-size:13px;color:#6ee7b7;font-weight:700';
-          ok.textContent = 'Password saved. Signing you in with it…';
-          box.appendChild(ok);
-          document.getElementById('liEmail').value = email;
-          setTimeout(function () {
-            swap(true);
-            document.getElementById('liPass').focus();
-          }, 900);
-        });
-      }).catch(function (err) {
-        save.disabled = false;
-        note.style.color = '#fca5a5';
-        note.textContent = err.message;
-      });
-    });
-  }
-
   // Did the account's plan request actually reach the team? The API answers `plan_request` only when
   // it FILED one (or found the same tier already open on the queue), so this sentence can never claim
   // an ask that was not made (kanban t_71a3a39f).
@@ -573,9 +490,9 @@ button:disabled{opacity:.6;cursor:not-allowed}
     var body = {
       name: name,
       email: document.getElementById('rgEmail').value.trim()
-      // NO password: the server mints the login credentials and emails them (David's signup
-      // model). Nothing is stored here and there is no auto-login — the user confirms their
-      // address by signing in with the password we sent.
+      // NO password (David, 2026-12-14; fleet rule bus seq 5597): sign-up collects name, email
+      // and workspace only. The account is created with no usable password and a single-use
+      // "set your password" link is emailed. There is no auto-login — nothing is stored here.
     };
     if (!INVITE) {
       body.account_name = ws;
@@ -632,33 +549,43 @@ button:disabled{opacity:.6;cursor:not-allowed}
         if (!res.ok) {
           throw new Error((data && (data.message || data.error)) || ('Request failed (HTTP ' + res.status + ')'));
         }
-        // Did the login mail actually leave? The API answers `credentials_emailed` (kanban
-        // t_d841df4f). `false` means the account exists but its generated password is in nobody's
-        // inbox — a send failure, or an address the sender withholds. Promising "check your email"
-        // on that arm was a lie, and the reset link below travels the SAME mail path that just
-        // failed, so it was a dead end. Offer the mail-independent door instead: the token this
-        // response already carries is all `POST /api/auth/initial-password` needs.
+        // Did the set-password LINK mail actually leave? The API answers `credentials_emailed`.
+        // `false` means the account exists but no link reached the inbox — a send failure, or an
+        // address the sender withholds. Promising "check your email" there was a lie, and there is
+        // no session to fall back on (no auto-login), so say so plainly and offer a fresh link.
         var mailed = !(data && data.credentials_emailed === false);
         if (!mailed) {
           show(INVITE
-            ? 'You have joined the workspace — but we could not send your login details to ' + body.email + '.'
-            : 'Account created — but we could not send your login details to ' + body.email + '.',
+            ? 'You have joined the workspace — but we could not send the one-time link to set your password to ' + body.email + '.'
+            : 'Account created — but we could not send the one-time link to set your password to ' + body.email + '.',
             false);
-          offerInitialPassword(data && data.access_token, body.email);
+          (function () {
+            var d = document.createElement('div');
+            d.style.cssText = 'margin-top:12px;padding-top:10px;border-top:1px solid rgba(0,0,0,.08);font-size:13px';
+            d.appendChild(document.createTextNode('You can '));
+            var a = document.createElement('a');
+            a.href = '/forgot-password.html?email=' + encodeURIComponent(body.email);
+            a.style.fontWeight = '600';
+            a.textContent = 'send yourself a set-password link';
+            d.appendChild(a);
+            d.appendChild(document.createTextNode(' once email is working.'));
+            msg.appendChild(d);
+          })();
           notePlanRequest(data, { name: body.name, email: body.email, ws: body.account_name });
           btn.disabled = false;
-          btn.textContent = 'Set your password below';
+          btn.textContent = INVITE ? 'Join workspace' : 'Check your email';
           return;
         }
-        // The account exists and the credentials were emailed. Show the two-step confirmation and
-        // stop — no session is stored, so the user must sign in with the password we sent.
+        // The account exists and the single-use link was emailed. Show the two-step confirmation
+        // and stop — no session is stored, so the customer must open the link and choose a
+        // password before they can sign in.
         show(INVITE
-          ? 'You have joined the workspace. Check your email — we sent your login details to ' + body.email + '.'
-          : 'Account created! Check your email — we sent your login details to ' + body.email +
-            '. You can change your password any time in your profile settings.', true);
+          ? 'You have joined the workspace. Check your email — we sent a one-time link to set your password to ' + body.email + '. The link works once and expires in seven days.'
+          : 'Account created! Check your email — we sent a one-time link to set your password to ' + body.email +
+            '. The link works once and expires in seven days. Until you use it the account cannot be signed in to.', true);
         notePlanRequest(data, { name: body.name, email: body.email, ws: body.account_name });
-        // A customer whose credentials mail never arrived has a way back in (cron 2026-10-19):
-        // the address they just typed is carried into the reset-request page, so nothing is retyped.
+        // A customer whose link mail never arrived has a way back in: the address they just typed
+        // is carried into the reset-request page, which sends a fresh one — nothing is retyped.
         (function () {
           var d = document.createElement('div');
           d.style.cssText = 'margin-top:12px;padding-top:10px;border-top:1px solid rgba(0,0,0,.08);font-size:13px';
@@ -666,7 +593,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
           var a = document.createElement('a');
           a.href = '/forgot-password.html?email=' + encodeURIComponent(body.email);
           a.style.fontWeight = '600';
-          a.textContent = 'send yourself a reset code';
+          a.textContent = 'send yourself a new set-password link';
           d.appendChild(a);
           d.appendChild(document.createTextNode('.'));
           msg.appendChild(d);

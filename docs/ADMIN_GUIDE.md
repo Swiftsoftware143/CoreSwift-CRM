@@ -31,7 +31,8 @@ All transactional emails use database-stored templates in the `email_templates` 
 
 | Type | When Used | Available Merge Fields |
 |---|---|---|
-| `welcome` | Account creation | `{{name}}`, `{{email}}`, `{{password}}`, `{{app_url}}` |
+| `welcome` | Account creation (no password is ever mailed — the link chooses it) | `{{name}}`, `{{email}}`, `{{link}}`, `{{app_url}}` |
+| `account_claim` | Sign-up / invite / operator-added login: the single-use set-password link | `{{name}}`, `{{link}}`, `{{token}}`, `{{app_url}}` |
 | `purchase_confirmed` | Successful payment | `{{name}}`, `{{plan_name}}`, `{{app_url}}` |
 | `password_reset` | Password reset request | `{{name}}`, `{{token}}`, `{{app_url}}` |
 
@@ -49,7 +50,7 @@ All transactional emails use database-stored templates in the `email_templates` 
 ### Template Fields
 
 - **name** — human-readable label (e.g. "Welcome Email")
-- **template_type** — one of `welcome`, `purchase_confirmed`, `password_reset`
+- **template_type** — one of `welcome`, `account_claim`, `purchase_confirmed`, `password_reset` (never put a password in a template: sign-up and invites carry a single-use `{{link}}`)
 - **subject** — email subject line (supports `{{variable}}` interpolation)
 - **body** — plain text body (supports `{{variable}}` interpolation)
 - **html_body** — HTML body (supports `{{variable}}` interpolation)

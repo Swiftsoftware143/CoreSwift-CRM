@@ -845,7 +845,6 @@ pub async fn handle_provision_free_account(
     }
 
     let harness = crate::auth::handlers::harness_marker(&headers);
-    let password = generate_password();
 
     let mut tx = s.db.begin().await?;
     let account = signup::create_account(
@@ -854,7 +853,6 @@ pub async fn handle_provision_free_account(
         MintRequest {
             email: &email,
             name: &full_name,
-            password: &password,
             // Auto-named "<name>'s Workspace", exactly as a self-serve signup for this person
             // would be named.
             account_name: None,
@@ -879,17 +877,23 @@ pub async fn handle_provision_free_account(
         req.idempotency_key.as_deref().unwrap_or("-")
     );
 
-    // 7. The credentials mail — the app's existing template, the same one the signup door sends.
-    //    The business never types a password on this path; it arrives in this message.
+    // 7. The single-use "set your password" link — the SAME mail every signup door sends
+    //    (David, 2026-12-14; fleet rule bus seq 5597). No password is minted or mailed.
     {
         let db = s.db.clone();
         let tenant_id = account.tenant_id;
-        let tenant_name = account.tenant_name.clone();
+        let user_id = account.user.id;
         let email = email.clone();
         let name = full_name.clone();
         crate::tenant_context::spawn_scoped(async move {
-            signup::send_credentials_email(&db, tenant_id, &tenant_name, &email, &name, &password)
-                .await;
+            let sent =
+                crate::auth::account_claim::issue(&db, tenant_id, user_id, &email, &name).await;
+            if !sent {
+                let _ = sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
+                    .bind(user_id)
+                    .execute(&db)
+                    .await;
+            }
         });
     }
 
@@ -925,18 +929,6 @@ pub(crate) fn is_placeholder_address(email: &str) -> bool {
         // email can never be delivered — orphaning a junk tenant and bouncing against the shared
         // sending domain (kanban t_a8bd2860).
         || crate::communications::providers::reserved_domain(email).is_some()
-}
-
-/// A server-generated password for a machine-minted account. 20 characters from an unambiguous
-/// alphabet; `argon2`-hashed by the shared mint and mailed to the address above.
-pub(crate) fn generate_password() -> String {
-    use rand::Rng;
-    const ALPHABET: &[u8] =
-        b"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_=+";
-    let mut rng = rand::thread_rng();
-    (0..20)
-        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
-        .collect()
 }
 
 #[cfg(test)]

@@ -3,6 +3,9 @@
 //! Provides register, login, refresh, logout, invite management, and current-user endpoints.
 //! Users are "team members" belonging to an "account" (tenant in DB).
 
+/// The single-use "set your password" link every new account is created with (David,
+/// 2026-12-14; fleet rule bus seq 5597). Sign-up never mints or mails a password.
+pub mod account_claim;
 pub mod attempt_guard;
 pub mod boundary;
 /// The request's database tenant scope (kanban t_522c1af9) — see the module docs.

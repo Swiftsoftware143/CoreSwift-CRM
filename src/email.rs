@@ -76,7 +76,10 @@ pub(crate) fn with_support_footer(text: &str, html: &str) -> (String, String) {
 /// `app_name` and `app_url` are always supplied by this module; the rest come from the caller.
 pub fn get_merge_fields(template_type: &str) -> Vec<&'static str> {
     let mut fields = match template_type {
-        "welcome" => vec!["name", "email", "password", "app_url", "app_name"],
+        // No `password` field: the welcome/claim family never carries a password (David,
+        // 2026-12-14) — it carries the single-use link that CHOOSES one.
+        "welcome" => vec!["name", "email", "link", "app_url", "app_name"],
+        "portfolio_welcome" => vec!["name", "email", "link", "key_prefix", "app_url", "app_name"],
         "purchase_confirmed" => vec!["name", "plan_name", "app_url", "app_name"],
         "password_reset" => vec!["name", "token", "app_url", "app_name"],
         // The affiliate claim mail (kanban t_080ad5a1): a free account was created for a
@@ -571,7 +574,7 @@ fn get_default_subject(template_type: &str, app_name: &str) -> String {
         "booking_team_rescheduled" => "A customer moved a booking on your calendar".to_string(),
         "purchase_confirmed" => "Payment Received — Thank You!".to_string(),
         "password_reset" => "Password Reset Request".to_string(),
-        "account_claim" => format!("Claim your {} workspace", app_name),
+        "account_claim" => format!("Your {app_name} account is ready — choose your password"),
         "email_change" => "Confirm your new sign-in email".to_string(),
         "plan_activated" => "Your workspace is on its new plan".to_string(),
         _ => format!("{} Notification", app_name),
@@ -851,14 +854,15 @@ fn inline_bodies(
                 .and_then(|v| v.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("{}/auth/reset-password?token={token}", app_url));
-            let subject = format!("Claim your {} workspace", app_name);
+            let subject = format!("Your {app_name} account is ready — choose your password");
             let body = format!(
                 "Hi {name},\n\n\
-                 A free {app_name} workspace has been created for you, so there is nothing to \
-                 buy and no password to look for.\n\n\
+                 A {app_name} account has been created for this address. There is no password \
+                 yet — choose one at the link below and the account is yours.\n\n\
                  Open this link to set your own password and sign in:\n\n    {link}\n\n\
-                 The link works once and expires in 7 days. If you did not expect this \
-                 message, you can ignore it and the workspace will stay unused.\n\n\
+                 The link works once and expires in 7 days. If you were not expecting this \
+                 message, you can ignore it: the account stays unused and cannot be signed in \
+                 to until the link is used.\n\n\
                  - The {app_name} Team"
             );
             (subject, body, String::new(), false)

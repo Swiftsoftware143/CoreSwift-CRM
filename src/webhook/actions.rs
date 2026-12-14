@@ -1205,15 +1205,14 @@ pub async fn route_action(
                 .await
                 .map_err(|e| format!("Failed to create tenant: {}", e))?;
 
-            // Create owner user with temp password
+            // Create owner user with an UNKNOWABLE placeholder hash — never a mailed or known
+            // password (David, 2026-12-14; fleet rule bus seq 5597). The single-use set-password
+            // link is minted and mailed after the commit, exactly like a signup.
             let uid = Uuid::new_v4();
-            use argon2::password_hash::{PasswordHasher, SaltString};
-            let salt = SaltString::generate(&mut rand::thread_rng());
-            let temp_pass = format!("temp-{}", &Uuid::new_v4().to_string()[..8]);
-            let pw_hash = argon2::Argon2::default()
-                .hash_password(temp_pass.as_bytes(), &salt)
-                .map_err(|e| format!("Hash error: {}", e))?
-                .to_string();
+            let pw_hash = crate::auth::handlers::hash_password(
+                &crate::auth::account_claim::unknown_password(),
+            )
+            .map_err(|e| format!("Hash error: {}", e))?;
 
             sqlx::query(
                 "INSERT INTO users (id, tenant_id, email, password_hash, name, role) VALUES ($1, $2, $3, $4, $5, 'account_owner')"
@@ -1268,6 +1267,10 @@ pub async fn route_action(
                 .map_err(|e| format!("Failed to mint the account key: {}", e))?;
             tx.commit().await.map_err(|e| format!("DB error: {}", e))?;
 
+            // The single-use set-password link (ONE minter: auth::account_claim::issue).
+            let credentials_emailed =
+                crate::auth::account_claim::issue(db, new_tid, uid, &email, name).await;
+
             Ok((
                 201,
                 json!({
@@ -1277,6 +1280,7 @@ pub async fn route_action(
                     "email": email,
                     "user_created": true,
                     "plan": "free",
+                    "credentials_emailed": credentials_emailed,
                     "auto_webhook_token": true
                 }),
             ))

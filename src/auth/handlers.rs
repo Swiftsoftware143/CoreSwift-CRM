@@ -151,25 +151,18 @@ pub async fn register(
         ));
     }
 
-    // David's signup model (2026-09-29): the page collects NAME + EMAIL only, so `password` may
-    // arrive empty. The server then mints one and emails it; the user confirms their address by
-    // signing in with it (the real two-step check) and changes it later in profile settings. A
-    // caller that still supplies a password is honoured and validated exactly as before.
-    // (The name half of this gate moved up to the trim above, which is where the writer's own
-    // refusal lives — one message for one input, on both doors.)
-    if !req.password.is_empty() && req.password.len() < 8 {
-        return Err(AppError::Validation(
-            "Password must be at least 8 characters".to_string(),
+    // ── Sign-up never takes a password (David, 2026-12-14; fleet rule bus seq 5597) ────────────
+    // ONE SIGN-UP PATTERN FOR EVERY PUBLIC APP: sign-up collects name, email and workspace only —
+    // no password field, no auto-login. The server creates the account with an unknowable
+    // placeholder hash and emails a single-use "set your password" link (account_claim::issue
+    // below). A caller that still supplies a password is refused in words rather than honoured.
+    if !req.password.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "Sign-up does not take a password. Send your name, email and workspace only — we \
+             create the account and email you a single-use link to choose your password."
+                .to_string(),
         ));
     }
-    // Whether THIS door minted the password (kanban t_d841df4f): only that arm can leave an account
-    // whose password nobody has ever read, because a caller who brought their own already knows it.
-    let password_minted = req.password.is_empty();
-    let password = if password_minted {
-        crate::auth::signup::generate_temp_password()
-    } else {
-        req.password.clone()
-    };
 
     // `users.email` carries a GLOBAL unique constraint (`users_email_key`, migration 002) and
     // `login` resolves a user by email alone — one address, one workspace, forever. Since 2026-12-06
@@ -206,7 +199,6 @@ pub async fn register(
         crate::auth::signup::MintRequest {
             email: &req.email,
             name: &req.name,
-            password: &password,
             account_name: req.account_name.as_deref(),
             account_slug: req.account_slug.as_deref(),
             invite_token: req.invite_token.as_deref(),
@@ -259,32 +251,22 @@ pub async fn register(
         tracing::warn!(error = %e, tenant = %tenant_id, "register: could not seed the starter pipeline");
     }
 
-    // Generate tokens
-    let (access_token, refresh_token, expires_in) = generate_tokens(&user, &state)?;
+    // NO AUTO-LOGIN (David, 2026-12-14; bus seq 5597): the account has no password anyone knows,
+    // so there is no session to hand back. The customer gets in only by spending the single-use
+    // link below. The response keeps the token fields for older callers, always empty.
+    let (access_token, refresh_token, expires_in) = (String::new(), String::new(), 0i64);
 
-    // The credentials mail is the SAME template the machine door sends
-    // (`auth::signup::send_credentials_email`) — one implementation, so a change to the
-    // credentials shape cannot land on only one door. It is AWAITED and its outcome is reported
-    // (kanban t_d841df4f): the response carries `credentials_emailed`, so the page can stop
-    // promising an inbox that will stay empty. The account is already committed above, so a slow or
-    // failing provider can never undo it — the worst case is the page saying "we could not send it",
-    // which is true.
-    let credentials_emailed = crate::auth::signup::send_credentials_email(
-        &state.db,
-        tenant_id,
-        &tenant_name,
-        &req.email,
-        &req.name,
-        &password,
-    )
-    .await;
+    // The ONE-MAIL-OUTSIDE: the single-use "set your password" link (account_claim::issue). AWAITED
+    // and its outcome reported: `credentials_emailed` false means the account exists with no
+    // usable password AND no delivered link — the page says so and points at "Forgot password?".
+    let credentials_emailed =
+        crate::auth::account_claim::issue(&state.db, tenant_id, user.id, &req.email, &req.name)
+            .await;
 
-    // The state the "choose your own password" door keys on: THIS door minted the first password and
-    // the mail carrying it did not go out, so the customer holds an account whose password nobody has
-    // read. Only the minted arm can set it — a caller who brought their own already knows it,
-    // whatever the welcome mail did. Best-effort: the account is already minted, and refusing the
-    // signup here would be worse than the state it describes.
-    if password_minted && !credentials_emailed {
+    // Latch the state the roster reads: the link mail did not go out, so this person has no way in
+    // until someone sends a new link. The account is already minted; refusing the signup here
+    // would be worse than the state it describes.
+    if !credentials_emailed {
         if let Err(e) = sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
             .bind(user.id)
             .execute(&state.db)
@@ -293,7 +275,7 @@ pub async fn register(
             tracing::warn!(
                 error = %e,
                 user = %user.id,
-                "register: could not mark the undelivered credential"
+                "register: could not mark the undelivered password link"
             );
         }
     }
@@ -354,11 +336,11 @@ pub async fn register(
         Json(json!(RegisterResponse {
             access_token,
             refresh_token,
-            token_type: "Bearer".to_string(),
+            token_type: "None".to_string(),
             expires_in,
             team_member: team_member_payload(user, platform_admin, Some(tenant_name.as_str())),
             platform_admin,
-            // Truthful answer to "did the login mail leave?" (kanban t_d841df4f).
+            // Truthful answer to "did the set-password link mail leave?"
             credentials_emailed,
             api_key,
             plan_request,
@@ -419,6 +401,28 @@ pub async fn login(
     .bind(email_addr::lookup_key(&req.email))
     .fetch_optional(&state.db)
     .await?;
+
+    // ── AN ACCOUNT THAT NEVER CHOSE A PASSWORD IS NEVER A USABLE LOGIN (David, 2026-12-14) ────
+    // A signup, invite or admin-added account carries ONLY an unknowable placeholder hash; the way
+    // in is the single-use "set your password" link, and spending it stamps `password_set_at`.
+    // Refused BEFORE the hash check, because a "wrong password" answer would leave the customer
+    // with no idea the mail is the door. An address with no row still gets the generic 401 below,
+    // so this never becomes an existence oracle for strangers.
+    if let Some(u) = user.as_ref() {
+        let password_set: Option<chrono::DateTime<Utc>> =
+            sqlx::query_scalar("SELECT password_set_at FROM users WHERE id = $1")
+                .bind(u.id)
+                .fetch_optional(&state.db)
+                .await?
+                .flatten();
+        if password_set.is_none() {
+            tracing::info!(
+                user_id = %u.id,
+                "sign-in refused: the account has not used its single-use set-password link yet"
+            );
+            return Err(AppError::ForbiddenReason(ACCOUNT_NO_PASSWORD_YET.into()));
+        }
+    }
 
     let user = match user {
         Some(user) => {
@@ -1334,7 +1338,7 @@ pub async fn reset_password(
     // they chose themselves, so the "choose your own password" door has nothing left to offer.
     sqlx::query(
         "UPDATE users SET password_hash = $1, password_changed_at = NOW(), \
-         password_undelivered = false, updated_at = NOW() \
+         password_set_at = NOW(), password_undelivered = false, updated_at = NOW() \
          WHERE id = $2",
     )
     .bind(&password_hash)
@@ -1407,6 +1411,7 @@ pub async fn set_initial_password(
     let updated: Option<Uuid> = sqlx::query_scalar(
         "UPDATE users \
             SET password_hash = $1, password_undelivered = false, \
+                password_set_at = NOW(), \
                 password_changed_at = NOW(), updated_at = NOW() \
           WHERE id = $2 AND password_undelivered = true \
         RETURNING id",
@@ -1710,6 +1715,13 @@ pub async fn get_usage(
 /// the reset arms cannot drift apart.
 pub const ACCOUNT_CLOSED_LOGIN: &str = "This account was closed, so it can no longer be signed in \
      to. Its data is still held for the operator. Contact support if you want it reopened.";
+
+/// The sign-in refusal for an account that has never spent its single-use "set your password" link
+/// (David, 2026-12-14; fleet rule bus seq 5597). Plain words, never "wrong password": the stored
+/// hash is a placeholder nobody was ever told, so until the link is used no password can open it.
+pub const ACCOUNT_NO_PASSWORD_YET: &str = "This account has not chosen a password yet. Open the \
+     single-use link we emailed you to set your password, or use \"Forgot password?\" to get a new \
+     one. The link expires after seven days.";
 
 /// `POST /api/auth/close-account` body — the owner's own decision to close their account.
 #[derive(Debug, serde::Deserialize)]

@@ -148,9 +148,9 @@ pub struct TokenResponse {
 pub struct RegisterRequest {
     pub name: String,
     pub email: String,
-    /// OPTIONAL: the signup page collects NAME + EMAIL only (David's model), so a missing
-    /// `password` deserialises to `""`; the server then mints one and emails it. A caller that
-    /// still supplies a password is honoured exactly as before.
+    /// NOT part of sign-up (David, 2026-12-14; fleet rule bus seq 5597). Sign-up collects name,
+    /// email and workspace only; a non-empty value here is refused in words rather than honoured —
+    /// the customer chooses their own password through the single-use link the server emails.
     #[serde(default)]
     pub password: String,
     pub account_name: Option<String>,
@@ -178,6 +178,9 @@ pub struct RegisterRequest {
 /// Register response with account info included.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterResponse {
+    /// Always empty on this door (no auto-login, fleet rule 2026-12-14): the account holds no
+    /// password until the customer spends the single-use link in their inbox, so sign-up returns
+    /// no usable session. The fields stay in the JSON shape for older callers.
     pub access_token: String,
     pub refresh_token: String,
     pub token_type: String,
@@ -187,10 +190,10 @@ pub struct RegisterResponse {
     pub next_steps: Vec<String>,
     /// The resolved platform authority for this session (see `team_member_payload`).
     pub platform_admin: bool,
-    /// Did the credentials mail actually leave? `false` means this account exists with a password
-    /// nobody has read — a send failure, or an address the sender withholds (kanban t_d841df4f).
-    /// The signup page keys the "choose your own password" chooser on this value instead of
-    /// promising mail that was never sent. Same shape as ADASwift / FunnelSwift / IncentiveSwift.
+    /// Did the set-password LINK mail actually leave? `false` means this account exists with no
+    /// usable password AND no delivered link — a send failure, or an address the sender withholds.
+    /// The signup page uses it to say so plainly and to point at "Forgot password?" rather than
+    /// promising an inbox that stays empty.
     pub credentials_emailed: bool,
     /// The API key minted INSIDE the signup transaction (kanban t_7863696b): `{id, name, prefix,
     /// key}`. Every account is provisioned with one; the plaintext is also sealed at rest, so the

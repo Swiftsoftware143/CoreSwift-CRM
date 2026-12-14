@@ -249,7 +249,7 @@ pub async fn change_password(
     // obviously has one they can use, so the "choose your own password" door has nothing left to set.
     sqlx::query(
         "UPDATE users SET password_hash = $2, password_changed_at = NOW(), \
-         password_undelivered = false, updated_at = NOW() \
+         password_set_at = NOW(), password_undelivered = false, updated_at = NOW() \
          WHERE id = $1",
     )
     .bind(id)

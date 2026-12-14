@@ -238,8 +238,8 @@ function workspaceMintSentence(r) {
   if (!r || !r.account_id) return 'That did not go through — no workspace was created.';
   const plan = r.plan_slug || 'free';
   return r.credentials_emailed
-    ? 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan. The sign-in details were emailed to ' + (r.login_email || '') + '.'
-    : 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan, but the sign-in email could NOT be sent (outbound mail is stopped). Press Resend sign-in on this workspace\'s row once sending is switched back on.';
+    ? 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan. We emailed ' + (r.login_email || '') + ' a single-use link to choose their password.'
+    : 'Workspace "' + (r.tenant_name || '') + '" created on the ' + plan + ' plan, but the email carrying the set-password link could NOT be sent (outbound mail is stopped). Use Forgot password? on the sign-in page once sending is switched back on.';
 }
 
 async function createWorkspaceForRequest(requestId, email, nameHint, btn) {
