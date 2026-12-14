@@ -917,10 +917,23 @@ pub async fn assistant(
         ));
     }
 
-    // NO KEY, NO PRETENDED ANSWER. Refused before any provider is touched, so an account without a
-    // key produces zero provider calls and zero `ai_usage` rows.
+    // NO KEY, NO PRETENDED ANSWER — but "no key" means NO KEY ANYWHERE (2026-12-13).
+    //
+    // This gate used to require the ACCOUNT's own provider key, while the router it then calls falls back to
+    // the platform key, and `/api/ai/usage` reports `ai_running = own key || platform key`. Measured live: the
+    // assistant answered 503 "add a key" on an account where the multi-action preview on the same screen
+    // answered 200 and returned a real plan from the platform key — two doors of one product disagreeing about
+    // whether the feature exists. A refusal is only honest if NOTHING can answer, so the rule is now the one
+    // the usage screen already states.
     let mk = crate::provider_keys::model_keys_with_source(&s.db, tid).await;
-    if mk.keys.is_empty() {
+    let platform_available = ["DEEPSEEK_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
+        .iter()
+        .any(|v| {
+            std::env::var(v)
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        });
+    if mk.keys.is_empty() && !platform_available {
         return Err(AppError::ServiceUnavailable(NO_AI_KEY_SENTENCE.into()));
     }
 

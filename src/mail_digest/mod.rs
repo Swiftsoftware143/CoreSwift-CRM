@@ -54,7 +54,7 @@ pub async fn needs_reply(
               WHERE m.tenant_id = $1 \
                 AND m.direction = 'inbound' \
                 AND (m.folder = 'inbox' OR m.folder LIKE 'inbox/%') \
-                AND m.received_at >= now() - make_interval(days => $2) \
+                AND m.received_at >= now() - make_interval(days => $2::int) \
                 AND NOT EXISTS ( \
                         SELECT 1 FROM private_email_messages r \
                          WHERE r.tenant_id = $1 \
@@ -67,7 +67,9 @@ pub async fn needs_reply(
               LIMIT 50",
         )
         .bind(tid)
-        .bind(days)
+        // `days` is an i64 in Rust; make_interval(days => …) is declared int4, so an uncast bigint bind is a
+        // 42883 at run time (measured live 2026-12-13: GET /api/mail/needs-reply answered 500 Database error).
+        .bind(days as i32)
         .fetch_all(&s.db)
         .await
         .map_err(AppError::Database)?;
