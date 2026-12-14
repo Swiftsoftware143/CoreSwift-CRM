@@ -352,6 +352,15 @@ def main() -> int:
     finally:
         psql(f"DELETE FROM plan_checkout_sessions WHERE tenant_id='{tid}'", expect_error=True)
         psql(f"DELETE FROM payment_webhook_events WHERE tenant_id='{tid}'", expect_error=True)
+        # THE DELIVERY ROW BELONGS TO THE SELLER, NOT THE BUYER. A verified delivery is recorded
+        # against the PLATFORM workspace (that is whose till took the money), so the probe-tenant
+        # delete above can never remove it: measured 2026-12-14 (t_85e3eab3) — three `WH-PROBE-…`
+        # rows were sitting in payment_webhook_events, one per earlier run. Sweep THIS run's own
+        # delivery by its id, so "residue is zero" is true of the events table too.
+        probe_event = locals().get("event_id")
+        if probe_event:
+            psql(f"DELETE FROM payment_webhook_events WHERE event_id='{probe_event}'",
+                 expect_error=True)
         # USERS BEFORE THE TENANT: `users.tenant_id` is RESTRICT, so the tenant delete alone fails
         # and leaves the probe workspace behind (its residue assertion below then fails loudly).
         psql(f"SET app.service='on'; DELETE FROM users WHERE tenant_id='{tid}'", expect_error=True)
@@ -366,6 +375,9 @@ def main() -> int:
           after_slots == baseline_slots, f"{baseline_slots} -> {after_slots}")
     check("residue: the probe workspace is gone",
           psql(f"select count(*) from tenants where id='{tid}'") == "0")
+    if locals().get("event_id"):
+        check("residue: this run's own webhook delivery is gone",
+              psql(f"select count(*) from payment_webhook_events where event_id='{event_id}'") == "0")
 
     print()
     if FAILED:
