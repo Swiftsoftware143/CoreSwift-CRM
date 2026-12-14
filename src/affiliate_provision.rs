@@ -13,9 +13,14 @@
 //! 2. **Idempotency is the database.** The event id is the primary key of
 //!    `processed_provisioning_events`; the insert, the account and its token all commit in ONE
 //!    transaction, so a retry answers `already_processed` and a failed call leaves nothing behind.
-//! 3. **Attribution lives on the ACCOUNT** (`tenants.referred_by_affiliate_id`), never on a user
-//!    row: one address is one account and an account has several users. Write-once — every writer
-//!    passes `WHERE referred_by_affiliate_id IS NULL`, so first touch wins and is never overwritten.
+//! 3. **Attribution lives on the (PERSON, PRODUCT) pair** — `affiliate_attributions`, one row per
+//!    (normalized email, software slug), never on a user row: one address is one person and an
+//!    account has several users (kanban t_18083483). Write-once BY CONSTRUCTION — every writer does
+//!    `INSERT … ON CONFLICT (person_email, product) DO NOTHING` and no code path updates
+//!    `affiliate_id`, so first touch wins on a product and a LATER affiliate can never overwrite
+//!    the first. A different product gets its own row and its own affiliate: an affiliate for app A
+//!    takes no credit for app B. `tenants.referred_by_affiliate_id` is a MIRROR of the `coreswift`
+//!    row (and the fallback for an account that predates the pair table), never the source.
 //! 4. **No password ever travels by mail.** The account is minted through the app's ONE account
 //!    writer (`signup::create_account`, the same function the public signup uses) with a random
 //!    password nobody is told, `password_undelivered = true`, and a single-use setup token. The
@@ -73,6 +78,84 @@ fn signature_ok(secret: &str, timestamp: &str, body: &[u8], presented: &str) -> 
     mac.update(body);
     let expected = hex::encode(mac.finalize().into_bytes());
     ct_eq(expected.as_bytes(), presented.as_bytes())
+}
+
+/// The software CoreSwift sells — the one product whose free account this app mints.
+pub const PRODUCT_CORESWIFT: &str = "coreswift";
+
+/// The family's software slugs (the flagship's `affiliate_products.source_app` vocabulary).
+/// Attribution is recorded PER product: an affiliate credited for one takes no credit for another.
+const FLEET_PRODUCTS: &[&str] = &[
+    "adaswift",
+    "coreswift",
+    "funnelswift",
+    "incentiveswift",
+    "missedcallrespondr",
+    "workflowswift",
+];
+
+/// Resolve the software an attribution is FOR: the caller's `target_app`, normalized (trimmed,
+/// lowercased). Absent means this app's own product. A slug outside the family's vocabulary is
+/// REFUSED rather than stored: a typo must not split one product's attribution into two rows.
+fn resolve_product(target_app: Option<&str>) -> Result<String, AppError> {
+    let raw = target_app
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let Some(raw) = raw else {
+        return Ok(PRODUCT_CORESWIFT.to_string());
+    };
+    if FLEET_PRODUCTS.contains(&raw.as_str()) {
+        Ok(raw)
+    } else {
+        Err(AppError::Validation(format!(
+            "target_app '{raw}' is not a software this fleet sells — attribution is recorded per \
+             product, and an unknown product is refused rather than stored against the wrong one"
+        )))
+    }
+}
+
+/// Record the ONE attribution for the (person, product) pair. `true` = this call wrote the row;
+/// `false` = a row already existed and NOTHING was changed — first touch wins, the existing
+/// affiliate is never overwritten. The unique index on (person_email, product) is the guard and
+/// there is no UPDATE arm anywhere: a later affiliate cannot replace the first on the same product.
+async fn record_attribution(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    email: &str,
+    product: &str,
+    affiliate_id: Uuid,
+    tenant_id: Option<Uuid>,
+    source: &str,
+) -> Result<bool, AppError> {
+    let inserted: Option<(Uuid,)> = sqlx::query_as(
+        "INSERT INTO affiliate_attributions (person_email, product, affiliate_id, tenant_id, source) \
+         VALUES ($1, $2, $3, $4, $5) \
+         ON CONFLICT (person_email, product) DO NOTHING \
+         RETURNING id",
+    )
+    .bind(email)
+    .bind(product)
+    .bind(affiliate_id)
+    .bind(tenant_id)
+    .bind(source)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(inserted.is_some())
+}
+
+/// Is this (person, product) pair already attributed?
+async fn attribution_exists(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    email: &str,
+    product: &str,
+) -> Result<bool, AppError> {
+    let found: Option<(i32,)> = sqlx::query_as(
+        "SELECT 1 FROM affiliate_attributions WHERE person_email = $1 AND product = $2 LIMIT 1",
+    )
+    .bind(email)
+    .bind(product)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(found.is_some())
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,8 +239,12 @@ async fn send_claim_email(
 /// `POST /api/internal/provision`.
 ///
 /// Answers: 201 `provisioned` · 200 `attributed` | `already_attributed` | `already_processed` |
-/// `suppressed` · 401 bad/stale credential · 422 unusable address or no free plan ·
-/// 503 secret not configured on this install.
+/// `already_exists` | `no_affiliate` | `suppressed` · 401 bad/stale credential · 422 unusable
+/// address, unknown target_app or no free plan · 503 secret not configured on this install.
+///
+/// `target_app` names the software the attribution is FOR (absent = `coreswift`). Only `coreswift`
+/// — the software this app sells — mints an account; any other fleet product records the
+/// attribution against the person and mints nothing here.
 pub async fn handle_provision(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -310,6 +397,13 @@ pub async fn handle_provision(
         )));
     }
 
+    // ── 5b. WHICH SOFTWARE this attribution is for ──────────────────────────────────────────────
+    // Attribution is stored on the (person, product) pair, so the product is resolved BEFORE the
+    // transaction and carried into every write. Absent `target_app` means the software this app
+    // sells; an unknown slug is refused (422) rather than stored against the wrong product.
+    let product = resolve_product(req.target_app.as_deref())?;
+    let is_coreswift = product == PRODUCT_CORESWIFT;
+
     // ── 6. One transaction: the event row, the account (or the attribution) and the token ──────
     let mut tx = s.db.begin().await?;
 
@@ -346,35 +440,43 @@ pub async fn handle_provision(
             .await?;
 
     if let Some((_user_id, tenant_id)) = existing {
-        let current: Option<(Option<Uuid>,)> =
-            sqlx::query_as("SELECT referred_by_affiliate_id FROM tenants WHERE id = $1")
-                .bind(tenant_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let current = current.and_then(|(v,)| v);
-
-        let status = match (current, req.affiliate_id) {
-            // Attributed already: first touch wins, whatever affiliate is asking now.
-            (Some(_), _) => "already_attributed",
-            // Unattributed account and a referral arrived: attach it, guarded so a concurrent
-            // writer cannot be overwritten (the guard is the write-once promise).
-            (None, Some(affiliate_id)) => {
-                let updated = sqlx::query(
-                    "UPDATE tenants SET referred_by_affiliate_id = $1 \
-                      WHERE id = $2 AND referred_by_affiliate_id IS NULL",
-                )
-                .bind(affiliate_id)
-                .bind(tenant_id)
-                .execute(&mut *tx)
-                .await?;
-                if updated.rows_affected() == 1 {
-                    "attributed"
-                } else {
-                    "already_attributed"
+        // THE PAIR DECIDES (kanban t_18083483): an existing attribution for THIS (person, product)
+        // answers `already_attributed` whatever affiliate is asking now — first touch wins on the
+        // pair. A referral for a DIFFERENT product gets its own row, so the same person can be
+        // credited to a different affiliate for a different software. The same email is the same
+        // person (users.email is unique): this branch never mints a second customer record.
+        let status = if let Some(affiliate_id) = req.affiliate_id {
+            if record_attribution(
+                &mut tx,
+                &email,
+                &product,
+                affiliate_id,
+                Some(tenant_id),
+                "provision",
+            )
+            .await?
+            {
+                // The account column stays a MIRROR for the software this app sells, guarded so
+                // a concurrent writer cannot overwrite the first attribution.
+                if is_coreswift {
+                    sqlx::query(
+                        "UPDATE tenants SET referred_by_affiliate_id = $1 \
+                          WHERE id = $2 AND referred_by_affiliate_id IS NULL",
+                    )
+                    .bind(affiliate_id)
+                    .bind(tenant_id)
+                    .execute(&mut *tx)
+                    .await?;
                 }
+                "attributed"
+            } else {
+                "already_attributed"
             }
-            // No referral in this call (organic) and no attribution on the account: nothing to do.
-            (None, None) => "already_exists",
+        } else if attribution_exists(&mut tx, &email, &product).await? {
+            "already_attributed"
+        } else {
+            // No referral in this call (organic) and no attribution on the pair: nothing to do.
+            "already_exists"
         };
 
         sqlx::query(
@@ -391,13 +493,58 @@ pub async fn handle_provision(
             event = "affiliate_provision_existing",
             event_id = %event_id,
             status = status,
-            tenant = %tenant_id
+            tenant = %tenant_id,
+            product = %product
         );
         return Ok((
             StatusCode::OK,
             Json(json!({
                 "status": status,
                 "account_id": tenant_id.to_string(),
+                "product": product,
+                "created": false,
+            })),
+        )
+            .into_response());
+    }
+
+    // 6a2. A software this app does not sell: the person is a shared record and the attribution
+    // is a per-product fact, so the row is recorded against the existing person and NO CoreSwift
+    // account is minted (there is nothing here to sell them). One email = one person; this arm
+    // never creates a second customer row.
+    if !is_coreswift {
+        let status = match req.affiliate_id {
+            Some(affiliate_id) => {
+                if record_attribution(&mut tx, &email, &product, affiliate_id, None, "provision")
+                    .await?
+                {
+                    "attributed"
+                } else {
+                    "already_attributed"
+                }
+            }
+            None => "no_affiliate",
+        };
+
+        sqlx::query("UPDATE processed_provisioning_events SET status = $1 WHERE event_id = $2")
+            .bind(status)
+            .bind(&event_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        tracing::info!(
+            event = "affiliate_provision_other_product",
+            event_id = %event_id,
+            status = status,
+            product = %product,
+            "attribution recorded for a product this app does not sell; no account minted"
+        );
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "status": status,
+                "product": product,
                 "created": false,
             })),
         )
@@ -427,6 +574,17 @@ pub async fn handle_provision(
     let tenant_id = account.tenant_id;
 
     if let Some(affiliate_id) = req.affiliate_id {
+        // The (person, product) row is the attribution; the account column mirrors it for the
+        // software this app sells, guarded so it can never overwrite a first touch.
+        record_attribution(
+            &mut tx,
+            &email,
+            &product,
+            affiliate_id,
+            Some(tenant_id),
+            "provision",
+        )
+        .await?;
         sqlx::query(
             "UPDATE tenants SET referred_by_affiliate_id = $1 \
               WHERE id = $2 AND referred_by_affiliate_id IS NULL",
@@ -487,6 +645,7 @@ pub async fn handle_provision(
         Json(json!({
             "status": "provisioned",
             "account_id": tenant_id.to_string(),
+            "product": product,
             "created": true,
             "plan_slug": settings.entry_plan_slug,
         })),
@@ -534,5 +693,18 @@ mod tests {
         assert!(ct_eq(b"abc", b"abc"));
         assert!(!ct_eq(b"abc", b"abcd"));
         assert!(!ct_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn product_defaults_to_this_app_and_refuses_an_unknown_slug() {
+        // Absent / blank target_app = the software this app sells.
+        assert_eq!(resolve_product(None).unwrap(), "coreswift");
+        assert_eq!(resolve_product(Some("  ")).unwrap(), "coreswift");
+        // Case and padding are normalised, so one product is one key.
+        assert_eq!(resolve_product(Some(" CoreSwift ")).unwrap(), "coreswift");
+        assert_eq!(resolve_product(Some("FunnelSwift")).unwrap(), "funnelswift");
+        // An unknown slug is refused rather than stored (no silent split of a product's rows).
+        assert!(resolve_product(Some("core-swift")).is_err());
+        assert!(resolve_product(Some("not_an_app")).is_err());
     }
 }

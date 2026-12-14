@@ -812,12 +812,12 @@ pub async fn logout_all(
 /// do instead.
 pub(crate) fn email_taken_error(email: &str) -> AppError {
     // ONE email = ONE account (David, 2026-12-06, kanban t_3fc9a11a): the sentence the person reads
-    // is the same on every door, and it says what to DO. The address is named so a typo is visible.
+    // is the same on every door, and it says what to DO. It is the FLEET sentence verbatim
+    // (`signup::account_exists_refusal`), which the sibling apps answer word for word (kanban
+    // t_18083483 rule 5: same refusal wording across apps) — the address is not interpolated, so
+    // the bytes are identical everywhere.
     tracing::info!(email = %email, "signup refused: this address already holds an account");
-    AppError::Duplicate(format!(
-        "You already have an account with this email ({}). Sign in, or reset your password.",
-        email
-    ))
+    AppError::Duplicate(crate::auth::signup::account_exists_refusal())
 }
 
 /// Extract JWT claims from an Authorization header.

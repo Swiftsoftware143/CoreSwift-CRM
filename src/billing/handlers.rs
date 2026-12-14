@@ -544,14 +544,44 @@ pub async fn get_subscription(
     }
 }
 
+/// The upgrade-event body CoreSwift sends to FunnelSwift. Pure, so the product rule is testable:
+/// the affiliate fields are present ONLY when this product's attribution exists — never another
+/// product's affiliate, never an empty string.
+pub(crate) fn upgrade_event_payload(
+    email: &str,
+    plan_name: &str,
+    plan_price: f64,
+    event_id: &str,
+    affiliate_id: Option<Uuid>,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "source_app": "coreswift",
+        "email": email,
+        "plan_name": plan_name,
+        "plan_price": plan_price,
+        "event_id": event_id,
+    });
+    if let Some(affiliate_id) = affiliate_id {
+        payload["affiliate_id"] = serde_json::json!(affiliate_id);
+        payload["product"] = serde_json::json!("coreswift");
+    }
+    payload
+}
+
 /// Fire-and-forget notification to FunnelSwift that a tenant upgraded to a paid plan,
 /// so the referring affiliate is credited (permanent, no expiry).
+///
+/// THE MONEY EVENT CARRIES ONLY THIS PRODUCT'S AFFILIATE (kanban t_18083483): `affiliate_id` is
+/// the `(person, coreswift)` attribution row read from `affiliate_attributions`, never a person's
+/// affiliate for some other software and never an empty string (a caller that has no attribution
+/// sends no affiliate-shaped field at all).
 pub(crate) async fn notify_funnelswift_upgrade(
     config: &crate::config::AppConfig,
     email: &str,
     plan_name: &str,
     plan_price: f64,
     event_id: &str,
+    affiliate_id: Option<Uuid>,
 ) {
     if email.is_empty() || config.funnelswift_url.is_empty() {
         return;
@@ -561,13 +591,7 @@ pub(crate) async fn notify_funnelswift_upgrade(
         config.funnelswift_url.trim_end_matches('/')
     );
     let key = config.internal_sync_key.clone();
-    let payload = serde_json::json!({
-        "source_app": "coreswift",
-        "email": email,
-        "plan_name": plan_name,
-        "plan_price": plan_price,
-        "event_id": event_id,
-    });
+    let payload = upgrade_event_payload(email, plan_name, plan_price, event_id, affiliate_id);
     crate::tenant_context::spawn_scoped(async move {
         let _ = reqwest::Client::new()
             .post(&url)
@@ -607,14 +631,31 @@ pub(crate) async fn attribute_plan_upgrade(state: &AppState, tenant_id: Uuid, pl
     let Some(email) = email else {
         return;
     };
+    // THE (PERSON, PRODUCT) PAIR IS THE SOURCE OF TRUTH (kanban t_18083483). Read this product's
+    // attribution for the person (the account column is a mirror, used only as a fallback for an
+    // account that predates the pair table).
+    let affiliate_id: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT COALESCE( \
+             (SELECT affiliate_id FROM affiliate_attributions \
+               WHERE person_email = lower($1) AND product = 'coreswift' LIMIT 1), \
+             (SELECT referred_by_affiliate_id FROM tenants WHERE id = $2))",
+    )
+    .bind(&email)
+    .bind(tenant_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
     notify_funnelswift_upgrade(
         &state.config,
         &email,
         &plan_name,
         plan_price,
         &Uuid::new_v4().to_string(),
+        affiliate_id,
     )
-    .await;
+    .await
 }
 
 /// May this caller write the tenant's plan / billing record?
@@ -1616,4 +1657,26 @@ pub async fn get_entitlements(
         "denied": denied,
         "modules": modules,
     })))
+}
+
+#[cfg(test)]
+mod upgrade_event_payload_tests {
+    use super::upgrade_event_payload;
+    use uuid::Uuid;
+
+    #[test]
+    fn an_attributed_product_carries_its_own_affiliate() {
+        let aid = Uuid::from_u128(0xaa11);
+        let p = upgrade_event_payload("a@b.co", "Starter", 29.0, "evt-1", Some(aid));
+        assert_eq!(p["affiliate_id"], aid.to_string());
+        assert_eq!(p["product"], "coreswift");
+        assert_eq!(p["source_app"], "coreswift");
+    }
+
+    #[test]
+    fn an_unattributed_person_sends_no_affiliate_shaped_field() {
+        let p = upgrade_event_payload("a@b.co", "Starter", 29.0, "evt-2", None);
+        assert!(p.get("affiliate_id").is_none());
+        assert!(p.get("product").is_none());
+    }
 }

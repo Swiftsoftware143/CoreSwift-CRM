@@ -358,8 +358,18 @@ pub async fn open_payment(
     // caller. An unattributed account leaves `None`, and the adapters then send nothing
     // affiliate-shaped.
     if request.affiliate_id.is_none() {
+        // The attribution is stored on the (person, product) pair (kanban t_18083483): read the
+        // `coreswift` row for the account's owner address. The account column is only a mirror for
+        // an account that predates the pair table, so it is the fallback, never the source.
         request.affiliate_id = sqlx::query_scalar::<_, Option<Uuid>>(
-            "SELECT referred_by_affiliate_id FROM tenants WHERE id = $1",
+            "SELECT COALESCE( \
+                 (SELECT aa.affiliate_id \
+                    FROM affiliate_attributions aa \
+                    JOIN users u ON u.tenant_id = $1 AND u.role = 'owner' \
+                   WHERE aa.person_email = lower(u.email) \
+                     AND aa.product = 'coreswift' \
+                   LIMIT 1), \
+                 (SELECT t.referred_by_affiliate_id FROM tenants t WHERE t.id = $1))",
         )
         .bind(credential_tenant)
         .fetch_optional(db)
