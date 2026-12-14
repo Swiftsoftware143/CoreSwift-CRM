@@ -360,12 +360,18 @@ function icRenderProviders() {
 // processors that PASSED, and the till could not be opened even with real keys pasted. These two
 // buttons are the missing half; they read the same routes the plan editor trusts.
 const IC_PROCESSORS = ['stripe', 'nmi', 'epi'];
+// THE SECOND RAIL IS TESTABLE TOO. PayPal holds its credentials in the same table and its rail is
+// proved the same way (a token exchange that moves no money), but it is NOT a plan's card processor:
+// "Make active for checkout" means something only for the three above, so PayPal gets the Test
+// connection button and no processor choice. Without this, an operator who pasted PayPal keys had no
+// way to prove them from the console at all (t_85e3eab3).
+const IC_TESTABLE = ['stripe', 'nmi', 'epi', 'paypal'];
 function icProcRow(key) {
   const proc = (IC.proc && Array.isArray(IC.proc.items)) ? IC.proc.items : [];
   return proc.find(i => i && i.provider === key) || null;
 }
 function icProcControls(p, k) {
-  if (!p || IC_PROCESSORS.indexOf(p.key) < 0) return '';
+  if (!p || IC_TESTABLE.indexOf(p.key) < 0) return '';
   const row = icProcRow(p.key);
   if (!k) {
     return '<div style="margin-top:8px;font-size:.74rem;color:var(--text-muted)">Paste the keys first — ' +
@@ -378,6 +384,21 @@ function icProcControls(p, k) {
         (row && row.tested_at ? ' · ' + escapeHtml(String(row.tested_at).slice(0, 10)) : '') + '</div>'
     : '<div style="margin-top:8px;font-size:.76rem;color:#b45309;font-weight:600">Not proved yet — press Test connection</div>' +
       (row && row.test_message ? '<div style="font-size:.72rem;color:var(--text-muted)">' + escapeHtml(row.test_message) + '</div>' : '');
+  const isCard = IC_PROCESSORS.indexOf(p.key) >= 0;
+  if (!isCard) {
+    // PayPal: prove the paste, choose nothing. The rail is offered at the till as soon as its keys
+    // and webhook id are saved, so there is no processor to make active.
+    return '<div style="margin-top:8px;font-size:.74rem;color:var(--text-muted)">' +
+        'The PayPal rail opens at the till once these keys and the webhook id are saved. ' +
+        'Test connection proves them without taking any money.</div>' +
+      (passed
+        ? '<div style="margin-top:8px;font-size:.76rem;color:#059669;font-weight:600">✓ Test connection passed' +
+            (row && row.tested_at ? ' · ' + escapeHtml(String(row.tested_at).slice(0, 10)) : '') + '</div>'
+        : '<div style="margin-top:8px;font-size:.76rem;color:#b45309;font-weight:600">Not proved yet — press Test connection</div>' +
+          (row && row.test_message ? '<div style="font-size:.72rem;color:var(--text-muted)">' + escapeHtml(row.test_message) + '</div>' : '')) +
+      '<button class="btn btn-secondary btn-xs btn-block" style="margin-top:6px" data-ic="provider-test" data-provider="' +
+        escapeHtmlAttr(p.key) + '">Test connection</button>';
+  }
   return state +
     '<button class="btn btn-secondary btn-xs btn-block" style="margin-top:6px" data-ic="provider-test" data-provider="' +
       escapeHtmlAttr(p.key) + '">Test connection</button>' +

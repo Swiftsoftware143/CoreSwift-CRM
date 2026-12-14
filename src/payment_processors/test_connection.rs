@@ -7,6 +7,8 @@
 //!   * NMI       — the read-only Query API (`POST /api/query.php`, `report_type=transaction`). No
 //!                 transaction is created; a bad key answers `<response>2</response>` + its own text.
 //!   * EPI       — Merchant360's `GET /me`, which echoes the key's merchant, scopes and mode.
+//!   * PayPal    — `POST /v1/oauth2/token` with the REST app's `client_id:client_secret`: proves the
+//!                 credential, creates no order, moves no money.
 //!
 //! A wrong key is not an error of this service: the provider's own refusal sentence is returned VERBATIM
 //! in `message`, with `ok: false`, so the console can show exactly what the provider said.
@@ -26,6 +28,7 @@ use uuid::Uuid;
 const DEFAULT_STRIPE_API: &str = "https://api.stripe.com";
 const DEFAULT_NMI_API: &str = "https://secure.nmi.com";
 const DEFAULT_EPI_API: &str = "https://www.merchant360.com/api/m360/v1";
+const DEFAULT_PAYPAL_API: &str = "https://api-m.paypal.com";
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Debug, Default)]
@@ -223,6 +226,91 @@ async fn stripe_test(slot: &Slot) -> Result<TestOutcome, AppError> {
     })
 }
 
+/// PayPal — a read-only token exchange. `POST /v1/oauth2/token` with the REST app's
+/// `client_id:client_secret` proves the credential: no order is created and no money moves. The
+/// rail's own order call lives in `adapters.rs`; this arm exists so an operator can prove a paste
+/// without selling anything, exactly like the three card processors.
+async fn paypal_test(slot: &Slot) -> Result<TestOutcome, AppError> {
+    let (id, secret) = match slot.api_key.split_once(':') {
+        Some((id, secret)) if !id.trim().is_empty() && !secret.trim().is_empty() => {
+            (id.trim().to_string(), secret.trim().to_string())
+        }
+        _ => {
+            return Ok(TestOutcome {
+                ok: false,
+                message: "PayPal needs the REST app's client id and secret, pasted as \
+                          client_id:client_secret — this slot has no colon in it, so nothing was \
+                          sent to PayPal."
+                    .to_string(),
+                ..Default::default()
+            })
+        }
+    };
+    let base = slot
+        .base_url
+        .clone()
+        .unwrap_or_else(|| DEFAULT_PAYPAL_API.to_string());
+    let url = format!("{}/v1/oauth2/token", base.trim_end_matches('/'));
+    let http = client()?;
+    let resp = match http
+        .post(&url)
+        .basic_auth(&id, Some(&secret))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .form(&[("grant_type", "client_credentials")])
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(TestOutcome {
+                ok: false,
+                message: format!("Could not reach PayPal to test this key ({e})."),
+                detail: Some(e.to_string()),
+                ..Default::default()
+            })
+        }
+    };
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+
+    if status.is_success() {
+        // The token is NEVER returned to the console — name the mode and stop.
+        let mode = if url.contains("sandbox") {
+            "sandbox"
+        } else {
+            "live"
+        };
+        return Ok(TestOutcome {
+            ok: true,
+            message: format!(
+                "PayPal accepted the client id and secret ({mode} mode). No charge was made."
+            ),
+            account: None,
+            mode: Some(mode.to_string()),
+            detail: None,
+            http_status: Some(status.as_u16()),
+        });
+    }
+
+    let provider_said = parsed
+        .get("error_description")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| json_message(&body))
+        .unwrap_or_else(|| format!("PayPal answered HTTP {}", status.as_u16()));
+    Ok(TestOutcome {
+        ok: false,
+        message: format!(
+            "PayPal refused these credentials: {}",
+            short(&provider_said, 240)
+        ),
+        detail: Some(short(&body, 400)),
+        http_status: Some(status.as_u16()),
+        ..Default::default()
+    })
+}
+
 async fn nmi_test(slot: &Slot) -> Result<TestOutcome, AppError> {
     let base = slot
         .base_url
@@ -363,9 +451,12 @@ pub async fn test_processor(
     crate::auth::middleware::require_account_admin(&c)?;
     let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let provider = provider.trim().to_ascii_lowercase();
-    if !slots::is_known(&provider) {
+    // `is_known_slot`, not `is_known`: PayPal holds its credentials in the same table and its rail
+    // must be testable too — refusing it here told an operator who had just pasted PayPal keys that
+    // "this app supports stripe, nmi and epi" (measured 2026-12-14, t_85e3eab3).
+    if !slots::is_known_slot(&provider) {
         return Err(AppError::NotFound(format!(
-            "No payment processor named '{}' — this app supports stripe, nmi and epi.",
+            "No payment processor named '{}' — this app supports stripe, nmi, epi and paypal.",
             provider
         )));
     }
@@ -385,7 +476,8 @@ pub async fn test_processor(
         "stripe" => stripe_test(&slot).await?,
         "nmi" => nmi_test(&slot).await?,
         "epi" => epi_test(&slot).await?,
-        _ => unreachable!("is_known narrowed the three"),
+        "paypal" => paypal_test(&slot).await?,
+        _ => unreachable!("is_known_slot narrowed the four"),
     };
 
     // The outcome, never the credential. PERSISTED as well as logged: the plan editor offers only the
