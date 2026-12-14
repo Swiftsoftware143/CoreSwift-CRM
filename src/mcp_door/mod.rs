@@ -186,6 +186,10 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
         state,
     );
     let registry = crate::communications::mcp::register(registry, state);
+    // The MAIL ASSISTANT as named tools (David 2026-12-13): ask across the whole mailbox or the
+    // ticket queue, who is waiting for a reply, and one instruction turned into a plan that runs
+    // once. Every call is forwarded to the console's own handler; there is no send step anywhere.
+    let registry = crate::ai::mcp::register(registry, state);
     let resolver = Arc::new(Resolver {
         state: state.clone(),
     });

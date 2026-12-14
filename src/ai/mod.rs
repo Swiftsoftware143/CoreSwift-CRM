@@ -15,6 +15,7 @@
 pub mod actions;
 pub mod engine;
 pub mod handlers;
+pub mod mcp;
 pub mod models;
 pub mod registry;
 pub mod router;
