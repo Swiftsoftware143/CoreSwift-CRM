@@ -78,6 +78,7 @@ pub mod lead_capture;
 pub mod lists;
 pub mod lists_internal;
 pub mod mail_compliance;
+pub mod mail_digest;
 pub mod mcp_door;
 /// The ONE merge-token vocabulary (kanban t_f88afff0). See `src/merge_tokens.rs`.
 pub mod merge_tokens;
@@ -1542,6 +1543,12 @@ pub fn build_router(state: AppState) -> Router {
         // own mount because the queue is channel-neutral (LinkedIn, blog, podcast, ads) and GLOBAL
         // — no contact id — which is exactly what the per-contact outreach drafts could not be.
         .nest("/api/agent-drafts", agent_drafts::router(state.clone()))
+        // WHAT STILL NEEDS A REPLY (roadmap idea 3): one read of the unanswered threads, computed from
+        // the stored mail rather than remembered. Beside the mail routes it describes.
+        .route(
+            "/api/mail/needs-reply",
+            axum::routing::get(mail_digest::needs_reply),
+        )
         .nest("/api/ai", ai::router(state.clone()))
         // Billing (plan tiers, feature toggles)
         .nest("/api/campaigns", campaigns::router(state.clone()))

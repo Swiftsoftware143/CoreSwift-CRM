@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CoreSwift Mail — Assistant Command Sheet</title>
+<style>
+  :root{
+    --bg:#f9fafb; --surface:#ffffff; --text:#1f2937; --muted:#6b7280; --border:#e5e7eb;
+    --brand:#1d4ed8; --brand-soft:#eff6ff; --ok:#059669; --warn:#d97706; --code-bg:#f3f4f6;
+  }
+  html[data-theme="dark"]{
+    --bg:#0b1220; --surface:#111a2b; --text:#e5e7eb; --muted:#94a3b8; --border:#1f2b3f;
+    --brand:#60a5fa; --brand-soft:#16233b; --ok:#34d399; --warn:#fbbf24; --code-bg:#0f1a2c;
+  }
+  html[data-theme="dark"]{color-scheme:dark}
+  html[data-theme="light"]{color-scheme:light}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.6}
+  header{background:linear-gradient(135deg,var(--brand),#1e3a8a);color:#fff;padding:28px 20px}
+  header h1{font-size:24px;margin-bottom:6px}
+  header p{opacity:.9;font-size:14px}
+  main{max-width:900px;margin:0 auto;padding:24px 18px 60px}
+  section{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px 20px;margin-bottom:16px}
+  h2{font-size:17px;margin-bottom:10px}
+  h3{font-size:14px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);margin:16px 0 6px}
+  p{margin-bottom:10px}
+  ul,ol{margin:0 0 10px 20px}
+  li{margin-bottom:6px}
+  code{background:var(--code-bg);padding:2px 6px;border-radius:5px;font-size:13px}
+  pre{background:var(--code-bg);border:1px solid var(--border);border-radius:9px;padding:12px;overflow:auto;font-size:13px;margin-bottom:10px}
+  pre code{background:none;padding:0}
+  table{width:100%;border-collapse:collapse;font-size:14px;margin-bottom:8px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+  th{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+  .tip{background:var(--brand-soft);border-left:3px solid var(--brand);padding:10px 14px;border-radius:8px;margin-bottom:10px;font-size:14px}
+  .warn{background:rgba(217,119,6,.12);border-left:3px solid var(--warn);padding:10px 14px;border-radius:8px;font-size:14px;margin-bottom:10px}
+  a{color:var(--brand)}
+</style>
+<script>
+  // Night and day, from the same cookie every other CoreSwift page uses.
+  (function(){
+    function fromCookie(){try{var m=document.cookie.match(/(?:^|;\s*)cs_theme=(dark|light)/);return m?m[1]:null;}catch(e){return null;}}
+    var t=fromCookie();
+    if(!t){try{t=localStorage.getItem('cs_theme');}catch(e){}}
+    if(!t){try{t=(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';}catch(e){t='light';}}
+    document.documentElement.setAttribute('data-theme',t);
+  })();
+</script>
+</head>
+<body>
+<header>
+  <h1>Assistant command sheet</h1>
+  <p>Everything the CoreSwift mail assistant can be asked, and everything it can do — in plain English.</p>
+</header>
+<main>
+
+<section>
+  <h2>What the assistant can see</h2>
+  <p>It reads <strong>only the mail stored in this account</strong> — never the wider internet, and never another customer's mail. Three settings decide what it looks at:</p>
+  <table>
+    <tr><th>Setting</th><th>What it does</th></tr>
+    <tr><td><strong>Look in</strong></td><td>Every folder by default. Pick one folder to look there only — including folders you made yourself, like <em>Invoices</em>.</td></tr>
+    <tr><td><strong>How far back</strong></td><td>Newest matches, or only the last 7 / 30 / 90 days, or the last year.</td></tr>
+    <tr><td><strong>The message picker</strong></td><td>Pick one message to ask about that message only, with its body in front of the model.</td></tr>
+  </table>
+  <div class="tip">When you ask a question without picking a message, the assistant searches <strong>the whole mailbox</strong> for the words in your question — so an invoice filed in a folder two years ago is still findable.</div>
+</section>
+
+<section>
+  <h2>Questions you can just type</h2>
+  <ul>
+    <li>“Everything about invoice 4021 since March.”</li>
+    <li>“Who mentioned the deposit this quarter?”</li>
+    <li>“What did the Palmetto rep ask for in the last 30 days?”</li>
+    <li>“Find the thread where they cancelled the order, and tell me where it stopped.”</li>
+    <li>“What does this message want from me, and what should I answer?” <span style="color:var(--muted)">(pick the message first)</span></li>
+    <li>“Write a reply to this message.” <span style="color:var(--muted)">(writes a draft into the reply box — it never sends)</span></li>
+  </ul>
+  <div class="warn">The assistant answers from <strong>excerpts</strong> it is given. If a question needs a whole message, ask it about that message directly rather than trusting a summary.</div>
+</section>
+
+<section>
+  <h2>Doing several things at once</h2>
+  <p>Pick a message, say what you want done, press <strong>Preview plan</strong>. The assistant writes the plan and shows it. <strong>Nothing is changed until you press Confirm.</strong></p>
+  <h3>What it can put in a plan</h3>
+  <table>
+    <tr><th>Step</th><th>Say something like</th></tr>
+    <tr><td>Create a folder</td><td>“make an Invoices folder”</td></tr>
+    <tr><td>File the message</td><td>“file this in Invoices”</td></tr>
+    <tr><td>Mark read / unread</td><td>“mark this unread so I come back to it”</td></tr>
+    <tr><td>Star it</td><td>“star this”</td></tr>
+    <tr><td>Open a ticket</td><td>“open a high priority ticket for this”</td></tr>
+    <tr><td>Assign the ticket</td><td>“and assign it to Sam”</td></tr>
+  </table>
+  <p>A combined instruction works: <code>file this in Invoices, open a ticket and assign it to Sam</code>.</p>
+  <h3>Rules it cannot break</h3>
+  <ul>
+    <li><strong>It never sends mail.</strong> There is no send step in the list at all.</li>
+    <li><strong>What you confirm is what it wrote.</strong> The browser sends only the plan's id, so an edited page cannot change the steps.</li>
+    <li><strong>A plan runs once.</strong> Pressing Confirm twice files once and opens one ticket, never two.</li>
+    <li><strong>Anything it cannot do is shown, not hidden.</strong> The steps it left out are listed with the reason.</li>
+  </ul>
+</section>
+
+<section>
+  <h2>Waiting for a reply</h2>
+  <p>The <strong>Waiting for a reply</strong> panel lists inbound messages from the last seven days that <strong>nobody has answered yet</strong>, grouped by the person waiting. Spam and trash are excluded, and a thread drops off the moment a reply is sent from this mailbox.</p>
+</section>
+
+<section>
+  <h2>The same things from the API</h2>
+  <p>Every screen has its API. Replace <code>$KEY</code> with an API key from <em>Settings → API keys</em>.</p>
+<h3>Ask across the whole mailbox</h3>
+<pre><code>curl -s https://app.coreswiftcrm.com/api/ai/assistant \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"question":"everything about invoice 4021 since March","since_days":365,"limit":25}'</code></pre>
+<h3>Ask inside one folder</h3>
+<pre><code>curl -s https://app.coreswiftcrm.com/api/ai/assistant \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"question":"any unpaid invoice","folders":["Invoices"],"limit":25}'</code></pre>
+<h3>Preview a multi-action plan (changes nothing)</h3>
+<pre><code>curl -s https://app.coreswiftcrm.com/api/ai/actions/preview \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"message_id":"&lt;message id&gt;","instruction":"file this in Invoices, open a ticket and assign it to Sam"}'</code></pre>
+<h3>Confirm and run it (once)</h3>
+<pre><code>curl -s https://app.coreswiftcrm.com/api/ai/actions/apply \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+  -d '{"plan_id":"&lt;plan id from the preview&gt;"}'</code></pre>
+<h3>What needs a reply</h3>
+<pre><code>curl -s "https://app.coreswiftcrm.com/api/mail/needs-reply?days=7" \
+  -H "Authorization: Bearer $KEY"</code></pre>
+<div class="tip">Agents reach the same capability through MCP: the assistant, the plan preview/apply pair and the needs-a-reply read are all on the machine door, so an agent and a human do the same things the same way.</div>
+</section>
+
+<section>
+  <h2>Where to make folders</h2>
+  <p>Folders are created in <strong>Mail → Inbox</strong> (the folder rail) or by asking for one in a plan (“make an Invoices folder”). The assistant offers your real folders in its <strong>Look in</strong> menu the moment they exist — a folder it cannot find is refused by name rather than silently widened to everything.</p>
+</section>
+
+</main>
+</body>
+</html>

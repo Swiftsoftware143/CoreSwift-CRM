@@ -146,10 +146,24 @@ pub struct CampaignSegment {
 /// would then repeat as fact.
 #[derive(Debug, Deserialize)]
 pub struct AssistantRequest {
-    /// The message to answer about. Absent means "the inbox as a whole".
+    /// The message to answer about. Absent means "search the account's whole mailbox".
     pub message_id: Option<Uuid>,
     pub question: String,
     /// `answer` (default) answers the question; `draft_reply` writes a reply the human may send.
     /// Either way nothing is sent: the only sender in the product is `POST /private-email/...`.
     pub mode: Option<String>,
+    /// THE WHOLE MAILBOX, NOT JUST THE INBOX (David 2026-12-13: "the AI should be able to look at my
+    /// whole message box but we should create folders ... and then it should be able to look in the
+    /// folders not just the main inbox"). `folders` narrows the search to the named folders — the
+    /// console sends the user's choice, and an empty list means every folder. A name that matches no
+    /// folder is a REFUSAL, never silently widened to everything, because "I searched Invoices" and
+    /// "I searched everything" are different answers to the same question.
+    pub folders: Option<Vec<String>>,
+    /// Words to look for in the subject, sender or body. Absent means "the newest messages".
+    pub query: Option<String>,
+    /// How far back to look, in days. Absent means the newest `limit` messages.
+    pub since_days: Option<i64>,
+    /// How many messages to put in front of the model. Capped at 50 so one question cannot pull the
+    /// whole mailbox into a paid call.
+    pub limit: Option<i64>,
 }

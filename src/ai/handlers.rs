@@ -827,14 +827,180 @@ pub async fn assistant(
             };
         }
         None => {
-            let rows = sqlx::query(
-                "SELECT subject, from_address, from_name, received_at
-                   FROM private_email_messages
-                  WHERE tenant_id = $1 AND (folder = 'inbox' OR folder LIKE 'inbox/%')
-                  ORDER BY received_at DESC
-                  LIMIT 10",
+            // WHOLE-MAILBOX RETRIEVAL (David 2026-12-13: "the AI should be able to look at my whole
+            // message box but we should create folders ... and then it should be able to look in the
+            // folders not just the main inbox"). The old arm read the ten newest INBOX messages, so a
+            // question about an invoice filed in a folder — or about anything older than the last ten
+            // arrivals — could only be answered with silence or an invention. Now: every folder by
+            // default, optionally narrowed to named folders, optionally filtered by words and by how
+            // far back to look, with a snippet of each match so the model can attribute what it says.
+            let limit = r.limit.unwrap_or(25).clamp(1, 50);
+            let requested: Vec<String> = r
+                .folders
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| f.trim().to_string())
+                .filter(|f| !f.is_empty())
+                .collect();
+
+            // The folders this account actually has: the four the system owns plus every row the user
+            // created. A requested name that matches none is REFUSED below rather than widened, because
+            // "I searched Invoices" and "I searched everything" are different claims to make to an owner.
+            let owned: Vec<String> = sqlx::query_scalar(
+                "SELECT name FROM private_email_folders WHERE tenant_id = $1 ORDER BY name",
             )
             .bind(tid)
+            .fetch_all(&s.db)
+            .await
+            .map_err(AppError::Database)?;
+            let mut available: Vec<String> =
+                vec!["inbox".into(), "sent".into(), "spam".into(), "trash".into()];
+            for name in owned {
+                if !available.iter().any(|a| a.eq_ignore_ascii_case(&name)) {
+                    available.push(name);
+                }
+            }
+
+            // LIKE patterns per requested folder, so asking for a folder also covers its children.
+            let mut patterns: Option<Vec<String>> = None;
+            if !requested.is_empty() {
+                let mut pats = Vec::new();
+                for want in &requested {
+                    let hit = available
+                        .iter()
+                        .find(|a| a.eq_ignore_ascii_case(want))
+                        .cloned();
+                    let Some(name) = hit else {
+                        return Err(AppError::Validation(format!(
+                            "There is no \"{want}\" folder in this mailbox. Folders here: {}.",
+                            available.join(", ")
+                        )));
+                    };
+                    pats.push(name.clone());
+                    pats.push(format!("{name}/%"));
+                }
+                patterns = Some(pats);
+            }
+
+            // WHAT TO LOOK FOR. An explicit `query` is used as given. When the caller only asked a
+            // QUESTION ("everything about invoice 4021 since March"), the search terms are taken OUT OF
+            // THE QUESTION — otherwise "the newest 25 messages" would be the answer to every question and
+            // the whole-mailbox promise would be a claim rather than a behaviour. Question words and words
+            // shorter than four characters are dropped because they match everything.
+            const STOPWORDS: &[&str] = &[
+                "what",
+                "when",
+                "where",
+                "which",
+                "who",
+                "whom",
+                "whose",
+                "why",
+                "how",
+                "did",
+                "does",
+                "was",
+                "were",
+                "has",
+                "have",
+                "had",
+                "the",
+                "and",
+                "for",
+                "from",
+                "with",
+                "that",
+                "this",
+                "these",
+                "those",
+                "about",
+                "anything",
+                "anyone",
+                "everything",
+                "someone",
+                "please",
+                "tell",
+                "show",
+                "find",
+                "give",
+                "there",
+                "their",
+                "them",
+                "they",
+                "into",
+                "over",
+                "under",
+                "than",
+                "then",
+                "some",
+                "much",
+                "many",
+                "last",
+                "next",
+                "says",
+                "said",
+                "email",
+                "mail",
+                "messages",
+                "message",
+                "latest",
+                "recent",
+                "regarding",
+                "want",
+            ];
+            let raw_terms: Vec<String> =
+                match r.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+                    Some(q) => q.split_whitespace().map(str::to_string).collect(),
+                    None => question
+                        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                        .filter(|w| w.chars().count() >= 4)
+                        .filter(|w| !STOPWORDS.contains(&w.to_lowercase().as_str()))
+                        .map(str::to_string)
+                        .collect(),
+                };
+            // Escape the LIKE metacharacters, so typing "50%" asks for that text instead of turning the
+            // search into a wildcard that matches the whole mailbox and is then summarised as an answer.
+            // The backslash is LIKE's own default escape character, so no ESCAPE clause is needed — and a
+            // hand-written ESCAPE clause is exactly how a two-character escape string got in here.
+            let mut needles: Option<Vec<String>> = None;
+            if !raw_terms.is_empty() {
+                let mut pats: Vec<String> = Vec::new();
+                for term in raw_terms.iter().take(8) {
+                    let escaped = term
+                        .replace('\\', "\\\\")
+                        .replace('%', "\\%")
+                        .replace('_', "\\_");
+                    let pat = format!("%{escaped}%");
+                    if !pats.contains(&pat) {
+                        pats.push(pat);
+                    }
+                }
+                needles = Some(pats);
+            }
+            let since = r
+                .since_days
+                .filter(|d| *d > 0)
+                .map(|d| chrono::Utc::now() - chrono::Duration::days(d.min(3650)));
+
+            let rows = sqlx::query(
+                "SELECT folder, subject, from_address, from_name, received_at, \
+                        left(coalesce(body_plain, snippet, ''), 500) AS excerpt \
+                   FROM private_email_messages \
+                  WHERE tenant_id = $1 \
+                    AND ($2::text[] IS NULL OR folder LIKE ANY($2)) \
+                    AND ($3::timestamptz IS NULL OR received_at >= $3) \
+                    AND ($4::text[] IS NULL OR subject ILIKE ANY($4) \
+                         OR from_address ILIKE ANY($4) \
+                         OR coalesce(body_plain, '') ILIKE ANY($4)) \
+                  ORDER BY received_at DESC \
+                  LIMIT $5",
+            )
+            .bind(tid)
+            .bind(patterns.clone())
+            .bind(since)
+            .bind(needles.clone())
+            .bind(limit)
             .fetch_all(&s.db)
             .await
             .map_err(AppError::Database)?;
@@ -843,16 +1009,26 @@ pub async fn assistant(
                 .await
                 .map_err(AppError::Database)?;
 
+            let searched = if requested.is_empty() {
+                "every folder".to_string()
+            } else {
+                format!("the folder(s): {}", requested.join(", "))
+            };
+
             let mut listed = String::new();
             for row in &rows {
+                let folder: String = row.try_get("folder").unwrap_or_default();
                 let subject: String = row.try_get("subject").unwrap_or_default();
                 let from_address: String = row.try_get("from_address").unwrap_or_default();
                 let from_name: Option<String> = row.try_get("from_name").ok();
                 let received_at: chrono::DateTime<chrono::Utc> = row
                     .try_get("received_at")
                     .unwrap_or_else(|_| chrono::Utc::now());
+                let excerpt: String = row.try_get("excerpt").unwrap_or_default();
+                let excerpt = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
                 listed.push_str(&format!(
-                    "- {} — {} — {}\n",
+                    "- [{}] {} — {} — {}\n  {}\n",
+                    folder,
                     received_at.format("%Y-%m-%d %H:%M"),
                     if subject.trim().is_empty() {
                         "(no subject)"
@@ -862,27 +1038,36 @@ pub async fn assistant(
                     match from_name.as_deref() {
                         Some(n) if !n.trim().is_empty() => n.trim().to_string(),
                         _ => from_address,
+                    },
+                    if excerpt.is_empty() {
+                        "(no text stored for this message)"
+                    } else {
+                        excerpt.as_str()
                     }
                 ));
             }
             // A model handed an empty list will answer anyway; say so instead of letting it fill the
-            // silence with a plausible-sounding inbox.
+            // silence with a plausible-sounding mailbox.
             let listed = if listed.trim().is_empty() {
-                "(there are no messages in the inbox)".to_string()
+                format!("(no stored message matched this question in {searched})")
             } else {
                 listed
             };
 
-            context.insert("kind".into(), json!("inbox"));
+            context.insert("kind".into(), json!("mailbox"));
             context.insert("messages_read".into(), json!(rows.len()));
             context.insert("folders".into(), json!(counts.summary_sentence()));
+            context.insert("searched".into(), json!(searched));
 
             user_prompt = format!(
-                "The owner's question: {}\n\nFolder counts right now: {}\n\n\
-                 The ten newest inbox messages (sender, subject, arrival — bodies are not supplied \
-                 in this answer mode; open a message and ask about it for its text):\n{}",
-                question,
+                "The owner's question: {question}\n\nFolder counts right now: {}\n\n\
+                 The {} newest stored message(s) matching this question, searched across {}, listed as \
+                 folder, arrival, subject, sender and the first 500 characters of the body. The bodies \
+                 are EXCERPTS, not whole messages: if the answer needs more of one message, say which \
+                 one to open instead of guessing at what it says.\n\n{}",
                 counts.summary_sentence(),
+                rows.len(),
+                searched,
                 listed
             );
         }

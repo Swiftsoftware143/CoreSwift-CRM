@@ -62,7 +62,18 @@ async function sendChat() {
   const pending = log ? log.lastChild : null;
   try {
     const body = { question: msg };
-    if (messageId) body.message_id = messageId;
+    if (messageId) {
+      body.message_id = messageId;
+    } else {
+      // WHOLE MAILBOX, NOT JUST THE INBOX (David 2026-12-13). The scope controls say where to look;
+      // an empty folder list means every folder, which is the default because a question about an
+      // invoice filed in a folder must not be answered with "I only read the inbox".
+      const scope = document.getElementById('aiScopeFolder');
+      const days = document.getElementById('aiScopeDays');
+      if (scope && scope.value) body.folders = [scope.value];
+      if (days && days.value) body.since_days = parseInt(days.value, 10) || undefined;
+      body.limit = 25;
+    }
     const d = await API.post('/ai/assistant', body);
     if (pending && pending.parentNode) pending.parentNode.removeChild(pending);
     aiChatBubble('AI Assistant', escapeHtml(d && d.answer ? d.answer : '(no answer)'));
@@ -268,17 +279,52 @@ function aiShell() {
       '<div id="aiChatLog" style="max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:2px"></div>' +
       '<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">' +
         '<select id="aiChatMsg" style="max-width:320px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary);font:inherit">' +
-          '<option value="">The whole inbox (ten newest messages)</option>' +
+          '<option value="">The whole mailbox (search every folder)</option>' +
         '</select>' +
         '<input type="text" id="chatInput" placeholder="e.g. Did anyone ask for a refund this week?"' +
           ' style="flex:1;min-width:220px;padding:9px 12px;border:1px solid var(--border);border-radius:9px;font:inherit"' +
           ' onkeydown="if(event.key===&#39;Enter&#39;){sendChat()}">' +
         '<button class="btn btn-primary" id="aiChatSend" onclick="sendChat()">Ask</button>' +
       '</div>' +
+      // WHERE TO LOOK: the whole mailbox by default, one folder on request, and a window of time.
+      // These are sent with the question, so "search everything" is what actually happens rather
+      // than a promise printed under a box that only ever read the ten newest inbox messages.
+      '<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+        '<label style="font-size:13px;color:var(--text-secondary)">Look in</label>' +
+        '<select id="aiScopeFolder" style="padding:7px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary);max-width:220px">' +
+          '<option value="">Every folder</option>' +
+        '</select>' +
+        '<select id="aiScopeDays" style="padding:7px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary)">' +
+          '<option value="">Newest matches, any date</option>' +
+          '<option value="7">Last 7 days</option>' +
+          '<option value="30" selected>Last 30 days</option>' +
+          '<option value="90">Last 90 days</option>' +
+          '<option value="365">Last year</option>' +
+        '</select>' +
+        '<button class="btn btn-secondary btn-sm" onclick="aiOpenCommandSheet()">📖 What can I ask?</button>' +
+      '</div>' +
       '<div style="margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
         '<button class="btn btn-secondary btn-sm" onclick="aiDraftReply()">✍ Draft a reply to the selected message</button>' +
         '<span id="aiChatNote" style="font-size:13px;color:var(--text-secondary)"></span>' +
       '</div>', '') +
+    // ONE INSTRUCTION, SEVERAL ACTIONS (roadmap idea 2). Preview writes nothing: it stores a checked
+    // plan on the server and shows it. Confirm runs THAT plan once — the browser never sends the steps
+    // back, so a tampered page cannot change what gets written. No step here can send mail.
+    card('⚡ Do several things at once',
+      '<p style="color:var(--text-secondary);margin:0 0 10px">Pick a message, say what you want done, and the assistant writes a plan first. Nothing is changed until you press Confirm.</p>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<select id="aiActionMsg" style="max-width:320px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary)">' +
+          '<option value="">Pick the message…</option>' +
+        '</select>' +
+        '<input type="text" id="aiActionInstruction" placeholder="e.g. file this in Invoices, open a ticket and assign it to Sam"' +
+          ' style="flex:1;min-width:260px;padding:9px 12px;border:1px solid var(--border);border-radius:9px;font:inherit"' +
+          ' onkeydown="if(event.key===&#39;Enter&#39;){aiPreviewActions()}">' +
+        '<button class="btn btn-primary" id="aiActionPreview" onclick="aiPreviewActions()">Preview plan</button>' +
+      '</div>' +
+      '<div id="aiActionPlan" style="margin-top:10px"></div>' +
+      '<div id="aiActionNote" style="margin-top:8px;font-size:13px;color:var(--text-secondary)"></div>', '') +
+    // WHAT STILL NEEDS A REPLY (roadmap idea 3): the unanswered threads, measured from stored mail.
+    '<div id="aiNeedsReply"></div>' +
     '<div id="aiBody"><div class="loading-wrap"><div class="spinner"></div> Scoring your contacts...</div></div>' +
     '<div id="aiResult"></div>' +
     '<br><div id="aiRecommend"></div>';
@@ -288,13 +334,15 @@ function aiShell() {
 // an account with no AI provider key is told so in words, instead of typing into a box that would
 // only refuse (and NO provider is called to say it).
 async function loadAiChatPanel() {
+  aiLoadScopes();
+  loadNeedsReply();
   try {
     const d = await API.get('/private-email/messages?folder=inbox&limit=20');
     const sel = document.getElementById('aiChatMsg');
     const rows = (d && d.messages) || [];
     if (sel && rows.length) {
       const keep = sel.value;
-      sel.innerHTML = '<option value="">The whole inbox (ten newest messages)</option>' +
+      sel.innerHTML = '<option value="">The whole mailbox (search every folder)</option>' +
         rows.map(function (m) {
           const label = (m.subject || '(no subject)') + ' — ' + (m.from_name || m.from_address || 'unknown sender');
           return '<option value="' + String(m.id).replace(/"/g, '&quot;') + '">' + escapeHtml(label) + '</option>';
@@ -479,6 +527,155 @@ function aiSentences(action, d) {
   }
   return p('The assistant answered; open the raw answer below for the details.');
 }
+
+// ── Whole-mailbox scopes, multi-action plans and the needs-a-reply digest (2026-12-13) ──────────
+// Three surfaces, one idea: the mail the account already stores is worth more than a list of the
+// newest ten. Every call here goes to a route that reads THIS account's rows only.
+
+// The folder picker is filled from the mailboxes' own folder list, so "Look in Invoices" is a folder
+// that exists. A failure here leaves "Every folder" alone — the assistant still works.
+window.aiLoadScopes = async function () {
+  try {
+    const d = await API.get('/private-email/folders');
+    const rows = (d && (d.folders || d)) || [];
+    const sel = document.getElementById('aiScopeFolder');
+    const act = document.getElementById('aiActionMsg');
+    if (sel) {
+      const keep = sel.value;
+      sel.innerHTML = '<option value="">Every folder</option>' +
+        rows.map(function (f) {
+          const name = f.path || f.name || '';
+          if (!name || name.indexOf('inbox/') === 0) {
+            // A child folder is offered by its path so the server's folder filter matches exactly.
+            return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>';
+          }
+          return '<option value="' + escapeHtml(name) + '">' + escapeHtml(name) + '</option>';
+        }).join('');
+      if (keep) sel.value = keep;
+    }
+  } catch (_) { /* keep "Every folder" */ }
+  try {
+    const d = await API.get('/private-email/messages?folder=inbox&limit=30');
+    const rows = (d && d.messages) || [];
+    const act = document.getElementById('aiActionMsg');
+    if (act) {
+      const keep = act.value;
+      act.innerHTML = '<option value="">Pick the message…</option>' +
+        rows.map(function (m) {
+          const label = (m.subject || '(no subject)') + ' — ' + (m.from_name || m.from_address || 'unknown sender');
+          return '<option value="' + String(m.id).replace(/"/g, '&quot;') + '">' + escapeHtml(label) + '</option>';
+        }).join('');
+      if (keep) act.value = keep;
+    }
+  } catch (_) {}
+};
+
+// PREVIEW: ask the server for a plan. Nothing is written by this call.
+window.aiPreviewActions = async function () {
+  const sel = document.getElementById('aiActionMsg');
+  const box = document.getElementById('aiActionInstruction');
+  const out = document.getElementById('aiActionPlan');
+  const note = document.getElementById('aiActionNote');
+  const btn = document.getElementById('aiActionPreview');
+  const id = sel && sel.value ? sel.value : '';
+  const instruction = box ? box.value.trim() : '';
+  if (!id) { if (note) note.textContent = 'Pick the message these actions apply to first.'; return; }
+  if (!instruction) { if (note) note.textContent = 'Say what you want done — for example "file this in Invoices and open a ticket".'; return; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Planning…'; }
+  if (note) note.textContent = 'Working out a plan…';
+  if (out) out.innerHTML = '';
+  try {
+    const d = await API.post('/ai/actions/preview', { message_id: id, instruction: instruction });
+    const steps = (d && d.steps) || [];
+    const refused = (d && d.refused) || [];
+    if (out) {
+      out.innerHTML = '<div style="border:1px solid var(--border);border-radius:10px;padding:12px">' +
+        '<div style="font-weight:600;margin-bottom:8px">This plan will:</div>' +
+        steps.map(function (s, i) {
+          return '<div style="display:flex;gap:8px;margin-bottom:6px"><span style="opacity:.6">' + (i + 1) + '.</span><span>' +
+            escapeHtml(s.says || s.op) + '</span></div>';
+        }).join('') +
+        (refused.length
+          ? '<div style="margin-top:10px;padding:10px;border-radius:8px;background:rgba(245,158,11,.12)">' +
+            '<div style="font-weight:600;margin-bottom:4px">Left out of the plan:</div>' +
+            refused.map(function (r) { return '<div style="font-size:13px">• ' + escapeHtml(r.reason || 'not supported') + '</div>'; }).join('') +
+            '</div>'
+          : '') +
+        '<div style="margin-top:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+          '<button class="btn btn-primary btn-sm" onclick="aiApplyActions(\'' + String(d.plan_id) + '\')">Confirm — run this plan</button>' +
+          '<button class="btn btn-secondary btn-sm" onclick="document.getElementById(\'aiActionPlan\').innerHTML=\'\'">Cancel</button>' +
+          '<span style="font-size:13px;color:var(--text-secondary)">Nothing has been changed yet.</span>' +
+        '</div>' +
+      '</div>';
+    }
+    if (note) note.textContent = '';
+  } catch (e) {
+    if (note) note.textContent = fail(e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Preview plan'; }
+  }
+};
+
+// CONFIRM: run the stored plan by id. The steps are NOT sent from here — the server runs the plan it
+// wrote, which is what makes a tampered page harmless. Pressing twice is a no-op, not a second ticket.
+window.aiApplyActions = async function (planId) {
+  const out = document.getElementById('aiActionPlan');
+  const note = document.getElementById('aiActionNote');
+  if (note) note.textContent = 'Running the plan…';
+  try {
+    const d = await API.post('/ai/actions/apply', { plan_id: planId });
+    const done = (d && d.applied) || [];
+    const failed = (d && d.failed) || [];
+    if (out) {
+      out.innerHTML = '<div style="border:1px solid var(--border);border-radius:10px;padding:12px">' +
+        '<div style="font-weight:600;margin-bottom:8px">' + escapeHtml((d && d.message) || 'Done.') + '</div>' +
+        done.map(function (s) { return '<div style="font-size:13px">✓ ' + escapeHtml(s.op) + (s.folder ? ' → ' + escapeHtml(s.folder) : '') + (s.ticket_id ? ' (ticket opened)' : '') + '</div>'; }).join('') +
+        failed.map(function (s) { return '<div style="font-size:13px;color:#f59e0b">• ' + escapeHtml(s.op) + ': ' + escapeHtml(s.error) + '</div>'; }).join('') +
+      '</div>';
+    }
+    if (note) note.textContent = '';
+    // The inbox and the folder list both changed; repaint them so the screen matches the rows.
+    if (typeof window.peReload === 'function') { try { window.peReload(); } catch (_) {} }
+    aiLoadScopes();
+    loadNeedsReply();
+  } catch (e) {
+    if (note) note.textContent = fail(e);
+  }
+};
+
+// WHAT STILL NEEDS A REPLY: inbound mail nobody has answered, grouped by the person waiting.
+window.loadNeedsReply = async function () {
+  const host = document.getElementById('aiNeedsReply');
+  if (!host) return;
+  let d;
+  try {
+    d = await API.get('/mail/needs-reply?days=7');
+  } catch (e) {
+    host.innerHTML = '';
+    return;
+  }
+  const threads = (d && d.threads) || [];
+  const count = (d && d.waiting_messages) || 0;
+  host.innerHTML = card('⏳ Waiting for a reply',
+    (count === 0
+      ? '<p style="margin:0;color:var(--text-secondary)">' + escapeHtml((d && d.empty_means) || 'Nobody is waiting on a reply this week.') + '</p>'
+      : '<p style="margin:0 0 10px;color:var(--text-secondary)">' + count + ' message(s) from ' + threads.length +
+        ' sender(s) in the last 7 days have no reply from this mailbox.</p>' +
+        '<table class="data-table"><thead><tr><th>Who is waiting</th><th>Messages</th><th>Oldest waiting</th><th>What about</th></tr></thead><tbody>' +
+        threads.map(function (t) {
+          return '<tr><td>' + escapeHtml(t.from_name || t.from_address) + '</td>' +
+            '<td>' + (t.waiting_messages || 0) + '</td>' +
+            '<td>' + escapeHtml(String(t.last_waiting || '').slice(0, 16).replace('T', ' ')) + '</td>' +
+            '<td>' + escapeHtml((t.subjects || []).join(' · ')) + '</td></tr>';
+        }).join('') +
+        '</tbody></table>') +
+    '<div style="margin-top:8px;font-size:12px;color:var(--text-muted)">' + escapeHtml((d && d.how_this_is_measured) || '') + '</div>', '');
+};
+
+// The command sheet, served next to the console so it can be read without a login.
+window.aiOpenCommandSheet = function () {
+  window.open('/help/assistant-commands.html', '_blank');
+};
 
 // ── registrations (MENU already carries `ai-assistant` and `bookings`) ──────
 TAB_RENDERERS['ai-assistant'] = aiShell;
