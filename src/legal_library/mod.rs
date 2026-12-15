@@ -36,7 +36,7 @@ use crate::AppState;
 
 /// The document kinds every account starts with, in the order the console lists them. A new kind
 /// is a free-text `doc_key` (no enum migration for a new document kind — fleet standard §1).
-pub const DOC_KINDS: [(&str, &str); 10] = [
+pub const DOC_KINDS: [(&str, &str); 11] = [
     ("campaign_rules", "Campaign rules & terms"),
     ("privacy_policy", "Privacy policy"),
     ("reward_terms", "Reward terms"),
@@ -45,6 +45,7 @@ pub const DOC_KINDS: [(&str, &str); 10] = [
     ("email_footer", "Email footer legal text"),
     ("landing_footer", "Landing page footer"),
     ("consent_banner", "Consent banner"),
+    ("cookie_categories", "Cookie categories"),
     ("affiliate_disclosure", "Affiliate disclosure"),
     ("gdpr", "GDPR & data rights"),
 ];
@@ -139,6 +140,12 @@ pub const SAMPLE_DOCS: &[SampleDoc] = &[
         doc_key: "consent_banner",
         title: "Consent banner",
         body: "We use cookies and similar tools to keep this site working and to understand how it is used. Choose Accept to allow all, or Reject to allow only what is needed. You can change your choice at any time. See our privacy policy for details.",
+        ack_line: None,
+    },
+    SampleDoc {
+        doc_key: "cookie_categories",
+        title: "Cookie categories",
+        body: "Necessary (always on)\nPreferences\nAnalytics\nMarketing",
         ack_line: None,
     },
     SampleDoc {
@@ -1314,9 +1321,29 @@ pub async fn consent_banner_html(
     if d.body.trim().is_empty() {
         return Ok(String::new());
     }
+    // Cookie settings live under Legal with the banner text (David fleet rule 2026-12-15): the
+    // account's own cookie categories are read through the same resolver and printed in the banner
+    // — one category per line, editable per account, never a value hard-coded in this template.
+    let cats = resolve_doc(db, tenant_id, "cookie_categories", overrides, true).await?;
+    let cats_html: String = cats
+        .body
+        .lines()
+        .map(|l| esc(l.trim()))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" &middot; ");
+    let cats_line = if cats_html.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div id=\"csConsentCategories\" style=\"max-width:720px;width:100%;text-align:center;opacity:.85\">Cookie categories: {}</div>",
+            cats_html
+        )
+    };
     Ok(format!(
-        r#"<div id="csConsentBanner" role="region" aria-label="Cookie consent" style="position:fixed;left:0;right:0;bottom:0;background:#111827;color:#fff;padding:14px 16px;font-size:13px;line-height:1.5;z-index:60;display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:center"><span style="max-width:720px">{}</span><button type="button" id="csConsentAccept" style="width:auto;margin:0;padding:8px 14px;border-radius:8px;background:#4f46e5;color:#fff;border:0;font-weight:600;cursor:pointer">Accept</button><button type="button" id="csConsentReject" style="width:auto;margin:0;padding:8px 14px;border-radius:8px;background:#374151;color:#fff;border:0;font-weight:600;cursor:pointer">Reject</button></div><script>(function(){{var KEY='cs_consent_banner';var b=document.getElementById('csConsentBanner');if(localStorage.getItem(KEY)){{b.style.display='none';}}function done(v){{localStorage.setItem(KEY,v);b.style.display='none';}}document.getElementById('csConsentAccept').addEventListener('click',function(){{done('accepted');}});document.getElementById('csConsentReject').addEventListener('click',function(){{done('rejected');}});}})();</script>"#,
-        esc(d.body.trim())
+        r#"<div id="csConsentBanner" role="region" aria-label="Cookie consent" style="position:fixed;left:0;right:0;bottom:0;background:#111827;color:#fff;padding:14px 16px;font-size:13px;line-height:1.5;z-index:60;display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:center"><span style="max-width:720px">{}</span>{}<button type="button" id="csConsentAccept" style="width:auto;margin:0;padding:8px 14px;border-radius:8px;background:#4f46e5;color:#fff;border:0;font-weight:600;cursor:pointer">Accept</button><button type="button" id="csConsentReject" style="width:auto;margin:0;padding:8px 14px;border-radius:8px;background:#374151;color:#fff;border:0;font-weight:600;cursor:pointer">Reject</button></div><script>(function(){{var KEY='cs_consent_banner';var b=document.getElementById('csConsentBanner');if(localStorage.getItem(KEY)){{b.style.display='none';}}function done(v){{localStorage.setItem(KEY,v);b.style.display='none';}}document.getElementById('csConsentAccept').addEventListener('click',function(){{done('accepted');}});document.getElementById('csConsentReject').addEventListener('click',function(){{done('rejected');}});}})();</script>"#,
+        esc(d.body.trim()),
+        cats_line
     ))
 }
 
