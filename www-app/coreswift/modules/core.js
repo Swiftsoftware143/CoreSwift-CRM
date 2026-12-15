@@ -835,6 +835,15 @@ const MENU = [
     { id:'checklists', icon:'✅', label:'Checklists' },
     { id:'round-robin', icon:'🔄', label:'Round Robin' }
   ]},
+  // LIBRARY — a TOP-LEVEL section, not an Admin-screen tab (David fleet rule, 2026-12-15):
+  // "Legal Library is a NEW TOP-LEVEL LIBRARY SECTION in the console menu, with Legal as a sub-tab
+  // inside it". Each app keeps only the library tabs that APPLY to it: this app's library material
+  // is the per-account legal text (campaign rules, privacy policy, reward terms, contact terms,
+  // acknowledgement lines, GDPR text and the cookie-consent banner) — Legal is the one tab; Rewards
+  // belongs to IncentiveSwift and workbooks to Mission Control, so they are not copied here.
+  { type:'group', icon:'📚', label:'Library', children:[
+    { id:'legal-library', icon:'⚖️', label:'Legal' }
+  ]},
   // (MCP used to sit here, directly above Settings. Owner ruling 2026-11-21 moved it to the BOTTOM
   // of the user's own menu — see BOTTOM_MENU below and docs/fleet-mcp-screen-design-spec.md.)
 ];
@@ -900,12 +909,9 @@ const SETTINGS_MENU = [
   // migration 181 and no console screen called any of it. It sits with the account's OWN
   // settings because the suppression list is PER ACCOUNT (one customer's opt-out must never
   // silence another customer's mail to the same human).
-  { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' },
-  // THE LEGAL LIBRARY (David fleet standard, 2026-12-15): store the legal text ONCE per account
-  // and let every campaign and lead-capture form inherit it, with a per-item override only where
-  // the wording really differs. Sits with Branding / Business Profile because it is the same kind
-  // of setup: say it once, every surface uses it.
-  { id:'legal-library', icon:'⚖️', label:'Legal Library' }
+  { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' }
+  // THE LEGAL LIBRARY lives in the TOP-LEVEL LIBRARY section (MENU above), not here: David's fleet
+  // rule 2026-12-15 made Library its own top-level section with Legal as a sub-tab.
 ];
 
 const ADMIN_MENU = [
