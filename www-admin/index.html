@@ -122,13 +122,6 @@ a:hover{color:var(--accent-hover)}
    filter box, no new data: it hides the entries that do not match, expands the groups that
    hold a match, and restores the exact view you had when the box is cleared. Purely local —
    nothing is fetched, nothing is saved. */
-/* ===== SIDEBAR MODE SWITCHER (David fleet rule, 2026-12-15) ===== */
-.mode-switch{display:flex;gap:4px;padding:10px 12px 2px;flex-shrink:0}
-.mode-switch .mode-btn{flex:1;padding:7px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text-secondary);font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;white-space:nowrap}
-.mode-switch .mode-btn.active{background:var(--accent);border-color:var(--accent);color:#fff}
-.mode-switch .mode-btn:hover{color:var(--text-primary)}
-.sidebar.collapsed .mode-switch{display:none}
-.nav-empty-note{padding:8px 20px 12px;font-size:.76rem;line-height:1.45;color:var(--text-muted);white-space:normal}
 .sidebar-search-wrap{padding:8px 12px 4px}
 .sidebar-search{width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text-primary);font-size:13px;font-family:inherit}
 .sidebar-search::placeholder{color:var(--text-secondary,#64748b)}
@@ -271,7 +264,6 @@ tr:hover td{background:var(--bg-hover)}
   .sidebar .nav-text,.sidebar .nav-arrow,.sidebar .sidebar-brand-text,.sidebar .nav-group-label{display:none!important}
   .sidebar .nav-item{justify-content:center;padding:10px 0}
   .sidebar .nav-icon{margin-right:0;font-size:1.2rem}
-  .sidebar .mode-switch{display:none!important}
   .sidebar .collapse-btn{display:none}
   .main-wrap,.main-wrap.expanded{margin-left:var(--sidebar-collapsed)!important}
   /* HEADER (measured 2026-12-04 at 360x844 on admin.coreswiftcrm.com): .header-right ran to x=412
@@ -431,7 +423,6 @@ tr:hover td{background:var(--bg-hover)}
       <span class="sidebar-logo">🏢</span>
       <span class="sidebar-brand sidebar-brand-text">CoreSwift CRM</span>
     </div>
-    <div id="consoleModeSwitch" class="mode-switch" style="display:none" role="group" aria-label="Console mode"></div>
     <div class="sidebar-search-wrap">
       <input id="sidebarSearch" class="sidebar-search" type="search" autocomplete="off"
              placeholder="Find a screen…  /" aria-label="Filter the sidebar screens"
@@ -535,6 +526,7 @@ tr:hover td{background:var(--bg-hover)}
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
+<script src="/modules/console-nav.min.js?v=aae161b8eb"></script>
 <script src="/modules/core.min.js?v=f320a83fb7"></script>
 <script src="/modules/tickets.min.js?v=1d57ff589a"></script>
 <script src="/modules/features-plans.min.js?v=00a647ab44"></script>
