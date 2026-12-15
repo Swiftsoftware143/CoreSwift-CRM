@@ -11,7 +11,7 @@
 const LEGAL_LIB = { documents: [], is_portfolio: false, items: [] };
 
 TAB_RENDERERS['legal-library'] = function legalLibraryRenderer() {
-  return pageHeader('Legal Library',
+  return pageHeader('Legal',
       'Write your legal text once. Every campaign and lead-capture form inherits it; override only the item that needs different wording.',
       '<button class="btn btn-secondary btn-sm" onclick="legalLibLoad()">\u21bb Reload</button>') +
     '<div id="legalLibPortfolioNote" style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)"></div>' +

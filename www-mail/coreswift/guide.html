@@ -567,11 +567,36 @@
     <p>Your sidebar is a flat list in three labelled sections, so every screen is one click away and nothing hides inside a collapsing folder:</p>
     <ul>
       <li><strong>Overview (daily)</strong> — Dashboard, Contacts, Companies, Deals, Pipelines &amp; Deals, Tasks, Support Tickets, Calendar, Bookings, Private Email, Messages, Notifications and the AI Assistant.</li>
-      <li><strong>Workspace &amp; Brand</strong> — Campaigns, Lists, Analytics, Rules, Tags, Lead Scoring, Checklists, Round Robin, Tracked Links, Industry Dashboards, Possible Duplicates, Email Branding, Do not mail, Telnyx SMS/Voice and the Communications Log.</li>
+      <li><strong>Workspace &amp; Brand</strong> — Campaigns, Lists, Analytics, Rules, Tags, Lead Scoring, Library (one module with a row of tabs — Legal is the first tab, then Email templates, Message templates, Signatures, Knowledge base, Training, Playbooks and Checklists), Round Robin, Tracked Links, Industry Dashboards, Possible Duplicates, Email Branding, Do not mail, Telnyx SMS/Voice and the Communications Log.</li>
       <li><strong>Developer &amp; Account</strong> — Integration Center, AI Tools (MCP) and Plans &amp; Billing.</li>
     </ul>
     <p>Your profile, sign-out and Plans &amp; Billing shortcuts live in the avatar menu at the <strong>top right</strong>, not in the sidebar. Every tab opens at the <strong>top of the page</strong>, so switching screens from halfway down a long table starts you at the top of the new screen.</p>
     <p><strong>If your account is a platform administrator</strong> a two-button switch sits at the top of the sidebar — <strong>My Workspace</strong> | <strong>Admin</strong> — and each mode shows only its own menu. A regular account never sees the switch and never sees an admin entry.</p>
+  </div>
+
+  <h2 class="sec-title"><span class="sec-num">📚</span> The Library &mdash; one module, eight tabs</h2>
+  <div class="card">
+    <h3>What the Library is</h3>
+    <p><strong>Library</strong> is one module in your workspace sidebar for the things the workspace writes once and reuses. Open it: the page header says <strong>Library</strong>, and a row of tabs runs across the top. <strong>Legal</strong> is the first tab &mdash; it is a tab of the Library, not the name of the module. Nothing is a placeholder: each tab is a real screen backed by its own saved data.</p>
+    <ul>
+      <li><strong>Legal</strong> &mdash; your account&rsquo;s legal text: terms, privacy policy, the acknowledgement lines, the SMS legal line, and the cookie / consent wording.</li>
+      <li><strong>Email templates</strong> &mdash; reusable email bodies with placeholders that fill in per recipient.</li>
+      <li><strong>Message templates</strong> &mdash; the lifecycle template library and the event inbox (SMS / message wording).</li>
+      <li><strong>Signatures</strong> &mdash; your named signatures: text, an optional logo and an optional P.S. line.</li>
+      <li><strong>Knowledge base</strong> &mdash; help articles and saved answers.</li>
+      <li><strong>Training</strong> &mdash; the CoreSwift course, lesson by lesson.</li>
+      <li><strong>Playbooks</strong> &mdash; versioned definitions of a sequence.</li>
+      <li><strong>Checklists</strong> &mdash; checklist templates and running instances.</li>
+    </ul>
+    <p>These eight screens used to have their own sidebar lines; they are tabs of Library now, so each screen has one entry. An old bookmark, link or keyboard shortcut that named one of the seven content screens opens the Library on that tab.</p>
+    <h3>Change the legal text once and see it everywhere</h3>
+    <ol>
+      <li>Open <strong>Library &rarr; Legal</strong> and write (or edit) the document &mdash; its title, its legal text and the acknowledgement line. Tick <strong>Published</strong> and press <strong>Save</strong>.</li>
+      <li>Nothing else needs editing. Every campaign and lead-capture form inherits your account default, and every surface &mdash; public forms, email footers, the SMS legal line, landing-page footers, the consent banner, checkout lines and campaign terms &mdash; reads that same stored document when it is shown or sent, so the new text appears everywhere with no redeploy.</li>
+      <li>When one lead-capture form or campaign needs different wording, pick it under <strong>Override for one item</strong>, write the item-only text and press <strong>Save override</strong>. <strong>Use account default</strong> returns that item to the default without changing the default or any other item.</li>
+      <li>Surfaces work the same way: choose a surface (email footer, SMS legal line, consent banner, and the rest) and set its own wording only if that one surface must differ; otherwise it keeps reading the account document.</li>
+    </ol>
+    <p class="config-desc">On a public form the reader sees the wording at the point of use &mdash; a pop-up over the page, or a plain link to one shared legal page per document kind for an admin / portfolio account. Cookie categories and the banner text are stored with the cookie and consent document on the Legal tab and printed on the public consent banner.</p>
   </div>
 
   <h2 class="sec-title"><span class="sec-num">🔌</span> The Integration Center — connecting the services you use</h2>
@@ -991,7 +1016,7 @@
 
   <div class="card">
     <h3>Marketing Group Overview</h3>
-    <p>Contains <strong>Campaigns</strong>, <strong>Templates</strong>, <strong>Playbooks</strong>, <strong>Broadcast</strong>, <strong>Lists</strong> and <strong>Analytics</strong>. Expand it by clicking <strong>Marketing</strong> in the sidebar.</p>
+    <p>Contains <strong>Campaigns</strong>, <strong>Broadcast</strong>, <strong>Lists</strong> and <strong>Analytics</strong>. <strong>Message templates</strong> and <strong>Playbooks</strong> are tabs of the <strong>Library</strong> module. Expand it by clicking <strong>Marketing</strong> in the sidebar.</p>
   </div>
 
   <div class="card">
@@ -1003,9 +1028,9 @@
 
   <div class="card">
     <h3>Templates, playbooks and the event inbox</h3>
-    <p><strong>Marketing &gt; Templates</strong> (also reached from Automation) is your library: 27 lifecycle sequences, from a new lead&rsquo;s welcome to a 90-day win-back, grouped into category rows you can rename. Every template has a stable code (MKT-01 &hellip; MKT-27) and an editable name, category and steps. Your plan decides what you can install: a brand-new account arrives with its plan&rsquo;s templates already installed as <strong>drafts</strong> &mdash; nothing is armed and nothing is sent until you activate a sequence yourself. A template from a higher tier is refused with the pack and your plan named, and the screen shows &ldquo;X of Y used&rdquo; because sequence count is part of the plan (paused and archived sequences do not count).</p>
+    <p><strong>Library &rarr; Message templates</strong> (also reached from Automation) is your library: 27 lifecycle sequences, from a new lead&rsquo;s welcome to a 90-day win-back, grouped into category rows you can rename. Every template has a stable code (MKT-01 &hellip; MKT-27) and an editable name, category and steps. Your plan decides what you can install: a brand-new account arrives with its plan&rsquo;s templates already installed as <strong>drafts</strong> &mdash; nothing is armed and nothing is sent until you activate a sequence yourself. A template from a higher tier is refused with the pack and your plan named, and the screen shows &ldquo;X of Y used&rdquo; because sequence count is part of the plan (paused and archived sequences do not count).</p>
     <p>A <strong>[AMBER: &hellip;]</strong> field is a place only you can fill in (your city, an offer end date). A sequence that still carries one cannot be activated; the refusal names the marker and the step it sits in. Merge tokens such as <code>{{contact.first_name}}</code> are different: a field the product knows renders its fallback when it is empty, and a token it does not know never reaches the mail.</p>
-    <p><strong>Playbooks</strong> have their own screen, <strong>Marketing &gt; Playbooks</strong>. A playbook is a versioned definition of a sequence &mdash; the goal, who it applies to, the steps in order (send, wait, check a condition, A/B test, end) with a delay and where each one goes next, and the mandatory stop conditions. <strong>+ New playbook</strong> writes one: name it, say the goal in one sentence, say in your own words who it applies to, add the steps in order and at least one reason to stop (they replied, they opted out). <strong>Open</strong> shows the steps, the stop conditions and every version the playbook has had; <strong>Save a new version</strong> adds one and never overwrites the old, so a run can always be read against the plan it used. A graph that loops back on itself is refused at save with the loop named (s1 &rarr; s2 &rarr; s1), a name already used is refused by that name, and your plan decides how many playbooks you can keep.</p>
+    <p><strong>Playbooks</strong> are a tab of the Library module: <strong>Library &rarr; Playbooks</strong>. A playbook is a versioned definition of a sequence &mdash; the goal, who it applies to, the steps in order (send, wait, check a condition, A/B test, end) with a delay and where each one goes next, and the mandatory stop conditions. <strong>+ New playbook</strong> writes one: name it, say the goal in one sentence, say in your own words who it applies to, add the steps in order and at least one reason to stop (they replied, they opted out). <strong>Open</strong> shows the steps, the stop conditions and every version the playbook has had; <strong>Save a new version</strong> adds one and never overwrites the old, so a run can always be read against the plan it used. A graph that loops back on itself is refused at save with the loop named (s1 &rarr; s2 &rarr; s1), a name already used is refused by that name, and your plan decides how many playbooks you can keep.</p>
     <p><strong>The event inbox</strong> takes one canonical event through three doors: a paste-in snippet for your site (click an element marked <code>data-cs-event</code>), a native integration (a provider&rsquo;s order or cart event is mapped for you), and a server-side call with your API key. A purchase stops every active sequence for that person; an event can also start a sequence whose trigger names it. The panel lists the recent events and has a test button for each door.</p>
     <p class="config-desc">Press <strong>Install</strong> to put a template into your account as a draft, then make the wording yours and activate it when you are ready to send.</p>
   </div>
@@ -1043,8 +1068,8 @@
     <p><strong>Wait</strong> is minutes, hours or days. The step is queued and never runs early.</p>
     <p><strong>Only if</strong> is the useful one: tick <em>they have not replied</em> and the step is skipped for anyone who answered in the meantime. A reply counts when it arrives from the contact's own address; our own outgoing mail never counts as a reply.</p>
     <p><strong>Draft or live.</strong> <em>Save as draft</em> keeps a rule that you can read and edit but that never fires, shown as <em>Draft</em> in the list. <em>Save &amp; activate</em> is the only control that arms a rule. <strong>Pause</strong> on a live rule stops it at once and cancels anything already waiting on it; <strong>Resume</strong> starts it watching again from that moment, and a step cancelled while paused never goes out.</p>
-  <h3>Checklists</h3>
-    <p>Define checklist templates with stages for onboarding and process management. Each stage has an order, title, optional message template reference, and delay in hours. View instances and track progress.</p>
+  <h3>Checklists &mdash; the Library&rsquo;s &ldquo;Checklists&rdquo; tab</h3>
+    <p>Checklists are a tab of the Library module: open <strong>Library &rarr; Checklists</strong>. Define checklist templates with stages for onboarding and process management. Each stage has an order, title, optional message template reference, and delay in hours. View instances and track progress.</p>
     <p class="config-desc">Press <strong>Start</strong> on a checklist for a client and its stages appear with the next one due; each stage is ticked off as the work is done, and the client sees their own progress.</p>
   </div>
 </section>
@@ -1184,10 +1209,10 @@
     &mdash; Billing, Getting started, whatever you name &mdash; shows the most-read answers, has its own search, and each article has a
     <strong>&ldquo;did this answer it?&rdquo;</strong> vote. Beneath it sits the same Support chat, so if the answer is not there they can talk to a
     person without leaving the page.</p>
-    <p>Sections are managed on the Knowledge Base screen, and every article can be filed into one. An article with no section still publishes and
+    <p>Sections are managed on the <strong>Library &rarr; Knowledge base</strong> tab, and every article can be filed into one. An article with no section still publishes and
     still searches &mdash; deleting a section leaves its articles uncategorised rather than deleting them with it.</p>
     <h3>Saved answers — the same question, answered once</h3>
-    <p>The same question fifty times should cost one answer. <strong>Saved answers</strong> live on the Knowledge Base page: a title, the text, and an
+    <p>The same question fifty times should cost one answer. <strong>Saved answers</strong> live on the <strong>Library &rarr; Knowledge base</strong> tab: a title, the text, and an
     optional shortcut such as <code>/refund</code>. In a ticket, pick one from the list above the reply box and the text is inserted already filled in
     for that ticket &mdash; the client's first name, the ticket reference, your name and the business name, from the placeholders
     <code>{{contact.first_name}}</code>, <code>{{ticket.number}}</code>, <code>{{agent.first_name}}</code> and <code>{{site.name}}</code>.</p>
@@ -1202,8 +1227,8 @@
     <p>Both move the conversation rather than copying it, so a client's words exist in exactly one place at every moment.</p>
     <h3>When a request should not be there at all</h3>
     <p>Some rows are not support work: a spam form, a test of your own widget, the same request pasted twice. Open the ticket and choose <strong>Delete&hellip;</strong> &mdash; you are asked once, and then the request, its whole thread and the bell notice that announced it are removed together, for good. Merging is the answer when the conversation is real and belongs elsewhere; deleting is for what should never have been in the queue. There is no undo, so a real client&rsquo;s request is better closed than deleted.</p>
-    <h3>Knowledge Base — write the answer once</h3>
-    <p><strong>Knowledge Base</strong> holds the answers to the questions your clients keep asking. Each article has a title, which becomes its address,
+    <h3>Knowledge base — write the answer once</h3>
+    <p>The <strong>Library &rarr; Knowledge base</strong> tab holds the answers to the questions your clients keep asking. Each article has a title, which becomes its address,
     and a plain-language answer. Two switches decide who can read it: <strong>Status</strong> (a draft is invisible to everyone but you) and
     <strong>Who can read it</strong> &mdash; <em>Clients</em> means it appears in the widget's search, <em>Team only</em> means it never leaves the
     console, at any status. A team-only article is knowledge for making a decision, not a page.</p>
@@ -1474,7 +1499,7 @@
 
   <div class="card">
     <h3>Directory Onboarding</h3>
-    <p>There is no Directory Onboarding screen. Checklist instances (entity, stage, progress, start date) are rendered on the <strong>Checklists</strong> screen under <strong>Workflow</strong> and read through <code>Directory Onboarding</code>.</p>
+    <p>There is no Directory Onboarding screen. Checklist instances (entity, stage, progress, start date) are rendered on the <strong>Library &rarr; Checklists</strong> tab and read through <code>Directory Onboarding</code>.</p>
     
   </div>
 
@@ -1486,8 +1511,8 @@
 
   <div class="card">
     <h3>Message Templates</h3>
-    <p>Create reusable message templates for email and SMS communications. Each template has a name, channel, subject and body. Manage them in the console under <strong>Communication &gt; Email Templates</strong>.</p>
-    <p class="config-desc">Open <strong>Communication → Email Templates</strong> to edit the wording. The merge-field menu beside the body lists what you can drop in, and the next send uses your new text.</p>
+    <p>Create reusable message templates for email and SMS communications. Each template has a name, channel, subject and body. Manage them in the console under <strong>Library &rarr; Email templates</strong>.</p>
+    <p class="config-desc">Open <strong>Library → Email templates</strong> to edit the wording. The merge-field menu beside the body lists what you can drop in, and the next send uses your new text.</p>
   </div>
 
   <div class="card">
@@ -2201,7 +2226,7 @@ charged. Saving keys and pressing <strong>Use for checkout</strong> is all that 
 <li>The acknowledgement sentence shown beside <strong>Send my answers</strong> is the business&rsquo;s own line from its legal library. If it asks you to agree, sending the form records that you agreed to that wording.</li>
 <li>If the business is an admin or portfolio account, the same choice is a plain link to one shared legal page per document kind (for example <code>/legal/privacy_policy</code>) instead of a pop-up.</li>
 <li>You never see another account&rsquo;s wording: every public form resolves its own account&rsquo;s published legal text.</li>
-<li>The same library feeds the email footer, the SMS legal line, the landing-page footer, the consent banner and campaign terms at send/request time. The cookie banner also prints the business&rsquo;s own cookie categories (edited with its cookie text under <strong>Library &rarr; Legal</strong>). Change your account default once and every surface shows the new text with no redeploy; a surface can carry its own override in the console&rsquo;s Legal Library.</li>
+<li>The same library feeds the email footer, the SMS legal line, the landing-page footer, the consent banner and campaign terms at send/request time. The cookie banner also prints the business&rsquo;s own cookie categories (edited with its cookie text under <strong>Library &rarr; Legal</strong>). Change your account default once on the Library &rarr; Legal tab and every surface shows the new text with no redeploy; a surface can carry its own override there too.</li>
 </ul>
 </section>
 
@@ -2495,8 +2520,8 @@ once.</p>
 <p><strong>The colour is checked for shape AND readability.</strong> A value that is not a six-digit hex is refused when you save, and ignored when a page draws it &mdash; so a stray rule can never become a broken page. A colour that cannot carry a readable label, or a text colour too close to its background, is also refused in words (with the measured contrast) before anything is stored: this is a booking page, and an unreadable button is a lost sale, not a style choice.</p>
 <p><strong>Business Profile &mdash; the one record every message reads.</strong> Open <strong>Business Profile</strong> in the account menu and fill your legal and trading name, address, phone, website, support email, sender name and title, calendar link, review link and socials once. Nothing else stores a company phone: a signature, an email, a broadcast, an automation and an AI draft all read these values through merge tokens, so changing the phone here changes every message &mdash; there is no second place to edit. Required fields (business name, address, phone, website) are marked; the optional ones (logo, socials, review and calendar links, support email, sender title) can be added later, and a line whose only value is empty is left out instead of printing a dangling label.</p>
 <p><strong>Merge tokens, never retyped values.</strong> Write <code>{{business.phone}}</code>, <code>{{business.website}}</code>, <code>{{business.facebook}}</code>, <code>{{contact.first_name}}</code> or <code>{{sender.name}}</code> and each message fills itself for its recipient; the editor lists the whole catalogue and highlights what it will fill. A token the catalogue does not know is reported as unresolved rather than mailed as literal braces.</p>
-<p><strong>Your signature library.</strong> Open <strong>Signatures</strong> to keep any number of named signatures: text, an optional logo and an optional P.S. line for marketing (put your socials there &mdash; the links stay clickable and are tracked per recipient). One signature is the workspace default: the inbox appends it at send, and a broadcast uses it unless you pick another in the composer, which shows a live preview. Every automation and every sequence can pick its own signature, so two automations can sign differently. A signature is added when the message is <em>sent</em>, never into the draft you typed &mdash; changing it never rewrites a message already written.</p>
-<p><strong>A different signature for each automation.</strong> In <strong>Automation</strong>, open a rule, open its email step and choose a signature in the <strong>Signature</strong> picker &mdash; the booking reminder can sign as the desk while the review request signs as the owner. The chain is fixed and readable: an automation&rsquo;s own choice wins, a broadcast uses the choice you make for that send, and everything else uses the workspace default. The picker lists the library by name, the same names the <strong>Signatures</strong> screen shows.</p><p><strong>Links that tag the person who clicks.</strong> Open <strong>Tracked links</strong> to add a destination and the tag or tags a click should apply &mdash; for example <em>Interest: MissedCall Responder</em> for a service page, or <em>Visited: Instagram</em> for a social profile. Every web link in a message you send &mdash; an email, a broadcast, an automation, and the P.S. line of a signature &mdash; is rewritten for that one recipient, so the click is recorded against the right contact and the page still opens normally. A click records the event, applies the tags and then continues to the page; a tag that starts a tag-triggered automation starts it once, so a second click does not enrol the same person twice. <strong>Unsubscribe and preference links are never wrapped</strong>, and the redirect carries no name, email address or other personal detail &mdash; only an unguessable code.</p>
+<p><strong>Your signature library.</strong> Open <strong>Library &rarr; Signatures</strong> to keep any number of named signatures: text, an optional logo and an optional P.S. line for marketing (put your socials there &mdash; the links stay clickable and are tracked per recipient). One signature is the workspace default: the inbox appends it at send, and a broadcast uses it unless you pick another in the composer, which shows a live preview. Every automation and every sequence can pick its own signature, so two automations can sign differently. A signature is added when the message is <em>sent</em>, never into the draft you typed &mdash; changing it never rewrites a message already written.</p>
+<p><strong>A different signature for each automation.</strong> In <strong>Automation</strong>, open a rule, open its email step and choose a signature in the <strong>Signature</strong> picker &mdash; the booking reminder can sign as the desk while the review request signs as the owner. The chain is fixed and readable: an automation&rsquo;s own choice wins, a broadcast uses the choice you make for that send, and everything else uses the workspace default. The picker lists the library by name, the same names the <strong>Library &rarr; Signatures</strong> tab shows.</p><p><strong>Links that tag the person who clicks.</strong> Open <strong>Tracked links</strong> to add a destination and the tag or tags a click should apply &mdash; for example <em>Interest: MissedCall Responder</em> for a service page, or <em>Visited: Instagram</em> for a social profile. Every web link in a message you send &mdash; an email, a broadcast, an automation, and the P.S. line of a signature &mdash; is rewritten for that one recipient, so the click is recorded against the right contact and the page still opens normally. A click records the event, applies the tags and then continues to the page; a tag that starts a tag-triggered automation starts it once, so a second click does not enrol the same person twice. <strong>Unsubscribe and preference links are never wrapped</strong>, and the redirect carries no name, email address or other personal detail &mdash; only an unguessable code.</p>
 <p><strong>Per address, if you want.</strong> In the mail client press <strong>Signature</strong> and choose, for one address: use the account signature, write its own wording (a blank field falls back to the account value for that field), or send without a signature &mdash; useful for a no-reply address. Every other address keeps following the account signature.</p>
 <p><strong>Leave it off one message.</strong> The compose window shows the signature under the message with an <strong>Include the signature on this message</strong> box already ticked. Untick it and that one message &mdash; or that one reply &mdash; goes without the signature. Nothing is saved, so the next message starts signed again.</p>
 <p><strong>Changing or deleting the logo never breaks mail you already sent.</strong> The logo travels inside each message rather than being fetched from a link, so a message sent last month still shows the logo it was sent with even after the logo is replaced or removed. New messages use the new logo immediately.</p>
@@ -2845,7 +2870,7 @@ hover, instead of failing when you press it.</li>
   <h2 class="sec-title"><span class="sec-num">25</span> Training &mdash; the CoreSwift course</h2>
   <div class="card">
     <h3>Your lessons, and why the link is short</h3>
-    <p>The <strong>Training</strong> tab lists your CoreSwift course, lesson by lesson, with the length of each one and how far you have watched. Every paid plan includes the library; on Free, the tab names the plan that unlocks it instead of showing an empty screen.</p>
+    <p>The <strong>Library &rarr; Training</strong> tab lists your CoreSwift course, lesson by lesson, with the length of each one and how far you have watched. Every paid plan includes the library; on Free, the tab names the plan that unlocks it instead of showing an empty screen.</p>
     <p>The videos are not on a public web address. When you press a lesson, the app makes a link that works for <strong>three minutes</strong> and plays that one video &mdash; nobody can forward that link to someone else and have it keep working, because it is made for your signed-in account and it expires. If you pause long enough for the link to run out, the player asks for a fresh one by itself and carries on from the same second; if a second attempt fails, close the lesson and open it again.</p>
     <h3>Coming back to where you stopped</h3>
     <p>The app saves your position every fifteen seconds while a lesson plays, and when you pause or finish it. It keeps the <strong>furthest point you reached</strong>, so rewinding to check something never erases that you watched the lesson. Opening a lesson again after a break continues from that point, and a finished lesson is ticked.</p>

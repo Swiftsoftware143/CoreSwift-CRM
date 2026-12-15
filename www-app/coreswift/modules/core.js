@@ -672,10 +672,19 @@ function showApp() {
   // The id is captured BEFORE the first switchTab: switchTab now keeps the address bar in step, so
   // it rewrites the query string and would erase ?tab= before it was ever read (measured 2026-12-08).
   let wantedTab = null;
-  try { wantedTab = new URLSearchParams(window.location.search).get('tab'); } catch (_) {}
+  let wantedLibraryTab = null;
+  try {
+    const q = new URLSearchParams(window.location.search);
+    wantedTab = q.get('tab');
+    wantedLibraryTab = q.get('library');
+  } catch (_) {}
   switchTab('dashboard');
   try {
     const known = [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU, ...BOTTOM_MENU].flatMap(it => it.type === 'group' && it.children ? it.children.map(c => c.id) : [it.id]);
+    // The screens that moved into the Library module keep their old ids as deep links — a link
+    // that names one opens Library on that tab. A Library link may also name the tab itself.
+    if (typeof LIBRARY_TABS !== 'undefined') LIBRARY_TABS.forEach(function (t) { if (known.indexOf(t.id) < 0) known.push(t.id); });
+    if (wantedLibraryTab && typeof libraryValidTab === 'function' && libraryValidTab(wantedLibraryTab)) STATE.libraryTab = wantedLibraryTab;
     if (wantedTab && known.indexOf(wantedTab) >= 0) switchTab(wantedTab);
   } catch (_) { /* a malformed query string must never block the console */ }
   checkPlan();
@@ -760,16 +769,9 @@ const MENU = [
   ]},
   { type:'group', icon:'📣', label:'Marketing', children:[
     { id:'campaigns', icon:'📢', label:'Campaigns' },
-    // TEMPLATES (kanban t_cf475ea4): the lifecycle library and the canonical event inbox. Its own
-    // tab because it is a library, not one campaign; reached from Automation too.
-    { id:'templates', icon:'🗂️', label:'Templates' },
-    // PLAYBOOKS (measured 2026-12-09): `src/playbooks/` shipped a complete, plan-gated, versioned
-    // definition store — list, read, create, append-a-version, a cycle check that refuses a loop by
-    // naming it — and NOTHING in this console ever called it (GET /api/playbooks answered an empty
-    // list for the operator's own workspace, and there was no way for a customer to write one). A
-    // backend route with no UI is a defect. The tab sits beside Templates because both are libraries
-    // a campaign is built from.
-    { id:'playbooks', icon:'📘', label:'Playbooks' },
+    // TEMPLATES (Message templates) and PLAYBOOKS moved into the LIBRARY module's tabs
+    // (David, 2026-12-15): they are typed-once content, so their standalone sidebar lines are
+    // gone — one entry per screen, no duplicate nav.
     // The entry MUST carry an icon: the sidebar paints `<span class="nav-icon">${it.icon}</span>`
     // for every entry, so a child without one rendered the literal word `undefined` beside
     // "Broadcast" on every customer's console (measured live 2026-11-27).
@@ -783,7 +785,7 @@ const MENU = [
     { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' }
   ]},
   { type:'group', icon:'💬', label:'Communication', children:[
-    { id:'email-templates', icon:'✉️', label:'Email Templates' },
+    // Email Templates is the LIBRARY module's "Email templates" tab now (David, 2026-12-15).
     { id:'messages', icon:'💬', label:'Messages' },
     { id:'notifications', icon:'🔔', label:'Notifications' },
     { id:'telnyx', icon:'📱', label:'Telnyx SMS/Voice' },
@@ -807,11 +809,8 @@ const MENU = [
   // of the same story: Agent acts on a record inside its limits, Approvals is where a HUMAN decides
   // whether what an agent wrote ever leaves the building.
   { id:'approvals', icon:'📥', label:'Approvals' },
-  { id:'knowledge', icon:'📚', label:'Knowledge Base' },
-  // The CoreSwift course (kanban t_98a8cc86): the customer half of the private-bucket training
-  // library. Every paid plan includes it; a Free workspace sees the entry with an Upgrade badge and
-  // the screen's own sentence when opened.
-  { id:'training', icon:'🎓', label:'Training' },
+  // Knowledge Base and Training are the LIBRARY module's "Knowledge base" and "Training" tabs now
+  // (David, 2026-12-15). The Content screen keeps its own plan gate inside the tab.
   { type:'group', icon:'📬', label:'Inbox', children:[
     { id:'inbox', icon:'📬', label:'Shared Inbox' },
     // The settings half of private email: the domains you send from (with their catch-all switch,
@@ -832,18 +831,16 @@ const MENU = [
   // console, so objects, fields and records were reachable only with a hand-made token or an agent.
   { id:'custom-objects', icon:'🧱', label:'Custom Objects' },
   { type:'group', icon:'🔄', label:'Workflow', children:[
-    { id:'checklists', icon:'✅', label:'Checklists' },
+    // Checklists is the LIBRARY module's "Checklists" tab now (David, 2026-12-15).
     { id:'round-robin', icon:'🔄', label:'Round Robin' }
   ]},
-  // LIBRARY — a TOP-LEVEL section, not an Admin-screen tab (David fleet rule, 2026-12-15):
-  // "Legal Library is a NEW TOP-LEVEL LIBRARY SECTION in the console menu, with Legal as a sub-tab
-  // inside it". Each app keeps only the library tabs that APPLY to it: this app's library material
-  // is the per-account legal text (campaign rules, privacy policy, reward terms, contact terms,
-  // acknowledgement lines, GDPR text and the cookie-consent banner) — Legal is the one tab; Rewards
-  // belongs to IncentiveSwift and workbooks to Mission Control, so they are not copied here.
-  { type:'group', icon:'📚', label:'Library', children:[
-    { id:'legal-library', icon:'⚖️', label:'Legal' }
-  ]},
+  // LIBRARY — ONE module and ONE sidebar entry (David, 2026-12-15): the nav says "Library", the
+  // page header says "Library", and Legal is the FIRST tab of the row across the top — not the
+  // name of the module. The seven content screens this app already had (Email templates, Message
+  // templates, Signatures, Knowledge base, Training, Playbooks, Checklists) are tabs of this same
+  // module, and their old standalone sidebar lines are removed (one entry per screen). See
+  // modules/library.js for the tab strip and the per-tab screens.
+  { id:'library', icon:'📚', label:'Library' },
   // (MCP used to sit here, directly above Settings. Owner ruling 2026-11-21 moved it to the BOTTOM
   // of the user's own menu — see BOTTOM_MENU below and docs/fleet-mcp-screen-design-spec.md.)
 ];
@@ -897,21 +894,18 @@ const SETTINGS_MENU = [
   // ONE branding record per workspace (David, 2026-11-30). Every surface reads it: the client
   // portal sign-in page, the portal, the booking page, transactional email and invoices.
   { id:'branding', icon:'🎨', label:'Branding' },
-  // THE BUSINESS PROFILE + THE SIGNATURE LIBRARY (kanban t_f88afff0, David 2026-12-08). The profile
-  // is the ONE record every merge field reads (name, address, phone, website, logo, sender, links);
-  // the signature library is where a signature is written once and used by the inbox, a broadcast or
-  // a single automation. Both sit beside Branding because they are the same kind of setup: say it
-  // once, every surface uses it.
+  // THE BUSINESS PROFILE (kanban t_f88afff0, David, 2026-12-08). The profile is the ONE record
+  // every merge field reads (name, address, phone, website, logo, sender, links). The SIGNATURE
+  // LIBRARY moved into the LIBRARY module's "Signatures" tab (David, 2026-12-15): it is typed-once
+  // content, so its standalone sidebar line is gone.
   { id:'business-profile', icon:'🏢', label:'Business Profile' },
-  { id:'signatures', icon:'✍️', label:'Signatures' },
   // Mail compliance (kanban t_bec0f198): the delivery evidence, the per-account do-not-mail
   // list, its remove arm and the two CSV downloads. The API has shipped all of it since
   // migration 181 and no console screen called any of it. It sits with the account's OWN
   // settings because the suppression list is PER ACCOUNT (one customer's opt-out must never
   // silence another customer's mail to the same human).
   { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' }
-  // THE LEGAL LIBRARY lives in the TOP-LEVEL LIBRARY section (MENU above), not here: David's fleet
-  // rule 2026-12-15 made Library its own top-level section with Legal as a sub-tab.
+  // THE LIBRARY module is a top-level entry in MENU above (Legal is its first tab).
 ];
 
 const ADMIN_MENU = [
@@ -1084,8 +1078,17 @@ function toggleGroup(gid) {
 }
 
 function switchTab(tabId) {
+  // The seven content screens are tabs of the Library module now (David, 2026-12-15): an old
+  // sidebar id, shortcut, bookmark or link that names one opens Library on that tab instead of
+  // landing on a dead id.
+  if (typeof libraryLegacyAlias === 'function') {
+    var libTab = libraryLegacyAlias(tabId);
+    if (libTab) { STATE.libraryTab = libTab; tabId = 'library'; }
+  }
   STATE.activeTab = tabId;
-  document.getElementById('pageTitle').textContent = getTabLabel(tabId);
+  const tabLabel = getTabLabel(tabId);
+  document.getElementById('pageTitle').textContent = tabLabel;
+  document.title = tabLabel + ' · CoreSwift CRM';
   // Update sidebar active
   document.querySelectorAll('.nav-item[data-tab]').forEach(el => {
     el.classList.toggle('active', el.dataset.tab === tabId);
@@ -1103,7 +1106,8 @@ function switchTab(tabId) {
   } catch (_) { /* an address-bar update must never break a screen switch */ }
   // Tell the inline guide which console screen is now open. The tab switch changes no path and no
   // hash, so the widget cannot follow it on its own — it needs this forced key (fleet standard).
-  if (window.inlineGuidePage) window.inlineGuidePage(tabId);
+  // Inside the Library module the guide follows the open TAB, not just the module frame.
+  if (window.inlineGuidePage) window.inlineGuidePage((tabId === 'library' && typeof libraryGuideKey === 'function') ? libraryGuideKey() : tabId);
   // Close user menu
   document.getElementById('userMenu').classList.remove('show');
 }

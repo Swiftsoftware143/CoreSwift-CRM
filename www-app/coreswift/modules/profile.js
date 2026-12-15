@@ -958,7 +958,7 @@ document.addEventListener('click', e => {
     r: { desc: 'g r  → Rules', tab: 'rules' },
     t: { desc: 'g t  → Tags', tab: 'tags' },
     s: { desc: 'g s  → Lead Scoring', tab: 'lead-scoring' },
-    e: { desc: 'g e  → Email Templates', tab: 'email-templates' },
+    e: { desc: 'g e  → Library · Email templates', tab: 'email-templates' },
     i: { desc: 'g i  → Messages', tab: 'messages' },
     n: { desc: 'g n  → Notifications', tab: 'notifications' },
     x: { desc: 'g x  → Telnyx SMS/Voice', tab: 'telnyx' },
@@ -969,7 +969,7 @@ document.addEventListener('click', e => {
     u: { desc: 'g u  → Bookings', tab: 'bookings' },
     q: { desc: 'g q  → AI Assistant', tab: 'ai-assistant' },
     g: { desc: 'g g  → Tracked Links', tab: 'tracked-links' },
-    h: { desc: 'g h  → Checklists', tab: 'checklists' },
+    h: { desc: 'g h  → Library · Checklists', tab: 'checklists' },
     w: { desc: 'g w  → Round Robin', tab: 'round-robin' },
     f: { desc: 'g f  → Profile', tab: 'profile' },
     z: { desc: 'g z  → Integration Center', tab: 'integrations' }
