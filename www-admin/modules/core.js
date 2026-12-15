@@ -405,9 +405,11 @@ const WORKSPACE_MENU = [
   ]}
 ];
 
-// Admin menu — six pillars. CoreSwift has no platform-level loyalty/rewards settings (loyalty
-// programmes run in IncentiveSwift, connected per workspace under My Workspace -> Integration
-// Center), so that pillar states it instead of inventing controls.
+// Admin menu — the pillars CoreSwift really has (David, 2026-12-15). The six pillars are the
+// layout vocabulary, not a quota: a pillar with no entries for this app is NOT in the list, and
+// renderSidebar skips any pillar whose items array is empty, so an empty accordion cannot come
+// back from a future edit. CoreSwift has no platform loyalty/rewards settings: programmes run in
+// IncentiveSwift, connected per workspace from My Workspace -> Integration Center (admin guide).
 const ADMIN_PILLARS = [
   { icon:'🧭', label:'Overview & Ops', items: [
     { id:'portfolio', icon:'🏢', label:'Portfolio Companies' },
@@ -421,8 +423,6 @@ const ADMIN_PILLARS = [
     { id:'native-apps', icon:'📱', label:'Native Apps' },
     { id:'widgets', icon:'🧩', label:'Widgets' }
   ]},
-  { icon:'🎁', label:'Loyalty & Rewards', items: [],
-    note: 'No platform loyalty or rewards settings — programmes run in IncentiveSwift, connected per workspace in the Integration Center.' },
   { icon:'✉️', label:'Audience & Comms', items: [
     { id:'email-templates', icon:'✉️', label:'Email Templates' },
     { id:'telnyx-admin', icon:'☎️', label:'Telnyx Admin' },
@@ -440,7 +440,6 @@ const ADMIN_PILLARS = [
   ]},
   { icon:'🛠️', label:'System & Support', items: [
     { id:'configuration', icon:'⚙️', label:'Configuration' },
-    { id:'webhooks', icon:'🔗', label:'Webhooks' },
     { id:'training-admin', icon:'🎓', label:'Training library' }
   ]}
 ];
@@ -491,6 +490,9 @@ function renderSidebar() {
   let h = '';
   if (STATE.consoleMode === 'admin') {
     ADMIN_PILLARS.forEach(function (p, i) {
+      // A pillar with no entries for this app is not rendered at all — no empty accordion, no
+      // explanatory note, no coming-soon line. (David, 2026-12-15)
+      if (!p.items || !p.items.length) return;
       const gid = 'pillar-' + i;
       const open = p.items.some(function (it) { return it.id === STATE.activeTab; });
       h += `<button type="button" class="nav-item${open?' group-expanded':''}" onclick="toggleGroup('${gid}')" data-group="${gid}" aria-label="${p.label}" aria-expanded="${open}">
@@ -499,8 +501,7 @@ function renderSidebar() {
         <span class="nav-arrow">▶</span>
       </button>`;
       h += `<div class="nav-group-items${open?' expanded':''}" id="${gid}">`;
-      if (p.items.length) p.items.forEach(function (c) { h += leaf(c); });
-      else h += `<div class="nav-empty-note">${p.note || ''}</div>`;
+      p.items.forEach(function (c) { h += leaf(c); });
       h += '</div>';
     });
   } else {
@@ -779,6 +780,24 @@ function renderTab(tabId) {
   } else {
     container.innerHTML = placeholderPanel(getTabLabel(tabId), 'This feature is under development.', '🚧');
   }
+}
+
+function placeholderPanel(title, desc, icon) {
+  return `<div class="placeholder-panel">
+    <div class="placeholder-icon">${icon||'🚧'}</div>
+    <h3>${title}</h3>
+    <p>${desc||'Configure this feature to get started.'}</p>
+    <button class="btn btn-secondary" onclick="switchTab('integrations')">🔌 Open Integration Center</button>
+  </div>`;
+}
+
+// Confirmation funnel: returns true/false when called without a callback, else runs the callback
+// when confirmed (the two call shapes in the console's screens). MUST keep window.confirm — a
+// rewrite that called itself would recurse forever.
+function confirmThen(msg, fn) {
+  const ok = window.confirm(msg);
+  if (typeof fn === 'function') { if (ok) fn(); return; }
+  return ok;
 }
 
 function pageHeader(title, desc, actions) {

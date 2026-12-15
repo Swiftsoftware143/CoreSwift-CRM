@@ -2,8 +2,7 @@
  *
  * The sidebar mode switcher chrome (David fleet rule, 2026-12-15):
  *   - injects the styles for the [ My Workspace ] | [ Admin ] segmented toggle (`.mode-switch`),
- *     the empty-pillar note (`.nav-empty-note`) and the Integration Center catalogue grid
- *     (`.ic-*`, `.provider-*`);
+ *     the Integration Center catalogue grid (`.ic-*`, `.provider-*`);
  *   - injects the toggle's container (#consoleModeSwitch) at the top of the sidebar.
  * The behaviour (which mode, which menu) lives in modules/core.js (WORKSPACE_MENU / ADMIN_PILLARS /
  * renderSidebar / setConsoleMode); keeping the chrome in its own module means the console shell
@@ -16,7 +15,6 @@
     '.mode-switch .mode-btn.active{background:var(--accent);border-color:var(--accent);color:#fff}',
     '.mode-switch .mode-btn:hover{color:var(--text-primary)}',
     '.sidebar.collapsed .mode-switch{display:none}',
-    '.nav-empty-note{padding:8px 20px 12px;font-size:.76rem;line-height:1.45;color:var(--text-muted);white-space:normal}',
     '@media (max-width:768px){.sidebar .mode-switch{display:none!important}}',
     /* Integration Center catalogue grid */
     '.ic-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}',

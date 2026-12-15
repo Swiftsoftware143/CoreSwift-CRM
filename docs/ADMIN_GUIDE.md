@@ -22,12 +22,15 @@ sees the toggle (nor any admin entry) and every admin route still refuses that a
 - **My Workspace** — flat list, three labelled sections, no accordion: *Overview (daily)*, *Workspace
   & Brand*, *Developer & Account*. Profile lives in the avatar menu, not the nav. Source of truth:
   `www-admin/modules/core.js` (`WORKSPACE_MENU`).
-- **Admin** — accordion of six pillars (`ADMIN_PILLARS`): Overview & Ops; Campaigns & Engagement;
-  Loyalty & Rewards; Audience & Comms; Tenants & Billing; System & Support. Collapsed by default,
-  the pillar holding the open screen is open, one open at a time. The Loyalty & Rewards pillar has
-  no entries on purpose: no platform loyalty/rewards settings exist in CoreSwift (programmes run in
-  IncentiveSwift — `src/native_apps/connectors/incentiveswift.rs`; grep `loyalty` in `src/` finds
-  only that connector and its lead-source copy).
+- **Admin** — accordion of the pillars CoreSwift has entries for (`ADMIN_PILLARS`): Overview & Ops;
+  Campaigns & Engagement; Audience & Comms; Tenants & Billing; System & Support. Collapsed by
+  default, the pillar holding the open screen is open, one open at a time. A pillar with no entries
+  is NOT listed and `renderSidebar` skips any pillar whose `items` array is empty — no empty
+  accordion, no explanatory note, no coming-soon line. There is no Loyalty & Rewards pillar and no
+  platform loyalty/rewards settings in CoreSwift: programmes run in IncentiveSwift, connected per
+  workspace from My Workspace → Integration Center (`src/native_apps/connectors/incentiveswift.rs`).
+  There is no admin Webhooks screen either (webhooks are workspace-scoped; the tenant console owns
+  that tab).
 - **Integration Center** (`www-admin/modules/integrations.js`) — catalogue grid over
   `available_providers` (migration 302 added `category` + `signup_url`): header + subtitle, live
   "N connected" count, category filter, provider cards with "Sign up at LINK" where known and

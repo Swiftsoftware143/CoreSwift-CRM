@@ -257,7 +257,6 @@ window.appGuidePages = {
   users: { title: 'Users', desc: 'Read-only list of the people on the platform and the workspace each belongs to. No screen here invites anybody.', actions: ['Look up a person and the workspace they belong to', 'Add somebody in the tenant console under Team & Invites'] },
   billing: { title: 'Billing & Plans', desc: 'The plan catalogue as a customer sees it: every tier with its price and features, read-only. Nothing on this screen edits a plan or moves an account \u2014 a tier\u2019s modules and features are switched in Modules & Plans, and an account is put on a plan in Modules & Plans \u2192 Per-tenant plan & overrides with Assign plan.', actions: ['Read a tier\u2019s price and features', 'Switch a module or feature on or off in Modules & Plans', 'Move an account onto a plan in Modules & Plans \u2192 Per-tenant plan & overrides'] },
   widgets: { title: 'Widgets', desc: 'Embeddable widgets the platform serves.', actions: ['Configure a widget'] },
-  webhooks: { title: 'Webhooks', desc: 'Outgoing webhooks that fire on events in this workspace.', actions: ['Add a webhook URL and its events'] },
   'native-apps': { title: 'Native Apps', desc: 'The mobile/native clients connected to this platform.', actions: ['Review the connected apps'] },
   'audit-log': { title: 'Audit Log', desc: 'A record of who changed what, for compliance.', actions: ['Filter by actor or date'] },
   monitoring: { title: 'Monitoring', desc: 'Platform health and the checks that watch it.', actions: ['Watch for failing checks'] },
