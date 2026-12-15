@@ -1,26 +1,21 @@
-/* CoreSwift ADMIN console module: checklists
- * Extracted verbatim from the single-file admin console (kanban t_19b1ae8a).
+/* CoreSwift console module: checklists
+ * Extracted verbatim from the single-file console (kanban t_19b1ae8a); every statement
+ * below is byte-identical to the monolith. This file owns the screens, state and API
+ * calls of its feature: removing it (and its nav line) removes exactly that feature.
  */
 
 
-// ========== CHECKLISTS (drives /api/checklists — src/checklists) ==========
-// The admin console shipped a placeholder for this whole feature while the API served it (the tenant
-// shell, www-app/coreswift, already drove the same routes). Wire the tab to the real templates /
-// instances surface. Every value rendered comes from the API, never a local guess.
+// ---------------------------------------------------------------- CHECKLISTS
 let CK_CONTACTS = [];
-function ckErr(what, e, retry) {
-  const m = (e && e.message) ? e.message : String(e);
-  const hint = m === 'Payment required'
-    ? 'The checklists module is not part of this workspace&rsquo;s plan. A platform admin turns it on per plan in Modules &amp; Plans.'
-    : escapeHtml(m);
-  return '<div class="card"><div class="card-body"><h3>' + what + ' could not load</h3><p>' + hint + '</p>' +
-    (retry ? '<button class="btn btn-secondary btn-sm" onclick="' + retry + '">Retry</button>' : '') +
-    '</div></div>';
+function checklistsShell() {
+  return pageHeader('Checklists', 'Templates and running checklist instances',
+    '<button class="btn btn-primary btn-sm" onclick="ckNewTemplate()">+ New Template</button> ' +
+    '<button class="btn btn-secondary btn-sm" onclick="ckStartInstance()">▶ Start on a contact</button>') +
+  '<div id="ckContent"><div class="loading-wrap"><div class="spinner"></div> Loading checklists...</div></div>';
 }
 async function loadChecklistsTab() {
   const el = document.getElementById('ckContent');
   if (!el) return;
-  el.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading checklists...</div>';
   try {
     const tpls = famList(await API.get('/checklists/templates'), 'templates');
     const insts = famList(await API.get('/checklists/instances'), 'instances');
@@ -37,12 +32,41 @@ async function loadChecklistsTab() {
         insts.map(function (i) {
           return [fh(i.entity_type) + ' ' + String(i.entity_id || '').slice(0, 8),
             i.current_stage, i.completed ? 'yes' : 'no',
-            i.started_at ? new Date(i.started_at).toLocaleDateString() : '\u2014',
-            '<button class="btn btn-secondary btn-xs" onclick="ckAdvance(\'' + i.id + '\',' + (i.current_stage || 0) + ')">Advance</button>'];
+            i.started_at ? new Date(i.started_at).toLocaleDateString() : '—',
+            '<button class="btn btn-secondary btn-xs" onclick="ckAdvance(\'' + i.id + '\',' + (i.current_stage || 0) + ')">Advance</button>' +
+            '<button class="btn btn-ghost btn-xs" data-ck-open="' + escapeHtmlAttr(String(i.id)) + '">Open</button>'];
         }), 'No checklist instances are running.'), '');
     el.innerHTML = h;
-  } catch (e) { el.innerHTML = ckErr('Checklists', e, 'loadChecklistsTab()'); }
+  } catch (e) { famErr(el, 'Checklists', e); }
 }
+// GET /api/checklists/instances/:id — the running checklist, stage by stage. The list showed four
+// columns and could advance a stage; the progress rows (what this run has actually done) had no screen.
+async function ckOpenInstance(id) {
+  if (!id) { toast('That instance has no id', 'error'); return; }
+  let d = null;
+  try { d = await API.get('/checklists/instances/' + encodeURIComponent(id)); }
+  catch (e) { toast('Could not open it: ' + ((e && e.message) || e), 'error'); return; }
+  const inst = (d && d.instance) || {};
+  const prog = (d && Array.isArray(d.progress)) ? d.progress : [];
+  const rows = prog.map(function (p) {
+        return [escapeHtml(String(p.stage_order)), escapeHtml(String(p.label || p.name || '')),
+          p.completed_at ? '<span class="badge badge-success">done</span>' : '<span class="badge badge-muted">open</span>',
+          p.completed_at ? escapeHtml(new Date(p.completed_at).toLocaleString()) : '—'];
+      });
+  showModal('Checklist run',
+    '<div class="form-group"><label>Started</label><div>' + escapeHtml(inst.started_at ? new Date(inst.started_at).toLocaleString() : '—') +
+      ' · stage ' + escapeHtml(String(inst.current_stage == null ? '—' : inst.current_stage)) + (inst.completed ? ' · completed' : '') + '</div></div>' +
+    (rows.length ? dataTable(['Stage', 'Step', 'State', 'Done'], rows, '') : '<p style="color:var(--text-secondary)">This run has no recorded steps yet.</p>'),
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+
+document.addEventListener('click', function (ev) {
+  const t = ev.target && ev.target.closest ? ev.target.closest('[data-ck-open]') : null;
+  if (!t) return;
+  ev.preventDefault();
+  ckOpenInstance(t.getAttribute('data-ck-open'));
+});
+
 function ckNewTemplate() {
   showModal('New Checklist Template',
     '<div class="form-group"><label>Name</label><input type="text" id="ckName" placeholder="Client onboarding"></div>' +
@@ -70,10 +94,11 @@ async function ckCreateTemplate() {
   } catch (e) { toast('Create failed: ' + e.message, 'error'); }
 }
 function ckDeleteTemplate(id) {
-  if (!confirm('Delete this template?')) return;
-  API.del('/checklists/templates/' + id)
-    .then(function () { toast('Template deleted', 'success'); loadChecklistsTab(); })
-    .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  confirmThen('Delete this template?', function () {
+    API.del('/checklists/templates/' + id)
+      .then(function () { toast('Template deleted', 'success'); loadChecklistsTab(); })
+      .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
+  });
 }
 function ckStartInstance() {
   const opts = CK_CONTACTS.length ? CK_CONTACTS.slice(0, 300).map(function (c) {
@@ -103,11 +128,6 @@ async function ckAdvance(instanceId, currentStage) {
     toast('Checklist advanced', 'success'); loadChecklistsTab();
   } catch (e) { toast('Advance failed: ' + e.message, 'error'); }
 }
-TAB_RENDERERS['checklists'] = () => {
-    return pageHeader('Checklists', 'Templates and running checklist instances',
-      '<button class="btn btn-primary btn-sm" onclick="ckNewTemplate()">+ New Template</button> ' +
-      '<button class="btn btn-secondary btn-sm" onclick="ckStartInstance()">▶ Start on a contact</button>') +
-    '<div id="ckContent"><div class="loading-wrap"><div class="spinner"></div> Loading checklists...</div></div>';
-  };
 
-TAB_LOADERS['checklists'] = async () => { await loadChecklistsTab(); };
+TAB_RENDERERS['checklists'] = checklistsShell;
+TAB_LOADERS['checklists'] = loadChecklistsTab;

@@ -328,12 +328,21 @@ function showApp() {
   // The id is captured BEFORE the first switchTab: switchTab now keeps the address bar in step, so
   // it rewrites the query string and would erase ?tab= before it was ever read.
   let wantedTab = null;
-  try { wantedTab = new URLSearchParams(window.location.search).get('tab'); } catch (_) {}
+  let wantedLibraryTab = null;
+  try {
+    const q = new URLSearchParams(window.location.search);
+    wantedTab = q.get('tab');
+    wantedLibraryTab = q.get('library');
+  } catch (_) {}
   switchTab('dashboard');
   try {
     const known = ((typeof isPlatformUser === 'function' && isPlatformUser())
       ? allNavItems()
       : wsItems()).map(it => it.id);
+    // The screens that moved into the Library module keep their old ids as deep links — a link
+    // that names one opens Library on that tab. A Library link may also name the tab itself.
+    if (typeof LIBRARY_TABS !== 'undefined') LIBRARY_TABS.forEach(function (t) { if (known.indexOf(t.id) < 0) known.push(t.id); });
+    if (wantedLibraryTab && typeof libraryValidTab === 'function' && libraryValidTab(wantedLibraryTab)) STATE.libraryTab = wantedLibraryTab;
     if (wantedTab && known.indexOf(wantedTab) >= 0) switchTab(wantedTab);
   } catch (_) { /* a malformed query string must never block the console */ }
   checkPlan();
@@ -388,7 +397,11 @@ const WORKSPACE_MENU = [
     { id:'rules', icon:'⚙️', label:'Rules' },
     { id:'tags', icon:'🏷️', label:'Tags' },
     { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' },
-    { id:'checklists', icon:'✅', label:'Checklists' },
+    // LIBRARY — ONE module and ONE sidebar entry (David, 2026-12-15): the nav says "Library", the
+    // page header says "Library", and Legal is the FIRST tab of the row across the top — not the
+    // name of the module. Checklists (and the content screens) are tabs of this same module; their
+    // old standalone sidebar lines are gone — one entry per screen. See modules/library.js.
+    { id:'library', icon:'📚', label:'Library' },
     { id:'round-robin', icon:'🔄', label:'Round Robin' },
     { id:'tracked-links', icon:'🔗', label:'Tracked Links' },
     { id:'industries', icon:'🏭', label:'Industry Dashboards' },
@@ -618,6 +631,12 @@ function toggleGroup(gid) {
 }
 
 function switchTab(tabId) {
+  // The content screens are tabs of the Library module now (David, 2026-12-15): an old sidebar id,
+  // shortcut, bookmark or link that names one opens Library on that tab instead of a dead id.
+  if (typeof libraryLegacyAlias === 'function') {
+    var libTab = libraryLegacyAlias(tabId);
+    if (libTab) { STATE.libraryTab = libTab; tabId = 'library'; }
+  }
   STATE.activeTab = tabId;
   document.getElementById('pageTitle').textContent = getTabLabel(tabId);
   // The sidebar mode follows the screen: an admin screen lives in Admin mode, a workspace screen
@@ -651,7 +670,8 @@ function switchTab(tabId) {
     history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + (window.location.hash || ''));
   } catch (_) { /* an address-bar update must never break a screen switch */ }
   // Fleet inline guide (FS-10 pattern): keep the contextual help on the tab that is open.
-  if (window.inlineGuidePage) window.inlineGuidePage(tabId);
+  // Inside the Library module the guide follows the open TAB, not just the module frame.
+  if (window.inlineGuidePage) window.inlineGuidePage((tabId === 'library' && typeof libraryGuideKey === 'function') ? libraryGuideKey() : tabId);
   // Close user menu
   document.getElementById('userMenu').classList.remove('show');
 }
@@ -840,6 +860,19 @@ function famList(res, key) {
   if (res && Array.isArray(res[key])) return res[key];
   if (res && res.data && Array.isArray(res.data)) return res.data;
   return [];
+}
+function readFailed(what) {
+  return 'We could not load ' + what + ' just now. Nothing was changed — reload the page to try again.';
+}
+function famErr(el, label, e) {
+  // A 402 is the plan gate, not a failed load: name the limit (the SERVER's own sentence) instead
+  // of printing the request's own words.
+  if (e && e.planGate) {
+    el.innerHTML = card(label, '<p style="color:var(--text-secondary)">\u{1F512} ' +
+      escapeHtml(e.planMessage || 'This feature is not included in your current plan.') + '</p>');
+    return;
+  }
+  el.innerHTML = card(label, '<p style="color:var(--text-secondary)">' + escapeHtml(readFailed(String(label || 'this screen').toLowerCase())) + '</p>');
 }
 
 function fh(v) { return escapeHtml(String(v === null || v === undefined || v === '' ? '—' : v)); }
