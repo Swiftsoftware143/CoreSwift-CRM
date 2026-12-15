@@ -9,6 +9,7 @@ const STATE = {
   token: null,
   user: null,
   activeTab: 'dashboard',
+  consoleMode: 'workspace',   // sidebar mode: 'workspace' | 'admin' (admin is platform-operator only; server enforces)
   sidebarCollapsed: false,
   planName: '',    // set by checkPlan() from the tenant's OWN plan row; '' = not known, never a guess
   planId: null,    // that plan's id — the upgrade modal's Current badge keys off this, not off a name
@@ -314,6 +315,8 @@ function showApp() {
   const nameEl = document.getElementById('userName');
   if (nameEl) nameEl.textContent = STATE.user.name || STATE.user.email;
   paintAvatar();
+  // The mode is remembered per browser; an admin screen always opens in Admin mode.
+  try { STATE.consoleMode = localStorage.getItem('crm_console_mode') === 'admin' ? 'admin' : 'workspace'; } catch (e) { STATE.consoleMode = 'workspace'; }
   renderSidebar();
   // A link to one console module (?tab=<id>) must open THAT module. The sidebar
   // buttons call switchTab(id) directly, so a deep link was the only way in that silently fell back
@@ -328,10 +331,9 @@ function showApp() {
   try { wantedTab = new URLSearchParams(window.location.search).get('tab'); } catch (_) {}
   switchTab('dashboard');
   try {
-    const lists = (typeof isPlatformUser === 'function' && isPlatformUser())
-      ? [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU]
-      : [...MENU, ...SETTINGS_MENU];
-    const known = lists.flatMap(it => it.type === 'group' && it.children ? it.children.map(c => c.id) : [it.id]);
+    const known = ((typeof isPlatformUser === 'function' && isPlatformUser())
+      ? allNavItems()
+      : wsItems()).map(it => it.id);
     if (wantedTab && known.indexOf(wantedTab) >= 0) switchTab(wantedTab);
   } catch (_) { /* a malformed query string must never block the console */ }
   checkPlan();
@@ -354,215 +356,172 @@ document.addEventListener('click', e => {
   }
 });
 
-// ===== SIDEBAR MENU DEFINITION =====
-const MENU = [
-  { id:'dashboard', icon:'📊', label:'Dashboard' },
-  { id:'contacts', icon:'👥', label:'Contacts' },
-  // Pipeline cleanliness: GET /api/account-match/duplicates shipped with NO console screen, so
-  // the only way to see two records for one person was psql. This is the read-only report it feeds.
-  { id:'duplicates', icon:'🧭', label:'Possible Duplicates' },
-  // The console screen for /api/industries (list, available, limit, activate, deactivate):
-  // the backend shipped complete with NO screen, so an account's industry dashboards and the
-  // plan's max_industries ceiling could only be read with psql.
-  { id:'industries', icon:'🏭', label:'Industry Dashboards' },
-  { id:'companies', icon:'🏢', label:'Companies' },
-  { type:'group', icon:'💰', label:'Sales', children:[
-    { id:'pipelines', icon:'📈', label:'Pipelines & Deals' }
-  ]},
-  { type:'group', icon:'📣', label:'Marketing', children:[
-    { id:'campaigns', icon:'📢', label:'Campaigns' },
-    { id:'lists', icon:'📋', label:'Lists' },
-    { id:'analytics', icon:'📊', label:'Analytics' }
-  ]},
-  { type:'group', icon:'⚡', label:'Automation', children:[
-    { id:'rules', icon:'⚙️', label:'Rules' },
-    { id:'tags', icon:'🏷️', label:'Tags' },
-    { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' }
-  ]},
-  { type:'group', icon:'💬', label:'Communication', children:[
+// ===== SIDEBAR MENU DEFINITION — MODE SWITCHER (David fleet rule, 2026-12-15) =====
+// The sidebar is a MODE SWITCHER, not one stacked list of every screen the software owns.
+//   * My Workspace — what a signed-in account uses for its own workspace: a FLAT list in three
+//     labelled sections (Overview (daily) / Workspace & Brand / Developer & Account), no accordion.
+//   * Admin — platform operators only: an ACCORDION of six pillars, collapsed by default with the
+//     pillar holding the open screen expanded.
+// An operator sees the segmented toggle [ My Workspace ] | [ Admin ] at the top of the sidebar; a
+// regular account never sees the toggle and never sees an admin entry. The SERVER refuses the admin
+// routes on its own — the menu is not the gate. Profile lives in the avatar menu, never in the nav.
+const WORKSPACE_MENU = [
+  { section: 'Overview (daily)', items: [
+    { id:'dashboard', icon:'📊', label:'Dashboard' },
+    { id:'contacts', icon:'👥', label:'Contacts' },
+    { id:'companies', icon:'🏢', label:'Companies' },
+    { id:'deals', icon:'💰', label:'Deals' },
+    { id:'pipelines', icon:'📈', label:'Pipelines & Deals' },
+    { id:'tasks', icon:'✅', label:'Tasks' },
+    { id:'tickets', icon:'🎫', label:'Support Tickets' },
+    { id:'calendar', icon:'📅', label:'Calendar' },
+    { id:'bookings', icon:'📆', label:'Bookings' },
+    { id:'inbox', icon:'📬', label:'Private Email' },
     { id:'messages', icon:'💬', label:'Messages' },
     { id:'notifications', icon:'🔔', label:'Notifications' },
+    { id:'ai-assistant', icon:'🤖', label:'AI Assistant' }
+  ]},
+  { section: 'Workspace & Brand', items: [
+    { id:'campaigns', icon:'📢', label:'Campaigns' },
+    { id:'lists', icon:'📋', label:'Lists' },
+    { id:'analytics', icon:'📊', label:'Analytics' },
+    { id:'rules', icon:'⚙️', label:'Rules' },
+    { id:'tags', icon:'🏷️', label:'Tags' },
+    { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' },
+    { id:'checklists', icon:'✅', label:'Checklists' },
+    { id:'round-robin', icon:'🔄', label:'Round Robin' },
+    { id:'tracked-links', icon:'🔗', label:'Tracked Links' },
+    { id:'industries', icon:'🏭', label:'Industry Dashboards' },
+    { id:'duplicates', icon:'🧭', label:'Possible Duplicates' },
+    { id:'email-branding', icon:'🎨', label:'Email Branding' },
+    { id:'do-not-mail', icon:'🚫', label:'Do not mail' },
     { id:'telnyx', icon:'📱', label:'Telnyx SMS/Voice' },
     { id:'comm-log', icon:'📜', label:'Communications Log' }
   ]},
-  { id:'deals', icon:'💰', label:'Deals' },
-  // The workspace task list (kanban t_97689541): where a hot lead's follow-up lands, and where a
-  // person can put work by hand. The bar that raises them is editable on this same screen.
-  { id:'tasks', icon:'✅', label:'Tasks' },
-  { id:'tickets', icon:'🎫', label:'Support Tickets' },
-  { type:'group', icon:'📬', label:'Inbox', children:[
-    { id:'inbox', icon:'📬', label:'Private Email' }
-  ]},
-  { id:'calendar', icon:'📅', label:'Calendar' },
-  { id:'bookings', icon:'📆', label:'Bookings' },
-  { id:'ai-assistant', icon:'🤖', label:'AI Assistant' },
-  { id:'tracked-links', icon:'🔗', label:'Tracked Links' },
-  { type:'group', icon:'🔄', label:'Workflow', children:[
-    { id:'checklists', icon:'✅', label:'Checklists' },
-    { id:'round-robin', icon:'🔄', label:'Round Robin' }
+  { section: 'Developer & Account', items: [
+    { id:'integrations', icon:'🔌', label:'Integration Center' },
+    { id:'mcp', icon:'🤖', label:'AI Tools (MCP)' },
+    { id:'billing', icon:'💳', label:'Plans & Billing' }
   ]}
 ];
 
-const SETTINGS_MENU = [
-  { id:'profile', icon:'👤', label:'Profile' },
-  // Per-tenant email branding (kanban t_feab8aff): the backend shipped with NO console screen —
-  // brand_name / brand_color live in this account's `settings.email_branding`, and the logo bytes in
-  // `tenant_logos`. It is the workspace's OWN identity on the mail it sends, so it belongs with the
-  // tenant Settings menu rather than the platform Admin menu.
-  { id:'email-branding', icon:'🎨', label:'Email Branding' },
-  // Do not mail (2026-11-23). The backend has existed since the mail-compliance module shipped —
-  // GET|POST /api/mail-compliance/suppressions, DELETE /suppressions/:id, GET /suppressions.csv and
-  // /addresses.csv (src/mail_compliance/mod.rs) — and this console had NO screen for any of it, so
-  // an operator could not see who asked to stop, could not add an address that asked by phone, and
-  // could not lift one. A backend route with no UI is a defect by this fleet's rule, and it is the
-  // customer's OWN list, so it belongs in Settings beside Email Branding.
-  { id:'do-not-mail', icon:'🚫', label:'Do not mail' },
-  { id:'integrations', icon:'🔌', label:'Integration Center' },
-  // AI Tools (MCP) — 2026-11-19. The fleet MCP server answers six `coreswift_*` tools and
-  // authenticates a customer with this workspace's own API key (its key_auth reads
-  // personal_api_keys.key_hash), but this console — the ONLY place a CoreSwift customer can see
-  // that key — had no MCP screen. Measured live: 127.0.0.1:8099/mcp tools/list.
-  { id:'mcp', icon:'🤖', label:'AI Tools (MCP)' }
-];
-
-const ADMIN_MENU = [
-  { id:'portfolio', icon:'🏢', label:'Portfolio Companies' },
-  // Bulk retire (kanban t_ac2fe688): every workspace on the platform with a per-row checkbox, a
-  // select-all header and ONE "Delete selected" control. Until now this console could LIST tenants
-  // (the plan pickers read GET /api/admin/tenants) and had no way to remove one — clearing a
-  // probe/junk workspace meant a psql session.
-  // People and workspaces are TWO different screens and both are reachable (kanban t_d01de2ad).
-  // This entry used to carry the label 'Users' while dispatching to the workspace list, so the
-  // complete Users screen below (TAB_RENDERERS['users'] + TAB_LOADERS['users'] -> GET
-  // /api/admin/users) had NO navigation entry and could not be opened at all.
-  { id:'users', icon:'👥', label:'Users' },
-  // Plan requests (kanban t_42872c18): one cross-tenant queue for every workspace asking for a
-  // plan — filed at signup or from the customer console. It is a `tickets` row with
-  // source='plan_request' and the plan in `plan_slug`, so it is NOT the Support Tickets tab:
-  // that list is the OPERATOR's own workspace only and could never show a customer's ask.
-  { id:'plan-requests', icon:'📥', label:'Plan Requests' },
-  // THE CUSTOMER'S OWN WORDS (read, 2026-12-04): POST /api/feedback has been writing rows since
-  // kanban B209 and the operator queue that reads them (TAB_RENDERERS['feedback'] +
-  // GET/PATCH /api/feedback) has been in inbox-mail.js the whole time — but no menu entry ever
-  // named it, so the ONLY "Feedback" link in this sidebar opened the marketing page at
-  // swiftsoftware.net/coreswift-feedback, whose form is a `mailto:`. The working queue could be
-  // reached only by typing the tab id. This is the entry that makes the queue one click away.
-  { id:'feedback', icon:'💬', label:'Feedback' },
-  // REMOVE TEST ROWS (kanban t_dcd01365): the standing cleanup David approved on 2026-11-30 —
-  // a row that proves from itself that it is a test row may go without a per-row approval.
-  // Dry run first, typed word to commit, tier C and machinery never selectable.
-  { id:'test-rows', icon:'🧹', label:'Test Rows' },
-  { id:'tenants', icon:'🗂️', label:'Workspaces' },
-  { type:'group', icon:'💰', label:'Revenue', children:[
-    { id:'billing', icon:'💳', label:'Billing & Plans' },
-  ]},
-  { type:'group', icon:'🔧', label:'Platform', children:[
-    { id:'widgets', icon:'🧩', label:'Widgets' },
-    { id:'webhooks', icon:'🔗', label:'Webhooks' },
-    { id:'native-apps', icon:'📱', label:'Native Apps' },
+// Admin menu — six pillars. CoreSwift has no platform-level loyalty/rewards settings (loyalty
+// programmes run in IncentiveSwift, connected per workspace under My Workspace -> Integration
+// Center), so that pillar states it instead of inventing controls.
+const ADMIN_PILLARS = [
+  { icon:'🧭', label:'Overview & Ops', items: [
+    { id:'portfolio', icon:'🏢', label:'Portfolio Companies' },
+    { id:'monitoring', icon:'📡', label:'Monitoring' },
     { id:'audit-log', icon:'📝', label:'Audit Log' },
-    { id:'monitoring', icon:'📡', label:'Monitoring' }
+    { id:'test-rows', icon:'🧹', label:'Test Rows' },
+    { id:'feedback', icon:'💬', label:'Feedback' }
   ]},
-  { type:'group', icon:'📡', label:'Communication Admin', children:[
-    // Platform-only, exactly like the rest of this menu: the template store
-    // (/api/email-templates) is `require_platform_admin` (src/email_templates.rs), so a tenant
-    // could never load the screen it used to be offered (403 "Insufficient permissions").
+  { icon:'📣', label:'Campaigns & Engagement', items: [
+    { id:'provisioning', icon:'🔑', label:'Tag Provisioning' },
+    { id:'native-apps', icon:'📱', label:'Native Apps' },
+    { id:'widgets', icon:'🧩', label:'Widgets' }
+  ]},
+  { icon:'🎁', label:'Loyalty & Rewards', items: [],
+    note: 'No platform loyalty or rewards settings — programmes run in IncentiveSwift, connected per workspace in the Integration Center.' },
+  { icon:'✉️', label:'Audience & Comms', items: [
     { id:'email-templates', icon:'✉️', label:'Email Templates' },
     { id:'telnyx-admin', icon:'☎️', label:'Telnyx Admin' },
-    { id:'email-admin', icon:'📧', label:'Private Email Admin' }
-  ]},
-  // The PLATFORM mail transport — the provider + credential every workspace without its own
-  // sending identity falls back to. It lived only in the container environment until
-  // kanban t_6a330ed2, so it could be neither seen nor rotated from here.
-  { type:'group', icon:'📤', label:'Platform Email', children:[
+    { id:'email-admin', icon:'📧', label:'Private Email Admin' },
     { id:'system-email', icon:'📤', label:'System Email' }
   ]},
-  // Tag → free account (kanban t_e968e9ad): the switch that lets FunnelSwift mint a free account
-  // in THIS app when a lead is tagged with it, and the plan those accounts are seated on. Ships ON
-  // (code default) — an operator can turn it off here.
-  { type:'group', icon:'🔑', label:'Provisioning', children:[
-    { id:'provisioning', icon:'🔑', label:'Tag Provisioning' }
+  { icon:'🏢', label:'Tenants & Billing', items: [
+    { id:'tenants', icon:'🗂️', label:'Workspaces' },
+    { id:'users', icon:'👥', label:'Users' },
+    { id:'plan-requests', icon:'📥', label:'Plan Requests' },
+    { id:'billing', icon:'💳', label:'Billing & Plans' },
+    { id:'features-plans', icon:'🧩', label:'Modules & Plans' },
+    { id:'price-list', icon:'🏷️', label:'Price List' },
+    { id:'how-customers-pay', icon:'💳', label:'How Customers Pay' }
   ]},
-  // The CoreSwift course (kanban t_98a8cc86): the LESSONS come from a private bucket and only an
-  // operator may add one, so the screen lives behind the platform menu.
-  { id:'training-admin', icon:'🎓', label:'Training library' },
-  { id:'features-plans', icon:'🧩', label:'Modules & Plans' },
-  // The price list, editable (2026-12-10): the catalogue could only be READ from here, so a
-  // price, a tier's name or its on-sale switch was a SQL change. Backend routes existed since
-  // 2026-11-27; this is the screen.
-  { id:'price-list', icon:'🏷️', label:'Price List' },
-  { type:'group', icon:'⚙️', label:'Admin Settings', children:[
-    // HOW A CUSTOMER PAYS (kanban t_3f4c16a7). This install has no card till at all — a paid plan
-    // is bought by asking — so the operator's own words are the only way a buyer learns where the
-    // money goes. One box, published on the pricing page and the customer plan ladder.
-    { id:'how-customers-pay', icon:'💳', label:'How Customers Pay' },
-    { id:'configuration', icon:'⚙️', label:'Configuration' }
-  ]},
-  // The feedback queue is ONE entry, near the top of this menu ("THE CUSTOMER'S OWN WORDS",
-  // kanban B209 / t_2b4e36f9). A second { id:'feedback' } used to close this array as well, so the
-  // sidebar painted TWO identical "Feedback" buttons — measured live 2026-12-07 (53 nav items,
-  // 52 unique ids). Do not re-add it here; switchTab('feedback') already has its entry.
+  { icon:'🛠️', label:'System & Support', items: [
+    { id:'configuration', icon:'⚙️', label:'Configuration' },
+    { id:'webhooks', icon:'🔗', label:'Webhooks' },
+    { id:'training-admin', icon:'🎓', label:'Training library' }
+  ]}
 ];
+
+function wsItems() {
+  const out = [];
+  WORKSPACE_MENU.forEach(function (sec) { sec.items.forEach(function (it) { out.push(it); }); });
+  return out;
+}
+function adminItems() {
+  const out = [];
+  ADMIN_PILLARS.forEach(function (p) { p.items.forEach(function (it) { out.push(it); }); });
+  return out;
+}
+function allNavItems() { return wsItems().concat(adminItems()); }
 
 function renderSidebar() {
   const nav = document.getElementById('sidebarNav');
-  let h = '';
-  function item(it, indent) {
-    const isGroup = it.type === 'group';
-    if (isGroup) {
-      const gid = 'group-'+it.label.toLowerCase().replace(/[^a-z]/g,'');
-      h += `<button type="button" class="nav-item" onclick="toggleGroup('${gid}')" data-group="${gid}" aria-label="${it.label}">
+  const sw = document.getElementById('consoleModeSwitch');
+  const isPlatform = typeof isPlatformUser === 'function' && isPlatformUser();
+  if (!isPlatform) STATE.consoleMode = 'workspace';
+  if (STATE.consoleMode !== 'admin') STATE.consoleMode = 'workspace';
+
+  // MODE SWITCHER — admins only. A regular account gets no toggle and no admin entries.
+  if (sw) {
+    if (isPlatform) {
+      sw.style.display = '';
+      sw.innerHTML =
+        '<button type="button" class="mode-btn' + (STATE.consoleMode === 'workspace' ? ' active' : '') +
+          '" data-mode="workspace" aria-pressed="' + (STATE.consoleMode === 'workspace') +
+          '" onclick="setConsoleMode(\'workspace\')">My Workspace</button>' +
+        '<button type="button" class="mode-btn' + (STATE.consoleMode === 'admin' ? ' active' : '') +
+          '" data-mode="admin" aria-pressed="' + (STATE.consoleMode === 'admin') +
+          '" onclick="setConsoleMode(\'admin\')">Admin</button>';
+    } else {
+      sw.style.display = 'none';
+      sw.innerHTML = '';
+    }
+  }
+
+  function leaf(it) {
+    return `<button type="button" class="nav-item${STATE.activeTab===it.id?' active':''}" onclick="switchTab('${it.id}')" data-tab="${it.id}" aria-label="${it.label}">
         <span class="nav-icon">${it.icon}</span>
         <span class="nav-text">${it.label}</span>
+      </button>`;
+  }
+
+  let h = '';
+  if (STATE.consoleMode === 'admin') {
+    ADMIN_PILLARS.forEach(function (p, i) {
+      const gid = 'pillar-' + i;
+      const open = p.items.some(function (it) { return it.id === STATE.activeTab; });
+      h += `<button type="button" class="nav-item${open?' group-expanded':''}" onclick="toggleGroup('${gid}')" data-group="${gid}" aria-label="${p.label}" aria-expanded="${open}">
+        <span class="nav-icon">${p.icon}</span>
+        <span class="nav-text">${p.label}</span>
         <span class="nav-arrow">▶</span>
       </button>`;
-      h += `<div class="nav-group-items" id="${gid}">`;
-      it.children.forEach(c => item(c, true));
+      h += `<div class="nav-group-items${open?' expanded':''}" id="${gid}">`;
+      if (p.items.length) p.items.forEach(function (c) { h += leaf(c); });
+      else h += `<div class="nav-empty-note">${p.note || ''}</div>`;
       h += '</div>';
-    } else {
-      h += `<button type="button" class="nav-item${STATE.activeTab===it.id?' active':''}" onclick="switchTab('${it.id}')" data-tab="${it.id}" aria-label="${it.label}">
-        <span class="nav-icon">${it.icon}</span>
-        <span class="nav-text">${it.label}</span>
-      </button>`;
-    }
-  }
-  MENU.forEach(it => item(it, false));
-  h += '<div class="nav-divider">── SETTINGS ──</div>';
-  SETTINGS_MENU.forEach(it => item(it, false));
-  // Admin menu is for platform operators — the DB uses three admin vocabularies
-  // ('agency_admin' for the platform admin, 'owner'/'admin' for tenant owners).
-  // Platform operators ONLY. 'owner'/'admin' are TENANT-owner vocabularies above — every
-  // real tenant user is 'owner', so including them exposed the whole platform menu
-  // (Features & Plans, Site Configuration, Telnyx/Email admin, Billing, Users) to customers.
-  // The server rejects them anyway (tenant -> 403 on the plan registry), so this was a UI
-  // leak that dead-ends on an error, not an escalation. Keep tenant-visible items in MENU
-  // or SETTINGS_MENU instead.
-  //
-  // The ROLE STRING is not authority either — it is the same vocabulary. The real flag is
-  // `users.is_platform_admin`, resolved server-side from the token subject
-  // (src/auth/platform_admin.rs), and the API hands it to the client in the login payload
-  // (top level AND inside `team_member`). Measured 2026-09-22 19:1x: a user with
-  // is_platform_admin = true but role 'owner' — i.e. ANY operator granted the documented way —
-  // saw NO admin menu at all (no Modules & Plans, no Affiliates), before AND after a reload,
-  // while every /api/admin/* route would have answered 200. The tenant shell
-  // (www-app/coreswift) already resolved this the same way; this console had not.
-  // An ABSENT field means UNKNOWN (a session stored before this shipped) and only then is the
-  // old role list consulted, so an already-signed-in operator keeps their menu.
-  const isPlatform = isPlatformUser();
-  if (isPlatform) {
-    h += '<div class="nav-divider">── ADMIN ──</div>';
-    ADMIN_MENU.forEach(it => item(it, false));
+    });
+  } else {
+    WORKSPACE_MENU.forEach(function (sec) {
+      h += `<div class="nav-divider">${sec.section}</div>`;
+      sec.items.forEach(function (it) { h += leaf(it); });
+    });
   }
   nav.innerHTML = h;
+}
 
-  // Restore expanded groups
-  document.querySelectorAll('.nav-group-items').forEach(g => {
-    if (STATE.expandedGroups && STATE.expandedGroups[g.id]) {
-      g.classList.add('expanded');
-      const btn = g.previousElementSibling;
-      if (btn) btn.classList.add('group-expanded');
-    }
-  });
+// Switch the sidebar between its two modes. Admin is refused for a non-operator here AND on the
+// server: every admin route answers 403 for a regular account.
+function setConsoleMode(mode) {
+  if (mode !== 'admin' && mode !== 'workspace') return;
+  if (mode === 'admin' && !(typeof isPlatformUser === 'function' && isPlatformUser())) return;
+  STATE.consoleMode = mode;
+  try { localStorage.setItem('crm_console_mode', mode); } catch (e) {}
+  const ids = (mode === 'admin' ? adminItems() : wsItems()).map(function (it) { return it.id; });
+  renderSidebar();
+  if (ids.indexOf(STATE.activeTab) < 0) switchTab(ids[0] || 'dashboard');
 }
 
 // ── FIND A SCREEN (2026-11-20) ───────────────────────────────────────────────────────────────
@@ -639,7 +598,20 @@ function toggleGroup(gid) {
   const btn = document.querySelector(`[data-group="${gid}"]`);
   if (!items) return;
   const isExpanded = items.classList.toggle('expanded');
-  if (btn) btn.classList.toggle('group-expanded', isExpanded);
+  if (btn) {
+    btn.classList.toggle('group-expanded', isExpanded);
+    btn.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+  }
+  // An accordion pillar closes its siblings, so one pillar is open at a time.
+  if (isExpanded && String(gid).indexOf('pillar-') === 0) {
+    const nav = document.getElementById('sidebarNav');
+    if (nav) nav.querySelectorAll('.nav-group-items').forEach(function (g) {
+      if (g.id === gid) return;
+      g.classList.remove('expanded');
+      const b2 = nav.querySelector('[data-group="' + g.id + '"]');
+      if (b2) { b2.classList.remove('group-expanded'); b2.setAttribute('aria-expanded', 'false'); }
+    });
+  }
   if (!STATE.expandedGroups) STATE.expandedGroups = {};
   STATE.expandedGroups[gid] = isExpanded;
 }
@@ -647,10 +619,24 @@ function toggleGroup(gid) {
 function switchTab(tabId) {
   STATE.activeTab = tabId;
   document.getElementById('pageTitle').textContent = getTabLabel(tabId);
+  // The sidebar mode follows the screen: an admin screen lives in Admin mode, a workspace screen
+  // in My Workspace; a screen in both keeps the mode the person chose. A regular account is never
+  // switched into Admin.
+  const inAdmin = adminItems().some(function (it) { return it.id === tabId; });
+  const inWs = wsItems().some(function (it) { return it.id === tabId; });
+  const platform = typeof isPlatformUser === 'function' && isPlatformUser();
+  if (STATE.consoleMode === 'admin' && !inAdmin && inWs) STATE.consoleMode = 'workspace';
+  if (STATE.consoleMode !== 'admin' && !inWs && inAdmin && platform) STATE.consoleMode = 'admin';
   // Update sidebar active
   document.querySelectorAll('.nav-item[data-tab]').forEach(el => {
     el.classList.toggle('active', el.dataset.tab === tabId);
   });
+  // In Admin mode the active pillar is the one open — repaint the accordion around the new screen.
+  if (STATE.consoleMode === 'admin' && typeof renderSidebar === 'function') renderSidebar();
+  // Clicking any tab lands at the TOP of the screen (fleet rule, 2026-12-15): the reading pane
+  // keeps its own scroll, so switching screens from halfway down a table used to show the bottom.
+  try { const mc = document.getElementById('mainContent'); if (mc) mc.scrollTop = 0; } catch (_) {}
+  try { window.scrollTo(0, 0); } catch (_) {}
   renderTab(tabId);
   // Keep the address bar on the screen that is open, so a reload and a copied link both come back
   // HERE. replaceState, not pushState: a screen switch is not a new history entry, so Back keeps its
@@ -670,13 +656,8 @@ function switchTab(tabId) {
 }
 
 function getTabLabel(id) {
-  const all = [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU];
-  for (const it of all) {
-    if (it.id === id) return it.label;
-    if (it.type === 'group' && it.children) {
-      for (const c of it.children) if (c.id === id) return c.label;
-    }
-  }
+  const all = allNavItems();
+  for (const it of all) if (it.id === id) return it.label;
   return id.replace(/-/g,' ').replace(/\b\w/g,c=>c.toUpperCase());
 }
 

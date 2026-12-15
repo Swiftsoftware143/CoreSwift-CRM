@@ -122,6 +122,13 @@ a:hover{color:var(--accent-hover)}
    filter box, no new data: it hides the entries that do not match, expands the groups that
    hold a match, and restores the exact view you had when the box is cleared. Purely local —
    nothing is fetched, nothing is saved. */
+/* ===== SIDEBAR MODE SWITCHER (David fleet rule, 2026-12-15) ===== */
+.mode-switch{display:flex;gap:4px;padding:10px 12px 2px;flex-shrink:0}
+.mode-switch .mode-btn{flex:1;padding:7px 6px;border-radius:8px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text-secondary);font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer;white-space:nowrap}
+.mode-switch .mode-btn.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.mode-switch .mode-btn:hover{color:var(--text-primary)}
+.sidebar.collapsed .mode-switch{display:none}
+.nav-empty-note{padding:8px 20px 12px;font-size:.76rem;line-height:1.45;color:var(--text-muted);white-space:normal}
 .sidebar-search-wrap{padding:8px 12px 4px}
 .sidebar-search{width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-primary);color:var(--text-primary);font-size:13px;font-family:inherit}
 .sidebar-search::placeholder{color:var(--text-secondary,#64748b)}
@@ -264,6 +271,7 @@ tr:hover td{background:var(--bg-hover)}
   .sidebar .nav-text,.sidebar .nav-arrow,.sidebar .sidebar-brand-text,.sidebar .nav-group-label{display:none!important}
   .sidebar .nav-item{justify-content:center;padding:10px 0}
   .sidebar .nav-icon{margin-right:0;font-size:1.2rem}
+  .sidebar .mode-switch{display:none!important}
   .sidebar .collapse-btn{display:none}
   .main-wrap,.main-wrap.expanded{margin-left:var(--sidebar-collapsed)!important}
   /* HEADER (measured 2026-12-04 at 360x844 on admin.coreswiftcrm.com): .header-right ran to x=412
@@ -299,6 +307,24 @@ tr:hover td{background:var(--bg-hover)}
 .status-dot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:6px}
 .status-dot.connected{background:var(--success)}
 .status-dot.disconnected{background:var(--text-muted)}
+
+/* ===== INTEGRATION CENTER CATALOGUE GRID (David fleet rule, 2026-12-15) ===== */
+.ic-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:16px}
+.ic-count{font-size:.9rem;color:var(--text-secondary)}
+.ic-count strong{color:var(--text-primary);font-size:1.05rem}
+.ic-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ic-chip{padding:6px 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-secondary);font-family:inherit;font-size:.78rem;font-weight:600;cursor:pointer}
+.ic-chip:hover{color:var(--text-primary);border-color:var(--accent)}
+.ic-chip.active{background:var(--accent);border-color:var(--accent);color:#fff}
+.provider-cat{display:inline-block;font-size:.7rem;font-weight:600;letter-spacing:.3px;text-transform:uppercase;color:var(--text-secondary);background:var(--bg-secondary);border:1px solid var(--border);border-radius:999px;padding:2px 9px;margin-bottom:8px}
+.provider-signup{font-size:.78rem;color:var(--text-muted);margin-bottom:10px}
+.provider-meta{font-size:.74rem;color:var(--text-muted);margin-bottom:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.provider-actions{margin-top:6px}
+.provider-card.ic-editing{border-color:var(--accent)}
+.ic-form-title{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.ic-form-title .provider-cat{margin-bottom:0}
+.ic-form-desc{font-size:.84rem;color:var(--text-secondary);margin:0 0 12px}
+.ic-form-actions{display:flex;gap:8px;margin-top:6px}
 
 /* ===== CHAT ===== */
 .chat-container{display:flex;flex-direction:column;height:calc(100vh - 180px);background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
@@ -405,6 +431,7 @@ tr:hover td{background:var(--bg-hover)}
       <span class="sidebar-logo">🏢</span>
       <span class="sidebar-brand sidebar-brand-text">CoreSwift CRM</span>
     </div>
+    <div id="consoleModeSwitch" class="mode-switch" style="display:none" role="group" aria-label="Console mode"></div>
     <div class="sidebar-search-wrap">
       <input id="sidebarSearch" class="sidebar-search" type="search" autocomplete="off"
              placeholder="Find a screen…  /" aria-label="Filter the sidebar screens"
@@ -508,7 +535,7 @@ tr:hover td{background:var(--bg-hover)}
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
-<script src="/modules/core.min.js?v=30e2b5087e"></script>
+<script src="/modules/core.min.js?v=9a7c4d2e15"></script>
 <script src="/modules/tickets.min.js?v=1d57ff589a"></script>
 <script src="/modules/features-plans.min.js?v=00a647ab44"></script>
 <script src="/modules/price-list.min.js?v=79cfd86de9"></script>
@@ -537,7 +564,7 @@ tr:hover td{background:var(--bg-hover)}
 <script src="/modules/test-rows.min.js?v=05ef0bf76d"></script>
 <script src="/modules/email-admin.min.js?v=3be7e48a8f"></script>
 <script src="/modules/native-apps.min.js?v=64f2e1f70f"></script>
-<script src="/modules/integrations.min.js?v=8ff130978c"></script>
+<script src="/modules/integrations.min.js?v=4f1b8e73c9"></script>
 <script src="/modules/contacts.min.js?v=d79d4c5b2e"></script>
 <script src="/modules/billing.min.js?v=1faca5ed15"></script>
 <script src="/modules/companies.min.js?v=8434824366"></script>

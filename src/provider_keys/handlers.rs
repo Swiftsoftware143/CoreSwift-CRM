@@ -87,7 +87,11 @@ fn merge_secrets(
 
 pub async fn list_available_providers(State(s): State<AppState>) -> ApiResult<impl IntoResponse> {
     let rows = sqlx::query(
-        "SELECT key, name, description, requires_base_url, requires_metadata, requires_secrets, icon, COALESCE(coming_soon, false) AS coming_soon FROM available_providers ORDER BY name"
+        // category + signup_url (migration 302, fleet rule 2026-12-15): the Integration Center is a
+        // catalogue GRID — each card carries its category badge and, where the provider has a public
+        // sign-up, a "Sign up at …" link. Both come from the catalogue row so a connector added
+        // later needs no code change.
+        "SELECT key, name, description, requires_base_url, requires_metadata, requires_secrets, icon, COALESCE(coming_soon, false) AS coming_soon, COALESCE(category, 'Other') AS category, signup_url FROM available_providers ORDER BY name"
     ).fetch_all(&s.db).await?;
     let providers: Vec<Value> = rows
         .iter()
@@ -106,6 +110,8 @@ pub async fn list_available_providers(State(s): State<AppState>) -> ApiResult<im
                 // with `coming_soon: true` as a non-interactive card, so this field replaces
                 // their temporary hardcoded bridge list.
                 "coming_soon": row.get::<bool,_>("coming_soon"),
+                "category": row.get::<String,_>("category"),
+                "signup_url": row.get::<Option<String>,_>("signup_url"),
             })
         })
         .collect();

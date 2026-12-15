@@ -12,6 +12,33 @@
 > do not re-wire it as the page's source. `scripts/cs-guides-drift-guard.py` fails if the served page
 > drifts from the live catalogue or if that internal-path signature comes back.
 
+## Console navigation — Workspace mode and Admin mode
+
+2026-12-15 fleet rule. The admin console sidebar is a mode switcher: a platform administrator gets
+a [ My Workspace ] | [ Admin ] segmented toggle at the top of the sidebar; a regular account never
+sees the toggle (nor any admin entry) and every admin route still refuses that account server-side
+(4xx).
+
+- **My Workspace** — flat list, three labelled sections, no accordion: *Overview (daily)*, *Workspace
+  & Brand*, *Developer & Account*. Profile lives in the avatar menu, not the nav. Source of truth:
+  `www-admin/modules/core.js` (`WORKSPACE_MENU`).
+- **Admin** — accordion of six pillars (`ADMIN_PILLARS`): Overview & Ops; Campaigns & Engagement;
+  Loyalty & Rewards; Audience & Comms; Tenants & Billing; System & Support. Collapsed by default,
+  the pillar holding the open screen is open, one open at a time. The Loyalty & Rewards pillar has
+  no entries on purpose: no platform loyalty/rewards settings exist in CoreSwift (programmes run in
+  IncentiveSwift — `src/native_apps/connectors/incentiveswift.rs`; grep `loyalty` in `src/` finds
+  only that connector and its lead-source copy).
+- **Integration Center** (`www-admin/modules/integrations.js`) — catalogue grid over
+  `available_providers` (migration 302 added `category` + `signup_url`): header + subtitle, live
+  "N connected" count, category filter, provider cards with "Sign up at LINK" where known and
+  Connect; Connect opens the config form in place (labelled fields, Save / Cancel, Test where
+  supported: payment processors + capture apps). Coming-soon rows are hidden. Backend:
+  `GET /api/available-providers` (`src/provider_keys/handlers.rs`) now returns `category` and
+  `signup_url`.
+
+Both served guides were updated in the same commit (`public/`, `www-admin/` or `www-app/coreswift/`,
+`www-mail/coreswift/` copies are byte-identical).
+
 ## System Overview
 
 CoreSwift CRM is the central CRM and automation platform. It manages contacts, deals, pipelines, campaigns, and email sequences with full template-based email delivery.

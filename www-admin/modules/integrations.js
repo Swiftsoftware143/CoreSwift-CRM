@@ -4,44 +4,29 @@
 
 
 // ========== MODAL GENERATORS ==========
-// ── INTEGRATION CENTER ───────────────────────────────────────────────────────
-// One surface for every credential this account owns (BYOK), sourced from the API —
-// never from a hardcoded list:
-//   GET    /native/apps                    -> the first-party capture connectors
-//   GET    /native/apps/:slug/status       -> THIS account's connection state
-//   POST   /native/apps/:slug/test         -> live test, stores nothing
-//   POST   /native/apps/:slug/connect      -> test, then store the credentials
-//   POST   /native/apps/:slug/disconnect   -> forget the credentials
-//   GET    /available-providers            -> the provider catalogue (DB-backed)
-//   GET    /provider-keys                  -> stored keys, returns {count, items}
-//   POST   /provider-keys                  -> upsert a key
-//   PATCH  /provider-keys/:provider        -> toggle is_active without resending the secret
-//   DELETE /provider-keys/:provider        -> remove
-//
-// What this replaced, so nobody reintroduces it: the old view hardcoded ten providers
-// (five of which do not exist in available_providers, so saving them always 422'd),
-// named none of the six native connectors, and read the key list as a bare array even
-// though the API returns {count, items} — which is why every provider read
-// "Not connected" no matter what the account had stored.
+// ── INTEGRATION CENTER (David fleet rule, 2026-12-15) ────────────────────────────────────────
+// A catalogue GRID over the DB-backed provider catalogue (available_providers), modelled on
+// Global Control:
+//   * header + subtitle (pageHeader below) and a LIVE "N connected" count
+//   * a category filter derived from the catalogue rows themselves
+//   * one card per integration THIS APP ACTUALLY USES (coming_soon = false; a coming-soon row is
+//     never rendered and there is no Connect button that does nothing)
+//   * each card: name, category, one-line description, "Sign up at LINK" where the catalogue has
+//     a signup_url, and Connect
+//   * Connect opens the config form IN PLACE on the card: provider name, category, one-line
+//     description, labelled fields, Save / Cancel, and Test where the provider supports it.
+// Every value is server data: GET /available-providers (category, signup_url, requirements),
+// GET /provider-keys (stored BYOK keys, masked), GET /native/apps (+ /status per capture app),
+// GET /payment-processors (test state of the money arm). Nothing here is a hardcoded provider list.
 
-const IC = { apps: [], status: {}, providers: [], keys: {}, overview: null, isAdmin: false, loaded: false };
+const IC = { apps: [], status: {}, providers: [], keys: {}, proc: { items: [], active: null },
+             overview: null, isAdmin: false, loaded: false, cat: 'All', editing: null };
 
 const IC_ADMIN_ROLES = ['owner', 'account_owner', 'admin', 'agency_admin'];
 
-// The sister products, as cross-sell/upgrade paths. A tenant who already runs one of
-// these and not CoreSwift is exactly who the upsell targets.
-const IC_SISTERS = [
-  { slug:'funnelswift',          name:'FunnelSwift',          url:'https://app.funnelswift.net',         pitch:'Sales funnels and landing pages. Funnel opt-ins land in CoreSwift as contacts.' },
-  { slug:'workflowswift',        name:'WorkflowSwift',        url:'https://app.workflowswift.com',       pitch:'Workflow automation on n8n — enrich and route leads before they reach the CRM.' },
-  { slug:'missedcall-responder', name:'MissedCall Responder', url:'https://app.missedcallrespondr.com',   pitch:'Missed-call text-back. Every recovered caller becomes a lead in CoreSwift.' },
-  { slug:'adaswift',             name:'AdaSwift',             url:'https://app.adaswift.com',            pitch:'Accessibility scanning and client reporting for agencies.' },
-  { slug:'multi-directory',      name:'Multi-Directory',      url:'https://zaarhub.com',                 pitch:'Publish and follow up across business directories.' },
-  { slug:'incentiveswift',       name:'IncentiveSwift',       url:'https://app.incentiveswift.com',      pitch:'Loyalty programmes and rewards campaigns. Pull its campaigns and contacts into the CRM, push CRM contacts into a programme.' },
-];
-
-// Pre-filled API base per connector. The connector health-checks <base>/api/health
-// (WorkflowSwift: <base>/health, FunnelSwift: <base>/v1/health), so a wrong value is
-// caught by the test before anything is stored.
+// Pre-filled API base per capture app. The connector health-checks <base>/api/health
+// (WorkflowSwift: <base>/health, FunnelSwift: <base>/v1/health), so a wrong value is caught by
+// the test before anything is stored.
 const IC_BASE_DEFAULT = {
   'adaswift': 'https://app.adaswift.com',
   'funnelswift': 'https://app.funnelswift.net',
@@ -72,284 +57,350 @@ const IC_FIELD_HINT = {
   terminal_id: 'Your Merchant360 / EPI terminal identifier.'
 };
 
-const IC_PROVIDER_ICON = { brain:'🤖', mail:'✉️', newspaper:'📰', database:'🗄️', key:'🔑', phone:'📱', message:'💬', chart:'📈', search:'🔎', globe:'🌐' };
+const IC_PROVIDER_ICON = { brain:'🤖', mail:'✉️', newspaper:'📰', database:'🗄️', key:'🔑', phone:'📱', message:'💬', chart:'📈', search:'🔎', globe:'🌐', '💳':'💳', briefcase:'💼', filter:'🔀', gift:'🎁', workflow:'⚙️', list:'📋', shield:'🛡️', 'dollar-sign':'💵', video:'🎬', calendar:'📅' };
 
 function icIsAdmin() {
   return !!(STATE.user && IC_ADMIN_ROLES.indexOf(STATE.user.role) >= 0);
 }
 
-function icBind(el) {
-  el.querySelectorAll('[data-ic]').forEach(b => {
-    b.addEventListener('click', () => {
-      const act = b.getAttribute('data-ic');
-      const slug = b.getAttribute('data-slug');
-      const provider = b.getAttribute('data-provider');
-      if (act === 'connect') icOpenConnect(slug);
-      else if (act === 'disconnect') icDisconnectApp(slug);
-      else if (act === 'provider') icOpenProvider(provider);
-      else if (act === 'provider-del') icDeleteProvider(provider);
-      else if (act === 'provider-test') icTestProvider(provider, b);
-      else if (act === 'provider-active') icMakeProviderActive(provider, b);
-    });
+function icIcon(p) { return IC_PROVIDER_ICON[p.icon] || '🔌'; }
+
+function icNativeApp(key) {
+  return (IC.apps || []).find(function (a) { return a && a.slug === key; }) || null;
+}
+
+// The integrations this app ACTUALLY uses: the catalogue's own coming_soon=false rows.
+function icCatalog() {
+  return (IC.providers || []).filter(function (p) { return p && p.coming_soon !== true; });
+}
+
+function icIsConnected(p) {
+  const app = icNativeApp(p.key);
+  if (app) return !!(IC.status[p.key] && IC.status[p.key].connected);
+  const k = IC.keys[p.key];
+  return !!(k && k.is_active);
+}
+
+function icConnectedCount() {
+  return icCatalog().filter(icIsConnected).length;
+}
+
+function icCategories() {
+  const order = ['Lead Capture', 'Loyalty & Rewards', 'Payments', 'Email', 'SMS & Voice', 'AI', 'Calendar'];
+  const seen = [];
+  icCatalog().forEach(function (p) {
+    const c = p.category || 'Other';
+    if (seen.indexOf(c) < 0) seen.push(c);
   });
-  el.querySelectorAll('[data-ic-toggle]').forEach(c => {
-    c.addEventListener('change', () => icToggleProvider(c.getAttribute('data-ic-toggle'), c.checked));
+  seen.sort(function (a, b) {
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
   });
+  return seen;
+}
+
+function icSignupHost(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return String(url || ''); }
+}
+
+function icCanTest(p) {
+  if (icNativeApp(p.key)) return true;                       // live test, stores nothing
+  if (IC_TESTABLE.indexOf(p.key) >= 0) return !!(IC.keys[p.key] && IC.keys[p.key].is_active);
+  return false;
 }
 
 async function loadIntegrationCenter() {
   IC.isAdmin = icIsAdmin();
-  await Promise.all([icLoadApps(), icLoadProviders(), icLoadOverview()]);
-  icRenderUpgradePaths();
+  await Promise.all([icLoadCatalog(), icLoadOverview()]);
   IC.loaded = true;
 }
 
-// ── Native connectors: the capture apps that push leads INTO CoreSwift ──
-async function icLoadApps() {
-  const wrap = document.getElementById('icNativeWrap');
-  if (!wrap) return;
-  let apps = [];
-  try {
-    const d = await API.get('/native/apps');
-    apps = (d && d.apps) || [];
-  } catch (e) {
-    wrap.innerHTML = icErr('Could not load native connectors', e.message);
-    return;
-  }
-  IC.apps = apps;
-
-  // Connection state is per-connector (and per-account) — one call each, in parallel.
-  const status = {};
-  await Promise.all(apps.map(async a => {
-    try { status[a.slug] = await API.get('/native/apps/' + encodeURIComponent(a.slug) + '/status'); }
-    catch (e) { status[a.slug] = { connected: false, status_error: e.message }; }
-  }));
-  IC.status = status;
-  icRenderApps();
-}
-
-function icRenderApps() {
-  const el = document.getElementById('icNativeWrap');
+// Catalogue + this account's connection state, both from the server.
+async function icLoadCatalog() {
+  const el = document.getElementById('icCatalogWrap');
   if (!el) return;
-  const rows = IC.apps.map(a => {
-    const st = IC.status[a.slug] || {};
-    const connected = !!st.connected;
-    const access = a.access_level === 'admin_tenant' ? 'This account' : 'Platform admin';
-
-    let statusCell;
-    if (connected) {
-      statusCell = '<span class="status-dot connected"></span> ' +
-        (st.last_test_ok === false
-          ? '<span class="badge badge-warning">connected, last test failed</span>'
-          : '<span class="badge badge-success">connected</span>');
-      if (st.last_test_at) {
-        statusCell += '<div style="font-size:.72rem;color:var(--text-muted)">tested ' +
-          escapeHtml(new Date(st.last_test_at).toLocaleString()) + '</div>';
-      }
-      if (st.error_message) {
-        statusCell += '<div style="font-size:.72rem;color:var(--warning,#f0ad4e)">' + escapeHtml(st.error_message) + '</div>';
-      }
-    } else {
-      statusCell = '<span class="status-dot disconnected"></span> <span class="badge badge-muted">not connected</span>';
-      if (st.status_error) {
-        statusCell += '<div style="font-size:.72rem;color:var(--text-muted)">' + escapeHtml(st.status_error) + '</div>';
-      }
-    }
-
-    // Platform-level connectors need an admin; tenant-level ones any account owner.
-    const canManage = a.access_level === 'admin_tenant' || IC.isAdmin;
-    let actions = '';
-    if (canManage) {
-      actions += '<button class="btn ' + (connected ? 'btn-secondary' : 'btn-primary') + ' btn-xs" data-ic="connect" data-slug="' +
-        escapeHtmlAttr(a.slug) + '">' + (connected ? 'Reconfigure' : 'Connect') + '</button>';
-      if (connected) {
-        actions += ' <button class="btn btn-ghost btn-xs" data-ic="disconnect" data-slug="' +
-          escapeHtmlAttr(a.slug) + '">Disconnect</button>';
-      }
-    } else {
-      actions += '<span style="font-size:.72rem;color:var(--text-muted)">platform-admin connection</span>';
-    }
-
-    return [
-      '<strong>' + escapeHtml(a.name) + '</strong>' +
-        '<div style="font-size:.74rem;color:var(--text-muted);max-width:360px">' + escapeHtml(a.description || '') + '</div>',
-      escapeHtml(access),
-      statusCell,
-      actions
-    ];
-  });
-
-  el.innerHTML = card('📥 Lead capture apps &rarr; CoreSwift',
-    '<p style="color:var(--text-secondary);margin:0">Each of these apps captures leads. Connect it and its captured leads flow <strong>into this account</strong> — ' +
-    'CoreSwift is the single home for them, so you work every lead here instead of in six places. ' +
-    'Credentials are stored per account (never as a platform-wide default) and the connection is only saved after a live test passes.</p>') +
-    dataTable(['App', 'Credentials', 'Status', ''], rows,
-      IC.apps.length ? 'No connectors registered.' : 'No native connectors are registered on this platform yet.');
-
-  icBind(el);
-}
-
-function icOpenConnect(slug) {
-  const a = IC.apps.find(x => x.slug === slug);
-  if (!a) return;
-  const fields = (a.auth_fields && a.auth_fields.length) ? a.auth_fields : ['api_key'];
-  const st = IC.status[slug] || {};
-  const sister = IC_SISTERS.find(s => s.slug === slug);
-
-  let body = '<p style="color:var(--text-secondary);margin-bottom:14px">' + escapeHtml(a.description || '') + '</p>';
-  if (sister) {
-    body += '<p style="color:var(--text-secondary);margin-bottom:14px">Direction in CoreSwift is <strong>inbound</strong>: once live, ' +
-      escapeHtml(sister.name) + ' pushes its captured leads into this account.</p>';
-  }
-  fields.forEach(f => {
-    const secret = /key|secret|token|password/i.test(f);
-    const def = f === 'base_url' ? ((st.config && st.config.base_url) || IC_BASE_DEFAULT[slug] || '') : '';
-    body += '<div class="form-group"><label>' + escapeHtml(IC_FIELD_LABEL[f] || f) + '</label>' +
-      '<input type="' + (secret ? 'password' : 'text') + '" id="icF_' + escapeHtmlAttr(f) + '" value="' + escapeHtmlAttr(def) + '" autocomplete="off">' +
-      (IC_FIELD_HINT[f] ? '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT[f]) + '</span>' : '') +
-      '</div>';
-  });
-  body += '<p class="form-hint">Connecting runs a live test first — a bad key or URL is reported here and nothing is stored.</p>';
-
-  showModal('Connect ' + escapeHtml(a.name), body,
-    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
-    '<button class="btn btn-secondary" id="icTestBtn">Test only</button>' +
-    '<button class="btn btn-primary" id="icConnectBtn">Test &amp; connect</button>');
-
-  const readCreds = () => {
-    const c = {};
-    fields.forEach(f => {
-      const el = document.getElementById('icF_' + f);
-      c[f] = el ? el.value.trim() : '';
-    });
-    return c;
-  };
-  const tb = document.getElementById('icTestBtn');
-  if (tb) tb.addEventListener('click', () => icTestCreds(slug, readCreds(), tb));
-  const cb = document.getElementById('icConnectBtn');
-  if (cb) cb.addEventListener('click', () => icConnect(slug, readCreds(), cb));
-}
-
-async function icTestCreds(slug, credentials, btn) {
-  if (btn) btn.disabled = true;
-  try {
-    const r = await API.post('/native/apps/' + encodeURIComponent(slug) + '/test', { credentials: credentials });
-    if (r && r.success) toast((r.app_name || slug) + ': ' + r.message, 'success');
-    else toast('Test failed: ' + ((r && r.message) || 'no response'), 'error');
-  } catch (e) {
-    toast('Test failed: ' + e.message, 'error');
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function icConnect(slug, credentials, btn) {
-  if (btn) btn.disabled = true;
-  try {
-    const r = await API.post('/native/apps/' + encodeURIComponent(slug) + '/connect', { credentials: credentials });
-    closeModal();
-    toast((r && r.message) || (slug + ' connected'), 'success');
-    await icLoadApps();
-  } catch (e) {
-    toast('Could not connect: ' + e.message, 'error');
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function icDisconnectApp(slug) {
-  if (!confirm('Disconnect ' + slug + '? Its stored credentials are deleted and its leads stop flowing in.')) return;
-  try {
-    await API.post('/native/apps/' + encodeURIComponent(slug) + '/disconnect', {});
-    toast(slug + ' disconnected', 'success');
-    await icLoadApps();
-  } catch (e) {
-    toast('Could not disconnect: ' + e.message, 'error');
-  }
-}
-
-// ── Provider keys: BYOK, per account ──
-async function icLoadProviders() {
-  const wrap = document.getElementById('icProviderWrap');
-  if (!wrap) return;
   let providers = [], keys = {}, proc = { items: [], active: null };
   try {
-    const res = await Promise.all([API.get('/available-providers'), API.get('/provider-keys'),
-      API.get('/payment-processors').catch(() => null)]);
+    const res = await Promise.all([
+      API.get('/available-providers'),
+      API.get('/provider-keys'),
+      API.get('/payment-processors').catch(function () { return null; })
+    ]);
     providers = (res[0] && res[0].items) || [];
-    ((res[1] && res[1].items) || []).forEach(k => { keys[k.provider] = k; });
+    ((res[1] && res[1].items) || []).forEach(function (k) { keys[k.provider] = k; });
     if (res[2] && Array.isArray(res[2].items)) proc = res[2];
   } catch (e) {
-    wrap.innerHTML = icErr('Could not load provider keys', e.message);
+    el.innerHTML = icErr('Could not load the integration catalogue', e.message);
     return;
   }
   IC.providers = providers;
   IC.keys = keys;
   IC.proc = proc;
-  icRenderProviders();
+  // Capture-app connection state: one status read per registered native connector, in parallel.
+  try {
+    const d = await API.get('/native/apps');
+    IC.apps = (d && d.apps) || [];
+    const status = {};
+    await Promise.all(IC.apps.map(async function (a) {
+      try { status[a.slug] = await API.get('/native/apps/' + encodeURIComponent(a.slug) + '/status'); }
+      catch (e) { status[a.slug] = { connected: false, status_error: e.message }; }
+    }));
+    IC.status = status;
+  } catch (e) { IC.apps = []; IC.status = {}; }
+  icRenderCatalog();
 }
 
-// kanban t_046e87b2 closes the loop on t_289bc8b0: the backend now serves the authoritative
-// `coming_soon` flag on every catalogue row (GET /available-providers) and refuses a flagged
-// provider with 400, so the server is the single source of truth and no bridge list is needed.
-// A row with `coming_soon: true` renders as a non-interactive Coming Soon card.
-const csIsComingSoon = (p) => !!p && p.coming_soon === true;
+function icSetCat(c) { IC.cat = c; icRenderCatalog(); }
 
-function icRenderProviders() {
-  const el = document.getElementById('icProviderWrap');
+function icOpenInline(pkey) {
+  IC.editing = pkey;
+  icRenderCatalog();
+  try {
+    const inp = document.querySelector('#ic-card-' + pkey + ' input[data-ic-field]');
+    if (inp) inp.focus();
+  } catch (e) {}
+}
+
+function icCancelInline() { IC.editing = null; icRenderCatalog(); }
+
+function icRenderCatalog() {
+  const el = document.getElementById('icCatalogWrap');
   if (!el) return;
-  let html = card('🔑 Provider keys (BYOK — stored on this account only)',
-    '<p style="color:var(--text-secondary);margin:0">Keys your own features call. Stored per account; nothing here is a platform-wide default ' +
-    'and a saved key is never shown back in full.</p>');
+  const all = icCatalog();
+  const cats = icCategories();
+  if (IC.cat !== 'All' && cats.indexOf(IC.cat) < 0) IC.cat = 'All';
+  const list = IC.cat === 'All' ? all : all.filter(function (p) { return (p.category || 'Other') === IC.cat; });
 
-  if (!IC.providers.length) {
-    el.innerHTML = html + '<div class="card"><div class="card-body"><div class="empty-state"><h3>No providers registered</h3>' +
-      '<p>The provider catalogue is empty.</p></div></div></div>';
+  let h = '<div class="ic-bar">' +
+    '<div class="ic-count"><strong id="icConnectedCount">' + icConnectedCount() + ' connected</strong>' +
+      '<span> of ' + all.length + ' integrations</span></div>' +
+    '<div class="ic-chips" role="tablist" aria-label="Filter integrations by category">';
+  ['All'].concat(cats).forEach(function (c) {
+    const on = IC.cat === c;
+    h += '<button type="button" class="ic-chip' + (on ? ' active' : '') + '" role="tab" aria-selected="' + on +
+      '" onclick="icSetCat(\'' + escapeHtmlAttr(c).replace(/'/g, '&#39;') + '\')">' + escapeHtml(c) + '</button>';
+  });
+  h += '</div></div>';
+  if (!all.length) {
+    el.innerHTML = h + '<div class="card"><div class="card-body"><p style="margin:0;color:var(--text-secondary)">No integrations are registered yet.</p></div></div>';
     return;
   }
+  h += '<div class="provider-grid">';
+  list.forEach(function (p) { h += (IC.editing === p.key) ? icCardForm(p) : icCard(p); });
+  h += '</div>';
+  el.innerHTML = h;
+}
 
-  html += '<div class="provider-grid">';
-  IC.providers.forEach(p => {
-    const k = IC.keys[p.key];
-    const on = !!(k && k.is_active);
-    const icon = IC_PROVIDER_ICON[p.icon] || '🔑';
-    // A row no code path in this app can spend (kanban t_289bc8b0): informational card — badge, no
-    // key input, no Add/Replace/Remove control, nothing that would store a credential nothing reads.
-    if (csIsComingSoon(p)) {
-      html += '<div class="provider-card">' +
-        '<div class="provider-header">' +
-          '<span class="provider-name">' + icon + ' ' + escapeHtml(p.name) + '</span>' +
-          '<span class="provider-status coming-soon">Coming Soon</span>' +
-        '</div>' +
-        '<div class="provider-desc">' + escapeHtml(p.description || '') + '</div>' +
-        '<div style="font-size:.74rem;color:var(--text-muted)">Not connectable yet — CoreSwift has no code that reads a ' +
-          escapeHtml(p.name) + ' key, so there is nothing to paste one into. Listed so you know it is planned, not missing.' +
-        '</div>' +
+// One provider card: name, category, description, sign-up link where known, Connect.
+function icCard(p) {
+  const on = icIsConnected(p);
+  const k = IC.keys[p.key];
+  const st = IC.status[p.key] || {};
+  const cat = p.category || 'Other';
+  let h = '<div class="provider-card' + (on ? ' connected' : '') + '" id="ic-card-' + escapeHtmlAttr(p.key) + '" data-provider="' + escapeHtmlAttr(p.key) + '">' +
+    '<div class="provider-header">' +
+      '<span class="provider-name">' + icIcon(p) + ' ' + escapeHtml(p.name) + '</span>' +
+      '<span class="provider-status"><span class="status-dot ' + (on ? 'connected' : 'disconnected') + '"></span> ' +
+        (on ? 'Connected' : 'Not connected') + '</span>' +
+    '</div>' +
+    '<div class="provider-cat">' + escapeHtml(cat) + '</div>' +
+    '<div class="provider-desc">' + escapeHtml(p.description || '') + '</div>';
+  if (p.signup_url) {
+    h += '<div class="provider-signup">Sign up at <a href="' + escapeHtmlAttr(p.signup_url) +
+      '" target="_blank" rel="noopener">' + escapeHtml(icSignupHost(p.signup_url)) + ' ↗</a></div>';
+  }
+  if (on) {
+    h += '<div class="provider-meta">' +
+      (k && k.api_key_masked ? '<code>' + escapeHtml(k.api_key_masked) + '</code>' : '') +
+      (st.last_test_at ? ' <span>tested ' + escapeHtml(String(st.last_test_at).slice(0, 10)) + '</span>' : '') +
       '</div>';
-      return;
+  }
+  if (on && IC_PROCESSORS.indexOf(p.key) >= 0) {
+    const row = icProcRow(p.key);
+    const passed = !!(row && row.test_passed === true);
+    const active = !!(IC.proc && IC.proc.active === p.key) || !!(row && row.active);
+    h += '<div class="provider-meta">' + (active
+      ? '<span style="color:#059669;font-weight:600">Active for checkout</span>'
+      : (passed ? '<span style="color:#059669;font-weight:600">\u2713 Test connection passed</span>'
+                : '<span style="color:#b45309;font-weight:600">Not proved yet — open Manage and press Test</span>')) + '</div>';
+    if (!active) {
+      h += '<button type="button" class="btn btn-ghost btn-xs btn-block" style="margin-bottom:6px" onclick="icMakeProviderActive(\'' +
+        escapeHtmlAttr(p.key) + '\', this)"' + (passed ? '' : ' disabled title="Pass the test connection first"') +
+        '>Make active for checkout</button>';
     }
-    html += '<div class="provider-card' + (on ? ' connected' : '') + '">' +
-      '<div class="provider-header">' +
-        '<span class="provider-name">' + icon + ' ' + escapeHtml(p.name) + '</span>' +
-        '<span class="provider-status"><span class="status-dot ' + (on ? 'connected' : 'disconnected') + '"></span> ' +
-          (k ? (on ? 'Active' : 'Disabled') : 'Not set') + '</span>' +
-      '</div>' +
-      '<div class="provider-desc">' + escapeHtml(p.description || '') + '</div>' +
-      (k ? '<div style="font-size:.74rem;color:var(--text-muted);margin-bottom:8px"><code>' +
-            escapeHtml(k.api_key_masked || '') + '</code>' + (k.base_url ? '<br>' + escapeHtml(k.base_url) : '') + '</div>' : '') +
-      (k ? '<label style="display:flex;align-items:center;gap:8px;font-size:.78rem;margin-bottom:8px;cursor:pointer">' +
-            '<input type="checkbox" style="width:16px;height:16px;cursor:pointer" data-ic-toggle="' + escapeHtmlAttr(p.key) + '"' +
-            (on ? ' checked' : '') + '> Enabled for this account</label>' : '') +
-      '<button class="btn ' + (k ? 'btn-secondary' : 'btn-primary') + ' btn-sm btn-block" data-ic="provider" data-provider="' +
-        escapeHtmlAttr(p.key) + '">' + (k ? 'Replace key' : 'Add key') + '</button>' +
-      (k ? '<button class="btn btn-ghost btn-xs btn-block" style="margin-top:6px" data-ic="provider-del" data-provider="' +
-            escapeHtmlAttr(p.key) + '">Remove</button>' : '') +
-      icProcControls(p, k) +
+  }
+  h += '<div class="provider-actions">' +
+    '<button type="button" class="btn ' + (on ? 'btn-secondary' : 'btn-primary') + ' btn-sm btn-block" onclick="icOpenInline(\'' +
+      escapeHtmlAttr(p.key) + '\')">' + (on ? 'Manage' : 'Connect') + '</button>';
+  if (on) {
+    h += '<button type="button" class="btn btn-ghost btn-xs btn-block" style="margin-top:6px" onclick="icDisconnectInline(\'' +
+      escapeHtmlAttr(p.key) + '\')">Disconnect</button>';
+  }
+  return h + '</div></div>';
+}
+
+// The fields the config form shows for this provider — from the catalogue row (a native capture
+// app mirrors its connector's auth_fields). Each one is a LABELLED input (label for=id).
+function icFormFields(p) {
+  const out = [];
+  const app = icNativeApp(p.key);
+  if (app) {
+    const fields = (app.auth_fields && app.auth_fields.length) ? app.auth_fields : ['api_key'];
+    fields.forEach(function (f) {
+      out.push({ id: f, kind: '', key: f,
+        label: IC_FIELD_LABEL[f] || f.replace(/_/g, ' '),
+        type: /key|secret|token|password/i.test(f) ? 'password' : 'text',
+        hint: IC_FIELD_HINT[f] || '',
+        value: f === 'base_url' ? (IC_BASE_DEFAULT[p.key] || '') : '',
+        placeholder: /key|secret|token|password/i.test(f) ? ('paste your ' + p.name + ' key') : '' });
+    });
+    return out;
+  }
+  const existing = IC.keys[p.key] || {};
+  out.push({ id: 'api_key', kind: '', key: 'api_key', label: 'API Key', type: 'password', hint: '',
+    value: '', placeholder: 'paste your ' + p.name + ' key' });
+  if (p.requires_base_url) {
+    out.push({ id: 'base_url', kind: '', key: 'base_url', label: 'Base URL', type: 'text',
+      hint: IC_FIELD_HINT.base_url, value: existing.base_url || '', placeholder: '' });
+  }
+  (p.requires_metadata || []).forEach(function (f) {
+    out.push({ id: 'meta_' + f, kind: 'meta', key: f, label: IC_FIELD_LABEL[f] || f.replace(/_/g, ' '),
+      type: 'text', hint: IC_FIELD_HINT[f] || ('Required by ' + p.name + ' alongside the key.'),
+      value: (existing.metadata && existing.metadata[f]) || '', placeholder: '' });
+  });
+  (p.requires_secrets || []).forEach(function (f) {
+    const masked = (existing.secrets_masked && existing.secrets_masked[f]) || '';
+    out.push({ id: 'secret_' + f, kind: 'secret', key: f, label: IC_FIELD_LABEL[f] || f.replace(/_/g, ' '),
+      type: 'password', hint: IC_FIELD_HINT[f] || ('Stored sealed with your other ' + p.name + ' credentials; never shown back in full.'),
+      value: '', placeholder: masked ? ('saved: ' + masked + ' — leave blank to keep') : ('paste ' + f.replace(/_/g, ' ')) });
+  });
+  return out;
+}
+
+// The config form, IN PLACE on the card: provider name, category, one-line description,
+// labelled fields, Save / Cancel, Test where supported.
+function icCardForm(p) {
+  const cat = p.category || 'Other';
+  const fields = icFormFields(p);
+  const canTest = icCanTest(p);
+  let h = '<div class="provider-card ic-editing" id="ic-card-' + escapeHtmlAttr(p.key) + '" data-provider="' + escapeHtmlAttr(p.key) + '">' +
+    '<div class="ic-form-title"><strong>' + icIcon(p) + ' ' + escapeHtml(p.name) + '</strong>' +
+      '<span class="provider-cat">' + escapeHtml(cat) + '</span></div>' +
+    '<p class="ic-form-desc">' + escapeHtml(p.description || '') + '</p>';
+  fields.forEach(function (f) {
+    const id = 'icF_' + p.key + '_' + f.id;
+    h += '<div class="form-group">' +
+      '<label for="' + escapeHtmlAttr(id) + '">' + escapeHtml(f.label) + '</label>' +
+      '<input type="' + f.type + '" id="' + escapeHtmlAttr(id) + '" data-ic-field="' + escapeHtmlAttr(f.id) + '"' +
+        (f.kind ? ' data-ic-kind="' + escapeHtmlAttr(f.kind) + '"' : '') +
+        ' data-ic-key="' + escapeHtmlAttr(f.key) + '"' +
+        ' value="' + escapeHtmlAttr(f.value || '') + '"' +
+        (f.placeholder ? ' placeholder="' + escapeHtmlAttr(f.placeholder) + '"' : '') + ' autocomplete="off">' +
+      (f.hint ? '<span class="form-hint">' + escapeHtml(f.hint) + '</span>' : '') +
       '</div>';
   });
-  html += '</div>';
+  h += '<p class="form-hint" style="display:block;margin:0 0 10px">Stored on this account only. ' +
+    'The full key is never shown again after saving.</p>' +
+    '<div class="ic-form-actions">' +
+      '<button type="button" class="btn btn-primary btn-sm" onclick="icSaveInline(\'' + escapeHtmlAttr(p.key) + '\', this)">Save</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" onclick="icCancelInline()">Cancel</button>' +
+      (canTest ? '<button type="button" class="btn btn-secondary btn-sm" onclick="icTestInline(\'' + escapeHtmlAttr(p.key) + '\', this)">Test</button>' : '') +
+    '</div></div>';
+  return h;
+}
 
-  el.innerHTML = html;
-  icBind(el);
+function icReadInlineForm(pkey) {
+  const card = document.getElementById('ic-card-' + pkey);
+  const out = { values: {}, meta: {}, secrets: {} };
+  if (!card) return out;
+  card.querySelectorAll('input[data-ic-field]').forEach(function (inp) {
+    const name = inp.getAttribute('data-ic-field');
+    const kind = inp.getAttribute('data-ic-kind') || '';
+    const key = inp.getAttribute('data-ic-key') || name;
+    const v = String(inp.value || '').trim();
+    out.values[name] = v;
+    if (kind === 'meta' && v) out.meta[key] = v;
+    if (kind === 'secret' && v) out.secrets[key] = v;
+  });
+  return out;
+}
+
+async function icSaveInline(pkey, btn) {
+  const p = IC.providers.find(function (x) { return x.key === pkey; });
+  if (!p) return;
+  const app = icNativeApp(pkey);
+  const form = icReadInlineForm(pkey);
+  if (!form.values.api_key) { toast('Enter the API key for ' + p.name, 'error'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+  try {
+    if (app) {
+      const creds = {};
+      Object.keys(form.values).forEach(function (k) { if (form.values[k]) creds[k] = form.values[k]; });
+      const r = await API.post('/native/apps/' + encodeURIComponent(app.slug) + '/connect', { credentials: creds });
+      toast((r && r.message) || (p.name + ' connected'), 'success');
+    } else {
+      const payload = { provider: pkey, api_key: form.values.api_key, is_active: true };
+      if (form.values.base_url) payload.base_url = form.values.base_url;
+      if (Object.keys(form.meta).length) payload.metadata = form.meta;
+      if (Object.keys(form.secrets).length) payload.secrets = form.secrets;
+      const requiredMeta = (p.requires_metadata || []);
+      const missing = requiredMeta.filter(function (f) { return !form.meta[f]; });
+      await API.post('/provider-keys', payload);
+      toast(missing.length
+        ? 'Key saved, but ' + missing.join(', ') + ' is still empty — the provider will refuse until it is filled'
+        : 'Key saved for this account', missing.length ? 'info' : 'success');
+    }
+    IC.editing = null;
+    await icLoadCatalog();
+  } catch (e) {
+    toast('Save failed: ' + e.message, 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+  }
+}
+
+// Test — supported for the capture apps (live test of the typed credentials, stores nothing) and
+// for the payment processors (proves the SAVED keys without moving money).
+async function icTestInline(pkey, btn) {
+  const p = IC.providers.find(function (x) { return x.key === pkey; });
+  if (!p) return;
+  const app = icNativeApp(pkey);
+  if (btn) { btn.disabled = true; btn.textContent = 'Testing…'; }
+  try {
+    if (app) {
+      const form = icReadInlineForm(pkey);
+      const creds = {};
+      Object.keys(form.values).forEach(function (k) { if (form.values[k]) creds[k] = form.values[k]; });
+      const r = await API.post('/native/apps/' + encodeURIComponent(app.slug) + '/test', { credentials: creds });
+      if (r && r.success) toast((r.app_name || p.name) + ': ' + r.message, 'success');
+      else toast('Test failed: ' + ((r && r.message) || 'no response'), 'error');
+    } else {
+      const r = await API.post('/payment-processors/' + encodeURIComponent(pkey) + '/test');
+      toast((r && r.ok ? 'Test passed — ' : 'Test failed — ') + ((r && r.message) || 'no answer from the provider'),
+        r && r.ok ? 'success' : 'error');
+      await icLoadCatalog();
+    }
+  } catch (e) {
+    toast('Test failed: ' + e.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = 'Test'; }
+  }
+}
+
+async function icDisconnectInline(pkey) {
+  const p = IC.providers.find(function (x) { return x.key === pkey; }) || { key: pkey, name: pkey };
+  const app = icNativeApp(pkey);
+  if (!confirm(app
+    ? ('Disconnect ' + p.name + '? Its stored credentials are deleted and its leads stop flowing in.')
+    : ('Remove the ' + p.name + ' key from this account?'))) return;
+  try {
+    if (app) await API.post('/native/apps/' + encodeURIComponent(app.slug) + '/disconnect', {});
+    else await API.del('/provider-keys/' + encodeURIComponent(pkey));
+    toast(p.name + ' disconnected', 'success');
+  } catch (e) {
+    toast('Could not disconnect: ' + e.message, 'error');
+  }
+  IC.editing = null;
+  await icLoadCatalog();
 }
 
 // ── PAYMENT PROCESSOR CONTROLS (the money arm, 2026-12-02) ──────────────────────────────────
@@ -370,44 +421,6 @@ function icProcRow(key) {
   const proc = (IC.proc && Array.isArray(IC.proc.items)) ? IC.proc.items : [];
   return proc.find(i => i && i.provider === key) || null;
 }
-function icProcControls(p, k) {
-  if (!p || IC_TESTABLE.indexOf(p.key) < 0) return '';
-  const row = icProcRow(p.key);
-  if (!k) {
-    return '<div style="margin-top:8px;font-size:.74rem;color:var(--text-muted)">Paste the keys first — ' +
-      'a payment processor can only be tested and attached once its credentials are stored.</div>';
-  }
-  const active = !!(IC.proc && IC.proc.active === p.key) || !!(row && row.active);
-  const passed = !!(row && row.test_passed === true);
-  const state = passed
-    ? '<div style="margin-top:8px;font-size:.76rem;color:#059669;font-weight:600">✓ Test connection passed' +
-        (row && row.tested_at ? ' · ' + escapeHtml(String(row.tested_at).slice(0, 10)) : '') + '</div>'
-    : '<div style="margin-top:8px;font-size:.76rem;color:#b45309;font-weight:600">Not proved yet — press Test connection</div>' +
-      (row && row.test_message ? '<div style="font-size:.72rem;color:var(--text-muted)">' + escapeHtml(row.test_message) + '</div>' : '');
-  const isCard = IC_PROCESSORS.indexOf(p.key) >= 0;
-  if (!isCard) {
-    // PayPal: prove the paste, choose nothing. The rail is offered at the till as soon as its keys
-    // and webhook id are saved, so there is no processor to make active.
-    return '<div style="margin-top:8px;font-size:.74rem;color:var(--text-muted)">' +
-        'The PayPal rail opens at the till once these keys and the webhook id are saved. ' +
-        'Test connection proves them without taking any money.</div>' +
-      (passed
-        ? '<div style="margin-top:8px;font-size:.76rem;color:#059669;font-weight:600">✓ Test connection passed' +
-            (row && row.tested_at ? ' · ' + escapeHtml(String(row.tested_at).slice(0, 10)) : '') + '</div>'
-        : '<div style="margin-top:8px;font-size:.76rem;color:#b45309;font-weight:600">Not proved yet — press Test connection</div>' +
-          (row && row.test_message ? '<div style="font-size:.72rem;color:var(--text-muted)">' + escapeHtml(row.test_message) + '</div>' : '')) +
-      '<button class="btn btn-secondary btn-xs btn-block" style="margin-top:6px" data-ic="provider-test" data-provider="' +
-        escapeHtmlAttr(p.key) + '">Test connection</button>';
-  }
-  return state +
-    '<button class="btn btn-secondary btn-xs btn-block" style="margin-top:6px" data-ic="provider-test" data-provider="' +
-      escapeHtmlAttr(p.key) + '">Test connection</button>' +
-    (active
-      ? '<div style="margin-top:6px;font-size:.76rem;color:#059669;font-weight:600">Active for checkout</div>'
-      : '<button class="btn btn-ghost btn-xs btn-block" style="margin-top:6px" data-ic="provider-active" data-provider="' +
-          escapeHtmlAttr(p.key) + '"' + (passed ? '' : ' disabled title="Pass the test connection first"') +
-          '>Make active for checkout</button>');
-}
 async function icTestProvider(key, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Testing…'; }
   try {
@@ -417,7 +430,7 @@ async function icTestProvider(key, btn) {
   } catch (e) {
     toast('Test could not run: ' + e.message, 'error');
   }
-  await icLoadProviders();
+  await icLoadCatalog();
 }
 async function icMakeProviderActive(key, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
@@ -427,110 +440,7 @@ async function icMakeProviderActive(key, btn) {
   } catch (e) {
     toast('Could not set the processor: ' + e.message, 'error');
   }
-  await icLoadProviders();
-}
-
-function icOpenProvider(pkey) {
-  const p = IC.providers.find(x => x.key === pkey);
-  if (!p) return;
-  const existing = IC.keys[pkey];
-  let body = '<p style="color:var(--text-secondary);margin-bottom:14px">' + escapeHtml(p.description || '') + '</p>' +
-    '<div class="form-group"><label>API Key</label>' +
-    '<input type="password" id="icPk_api_key" placeholder="paste your ' + escapeHtmlAttr(p.name) + ' key" autocomplete="off"></div>';
-  if (p.requires_base_url) {
-    body += '<div class="form-group"><label>Base URL</label>' +
-      '<input type="text" id="icPk_base_url" value="' + escapeHtmlAttr((existing && existing.base_url) || '') + '" autocomplete="off">' +
-      '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT.base_url) + '</span></div>';
-  }
-  // Non-secret companion fields the catalogue requires beside the key (`requires_metadata`):
-  // NMI asks for a username, EPI for a terminal id.
-  (p.requires_metadata || []).forEach(f => {
-    const cur = (existing && existing.metadata && existing.metadata[f]) || '';
-    body += '<div class="form-group"><label>' + escapeHtml(IC_FIELD_LABEL[f] || f.replace(/_/g, ' ')) + '</label>' +
-      '<input type="text" id="icPkMeta_' + escapeHtmlAttr(f) + '" value="' + escapeHtmlAttr(cur) + '" autocomplete="off">' +
-      '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT[f] || ('Required by ' + p.name + ' alongside the key.')) + '</span></div>';
-  });
-  // The companions that are CREDENTIALS (`requires_secrets`): a password input each, sealed
-  // server-side and read back only as a mask. Before this the admin console collected just the
-  // primary key, so a Stripe operator could never store the webhook signing secret — the receiver
-  // then refused every real payment with "no workspace has a stripe webhook signing secret", which
-  // meant money could be taken and the plan never switched. Leaving a field blank keeps what is stored.
-  (p.requires_secrets || []).forEach(f => {
-    const masked = (existing && existing.secrets_masked && existing.secrets_masked[f]) || '';
-    body += '<div class="form-group"><label>' + escapeHtml(IC_FIELD_LABEL[f] || f.replace(/_/g, ' ')) + '</label>' +
-      '<input type="password" id="icPkSecret_' + escapeHtmlAttr(f) + '" autocomplete="off" placeholder="' +
-        escapeHtmlAttr(masked ? ('saved: ' + masked + ' — leave blank to keep') : ('paste ' + f.replace(/_/g, ' '))) + '">' +
-      '<span class="form-hint">' + escapeHtml(IC_FIELD_HINT[f] || ('Stored sealed with your other ' + p.name + ' credentials; never shown back in full.')) + '</span></div>';
-  });
-  body += '<p class="form-hint">Stored on this account only. ' +
-    (existing ? 'Saving replaces the current key immediately. ' : '') +
-    'The full key is never shown again after saving.</p>';
-
-  showModal((existing ? 'Replace ' : 'Add ') + escapeHtml(p.name) + ' key', body,
-    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
-    '<button class="btn btn-primary" id="icPkSave">Save key</button>');
-
-  const btn = document.getElementById('icPkSave');
-  if (btn) btn.addEventListener('click', () => icSaveProvider(pkey));
-}
-
-async function icSaveProvider(pkey) {
-  const keyEl = document.getElementById('icPk_api_key');
-  const baseEl = document.getElementById('icPk_base_url');
-  const apiKey = keyEl ? keyEl.value.trim() : '';
-  if (!apiKey) { toast('Enter the API key', 'error'); return; }
-  const btn = document.getElementById('icPkSave');
-  if (btn) btn.disabled = true;
-  const payload = { provider: pkey, api_key: apiKey, is_active: true };
-  if (baseEl && baseEl.value.trim()) payload.base_url = baseEl.value.trim();
-  const prov = IC.providers.find(x => x.key === pkey) || {};
-  const requiredMeta = (prov.requires_metadata || []);
-  const meta = {};
-  requiredMeta.forEach(f => {
-    const el = document.getElementById('icPkMeta_' + f);
-    if (el && el.value.trim()) meta[f] = el.value.trim();
-  });
-  if (Object.keys(meta).length) payload.metadata = meta;
-  const secretFields = (prov.requires_secrets || []);
-  const secrets = {};
-  secretFields.forEach(f => {
-    const el = document.getElementById('icPkSecret_' + f);
-    if (el && el.value.trim()) secrets[f] = el.value.trim();
-  });
-  if (Object.keys(secrets).length) payload.secrets = secrets;
-  const missingMeta = requiredMeta.filter(f => !meta[f]);
-  try {
-    await API.post('/provider-keys', payload);
-    closeModal();
-    toast(missingMeta.length
-      ? 'Key saved, but ' + missingMeta.join(', ') + ' is still empty — the provider will refuse until it is filled'
-      : 'Key saved for this account', missingMeta.length ? 'info' : 'success');
-    await icLoadProviders();
-  } catch (e) {
-    toast('Save failed: ' + e.message, 'error');
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function icToggleProvider(pkey, on) {
-  try {
-    await API.patch('/provider-keys/' + encodeURIComponent(pkey), { is_active: !!on });
-    toast(pkey + (on ? ' enabled' : ' disabled') + ' for this account', 'success');
-  } catch (e) {
-    toast('Could not save: ' + e.message, 'error');
-  }
-  await icLoadProviders();
-}
-
-async function icDeleteProvider(pkey) {
-  if (!confirm('Remove the ' + pkey + ' key from this account?')) return;
-  try {
-    await API.del('/provider-keys/' + encodeURIComponent(pkey));
-    toast(pkey + ' key removed', 'success');
-    await icLoadProviders();
-  } catch (e) {
-    toast('Could not remove: ' + e.message, 'error');
-  }
+  await icLoadCatalog();
 }
 
 // ── Lead sources + API keys (live from /api/integration-center/overview) ──
@@ -756,67 +666,12 @@ async function icShowKeyOnce(d, title) {
   await icLoadOverview();
 }
 
-// ── Sister products as upgrade paths ──
-// Prefer the hub's own list (GET /integration-center/overview → cross_sell: one entry +
-// CTA per capture app, including IncentiveSwift and FunnelSwift Mobile which the static
-// fallback never knew about). IC_SISTERS stays only as the offline fallback.
-function icUpgradePaths() {
-  const cs = IC.overview && IC.overview.cross_sell;
-  if (Array.isArray(cs) && cs.length) {
-    return cs.map(s => ({
-      slug: IC_SISTER_SLUG[s.key] || s.key,
-      key: s.key,
-      name: s.name,
-      url: s.url,
-      pitch: s.cta || s.description
-    }));
-  }
-  return IC_SISTERS.map(s => ({ slug: s.slug, key: s.slug, name: s.name, url: s.url, pitch: s.pitch }));
-}
-
-function icRenderUpgradePaths() {
-  const el = document.getElementById('icUpgradeWrap');
-  if (!el) return;
-  let html = card('🚀 Sister products (upgrade paths)',
-    '<p style="color:var(--text-secondary);margin:0">These products feed CoreSwift. A customer who already runs one of them is the natural ' +
-    'cross-sell — connect the app above and its captured leads land here as contacts.</p>');
-  html += '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px">';
-  icUpgradePaths().forEach(s => {
-    const st = IC.status[s.slug];
-    const isConnected = !!(st && st.connected);
-    html += '<div class="card"><div class="card-body">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
-        '<strong>' + escapeHtml(s.name) + '</strong>' +
-        (isConnected ? '<span class="badge badge-success">connected</span>' : '<span class="badge badge-muted">not connected</span>') +
-      '</div>' +
-      '<p style="color:var(--text-secondary);font-size:.82rem;margin:8px 0 12px">' + escapeHtml(s.pitch) + '</p>' +
-      '<a class="btn btn-secondary btn-sm btn-block" href="' + escapeHtmlAttr(s.url) + '" target="_blank" rel="noopener">Open ' +
-        escapeHtml(s.name) + ' ↗</a>' +
-      (isConnected ? '' : '<div style="font-size:.72rem;color:var(--text-muted);margin-top:8px">Connect it above to pull its leads into CoreSwift.</div>') +
-      '</div></div>';
-  });
-  html += '</div>';
-  if (IC.isAdmin) {
-    html += '<p style="color:var(--text-secondary);margin-top:14px">Need more integrations than this plan allows? ' +
-      '<a href="#" onclick="switchTab(\'features-plans\');return false">Open Modules &amp; Plans</a> to see what this account is entitled to.</p>';
-  }
-  el.innerHTML = html;
-}
 TAB_RENDERERS['integrations'] = () => {
-    return pageHeader('Integration Center', 'Your lead-capture apps and provider keys — every credential here is stored against THIS account (BYOK), never as a platform-wide default') +
-    card('🧭 How data flows',
-      '<p style="color:var(--text-secondary);margin:0">CoreSwift is the hub: the capture apps on this page <strong>push their leads INTO this account</strong> ' +
-      '(capture app &rarr; CoreSwift), and CoreSwift is the single home for them. Connecting an app stores the key that lets that app deliver here. ' +
-      'Provider keys below are the BYOK keys your own features call (email, SMS, LLM).</p>') +
+    return pageHeader('Integration Center',
+      'The services this workspace actually uses — connect each one with your own account credentials (BYOK) and see what is feeding your CRM') +
+    '<div id="icCatalogWrap" data-ops="ic-catalog"><div class="loading-wrap"><div class="spinner"></div> Loading integrations...</div></div>' +
     '<div id="icLeadSourcesWrap" data-ops="ic-lead-sources"><div class="loading-wrap"><div class="spinner"></div> Loading lead sources...</div></div>' +
-    '<br>' +
-    '<div id="icKeysWrap" data-ops="ic-personal-keys"><div class="loading-wrap"><div class="spinner"></div> Loading API keys...</div></div>' +
-    '<br>' +
-    '<div id="icNativeWrap" data-ops="ic-native"><div class="loading-wrap"><div class="spinner"></div> Loading native connectors...</div></div>' +
-    '<br>' +
-    '<div id="icProviderWrap" data-ops="ic-providers"><div class="loading-wrap"><div class="spinner"></div> Loading provider keys...</div></div>' +
-    '<br>' +
-    '<div id="icUpgradeWrap" data-ops="ic-upgrades"></div>';
+    '<div id="icKeysWrap" data-ops="ic-personal-keys"><div class="loading-wrap"><div class="spinner"></div> Loading API keys...</div></div>';
   };
 
 TAB_LOADERS['integrations'] = async () => {
