@@ -674,8 +674,9 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/payment-webhooks/epi",
     // NMI's Three-Step Redirect returns the BUYER'S BROWSER here with the token it issued (kanban
     // t_d1a19cf8). Public because a browser carries no session after a redirect; it completes the sale
-    // on our side and then redirects. It cannot seat a plan — NMI's signed receiver above is the only
-    // confirmation — so replaying this URL changes no entitlement.
+    // on our side and answers the buyer with a 200 screen of its own (kanban t_67cbda87). It cannot
+    // seat a plan — NMI's signed receiver above is the only confirmation — so replaying this URL
+    // changes no entitlement.
     "/api/payment-webhooks/checkout-return",
     // THE PAYPAL RAIL (kanban t_e6df4cc5, David 2026-12-11). PayPal shares no HMAC secret, so its
     // receiver asks PAYPAL (`verify-webhook-signature`) whether the transmission is genuine before

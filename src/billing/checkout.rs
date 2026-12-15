@@ -28,7 +28,8 @@
 
 use axum::{
     extract::{Extension, Query, State},
-    response::{IntoResponse, Redirect, Response},
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -454,20 +455,124 @@ pub async fn seat_paid_plan(
     Ok(sub_id)
 }
 
+// ── THE SCREEN A BUYER LANDS ON AFTER A PAYMENT ────────────────────────────────────────────────
+//
+// A buyer is sent back to `/api/payment-webhooks/checkout-return` (card, NMI step three) or
+// `/api/payment-webhooks/paypal-return` (PayPal step three) with NO session. Until now both hops
+// answered a silent 302 to the console, so the only truthful thing the buyer saw was whatever the
+// signed-in dashboard decided to toast — a signed-out buyer landing there saw a bare login, and a
+// refunded/refused card got no sentence at all (kanban t_67cbda87). Each hop now renders its own
+// 200 screen: what happened, what happens next, and the one link that continues the journey. The
+// page is self-contained (no asset is fetched) so it paints even when the console is a login wall.
+const SCREEN_HEAD: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>TITLE</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<style>
+body{font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;background:#f6f7fb;margin:0;padding:40px 16px;color:#111827}
+.wrap{max-width:620px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:28px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
+h1{font-size:24px;margin:0 0 10px}
+.lead{font-size:16px;color:#374151;margin:0 0 18px}
+ol{margin:0 0 22px;padding-left:20px;color:#374151;font-size:14px;line-height:1.6}
+.btn{display:inline-block;background:ACCENT;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:9px}
+.note{color:#6b7280;font-size:12px;margin:16px 0 0}
+</style></head><body><div class="wrap">"#;
+
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// `$12.34` from cents.
+pub fn money(cents: i64) -> String {
+    format!("${}.{:02}", cents / 100, (cents % 100).abs())
+}
+
+/// The whole buyer-facing page as markup. Split from [`render_page`] so the markup itself is
+/// unit-testable without an HTTP response.
+fn page_html(
+    title: &str,
+    heading: &str,
+    lead: &str,
+    items: &[String],
+    href: &str,
+    cta: &str,
+    ok: bool,
+) -> String {
+    let accent = if ok { "#15803d" } else { "#b45309" };
+    let list: String = items
+        .iter()
+        .map(|i| format!("<li>{}</li>", esc_html(i)))
+        .collect();
+    format!(
+        "{head}<div class=\"dot\" style=\"background:{accent}\"></div>\
+         <h1>{heading}</h1><p class=\"lead\">{lead}</p>\
+         <ol>{list}</ol><a class=\"btn\" href=\"{href}\">{cta}</a>\
+         <p class=\"note\">CoreSwift</p></div></body></html>",
+        head = SCREEN_HEAD
+            .replace("TITLE", &esc_html(title))
+            .replace("ACCENT", accent),
+        accent = accent,
+        heading = esc_html(heading),
+        lead = esc_html(lead),
+        list = list,
+        href = esc_html(href),
+        cta = esc_html(cta),
+    )
+}
+
+/// A 200 screen at the end of a payment's browser return hop. Never a redirect to a login wall and
+/// never a bare JSON body: the buyer who just paid is answered in a sentence, on the spot.
+fn render_page(
+    title: &str,
+    heading: &str,
+    lead: &str,
+    items: &[String],
+    href: &str,
+    cta: &str,
+    ok: bool,
+) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        page_html(title, heading, lead, items, href, cta, ok),
+    )
+        .into_response()
+}
+
+fn item(s: &str) -> Vec<String> {
+    vec![s.to_string()]
+}
+
 /// `GET /api/payment-webhooks/checkout-return?s=<reference>&p=nmi&token-id=…` — NMI step three.
 ///
 /// A PUBLIC route (the buyer's browser carries no session after a redirect). It does exactly one thing:
 /// turn NMI's tokenized card into the sale, so the money is real. It NEVER seats a plan — that is NMI's
 /// signed webhook's job — so a buyer who stops here (or replays this URL) changes no entitlement.
+/// Every arm ends on a 200 screen that says what happened and what happens next.
 pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>) -> Response {
     let app = app_url();
     let base = app.trim_end_matches('/');
-    let fallback = format!("{base}/dashboard?checkout=cancelled");
+    let dashboard = format!("{base}/dashboard?tab=billing");
+    let unknown = || {
+        render_page(
+            "Payment not completed — CoreSwift",
+            "We could not find that payment",
+            "This link does not match a payment we have a record of, so opening it charged nothing.",
+            &item("If you completed a purchase, the payment and its receipt appear under Plans & Billing in your dashboard."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        )
+    };
     let Some(raw_reference) = q.s.as_deref() else {
-        return Redirect::to(&fallback).into_response();
+        return unknown();
     };
     let Ok(reference) = Uuid::parse_str(raw_reference) else {
-        return Redirect::to(&fallback).into_response();
+        return unknown();
     };
 
     let row: Option<(String, i64, String, String)> = sqlx::query_as(
@@ -480,13 +585,48 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
     .unwrap_or(None);
 
     let Some((provider, amount_cents, status, session_id)) = row else {
-        return Redirect::to(&fallback).into_response();
+        return unknown();
     };
-    if provider != "nmi" || status != "pending" {
-        return Redirect::to(&format!(
-            "{base}/dashboard?checkout=success&session_id={reference}&rail=card"
-        ))
-        .into_response();
+    if provider != "nmi" {
+        // Not a card purchase: this row belongs to another rail, which has its own return page.
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "This link is not a card payment",
+            "Opening this page charged nothing. This purchase was paid a different way and is handled on its own page.",
+            &item("Your dashboard shows the status of the purchase and its receipt."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        );
+    }
+    if status == "paid" {
+        return render_page(
+            "Payment received — thank you",
+            "Payment received — thank you",
+            &format!(
+                "We have your card payment of {} for your plan. There is nothing more to pay.",
+                money(amount_cents)
+            ),
+            &[
+                "Your plan is active. The receipt is in your dashboard under Plans & Billing."
+                    .to_string(),
+                "A copy of the receipt is emailed to the address on your account.".to_string(),
+            ],
+            &format!("{base}/dashboard?checkout=success&session_id={reference}&rail=card"),
+            "Open your dashboard",
+            true,
+        );
+    }
+    if status != "pending" {
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "This payment did not go through",
+            "Nothing was charged for it, and your plan has not changed.",
+            &item("You can start again from Plans & Billing in your dashboard."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        );
     }
 
     // The token NMI appended to its redirect. Without it nothing is charged (the buyer closed the form).
@@ -496,11 +636,27 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
         .or_else(|| q.token.clone())
         .filter(|t| !t.trim().is_empty());
     let Some(token) = token else {
-        return Redirect::to(&fallback).into_response();
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "Payment not completed — your card was not charged",
+            "The card form was closed before the card was confirmed, so nothing was charged.",
+            &item("Your account has not changed. You can start again from Plans & Billing in your dashboard."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        );
     };
     if !token.trim().eq_ignore_ascii_case(&session_id) {
         tracing::warn!(reference = %reference, "NMI return carried a token that is not this payment's");
-        return Redirect::to(&fallback).into_response();
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "Payment not completed — your card was not charged",
+            "This link does not match the payment it came from, so the card was not charged.",
+            &item("Your account has not changed. You can start again from Plans & Billing in your dashboard."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        );
     }
 
     // Whose credential completes the sale: the platform's when it has an NMI slot, else the buyer's.
@@ -517,7 +673,15 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
         Ok((slot, _)) => slot,
         Err(e) => {
             tracing::warn!(error = %e, "NMI return: no NMI credential to complete the sale");
-            return Redirect::to(&fallback).into_response();
+            return render_page(
+                "Payment not completed — CoreSwift",
+                "We could not complete the card payment",
+                "Card payments are not available on this account right now, so nothing was charged and your plan has not changed.",
+                &item("Please try again later, or contact support from your dashboard."),
+                &dashboard,
+                "Open your dashboard",
+                false,
+            );
         }
     };
 
@@ -532,17 +696,38 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
             .execute(&s.db)
             .await;
             tracing::info!(reference = %reference, txn = %txn, "NMI step three completed the sale");
-            Redirect::to(&format!(
-                "{base}/dashboard?checkout=success&session_id={reference}&rail=card"
-            ))
-            .into_response()
+            render_page(
+                "Payment received — thank you",
+                "Payment received — thank you",
+                &format!(
+                    "Your card payment of {} went through. Here is what happens next:",
+                    money(amount_cents)
+                ),
+                &[
+                    "Your plan switches on as soon as the bank's confirmation reaches us — usually within a minute or two.".to_string(),
+                    "A receipt is emailed to the address on your account.".to_string(),
+                    "Open your dashboard to see your plan and the receipt under Plans & Billing.".to_string(),
+                ],
+                &format!("{base}/dashboard?checkout=success&session_id={reference}&rail=card"),
+                "Open your dashboard",
+                true,
+            )
         }
         Err(e) => {
             tracing::warn!(reference = %reference, error = %e, "NMI step three refused the card");
-            Redirect::to(&format!(
-                "{base}/dashboard?checkout=failed&session_id={reference}&rail=card"
-            ))
-            .into_response()
+            render_page(
+                "Payment not completed — CoreSwift",
+                "Payment not completed",
+                "The card payment did not go through, so nothing more will be charged from this page.",
+                &[
+                    "Your plan has not been changed.".to_string(),
+                    "If your bank shows a pending hold it will drop off; if a charge does appear it is shown in your dashboard.".to_string(),
+                    "You can try again from Plans & Billing in your dashboard, or use a different card.".to_string(),
+                ],
+                &format!("{base}/dashboard?checkout=failed&session_id={reference}&rail=card"),
+                "Open your dashboard",
+                false,
+            )
         }
     }
 }
@@ -553,13 +738,25 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
 /// The hop CAPTURES the order the buyer approved on PayPal's page (that is the call that moves the
 /// money), using this app's own credential and the order id this app itself created. It never seats a
 /// plan — PayPal's VERIFIED webhook does that — so a replayed return URL grants nothing. A buyer who
-/// refreshes the page is answered as the sale it already is (`ORDER_ALREADY_CAPTURED`).
+/// refreshes the page is answered as the sale it already is (`ORDER_ALREADY_CAPTURED`) — and every
+/// arm ends on a 200 screen of its own, never a redirect into a login wall.
 pub async fn paypal_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>) -> Response {
     let app = app_url();
     let base = app.trim_end_matches('/');
-    let cancelled = format!("{base}/dashboard?checkout=cancelled&rail=paypal");
+    let dashboard = format!("{base}/dashboard?tab=billing");
+    let unknown = || {
+        render_page(
+            "Payment not completed — CoreSwift",
+            "We could not find that payment",
+            "This link does not match a payment we have a record of, so opening it charged nothing.",
+            &item("If you completed a purchase, the payment and its receipt appear under Plans & Billing in your dashboard."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        )
+    };
     let Some(reference) = q.s.as_deref().and_then(|v| Uuid::parse_str(v).ok()) else {
-        return Redirect::to(&cancelled).into_response();
+        return unknown();
     };
     type Row = (Uuid, String, i64, String, String);
     let row: Option<Row> = sqlx::query_as(
@@ -572,38 +769,87 @@ pub async fn paypal_return(State(s): State<AppState>, Query(q): Query<ReturnQuer
     .unwrap_or(None);
 
     let Some((tenant_id, provider, amount_cents, status, session_id)) = row else {
-        return Redirect::to(&cancelled).into_response();
+        return unknown();
     };
     if provider != slots::PAYPAL {
-        // Not a PayPal purchase: this row belongs to another rail, which has its own return hop.
-        return Redirect::to(&format!(
-            "{base}/dashboard?checkout=success&session_id={reference}"
-        ))
-        .into_response();
+        // Not a PayPal purchase: this row belongs to another rail, which has its own return page.
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "This link is not a PayPal payment",
+            "Opening this page charged nothing. This purchase was paid a different way and is handled on its own page.",
+            &item("Your dashboard shows the status of the purchase and its receipt."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        );
+    }
+    if status == "paid" {
+        return render_page(
+            "Payment received — thank you",
+            "Payment received — thank you",
+            &format!(
+                "We have your PayPal payment of {} for your plan. There is nothing more to pay.",
+                money(amount_cents)
+            ),
+            &[
+                "Your plan is active. The receipt is in your dashboard under Plans & Billing."
+                    .to_string(),
+                "A copy of the receipt is emailed to the address on your account.".to_string(),
+            ],
+            &format!("{base}/dashboard?checkout=success&session_id={reference}&rail=paypal"),
+            "Open your dashboard",
+            true,
+        );
     }
     if status != "pending" {
-        return Redirect::to(&format!(
-            "{base}/dashboard?checkout=success&session_id={reference}&rail=paypal"
-        ))
-        .into_response();
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "This payment did not go through",
+            "Nothing was charged for it, and your plan has not changed.",
+            &item("You can start again from Plans & Billing in your dashboard."),
+            &dashboard,
+            "Open your dashboard",
+            false,
+        );
     }
 
     let Some(order_id) = q.token.clone().filter(|t| !t.trim().is_empty()) else {
-        return Redirect::to(&cancelled).into_response();
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "Payment not completed — you did not approve it",
+            "The PayPal payment was not approved, so nothing was charged.",
+            &item("Your account has not changed. You can start again from Plans & Billing in your dashboard."),
+            &format!("{base}/dashboard?checkout=cancelled&rail=paypal"),
+            "Open your dashboard",
+            false,
+        );
     };
     if !order_id.trim().eq_ignore_ascii_case(&session_id) {
         tracing::warn!(reference = %reference, "PayPal return carried an order that is not this payment's");
-        return Redirect::to(&cancelled).into_response();
+        return render_page(
+            "Payment not completed — CoreSwift",
+            "Payment not completed — nothing was charged",
+            "This link does not match the payment it came from, so no money was taken.",
+            &item("Your account has not changed. You can start again from Plans & Billing in your dashboard."),
+            &format!("{base}/dashboard?checkout=cancelled&rail=paypal"),
+            "Open your dashboard",
+            false,
+        );
     }
 
     let slot = match slots::resolve_slot(&s.db, tenant_id, slots::PAYPAL).await {
         Ok((slot, _)) => slot,
         Err(e) => {
             tracing::warn!(error = %e, "PayPal return: no PayPal credential to capture the sale");
-            return Redirect::to(&format!(
-                "{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"
-            ))
-            .into_response();
+            return render_page(
+                "Payment not completed — CoreSwift",
+                "We could not complete the PayPal payment",
+                "PayPal is not connected on this account right now, so no money was taken and your plan has not changed.",
+                &item("Please contact support from your dashboard."),
+                &dashboard,
+                "Open your dashboard",
+                false,
+            );
         }
     };
 
@@ -631,28 +877,57 @@ pub async fn paypal_return(State(s): State<AppState>, Query(q): Query<ReturnQuer
                 amount_cents = captured,
                 "PayPal step three captured the sale"
             );
-            Redirect::to(&format!(
-                "{base}/dashboard?checkout=success&session_id={reference}&rail=paypal"
-            ))
-            .into_response()
+            render_page(
+                "Payment received — thank you",
+                "Payment received — thank you",
+                &format!(
+                    "Your PayPal payment of {} went through. Here is what happens next:",
+                    money(amount_cents)
+                ),
+                &[
+                    "Your plan switches on as soon as PayPal's confirmation reaches us — usually within a minute or two.".to_string(),
+                    "A receipt is emailed to the address on your account.".to_string(),
+                    "Open your dashboard to see your plan and the receipt under Plans & Billing.".to_string(),
+                ],
+                &format!("{base}/dashboard?checkout=success&session_id={reference}&rail=paypal"),
+                "Open your dashboard",
+                true,
+            )
         }
         Ok((state, _, _)) => {
             tracing::warn!(reference = %reference, state = %state, "PayPal did not complete the capture");
-            Redirect::to(&format!(
-                "{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"
-            ))
-            .into_response()
+            render_page(
+                "Payment not completed — CoreSwift",
+                "PayPal did not complete the payment",
+                "PayPal did not finish the capture, so nothing more will be charged from this page.",
+                &[
+                    "Your plan has not been changed.".to_string(),
+                    "If PayPal shows a payment on your account it is returned automatically, and it will show in your dashboard.".to_string(),
+                    "You can try again from Plans & Billing in your dashboard.".to_string(),
+                ],
+                &format!("{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"),
+                "Open your dashboard",
+                false,
+            )
         }
         Err(e) => {
             tracing::warn!(reference = %reference, error = %e, "PayPal refused the capture");
-            Redirect::to(&format!(
-                "{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"
-            ))
-            .into_response()
+            render_page(
+                "Payment not completed — CoreSwift",
+                "PayPal did not complete the payment",
+                "We could not confirm the PayPal capture, so nothing more will be charged from this page.",
+                &[
+                    "Your plan has not been changed.".to_string(),
+                    "If PayPal shows a payment on your account it is returned automatically, and it will show in your dashboard.".to_string(),
+                    "You can try again from Plans & Billing in your dashboard.".to_string(),
+                ],
+                &format!("{base}/dashboard?checkout=failed&session_id={reference}&rail=paypal"),
+                "Open your dashboard",
+                false,
+            )
         }
     }
 }
-
 #[derive(Debug, Default, Deserialize)]
 pub struct ReturnQuery {
     pub s: Option<String>,
@@ -809,5 +1084,43 @@ mod tests {
             pp_cancel,
             "https://app.example/dashboard?checkout=cancelled&rail=paypal"
         );
+    }
+
+    #[test]
+    fn the_return_screen_is_a_whole_page_and_escapes_what_it_shows() {
+        let html = page_html(
+            "Payment received — thank you",
+            "Payment received",
+            "We have your payment of $9.99.",
+            &["Your plan switches on shortly.".to_string()],
+            "https://app.example/dashboard?checkout=success&session_id=x",
+            "Open your dashboard",
+            true,
+        );
+        assert!(html.starts_with("<!doctype html>"));
+        assert!(html.contains("<title>Payment received — thank you</title>"));
+        assert!(html.contains("<h1>Payment received</h1>"));
+        assert!(html.contains("<li>Your plan switches on shortly.</li>"));
+        assert!(html
+            .contains("href=\"https://app.example/dashboard?checkout=success&amp;session_id=x\""));
+        assert!(html.contains("<style>"));
+        // a refusal is a different colour but the same whole page — never a bare string
+        let refused = page_html(
+            "t",
+            "<script>alert(1)</script>",
+            "x",
+            &[],
+            "/d",
+            "Open",
+            false,
+        );
+        assert!(!refused.contains("<script>"));
+        assert!(refused.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn money_reads_as_dollars_and_cents() {
+        assert_eq!(money(500), "$5.00");
+        assert_eq!(money(12345), "$123.45");
     }
 }
