@@ -75,6 +75,10 @@ pub mod industries;
 pub mod integration_center;
 pub mod integrations;
 pub mod lead_capture;
+/// The per-account LEGAL LIBRARY (David fleet standard, 2026-12-15): one legal document row per
+/// `(workspace, doc_key)`, inherited by campaigns / rewards / lead-capture forms, with a per-item
+/// override column that stays NULL unless the owner overrides that item. See `src/legal_library/`.
+pub mod legal_library;
 pub mod lists;
 pub mod lists_internal;
 pub mod mail_compliance;
@@ -1438,6 +1442,16 @@ pub fn build_router(state: AppState) -> Router {
         // an issued key reaches the same handlers through /api/agent/growth/….
         .nest("/api/growth", growth::router(state.clone()))
         .nest("/api/public/growth", growth::public_router(state.clone()))
+        // THE LEGAL LIBRARY (fleet standard, 2026-12-15). Console router accepts a session or the
+        // workspace's own csk_ key (every console action reachable by API key); the public read
+        // resolves only published text for one item; the root `/legal/:doc_key` page is the ONE
+        // shared page per document kind (never a page per campaign or per reward).
+        .nest("/api/legal-library", legal_library::router(state.clone()))
+        .nest("/api/public/legal", legal_library::public_router())
+        .route(
+            "/legal/:doc_key",
+            axum::routing::get(legal_library::public_page),
+        )
         .nest(
             "/api/public/sequence-events",
             sequence_events::public_router(),

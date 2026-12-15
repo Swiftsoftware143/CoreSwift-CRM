@@ -900,7 +900,12 @@ const SETTINGS_MENU = [
   // migration 181 and no console screen called any of it. It sits with the account's OWN
   // settings because the suppression list is PER ACCOUNT (one customer's opt-out must never
   // silence another customer's mail to the same human).
-  { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' }
+  { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' },
+  // THE LEGAL LIBRARY (David fleet standard, 2026-12-15): store the legal text ONCE per account
+  // and let every campaign and lead-capture form inherit it, with a per-item override only where
+  // the wording really differs. Sits with Branding / Business Profile because it is the same kind
+  // of setup: say it once, every surface uses it.
+  { id:'legal-library', icon:'⚖️', label:'Legal Library' }
 ];
 
 const ADMIN_MENU = [

@@ -379,6 +379,13 @@
 //!        /api** (474 = 462 /api + the 12 root-level mounts), and those are what
 //!        `the_census_shape_is_what_the_docs_say` pins.
 //!
+//!   +6 mounts (2026-12-15, kanban t_f8e502b0), the per-account LEGAL LIBRARY: 4 console routes
+//!        under `/api/legal-library` (documents list/get/put, item resolved, override put/delete),
+//!        the anonymous public read `GET /api/public/legal/resolve/:doc_key` (PUBLIC_ROUTES), and
+//!        the ONE shared page per document kind `GET /legal/:doc_key` (a root-level mount; no
+//!        page per campaign or per reward). 795 mounted routes / 772 on /api** (795 = 772 + 23
+//!        root-level mounts), which is what the census test pins.
+//!
 //! # Credentials accepted
 //!
 //! * **App JWT** — `Authorization: Bearer <jwt>`, HS256 over `JWT_SECRET`, `iss=coreswift`,
@@ -691,6 +698,10 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // unguessable token. Both are POST/GET only and neither can name another tenant.
     "/api/public/growth/prequal/:slug",
     "/api/public/growth/report/:token",
+    // THE LEGAL LIBRARY's public read (fleet standard, 2026-12-15): resolves the PUBLISHED legal
+    // text for one public form slug or campaign id. It never returns an unpublished document and
+    // never another account's draft; the form row / campaign row supplies the workspace.
+    "/api/public/legal/resolve/:doc_key",
     // THE AFFILIATE PROVISIONING RECEIVER (kanban t_080ad5a1). Anonymous at the boundary by
     // necessity — the caller is a sibling app with no session — and its credential is the
     // HMAC-SHA256 over `timestamp.body` in `X-Signature`, verified in the handler BEFORE the
@@ -900,6 +911,13 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/agent-drafts/summary",
     "/api/agent-drafts/:id/approve",
     "/api/agent-drafts/:id/decline",
+    // THE LEGAL LIBRARY (fleet standard, 2026-12-15): the console's read/update of the account
+    // legal defaults and the per-item override are reachable with the workspace's own csk_ key as
+    // well as a session, so every console action has an API-key door (and an MCP tool).
+    "/api/legal-library/documents",
+    "/api/legal-library/documents/:doc_key",
+    "/api/legal-library/items/:item_kind/:item_id",
+    "/api/legal-library/items/:item_kind/:item_id/override/:doc_key",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1185,6 +1203,19 @@ mod tests {
         Nest {
             prefix: "/api/public/growth",
             src: include_str!("../growth/mod.rs"),
+            func: "public_router",
+        },
+        // The per-account LEGAL LIBRARY (fleet standard, 2026-12-15): the console router (session
+        // or csk_ key) and its one anonymous public read. Listed so the mounted-route census and the
+        // allowlist check see both surfaces.
+        Nest {
+            prefix: "/api/legal-library",
+            src: include_str!("../legal_library/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/public/legal",
+            src: include_str!("../legal_library/mod.rs"),
             func: "public_router",
         },
         Nest {
@@ -2509,20 +2540,18 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            789,
+            795,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 767,
+            api, 772,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 22 root-level mounts are the served surfaces plus the inbound receivers plus
-        // the DAV tree. `/portal/logo` (kanban t_adec685a) is the workspace's own logo served on
-        // the workspace's own host, and the favicon of the portal tab — a root route because the
-        // host names the account, so the path cannot carry an id. The three `/dav…` mounts and the
-        // two `/.well-known/{carddav,caldav}` entries are the DAV surfaces (kanban t_c335f8fa,
-        // t_06fe2335).
-        assert_eq!(mounted.len() - api, 22);
+        // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
+        // the DAV tree (`/portal/logo`, the three `/dav…` mounts and the two
+        // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
+        // kind `/legal/:doc_key` (kanban t_f8e502b0).
+        assert_eq!(mounted.len() - api, 23);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

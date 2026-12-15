@@ -154,15 +154,21 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
                         crate::cadence::mcp::register(
                             crate::training::mcp::register(
                                 crate::outbox::mcp::register(
-                                    crate::growth::mcp::register(
-                                        library::register(
-                                            crm::register(
-                                                reads::register(
-                                                    custom_object_registry(state, allow_delete)?,
+                                    crate::legal_library::mcp::register(
+                                        crate::growth::mcp::register(
+                                            library::register(
+                                                crm::register(
+                                                    reads::register(
+                                                        custom_object_registry(
+                                                            state,
+                                                            allow_delete,
+                                                        )?,
+                                                        state,
+                                                    ),
                                                     state,
+                                                    allow_delete,
                                                 ),
                                                 state,
-                                                allow_delete,
                                             ),
                                             state,
                                         ),

@@ -58,7 +58,7 @@ pub async fn prequal_get(
     .bind(slug.trim())
     .fetch_optional(&state.db)
     .await?;
-    let (_, _tenant, title, questions, active) =
+    let (form_id, tenant_id, title, questions, active) =
         row.ok_or_else(|| AppError::NotFound("This form does not exist".to_string()))?;
     if !active {
         return Err(AppError::NotFound("This form is switched off".to_string()));
@@ -66,6 +66,21 @@ pub async fn prequal_get(
     if q.get("format").map(|v| v == "json").unwrap_or(false) {
         return Ok(Json(json!({"title": title, "questions": questions})).into_response());
     }
+
+    // The form's legal text is INHERITED from the account legal library (fleet standard,
+    // 2026-12-15): this row's override only (NULL = follow the account default). An admin /
+    // portfolio account shows LINKs to the one shared page per document kind; every other account
+    // opens the legal text as a POP-UP right here, so no page is generated per form/campaign.
+    let overrides: Option<Value> =
+        sqlx::query_scalar("SELECT legal_overrides FROM prequal_forms WHERE id = $1")
+            .bind(form_id)
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    let legal_view =
+        crate::legal_library::form_legal_view(&state.db, tenant_id, overrides.as_ref()).await?;
+    let (legal_html, legal_script) =
+        crate::legal_library::form_legal_html(&legal_view, slug.trim());
 
     let mut body = String::new();
     if let Some(items) = questions.as_array() {
@@ -149,6 +164,10 @@ input,select{{width:100%;box-sizing:border-box;padding:10px;border:1px solid #d1
 button{{margin-top:8px;width:100%;padding:12px;border:0;border-radius:9px;background:#4f46e5;color:#fff;font-size:15px;font-weight:600;cursor:pointer}}
 .msg{{margin-top:14px;font-size:14px}}
 .ok{{color:#047857}} .err{{color:#b91c1c}}
+.ack{{font-size:12px;color:#4b5563;margin-top:10px;line-height:1.5}}
+.legal-footer{{margin-top:10px;font-size:13px;display:flex;gap:14px;flex-wrap:wrap;align-items:center}}
+.legal-link{{color:#4f46e5;font-size:13px;text-decoration:underline}}
+button.legal-link{{width:auto;margin:0;padding:0;background:none;border:0;font-weight:500;cursor:pointer}}
 </style></head><body>
 <div class="card">
 <h1>{title}</h1>
@@ -157,6 +176,7 @@ button{{margin-top:8px;width:100%;padding:12px;border:0;border-radius:9px;backgr
 <div class="q"><label for="nm">Your name</label><input id="nm" required autocomplete="name"></div>
 <div class="q"><label for="em">Work email</label><input id="em" type="email" required autocomplete="email"></div>
 {body}
+{legal_html}
 <button type="submit">Send my answers</button>
 <div class="msg" id="m"></div>
 </form>
@@ -195,9 +215,12 @@ document.getElementById('f').addEventListener('submit', async function (ev) {{
   }}
 }});
 </script>
+{legal_script}
 </body></html>"#,
         title = esc(&title),
-        body = body
+        body = body,
+        legal_html = legal_html,
+        legal_script = legal_script
     );
     Ok(Html(page).into_response())
 }
