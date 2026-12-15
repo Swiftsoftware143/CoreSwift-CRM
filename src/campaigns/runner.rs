@@ -382,8 +382,21 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                 &serde_json::json!({}),
             )
             .await;
-            let text =
+            let mut text =
                 crate::merge_tokens::render(body.as_deref().unwrap_or(""), &vars.to_value()).0;
+            // THE SMS LEGAL LINE SURFACE at send time (also enforced in `deliver`).
+            if let Ok(doc) =
+                crate::legal_library::resolve_surface(db, d.tenant_id, "sms_legal_line", None, true)
+                    .await
+            {
+                let line = doc.body.trim();
+                if !line.is_empty() && !text.contains(line) {
+                    if !text.trim().is_empty() {
+                        text.push_str("\n\n");
+                    }
+                    text.push_str(line);
+                }
+            }
             (number, None, text, None)
         } else {
             let Some(addr) = email.as_deref() else {

@@ -735,7 +735,27 @@ pub fn address_cannot_receive(to: &str) -> Option<String> {
 pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) -> DeliveryOutcome {
     if cfg.channel.as_str() != "email" {
         return match cfg.channel.as_str() {
-            "sms" => deliver_sms(cfg).await,
+            "sms" => {
+                // THE SMS LEGAL LINE SURFACE (fleet legal library plumbing, 2026-12-15): every text
+                // carries the resolved line at send time — surface -> item override -> account
+                // default -> sample — never a hard-coded copy in a template.
+                let mut cfg2 = cfg.clone();
+                if let Ok(doc) = crate::legal_library::resolve_surface(
+                    db,
+                    cfg.tenant_id,
+                    "sms_legal_line",
+                    None,
+                    true,
+                )
+                .await
+                {
+                    let line = doc.body.trim();
+                    if !line.is_empty() && !cfg2.body.contains(line) {
+                        cfg2.body = format!("{}\n\n{}", cfg2.body.trim_end(), line);
+                    }
+                }
+                deliver_sms(&cfg2).await
+            }
             "whatsapp" => deliver_whatsapp(cfg).await,
             other => DeliveryOutcome::permanent(format!("Unknown channel: {}", other)),
         };

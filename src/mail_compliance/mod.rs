@@ -744,6 +744,21 @@ pub async fn gate(db: &PgPool, tenant_id: Uuid, address: &str, mail_class: &str)
              {reason_html}<a href=\"{url}\" style=\"color:#4f46e5\">{link_label}</a></p>",
             sep = if where_.is_empty() { "" } else { " · " }
         );
+        // THE EMAIL FOOTER SURFACE (fleet legal library plumbing, 2026-12-15): read from the ONE
+        // resolver at send time — surface override -> item override -> account default -> sample.
+        // No email template carries its own copy of the legal wording.
+        if let Ok(doc) =
+            crate::legal_library::resolve_surface(db, tenant_id, "email_footer", None, true).await
+        {
+            let legal = doc.body.trim();
+            if !legal.is_empty() {
+                footer_text.push_str(&format!("\n{legal}\n"));
+                footer_html.push_str(&format!(
+                    "<p style=\"font:12px/1.5 system-ui,-apple-system,sans-serif;color:#6b7280;margin:8px 0 0\">{}</p>",
+                    html_escape(legal)
+                ));
+            }
+        }
     }
 
     Gate {

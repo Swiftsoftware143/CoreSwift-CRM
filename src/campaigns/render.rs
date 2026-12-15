@@ -21,7 +21,7 @@
 //! workspace that has configured none — the same `email::apply_branding` pass every transactional
 //! message goes through, so a campaign cannot look like a different product.
 
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -121,10 +121,13 @@ pub async fn finish_message(
     text: String,
     html: String,
 ) -> (String, String) {
-    let vars = crate::merge_tokens::build_vars(db, tenant_id, contact, &json!({})).await;
-    let value = vars.to_value();
-    let (text, _) = crate::merge_tokens::render(&text, &value);
-    let (html, _) = crate::merge_tokens::render_html(&html, &value);
+    let (text, html) = {
+        let vars = crate::merge_tokens::build_vars(db, tenant_id, contact, &json!({})).await;
+        let value = vars.to_value();
+        let (text, _) = crate::merge_tokens::render(&text, &value);
+        let (html, _) = crate::merge_tokens::render_html(&html, &value);
+        (text, html)
+    };
 
     let choice: Option<Option<Uuid>> = sqlx::query_scalar(
         "SELECT signature_id FROM email_campaigns WHERE id = $1 AND tenant_id = $2",
@@ -136,28 +139,61 @@ pub async fn finish_message(
     .ok()
     .flatten();
 
-    let Some(row) = crate::signatures::resolve_chain(db, tenant_id, choice.flatten(), None)
+    let (mut text, mut html) = (text, html);
+    if let Some(row) = crate::signatures::resolve_chain(db, tenant_id, choice.flatten(), None)
         .await
         .ok()
         .flatten()
-    else {
-        return (text, html);
-    };
-    let logo = if row.show_logo {
-        crate::signatures::url_logo(db, tenant_id).await
-    } else {
-        None
-    };
-    let rendered = crate::signatures::render_one_with_vars(db, tenant_id, &row, &value, logo).await;
-    if rendered.is_empty() {
-        return (text, html);
+    {
+        let logo = if row.show_logo {
+            crate::signatures::url_logo(db, tenant_id).await
+        } else {
+            None
+        };
+        let vars = crate::merge_tokens::build_vars(db, tenant_id, contact, &json!({})).await;
+        let value = vars.to_value();
+        let rendered =
+            crate::signatures::render_one_with_vars(db, tenant_id, &row, &value, logo).await;
+        if !rendered.is_empty() {
+            if !rendered.text.trim().is_empty() {
+                text = format!("{}\n\n{}", text.trim_end(), rendered.text);
+            }
+            html = format!("{}{}", html, rendered.html);
+        }
     }
-    let text = if rendered.text.trim().is_empty() {
-        text
-    } else {
-        format!("{}\n\n{}", text.trim_end(), rendered.text)
-    };
-    let html = format!("{}{}", html, rendered.html);
+
+    // THE CAMPAIGN TERMS SURFACE (fleet legal library plumbing, 2026-12-15): the ONE resolver,
+    // `surface override -> campaign item override -> account default -> sample`, appended at SEND
+    // and at preview (both call this function) so the two can never disagree.
+    let overrides: Option<Value> = sqlx::query_scalar(
+        "SELECT legal_overrides FROM email_campaigns WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(campaign_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    if let Ok(doc) = crate::legal_library::resolve_surface(
+        db,
+        tenant_id,
+        "campaign_terms",
+        overrides.as_ref(),
+        true,
+    )
+    .await
+    {
+        let terms = doc.body.trim();
+        if !terms.is_empty() {
+            text = format!("{}\n\n{}", text.trim_end(), terms);
+            html = format!(
+                "{}<p style=\"font:12px/1.5 system-ui,-apple-system,sans-serif;color:#6b7280;margin:14px 0 0\">{}</p>",
+                html,
+                crate::branding::escape_html(terms).replace('\n', "<br>")
+            );
+        }
+    }
     (text, html)
 }
 

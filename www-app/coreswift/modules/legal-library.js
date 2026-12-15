@@ -17,6 +17,11 @@ TAB_RENDERERS['legal-library'] = function legalLibraryRenderer() {
     '<div id="legalLibPortfolioNote" style="margin-bottom:12px;font-size:13px;color:var(--text-secondary)"></div>' +
     '<div id="legalLibDefaults">Loading\u2026</div>' +
     '<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-top:16px">' +
+      '<h3 style="margin:0 0 4px;font-size:16px">Surfaces</h3>' +
+      '<p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px">Every place your legal text appears (email footer, SMS legal line, landing page footer, consent banner, checkout line, campaign terms) reads the account document above at runtime. Set an override only when one surface needs different wording.</p>' +
+      '<div id="legalLibSurfaces">Loading\u2026</div>' +
+    '</div>' +
+    '<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-top:16px">' +
       '<h3 style="margin:0 0 4px;font-size:16px">Override for one item</h3>' +
       '<p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px">' +
         'Pick a lead-capture form or a campaign. Each document shows whether it is inherited from the account default or overridden for this item. ' +
@@ -71,10 +76,78 @@ async function legalLibLoad() {
       '</div>';
     });
     host.innerHTML = h;
+    legalLibRenderSurfaces(data.surfaces || []);
     const kindSel = document.getElementById('legalLibItemKind');
     if (kindSel) legalLibLoadItems();
   } catch (e) {
     host.innerHTML = '<div class="card" style="padding:24px;color:var(--error)">Could not load the legal library: ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+function legalLibRenderSurfaces(surfaces) {
+  const host = document.getElementById('legalLibSurfaces');
+  if (!host) return;
+  if (!surfaces.length) { host.innerHTML = '<em style="font-size:13px;color:var(--text-secondary)">No surfaces.</em>'; return; }
+  let h = '';
+  surfaces.forEach(function (s) {
+    const p = 'lls_' + s.surface;
+    h += '<div style="border:1px solid var(--border);border-radius:10px;padding:12px;margin-bottom:10px">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+        '<strong style="font-size:14px">' + escapeHtml(s.label) + '</strong>' +
+        '<span style="font-size:11px;color:var(--text-secondary)">' + (s.source === 'surface_override' ? 'surface override' : 'uses ' + escapeHtml((s.doc_key || '').replace(/_/g, ' '))) + '</span>' +
+      '</div>' +
+      '<div style="white-space:pre-wrap;font-size:13px;margin:8px 0;color:var(--text-secondary)">' + escapeHtml(s.body || '') + '</div>' +
+      '<div id="' + p + '_edit" style="display:none;margin-top:6px">' +
+        '<textarea id="' + p + '_body" style="width:100%;min-height:80px;margin-bottom:6px" placeholder="Text for this surface only\u2026"></textarea>' +
+        '<input id="' + p + '_ack" style="width:100%;margin-bottom:6px" placeholder="Acknowledgement line (optional)">' +
+        '<button class="btn btn-primary btn-sm" onclick="legalLibSaveSurface(\'' + s.surface + '\')">Save surface override</button> ' +
+        '<button class="btn btn-secondary btn-sm" onclick="legalLibCancelSurface(\'' + s.surface + '\')">Cancel</button>' +
+      '</div>' +
+      '<div style="margin-top:6px">' +
+        '<button class="btn btn-secondary btn-sm" onclick="legalLibEditSurface(\'' + s.surface + '\')">Override this surface</button>' +
+        (s.source === 'surface_override' ? ' <button class="btn btn-ghost btn-sm" onclick="legalLibClearSurface(\'' + s.surface + '\')">Use account default</button>' : '') +
+      '</div>' +
+      '<div id="' + p + '_msg" style="margin-top:6px;font-size:12px"></div>' +
+    '</div>';
+  });
+  host.innerHTML = h;
+}
+function legalLibEditSurface(surface) {
+  const ed = document.getElementById('lls_' + surface + '_edit');
+  if (ed) ed.style.display = 'block';
+}
+function legalLibCancelSurface(surface) {
+  const ed = document.getElementById('lls_' + surface + '_edit');
+  if (ed) ed.style.display = 'none';
+}
+async function legalLibSaveSurface(surface) {
+  const p = 'lls_' + surface;
+  const bodyEl = document.getElementById(p + '_body');
+  const ackEl = document.getElementById(p + '_ack');
+  const msg = document.getElementById(p + '_msg');
+  const body = bodyEl ? bodyEl.value : '';
+  if (!body.trim()) {
+    if (msg) { msg.style.color = 'var(--error)'; msg.textContent = 'Write the surface text first.'; }
+    return;
+  }
+  try {
+    const payload = { body: body };
+    if (ackEl && ackEl.value.trim()) payload.ack_line = ackEl.value;
+    await API.put('/legal-library/surfaces/' + encodeURIComponent(surface), payload);
+    toast('Surface override saved.', 'success');
+    legalLibLoad();
+  } catch (e) {
+    if (msg) { msg.style.color = 'var(--error)'; msg.textContent = e.message; }
+    toast(e.message, 'error');
+  }
+}
+async function legalLibClearSurface(surface) {
+  try {
+    await API.del('/legal-library/surfaces/' + encodeURIComponent(surface));
+    toast('This surface follows the account default again.', 'success');
+    legalLibLoad();
+  } catch (e) {
+    toast(e.message, 'error');
   }
 }
 

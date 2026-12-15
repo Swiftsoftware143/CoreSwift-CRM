@@ -81,6 +81,12 @@ pub async fn prequal_get(
         crate::legal_library::form_legal_view(&state.db, tenant_id, overrides.as_ref()).await?;
     let (legal_html, legal_script) =
         crate::legal_library::form_legal_html(&legal_view, slug.trim());
+    // Landing-page footer + consent banner read the SAME resolver at request time (surface ->
+    // item override -> account default -> sample), never a copy in this template.
+    let landing_footer =
+        crate::legal_library::landing_footer_html(&state.db, tenant_id, overrides.as_ref()).await?;
+    let consent_banner =
+        crate::legal_library::consent_banner_html(&state.db, tenant_id, overrides.as_ref()).await?;
 
     let mut body = String::new();
     if let Some(items) = questions.as_array() {
@@ -180,6 +186,7 @@ button.legal-link{{width:auto;margin:0;padding:0;background:none;border:0;font-w
 <button type="submit">Send my answers</button>
 <div class="msg" id="m"></div>
 </form>
+{landing_footer}
 </div>
 <script>
 document.getElementById('f').addEventListener('submit', async function (ev) {{
@@ -216,11 +223,14 @@ document.getElementById('f').addEventListener('submit', async function (ev) {{
 }});
 </script>
 {legal_script}
+{consent_banner}
 </body></html>"#,
         title = esc(&title),
         body = body,
         legal_html = legal_html,
-        legal_script = legal_script
+        legal_script = legal_script,
+        landing_footer = landing_footer,
+        consent_banner = consent_banner
     );
     Ok(Html(page).into_response())
 }

@@ -387,6 +387,13 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => tracing::error!(error = %e, "tenancy fail-closed proof could not run"),
     }
 
+    // LEGAL LIBRARY PLUMBING (fleet rule 2026-12-15): pre-populate sample legal text for every
+    // account so no console or send is ever blank. Idempotent; never overwrites an edited default.
+    match crate::legal_library::ensure_samples_all(&owner_db).await {
+        Ok(n) => tracing::info!(inserted = n, "legal library sample pre-population complete"),
+        Err(e) => tracing::warn!(error = %e, "legal library sample pre-population skipped"),
+    }
+
     // Seal any provider key still stored in plaintext (CS-21). Idempotent and non-fatal: every read
     // path passes through `secret_box::open`, which understands both forms, so a failure here cannot
     // take the app down or lose a credential.

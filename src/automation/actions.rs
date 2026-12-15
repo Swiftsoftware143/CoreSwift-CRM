@@ -777,10 +777,22 @@ async fn exec_send_sms(
     )
     .await;
     let token_value = token_vars.to_value();
-    let (body_text, _) = crate::merge_tokens::render(
+    let (mut body_text, _) = crate::merge_tokens::render(
         &crate::email::render_template(&raw_body, &vars),
         &token_value,
     );
+    // THE SMS LEGAL LINE SURFACE: the fleet SMS gateway path carries the resolved line too.
+    if let Ok(doc) =
+        crate::legal_library::resolve_surface(db, tenant_id, "sms_legal_line", None, true).await
+    {
+        let line = doc.body.trim();
+        if !line.is_empty() && !body_text.contains(line) {
+            if !body_text.trim().is_empty() {
+                body_text.push_str("\n\n");
+            }
+            body_text.push_str(line);
+        }
+    }
 
     // The outbound row is written BEFORE the call, so a text that the gateway refuses is still a
     // visible row with the gateway's own sentence — not a message that vanished.

@@ -10,12 +10,14 @@ use serde_json::{json, Map, Value};
 use crate::mcp_door::{forward, forward_destructive, forward_get};
 use crate::AppState;
 
-pub const LEGAL_TOOL_NAMES: [&str; 5] = [
+pub const LEGAL_TOOL_NAMES: [&str; 7] = [
     "coreswift_list_legal_documents",
     "coreswift_get_legal_document",
     "coreswift_set_legal_document",
     "coreswift_set_legal_override",
     "coreswift_clear_legal_override",
+    "coreswift_set_legal_surface_override",
+    "coreswift_clear_legal_surface_override",
 ];
 
 macro_rules! add_tool {
@@ -33,7 +35,9 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
     let reg = add_tool!(reg, state, get_spec(), get);
     let reg = add_tool!(reg, state, set_spec(), set);
     let reg = add_tool!(reg, state, override_spec(), set_override);
-    add_tool!(reg, state, clear_spec(), clear_override)
+    let reg = add_tool!(reg, state, clear_spec(), clear_override);
+    let reg = add_tool!(reg, state, surface_set_spec(), set_surface_override);
+    add_tool!(reg, state, surface_clear_spec(), clear_surface_override)
 }
 
 fn required(args: &Value, key: &str) -> Result<String, ToolError> {
@@ -198,6 +202,74 @@ async fn clear_override(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value,
         ctx,
         "DELETE",
         &format!("legal-library/items/{kind}/{id}/override/{key}"),
+        json!({}),
+    )
+    .await
+}
+
+fn surface_set_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_legal_surface_override",
+        "WRITE. Set an EXPLICIT override for ONE consumer surface only (email_footer, \
+         sms_legal_line, landing_page_footer, consent_banner, checkout_ack, campaign_terms, \
+         privacy_notice, reward_terms, affiliate_disclosure, gdpr). Without an override the \
+         surface reads the account default for its document kind.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "surface": {"type": "string"},
+            "title": {"type": "string"},
+            "body": {"type": "string"},
+            "ack_line": {"type": "string"}
+        },
+        "required": ["surface", "body"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_surface_override(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let surface = required(args, "surface")?;
+    required(args, "body")?;
+    let fields = picked(args, &["title", "body", "ack_line"]);
+    forward(
+        st,
+        ctx,
+        "PUT",
+        &format!("legal-library/surfaces/{surface}"),
+        Value::Object(fields),
+    )
+    .await
+}
+
+fn surface_clear_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_clear_legal_surface_override",
+        "WRITE. Remove one surface's explicit override so it follows the account default again.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "surface": {"type": "string"}
+        },
+        "required": ["surface"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn clear_surface_override(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let surface = required(args, "surface")?;
+    forward_destructive(
+        st,
+        ctx,
+        "DELETE",
+        &format!("legal-library/surfaces/{surface}"),
         json!({}),
     )
     .await

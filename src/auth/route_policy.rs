@@ -702,6 +702,7 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // text for one public form slug or campaign id. It never returns an unpublished document and
     // never another account's draft; the form row / campaign row supplies the workspace.
     "/api/public/legal/resolve/:doc_key",
+    "/api/public/legal/surface/:surface",
     // THE AFFILIATE PROVISIONING RECEIVER (kanban t_080ad5a1). Anonymous at the boundary by
     // necessity — the caller is a sibling app with no session — and its credential is the
     // HMAC-SHA256 over `timestamp.body` in `X-Signature`, verified in the handler BEFORE the
@@ -916,6 +917,8 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // well as a session, so every console action has an API-key door (and an MCP tool).
     "/api/legal-library/documents",
     "/api/legal-library/documents/:doc_key",
+    "/api/legal-library/surfaces",
+    "/api/legal-library/surfaces/:surface",
     "/api/legal-library/items/:item_kind/:item_id",
     "/api/legal-library/items/:item_kind/:item_id/override/:doc_key",
 ];
