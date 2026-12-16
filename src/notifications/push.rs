@@ -281,7 +281,7 @@ fn http_client() -> Option<reqwest::Client> {
 /// so a notice is pushed once and never loops. Returns the number of queue rows processed.
 pub async fn process_queue(db: &PgPool) -> usize {
     let rows: Vec<(
-        i64,
+        Uuid,
         Uuid,
         Uuid,
         Option<Uuid>,
@@ -290,10 +290,13 @@ pub async fn process_queue(db: &PgPool) -> usize {
         String,
         Value,
     )> = match sqlx::query_as(
-        "SELECT id, tenant_id, user_id, notification_id, notification_type, title, body, metadata \
-               FROM notification_push_queue \
-              WHERE processed_at IS NULL \
-              ORDER BY id ASC LIMIT 200",
+        "SELECT q.id, q.tenant_id, q.user_id, q.notification_id, n.notification_type, \
+                COALESCE(n.title, ''), COALESCE(n.body, n.message, ''), \
+                COALESCE(n.metadata, '{}'::jsonb) \
+           FROM notification_push_queue q \
+           JOIN notifications n ON n.id = q.notification_id \
+          WHERE q.processed_at IS NULL \
+          ORDER BY q.created_at ASC, q.id ASC LIMIT 200",
     )
     .fetch_all(db)
     .await
@@ -328,7 +331,7 @@ pub async fn process_queue(db: &PgPool) -> usize {
                 .execute(db)
                 .await
         {
-            tracing::warn!(error = %e, queue = queue_id, "push queue: could not stamp processed_at");
+            tracing::warn!(error = %e, queue = %queue_id, "push queue: could not stamp processed_at");
         } else {
             processed += 1;
         }
