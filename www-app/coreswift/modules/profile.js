@@ -76,6 +76,15 @@ async function loadProfileTab() {
       '<div class="form-group"><label for="profileLevel">Level</label><input type="text" id="profileLevel" value="' + escapeHtml(plan || '—') + '" disabled style="opacity:.6"> <span class="form-hint">Your plan</span></div>',
       '<button class="btn btn-primary" data-ops="profile-save" onclick="saveProfile()">Save Changes</button>') +
     '<br>' +
+    // NOTIFICATIONS ON YOUR PHONE (kanban t_f85cab54, David 2026-12-16): ONE record, TWO surfaces.
+    // The phone app's Notifications settings screen and this card read and save the SAME endpoints
+    // (GET|PUT /api/notifications/preferences), so a switch changed here is what the phone shows and
+    // the other way round. Labels come from the server's own plain-words list (never a raw type key),
+    // so the two surfaces cannot drift in wording either.
+    card('Notifications',
+      '<div id="profileNotifications"><div class="loading-wrap"><div class="spinner"></div> Loading notification settings...</div></div>',
+      '<button type="button" class="btn btn-primary" data-ops="notif-prefs-save" onclick="saveNotifPrefs()">Save notification settings</button>') +
+    '<br>' +
     // The sign-in address, changeable by the customer (kanban t_bd31809e). CoreSwift was the only app
     // of the six that made this a support ticket. This card only ASKS: the app mails a confirmation
     // link to the NEW address, and the address becomes the sign-in identity when that link is opened —
@@ -177,6 +186,113 @@ async function loadProfileTab() {
   // The usage card is a second read for the same reason: a failed read must paint a sentence,
   // never leave the page waiting on it.
   loadPlanUsage();
+  // Notification settings live in their own card and come from GET /notifications/preferences —
+  // the same endpoint the phone app's Notifications screen calls.
+  loadNotifPrefs();
+}
+
+// ── Profile → Notifications (kanban t_f85cab54) ─────────────────────────────────────────────────
+// The web half of push notifications. The switches and quiet hours are NOT stored here and not
+// stored on the phone: both surfaces read and save the caller's own row through
+// GET|PUT /api/notifications/preferences (session-scoped — the server takes the person from the
+// session and accepts no user id). The server's `types` array carries the plain-words label for
+// each switch, so the console never invents wording the phone does not use.
+let NOTIF_PREFS_SAVING = false;
+
+function notifBrowserTimezone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (_) { return 'UTC'; }
+}
+
+async function loadNotifPrefs() {
+  const area = document.getElementById('profileNotifications');
+  if (!area) return;
+  try {
+    const d = await API.get('/notifications/preferences');
+    paintNotifPrefs(d || {});
+  } catch (e) {
+    area.innerHTML = '<p style="color:var(--text-secondary);margin:0">' +
+      escapeHtml(readFailed('your notification settings')) + '</p>';
+  }
+}
+
+function paintNotifPrefs(prefs) {
+  const area = document.getElementById('profileNotifications');
+  if (!area) return;
+  const types = Array.isArray(prefs.types) ? prefs.types : [];
+  const qh = prefs.quiet_hours || {};
+  const browserTz = notifBrowserTimezone();
+  const savedTz = String(qh.timezone || '').trim();
+  // A person who never saved anything gets the server default 'UTC'; on screen the person's own
+  // browser zone is the sensible starting point (still editable, still saved on the same record).
+  const tz = (savedTz && savedTz !== 'UTC') ? savedTz : (browserTz || savedTz || 'UTC');
+  const start = qh.start || '22:00';
+  const end = qh.end || '07:00';
+  let h = '<p style="color:var(--text-secondary);margin:0 0 12px">Choose what reaches your phone. These are the <strong>same settings</strong> the CoreSwift phone app shows on its Notifications screen &mdash; change one here and the phone follows, and the other way round.</p>';
+  h += '<div style="border-top:1px solid var(--border);padding-top:12px">' +
+    '<div style="font-size:.78rem;letter-spacing:.04em;text-transform:uppercase;color:var(--text-muted);margin-bottom:6px">Notification types</div>';
+  types.forEach(function (t) {
+    const id = 'npType_' + String(t.key || '').replace(/[^a-z0-9_]/gi, '');
+    const label = escapeHtml(t.label || '');
+    h += '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)">' +
+      '<label for="' + id + '" style="font-size:.9rem;cursor:pointer;flex:1">' + label + '</label>' +
+      '<input type="checkbox" id="' + id + '" data-np-key="' + escapeHtmlAttr(t.key || '') + '"' + (t.enabled !== false ? ' checked' : '') + ' style="width:18px;height:18px;cursor:pointer">' +
+      '</div>';
+  });
+  h += '</div>' +
+    '<div style="margin-top:16px">' +
+      '<div style="font-size:.78rem;letter-spacing:.04em;text-transform:uppercase;color:var(--text-muted);margin-bottom:8px">Quiet hours</div>' +
+      '<div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">' +
+        '<input type="checkbox" id="npQuietEnabled"' + (qh.enabled ? ' checked' : '') + ' style="width:18px;height:18px;cursor:pointer">' +
+        '<label for="npQuietEnabled" style="font-size:.9rem;cursor:pointer">Pause phone notifications during quiet hours</label>' +
+      '</div>' +
+      '<p style="color:var(--text-secondary);margin:0 0 10px;font-size:.85rem">Nothing is pushed between these times; it is queued for the morning.</p>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">' +
+        '<div><label for="npQuietStart" style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:5px">Start</label>' +
+          '<input type="time" id="npQuietStart" value="' + escapeHtmlAttr(start) + '" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary)"></div>' +
+        '<div><label for="npQuietEnd" style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:5px">End</label>' +
+          '<input type="time" id="npQuietEnd" value="' + escapeHtmlAttr(end) + '" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary)"></div>' +
+        '<div style="flex:1 1 200px"><label for="npQuietTz" style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:5px">Your time zone</label>' +
+          '<input type="text" id="npQuietTz" value="' + escapeHtmlAttr(tz) + '" placeholder="America/New_York" style="width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);color:var(--text-primary)"></div>' +
+      '</div>' +
+      '<p class="form-hint" style="margin:8px 0 0">Read in your own time zone, for example America/New_York. A window that crosses midnight (22:00 to 07:00) works as you would expect.</p>' +
+    '</div>';
+  area.innerHTML = h;
+}
+
+async function saveNotifPrefs() {
+  if (NOTIF_PREFS_SAVING) return;
+  const area = document.getElementById('profileNotifications');
+  if (!area) return;
+  const types = {};
+  area.querySelectorAll('input[data-np-key]').forEach(function (el) {
+    types[el.getAttribute('data-np-key')] = !!el.checked;
+  });
+  const enabledEl = document.getElementById('npQuietEnabled');
+  const startEl = document.getElementById('npQuietStart');
+  const endEl = document.getElementById('npQuietEnd');
+  const tzEl = document.getElementById('npQuietTz');
+  const qhOn = !!(enabledEl && enabledEl.checked);
+  const start = startEl ? startEl.value.trim() : '';
+  const end = endEl ? endEl.value.trim() : '';
+  let tz = tzEl ? tzEl.value.trim() : '';
+  if (!tz) tz = notifBrowserTimezone();
+  if (qhOn && (!start || !end)) {
+    toast('Choose a start and an end time for quiet hours, or switch quiet hours off.', 'error');
+    return;
+  }
+  const payload = { types: types, quiet_hours: { enabled: qhOn, timezone: tz } };
+  if (start) payload.quiet_hours.start = start;
+  if (end) payload.quiet_hours.end = end;
+  NOTIF_PREFS_SAVING = true;
+  try {
+    const saved = await API.put('/notifications/preferences', payload);
+    paintNotifPrefs(saved || {});
+    toast('Notification settings saved. Your phone app shows the same settings.', 'success');
+  } catch (e) {
+    toast((e && e.message) || 'Could not save your notification settings. Nothing was changed.', 'error');
+  } finally {
+    NOTIF_PREFS_SAVING = false;
+  }
 }
 
 // ── Profile → App passwords (kanban t_c335f8fa) ─────────────────────────────────────────────
