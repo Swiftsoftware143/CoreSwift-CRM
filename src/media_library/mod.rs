@@ -13,8 +13,13 @@
 //! * `use` writes only the pointer: `tenants.logo_url` for `branding_logo`, `users.avatar_url`
 //!   for `avatar`; `email_image` just hands back the public address to embed.
 //!
-//! Bytes live in the row for the same measured reason `tenant_logos` does: the container holds
-//! only its release binary and `migrations/`, so a file written at run time dies on restart.
+//! MEDIA ISOLATION (David 2026-12-16): the bytes live in Cloudflare R2, never in Postgres and never
+//! on local disk (the container holds only its release binary and `migrations/`). Every object key
+//! is `<app>/<account_id>/<asset_id>.<ext>` — `coreswift/<tenant_id>/<asset_id>.<ext>` — inside the
+//! app's private bucket (`sws-training-coreswift`, the bucket this app already owns). The database
+//! carries METADATA + the key only. Reads are always scoped by the caller's own `tenant_id`, so an
+//! asset id that belongs to another account answers 404 (never a row, never bytes, never a signed
+//! link); a signed URL can only be minted from a row the caller owns.
 
 use axum::{
     body::Body,
@@ -32,6 +37,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::auth::models::Claims;
+use crate::client_portal::r2::R2;
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
 
@@ -55,6 +61,62 @@ pub fn content_url(id: Uuid, version: i32) -> String {
     format!("/api/media-library/assets/{id}/content?v={version}")
 }
 
+/// The app segment of every object key in the bucket (media isolation rule).
+pub const KEY_PREFIX: &str = "coreswift";
+
+/// The private bucket this app already owns (its training bucket). Media sits under
+/// `coreswift/<account_id>/<asset_id>.<ext>` so it can never collide with training videos.
+const DEFAULT_BUCKET: &str = "sws-training-coreswift";
+
+/// The object key for one asset: `<app>/<account_id>/<asset_id>.<ext>`.
+pub fn object_key(tenant_id: Uuid, asset_id: Uuid, content_type: &str) -> String {
+    format!(
+        "{KEY_PREFIX}/{tenant_id}/{asset_id}.{}",
+        ext_of(content_type)
+    )
+}
+
+fn ext_of(content_type: &str) -> &'static str {
+    match content_type {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        _ => "webp",
+    }
+}
+
+/// The R2 signer for media, built once. Configuration: `R2_MEDIA_*` when set, else the app's
+/// training-bucket credential (`R2_TRAINING_*`). Absent configuration is not a boot error — uploads
+/// answer an honest refusal instead of writing bytes somewhere they do not belong.
+fn store() -> Option<&'static R2> {
+    use std::sync::OnceLock;
+    static STORE: OnceLock<Option<R2>> = OnceLock::new();
+    STORE
+        .get_or_init(|| {
+            let get = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+            let bucket = get("R2_MEDIA_BUCKET")
+                .or_else(|| get("R2_TRAINING_BUCKET"))
+                .unwrap_or_else(|| DEFAULT_BUCKET.to_string());
+            let endpoint = get("R2_MEDIA_ENDPOINT")
+                .or_else(|| get("R2_TRAINING_ENDPOINT"))
+                .or_else(|| get("R2_ENDPOINT"))?;
+            let access_key = get("R2_MEDIA_ACCESS_KEY")
+                .or_else(|| get("R2_TRAINING_ACCESS_KEY"))
+                .or_else(|| get("R2_ACCESS_KEY_ID"))?;
+            let secret_key = get("R2_MEDIA_SECRET")
+                .or_else(|| get("R2_TRAINING_SECRET"))
+                .or_else(|| get("R2_SECRET_ACCESS_KEY"))?;
+            R2::for_bucket(&endpoint, &bucket, &access_key, &secret_key)
+        })
+        .as_ref()
+}
+
+fn storage_unconfigured() -> AppError {
+    AppError::ServiceUnavailable(
+        "Image storage is not configured on this deployment; the image was not saved.".into(),
+    )
+}
+
 #[derive(Debug, sqlx::FromRow)]
 struct AssetRow {
     id: Uuid,
@@ -66,6 +128,7 @@ struct AssetRow {
     height_px: Option<i32>,
     is_published: bool,
     version: i32,
+    r2_key: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
 }
@@ -282,6 +345,9 @@ fn asset_json(row: &AssetRow, logo_url: &str, avatar_url: &str) -> Value {
         "height_px": row.height_px,
         "is_published": row.is_published,
         "version": row.version,
+        "r2_key": row.r2_key,
+        "signed_url": store().map(|r2| r2.presign_get(&row.r2_key)),
+        "signed_url_expires_in": store().map(|_| crate::client_portal::r2::DOWNLOAD_TTL_SECS),
         "created_at": row.created_at,
         "updated_at": row.updated_at,
         "public_url": if row.is_published { Value::String(url.clone()) } else { Value::Null },
@@ -304,8 +370,8 @@ pub async fn published_bytes_by_url(
     let rest = trimmed.strip_prefix("/api/public/media/")?;
     let id_part = rest.split(['?', '/']).next().unwrap_or("").trim();
     let id = Uuid::parse_str(id_part).ok()?;
-    sqlx::query_as::<_, (String, Vec<u8>)>(
-        "SELECT content_type, bytes FROM media_assets \
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT content_type, r2_key FROM media_assets \
          WHERE id = $1 AND tenant_id = $2 AND is_published = true",
     )
     .bind(id)
@@ -313,7 +379,10 @@ pub async fn published_bytes_by_url(
     .fetch_optional(db)
     .await
     .ok()
-    .flatten()
+    .flatten();
+    let (content_type, r2_key) = row?;
+    let bytes = store()?.get(&r2_key).await.ok()?;
+    Some((content_type, bytes))
 }
 
 // ── console router: session OR the workspace's own csk_ key ────────────────────────────────────
@@ -377,6 +446,7 @@ pub fn router(state: AppState) -> Router<AppState> {
             get(get_asset_content).put(replace_asset_content),
         )
         .route("/assets/:id/use", post(use_asset))
+        .route("/assets/:id/signed-url", get(signed_asset_url))
         .layer(middleware::from_fn_with_state(state, key_or_session))
 }
 
@@ -389,7 +459,7 @@ pub async fn list_assets(
 ) -> ApiResult<Json<Value>> {
     let tenant = tenant_of(&claims)?;
     let rows: Vec<AssetRow> = sqlx::query_as(
-        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at FROM media_assets WHERE tenant_id = $1 \
+        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at FROM media_assets WHERE tenant_id = $1 \
          ORDER BY created_at DESC, name ASC",
     )
     .bind(tenant)
@@ -428,27 +498,44 @@ pub async fn create_asset(
     let byte_size = bytes.len() as i32;
     let (content_type, width_px, height_px) = check_image(bytes.clone()).await?;
     let actor = acting_user_id(&state, tenant, &claims).await;
+    let r2 = store().ok_or_else(storage_unconfigured)?;
+    let asset_id = Uuid::new_v4();
+    let r2_key = object_key(tenant, asset_id, &content_type);
 
-    let row: AssetRow = sqlx::query_as(
+    // Bytes first: a row only exists once the bucket holds the object.
+    r2.put(&r2_key, &bytes, &content_type)
+        .await
+        .map_err(|e| AppError::ProviderRefused(format!("Image storage refused the upload: {e}")))?;
+
+    let insert = sqlx::query_as::<_, AssetRow>(
         "INSERT INTO media_assets \
-           (tenant_id, name, purpose, content_type, bytes, byte_size, width_px, height_px, \
+           (id, tenant_id, name, purpose, content_type, r2_key, byte_size, width_px, height_px, \
             is_published, created_by, updated_by) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10) \
-         RETURNING id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at"
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) \
+         RETURNING id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at"
     )
+    .bind(asset_id)
     .bind(tenant)
     .bind(&name)
     .bind(&purpose)
     .bind(&content_type)
-    .bind(&bytes)
+    .bind(&r2_key)
     .bind(byte_size)
     .bind(width_px)
     .bind(height_px)
     .bind(is_published)
     .bind(actor)
     .fetch_one(&state.db)
-    .await
-    .map_err(duplicate_name)?;
+    .await;
+
+    let row = match insert {
+        Ok(row) => row,
+        Err(e) => {
+            // No orphaned object: the row is the record of the upload; without it, drop the bytes.
+            let _ = r2.delete(&r2_key).await;
+            return Err(duplicate_name(e));
+        }
+    };
 
     let (logo_url, avatar_url) = surface_urls(&state, tenant, actor).await?;
     Ok(Json(json!({
@@ -469,7 +556,7 @@ pub async fn get_asset(
 ) -> ApiResult<Json<Value>> {
     let tenant = tenant_of(&claims)?;
     let row: Option<AssetRow> = sqlx::query_as(
-        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
+        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant)
@@ -494,7 +581,7 @@ pub async fn patch_asset(
     require_admin(&claims)?;
     let tenant = tenant_of(&claims)?;
     let cur: Option<AssetRow> = sqlx::query_as(
-        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
+        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant)
@@ -520,7 +607,7 @@ pub async fn patch_asset(
     let row: AssetRow = sqlx::query_as(
         "UPDATE media_assets SET name = $3, purpose = $4, is_published = $5, \
                 updated_by = $6, updated_at = NOW() \
-         WHERE id = $1 AND tenant_id = $2 RETURNING id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at"
+         WHERE id = $1 AND tenant_id = $2 RETURNING id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at"
     )
     .bind(id)
     .bind(tenant)
@@ -548,37 +635,62 @@ pub async fn replace_asset_content(
 ) -> ApiResult<Json<Value>> {
     require_admin(&claims)?;
     let tenant = tenant_of(&claims)?;
-    let exists: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM media_assets WHERE id = $1 AND tenant_id = $2")
+    let cur: Option<(String,)> =
+        sqlx::query_as("SELECT r2_key FROM media_assets WHERE id = $1 AND tenant_id = $2")
             .bind(id)
             .bind(tenant)
             .fetch_optional(&state.db)
             .await?;
-    if exists.is_none() {
+    let Some((old_key,)) = cur else {
         return Err(AppError::NotFound(
             "No image with that id in this workspace.".into(),
         ));
-    }
+    };
     let bytes = decode_image(body.data_base64.as_deref())?;
     let byte_size = bytes.len() as i32;
     let (content_type, width_px, height_px) = check_image(bytes.clone()).await?;
     let actor = acting_user_id(&state, tenant, &claims).await;
-    let row: AssetRow = sqlx::query_as(
-        "UPDATE media_assets SET content_type = $3, bytes = $4, byte_size = $5, \
+    let r2 = store().ok_or_else(storage_unconfigured)?;
+    let r2_key = object_key(tenant, id, &content_type);
+
+    // New bytes go to the bucket first; the row then names the new key.
+    r2.put(&r2_key, &bytes, &content_type)
+        .await
+        .map_err(|e| AppError::ProviderRefused(format!("Image storage refused the upload: {e}")))?;
+
+    let updated = sqlx::query_as::<_, AssetRow>(
+        "UPDATE media_assets SET content_type = $3, r2_key = $4, byte_size = $5, \
                 width_px = $6, height_px = $7, version = version + 1, \
                 updated_by = $8, updated_at = NOW() \
-         WHERE id = $1 AND tenant_id = $2 RETURNING id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at"
+         WHERE id = $1 AND tenant_id = $2 RETURNING id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at"
     )
     .bind(id)
     .bind(tenant)
     .bind(&content_type)
-    .bind(&bytes)
+    .bind(&r2_key)
     .bind(byte_size)
     .bind(width_px)
     .bind(height_px)
     .bind(actor)
     .fetch_one(&state.db)
-    .await?;
+    .await;
+
+    let row = match updated {
+        Ok(row) => row,
+        Err(e) => {
+            // The old row still names the OLD key; drop the new object so nothing is orphaned.
+            if r2_key != old_key {
+                let _ = r2.delete(&r2_key).await;
+            }
+            return Err(e.into());
+        }
+    };
+    if r2_key != old_key {
+        // The extension changed (the key carries it); the old object is no longer referenced.
+        if let Err(e) = r2.delete(&old_key).await {
+            tracing::warn!(key = %old_key, error = %e, "old media object could not be deleted");
+        }
+    }
     let (logo_url, avatar_url) = surface_urls(&state, tenant, actor).await?;
     Ok(Json(json!({
         "asset": asset_json(&row, &logo_url, &avatar_url),
@@ -594,15 +706,20 @@ pub async fn get_asset_content(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
     let tenant = tenant_of(&claims)?;
-    let row: Option<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT content_type, bytes FROM media_assets WHERE id = $1 AND tenant_id = $2",
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT content_type, r2_key FROM media_assets WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant)
     .fetch_optional(&state.db)
     .await?;
-    let (content_type, bytes) =
+    let (content_type, r2_key) =
         row.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+    let r2 = store().ok_or_else(storage_unconfigured)?;
+    let bytes = r2
+        .get(&r2_key)
+        .await
+        .map_err(|e| AppError::ProviderRefused(format!("Image storage could not read it: {e}")))?;
     let mut resp = crate::image_store::image_response(content_type, bytes)?;
     resp.headers_mut().insert(
         header::CACHE_CONTROL,
@@ -621,7 +738,7 @@ pub async fn delete_asset(
     require_admin(&claims)?;
     let tenant = tenant_of(&claims)?;
     let row: Option<AssetRow> = sqlx::query_as(
-        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
+        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant)
@@ -648,9 +765,18 @@ pub async fn delete_asset(
         .execute(&state.db)
         .await?
         .rows_affected();
+    if removed > 0 {
+        // Row gone => the object is unreachable; delete its bytes from the bucket too.
+        if let Some(r2) = store() {
+            r2.delete(&row.r2_key).await.map_err(|e| {
+                AppError::ProviderRefused(format!("Image storage refused the delete: {e}"))
+            })?;
+        }
+    }
     Ok(Json(json!({
         "deleted": removed > 0,
         "id": id,
+        "r2_key": row.r2_key,
         "detail": if removed > 0 { "Image deleted. Any surface that used its link no longer shows it." } else { "No image with that id in this workspace." },
     })))
 }
@@ -672,7 +798,7 @@ pub async fn use_asset(
         ));
     }
     let row: Option<AssetRow> = sqlx::query_as(
-        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
+        "SELECT id, name, purpose, content_type, byte_size, width_px, height_px, is_published, version, r2_key, created_at, updated_at FROM media_assets WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant)
@@ -723,20 +849,58 @@ pub async fn use_asset(
 
 // ── the public read (mounted at /api/public/media) ──────────────────────────────────────────────
 
+/// `GET /api/media-library/assets/:id/signed-url` — a short-lived signed GET URL for one of the
+/// caller's OWN assets. The row is looked up with the caller's tenant in the WHERE clause, so
+/// another account's asset id answers 404 and never a link. The key is then checked to start with
+/// the caller's own account prefix before anything is signed.
+pub async fn signed_asset_url(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&claims)?;
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT r2_key FROM media_assets WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant)
+            .fetch_optional(&state.db)
+            .await?;
+    let (r2_key,) =
+        row.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+    let own_prefix = format!("{KEY_PREFIX}/{tenant}/");
+    if !r2_key.starts_with(&own_prefix) {
+        return Err(AppError::ForbiddenReason(
+            "That image is not stored under this account's own prefix.".into(),
+        ));
+    }
+    let r2 = store().ok_or_else(storage_unconfigured)?;
+    Ok(Json(json!({
+        "id": id,
+        "r2_key": r2_key,
+        "signed_url": r2.presign_get(&r2_key),
+        "expires_in": crate::client_portal::r2::DOWNLOAD_TTL_SECS,
+    })))
+}
+
 /// `GET /api/public/media/:id` — serve a PUBLISHED asset's bytes to anyone; a draft (or another
 /// account's asset that is not published) answers 404 and nothing else.
 pub async fn public_asset(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Response> {
-    let row: Option<(String, Vec<u8>)> = sqlx::query_as(
-        "SELECT content_type, bytes FROM media_assets WHERE id = $1 AND is_published = true",
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT content_type, r2_key FROM media_assets WHERE id = $1 AND is_published = true",
     )
     .bind(id)
     .fetch_optional(&state.db)
     .await?;
-    let (content_type, bytes) =
+    let (content_type, r2_key) =
         row.ok_or_else(|| AppError::NotFound("No published image with that id.".into()))?;
+    let r2 = store().ok_or_else(storage_unconfigured)?;
+    let bytes = r2
+        .get(&r2_key)
+        .await
+        .map_err(|e| AppError::ProviderRefused(format!("Image storage could not read it: {e}")))?;
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
@@ -772,5 +936,24 @@ mod tests {
     fn public_url_is_stable_per_id() {
         let id = Uuid::from_u128(0);
         assert_eq!(public_url(id), format!("/api/public/media/{id}"));
+    }
+
+    #[test]
+    fn media_keys_live_under_the_callers_account_prefix() {
+        let tenant = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+        let asset = Uuid::from_u128(3);
+        assert_eq!(
+            object_key(tenant, asset, "image/png"),
+            format!("coreswift/{tenant}/{asset}.png")
+        );
+        assert!(
+            object_key(tenant, asset, "image/jpeg").starts_with(&format!("coreswift/{tenant}/"))
+        );
+        // Two accounts can never collide on the same key.
+        assert_ne!(
+            object_key(tenant, asset, "image/png"),
+            object_key(other, asset, "image/png")
+        );
     }
 }

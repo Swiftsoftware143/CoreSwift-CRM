@@ -178,21 +178,43 @@ impl R2 {
     }
 
     /// Header-signed request (the arms the app itself makes: HEAD, GET, DELETE, List).
-    /// Returns the URL plus the headers to send; the body is always empty for those verbs.
+    /// Returns the URL plus the headers to send; the body is empty for those verbs.
     fn signed_request(
         &self,
         method: &str,
         path: &str,
         query: &[(String, String)],
     ) -> (String, reqwest::header::HeaderMap) {
+        self.signed_request_with_body(method, path, query, b"", None)
+    }
+
+    /// The same signer with a REAL payload hash and an optional signed `content-type` header —
+    /// used by `put` (the media library's upload). The bucket verifies the exact bytes.
+    fn signed_request_with_body(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+        body: &[u8],
+        content_type: Option<&str>,
+    ) -> (String, reqwest::header::HeaderMap) {
         let host = self.host();
         let now = chrono::Utc::now();
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
         let day = now.format("%Y%m%d").to_string();
-        let payload_hash = sha256_hex(b"");
-        let canonical_headers =
-            format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
-        let signed = "host;x-amz-content-sha256;x-amz-date";
+        let payload_hash = sha256_hex(body);
+        let (canonical_headers, signed) = match content_type {
+            Some(ct) => (
+                format!(
+                    "content-type:{ct}\nhost:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+                ),
+                "content-type;host;x-amz-content-sha256;x-amz-date",
+            ),
+            None => (
+                format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"),
+                "host;x-amz-content-sha256;x-amz-date",
+            ),
+        };
         let canonical_request = format!(
             "{method}\n{path}\n{}\n{canonical_headers}\n{signed}\n{payload_hash}",
             canonical_query(query)
@@ -228,6 +250,12 @@ impl R2 {
             reqwest::header::HOST,
             reqwest::header::HeaderValue::from_str(&host).expect("host header"),
         );
+        if let Some(ct) = content_type {
+            headers.insert(
+                reqwest::header::CONTENT_TYPE,
+                reqwest::header::HeaderValue::from_str(ct).expect("ascii content type"),
+            );
+        }
 
         let mut url = format!("{}{}", self.endpoint, path);
         if !query.is_empty() {
@@ -281,6 +309,30 @@ impl R2 {
 
     pub fn presign_put(&self, key: &str) -> String {
         self.presign("PUT", key, UPLOAD_TTL_SECS)
+    }
+
+    /// Write one object into the bucket (the media library stores the bytes here, never in the
+    /// database and never on local disk). The body hash is signed, so the bucket verifies the bytes.
+    pub async fn put(&self, key: &str, bytes: &[u8], content_type: &str) -> Result<(), String> {
+        let (url, headers) = self.signed_request_with_body(
+            "PUT",
+            &self.object_path(key),
+            &[],
+            bytes,
+            Some(content_type),
+        );
+        let resp = self
+            .http
+            .put(url)
+            .headers(headers)
+            .body(bytes.to_vec())
+            .send()
+            .await
+            .map_err(|e| format!("bucket unreachable: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("bucket answered {}", resp.status()));
+        }
+        Ok(())
     }
 
     /// What the bucket actually holds for one key.

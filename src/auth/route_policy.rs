@@ -392,6 +392,11 @@
 //!        (PUBLIC_ROUTES). The router itself now counts 803 mounted routes / 780 on /api**
 //!        (803 = 780 + 23 root-level mounts), which is what the census test pins.
 //!
+//!   +1 mount (2026-12-16, kanban t_432a046b), MEDIA ISOLATION: `GET
+//!        /api/media-library/assets/:id/signed-url` — a signed R2 GET for an asset the caller owns
+//!        (another account's id is 404, never a link). The router now counts 804 mounted routes /
+//!        781 on /api** (804 = 781 + 23 root-level mounts).
+//!
 //! # Credentials accepted
 //!
 //! * **App JWT** — `Authorization: Bearer <jwt>`, HS256 over `JWT_SECRET`, `iss=coreswift`,
@@ -938,6 +943,7 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/media-library/assets/:id",
     "/api/media-library/assets/:id/content",
     "/api/media-library/assets/:id/use",
+    "/api/media-library/assets/:id/signed-url",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -2573,11 +2579,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            803,
+            804,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 780,
+            api, 781,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
