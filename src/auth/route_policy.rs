@@ -386,6 +386,12 @@
 //!        page per campaign or per reward). 795 mounted routes / 772 on /api** (795 = 772 + 23
 //!        root-level mounts), which is what the census test pins.
 //!
+//!   +5 mounts (2026-12-16, kanban t_0db3e0ed), the per-account MEDIA LIBRARY: 4 console paths
+//!        under `/api/media-library` (assets list/upload, asset get/rename/delete, asset content
+//!        get/replace, asset use) and the anonymous published read `GET /api/public/media/:id`
+//!        (PUBLIC_ROUTES). The router itself now counts 803 mounted routes / 780 on /api**
+//!        (803 = 780 + 23 root-level mounts), which is what the census test pins.
+//!
 //! # Credentials accepted
 //!
 //! * **App JWT** — `Authorization: Bearer <jwt>`, HS256 over `JWT_SECRET`, `iss=coreswift`,
@@ -703,6 +709,9 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // never another account's draft; the form row / campaign row supplies the workspace.
     "/api/public/legal/resolve/:doc_key",
     "/api/public/legal/surface/:surface",
+    // THE MEDIA LIBRARY's anonymous read (kanban t_0db3e0ed): serves a PUBLISHED account image
+    // by its unguessable id. An unpublished draft (or an unknown id) answers 404 for everyone.
+    "/api/public/media/:id",
     // THE AFFILIATE PROVISIONING RECEIVER (kanban t_080ad5a1). Anonymous at the boundary by
     // necessity — the caller is a sibling app with no session — and its credential is the
     // HMAC-SHA256 over `timestamp.body` in `X-Signature`, verified in the handler BEFORE the
@@ -921,6 +930,14 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/legal-library/surfaces/:surface",
     "/api/legal-library/items/:item_kind/:item_id",
     "/api/legal-library/items/:item_kind/:item_id/override/:doc_key",
+    // THE MEDIA LIBRARY (kanban t_0db3e0ed): account-level logos, email images and avatars stored
+    // once. The console's list/upload/get/rename/publish/replace/delete/use arms are reachable
+    // with the workspace's own csk_ key as well as a session, so every console action has an
+    // API-key door (and an MCP tool). A read_only key may read (GET) and is refused every write.
+    "/api/media-library/assets",
+    "/api/media-library/assets/:id",
+    "/api/media-library/assets/:id/content",
+    "/api/media-library/assets/:id/use",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1219,6 +1236,19 @@ mod tests {
         Nest {
             prefix: "/api/public/legal",
             src: include_str!("../legal_library/mod.rs"),
+            func: "public_router",
+        },
+        // The per-account MEDIA LIBRARY (kanban t_0db3e0ed): the console router (session or csk_
+        // key) and its one anonymous read of a published asset. Listed so the mounted-route census
+        // and the allowlist check see both surfaces.
+        Nest {
+            prefix: "/api/media-library",
+            src: include_str!("../media_library/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/public/media",
+            src: include_str!("../media_library/mod.rs"),
             func: "public_router",
         },
         Nest {
@@ -2543,11 +2573,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            795,
+            803,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 772,
+            api, 780,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

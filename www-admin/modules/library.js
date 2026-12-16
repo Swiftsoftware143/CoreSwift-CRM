@@ -11,6 +11,7 @@
  */
 const LIBRARY_TABS = [
   { id: 'legal-library', label: 'Legal' },
+  { id: 'media', label: 'Media' },
   { id: 'lib-email-templates', label: 'Email templates' },
   { id: 'templates', label: 'Message templates' },
   { id: 'signatures', label: 'Signatures' },

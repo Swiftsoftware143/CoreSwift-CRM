@@ -412,13 +412,17 @@ fn with_client_footer(brand: &str, text: &str, html: &str) -> (String, String) {
 /// The logo URL a client-facing mail may use: the tenant's own portal host, never the platform's.
 /// `None` when the workspace has no logo, or no portal host to serve it from.
 async fn white_label_logo_url(db: &PgPool, tenant_id: Uuid) -> Option<String> {
-    let has_logo: Option<i64> =
-        sqlx::query_scalar("SELECT 1::bigint FROM tenant_logos WHERE tenant_id = $1")
-            .bind(tenant_id)
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten();
+    // A logo uploaded the old way lives in tenant_logos; a media-library logo is referenced by
+    // tenants.logo_url -> /api/public/media/<id>. Either one means "this workspace has a logo".
+    let has_logo: Option<i64> = sqlx::query_scalar(
+        "SELECT 1::bigint WHERE EXISTS (SELECT 1 FROM tenant_logos WHERE tenant_id = $1) \
+           OR EXISTS (SELECT 1 FROM tenants WHERE id = $1 AND logo_url LIKE '/api/public/media/%')",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
     has_logo?;
     let domain: Option<String> = sqlx::query_scalar::<_, String>(
         "SELECT domain FROM portal_hosts WHERE tenant_id = $1 AND is_active LIMIT 1",

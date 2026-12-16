@@ -84,6 +84,9 @@ pub mod lists_internal;
 pub mod mail_compliance;
 pub mod mail_digest;
 pub mod mcp_door;
+/// The per-account MEDIA LIBRARY (kanban t_0db3e0ed): logos, email images and avatars stored
+/// ONCE per workspace; every surface references the asset's stable public link.
+pub mod media_library;
 /// The ONE merge-token vocabulary (kanban t_f88afff0). See `src/merge_tokens.rs`.
 pub mod merge_tokens;
 pub mod messages;
@@ -1455,6 +1458,11 @@ pub fn build_router(state: AppState) -> Router {
         // shared page per document kind (never a page per campaign or per reward).
         .nest("/api/legal-library", legal_library::router(state.clone()))
         .nest("/api/public/legal", legal_library::public_router())
+        // THE MEDIA LIBRARY (kanban t_0db3e0ed): account-level logos, email images and avatars.
+        // The console router takes a session or the workspace's own csk_ key; the public read
+        // serves PUBLISHED assets only (a draft is 404 for everyone).
+        .nest("/api/media-library", media_library::router(state.clone()))
+        .nest("/api/public/media", media_library::public_router())
         .route(
             "/legal/:doc_key",
             axum::routing::get(legal_library::public_page),

@@ -407,6 +407,32 @@ pub async fn logo(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let Some((tenant_id, _domain)) = portal_tenant(&s, &headers).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    // A media-library asset pointed at as the account logo is the logo: same stable address, so
+    // replacing its bytes updates the portal logo with no edit here.
+    let logo_url: String = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(btrim(logo_url), ''), '') FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    if logo_url.starts_with("/api/public/media/") {
+        if let Some((content_type, bytes)) =
+            crate::media_library::published_bytes_by_url(&s.db, tenant_id, &logo_url).await
+        {
+            return (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type.as_str()),
+                    (header::CACHE_CONTROL, "public, max-age=300"),
+                ],
+                bytes,
+            )
+                .into_response();
+        }
+    }
     let row: Option<(String, Vec<u8>)> =
         sqlx::query_as("SELECT content_type, bytes FROM tenant_logos WHERE tenant_id = $1")
             .bind(tenant_id)

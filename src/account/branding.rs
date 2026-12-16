@@ -601,6 +601,22 @@ pub async fn serve_logo(
     State(s): State<AppState>,
     Path(tenant_id): Path<Uuid>,
 ) -> ApiResult<Response> {
+    // A media-library asset pointed at as the account logo is served from THAT store: the pointer
+    // in tenants.logo_url references the asset, so replacing its bytes updates this URL too.
+    let logo_url: String = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(btrim(logo_url), ''), '') FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await?
+    .unwrap_or_default();
+    if logo_url.starts_with("/api/public/media/") {
+        if let Some((content_type, bytes)) =
+            crate::media_library::published_bytes_by_url(&s.db, tenant_id, &logo_url).await
+        {
+            return crate::image_store::image_response(content_type, bytes);
+        }
+    }
     let row: Option<(String, Vec<u8>)> =
         sqlx::query_as("SELECT content_type, bytes FROM tenant_logos WHERE tenant_id = $1")
             .bind(tenant_id)
