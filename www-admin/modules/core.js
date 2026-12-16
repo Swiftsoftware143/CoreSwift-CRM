@@ -638,7 +638,11 @@ function switchTab(tabId) {
     if (libTab) { STATE.libraryTab = libTab; tabId = 'library'; }
   }
   STATE.activeTab = tabId;
-  document.getElementById('pageTitle').textContent = getTabLabel(tabId);
+  const tabLabel = getTabLabel(tabId);
+  document.getElementById('pageTitle').textContent = tabLabel;
+  // The browser tab names the screen that is open (fleet naming rule, 2026-12-15): Library in the
+  // sidebar, the page header AND the browser tab title. Same shape as the tenant console's shell.
+  document.title = tabLabel + ' · CoreSwift CRM';
   // The sidebar mode follows the screen: an admin screen lives in Admin mode, a workspace screen
   // in My Workspace; a screen in both keeps the mode the person chose. A regular account is never
   // switched into Admin.
