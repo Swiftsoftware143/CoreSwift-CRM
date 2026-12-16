@@ -1767,6 +1767,25 @@ pub async fn store_inbound(
             // already there and therefore writes no second copy of each file.
             attachments::store_for_message(db, msg.tenant_id, id, msg.files).await;
             attachments::store_skipped(db, msg.tenant_id, id, msg.skipped).await;
+            // A new inbound email announces itself to the workspace's active seats (kanban
+            // t_645cef1c). Same fire-and-forget as the support-ticket notice, skipped for spam
+            // and probe wording.
+            if !msg.is_spam {
+                let from = msg
+                    .from_name
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|n| format!("{n} <{}>", msg.from_address))
+                    .unwrap_or_else(|| msg.from_address.to_string());
+                crate::notifications::fanout::message_received(
+                    db.clone(),
+                    msg.tenant_id,
+                    msg.subject,
+                    &from,
+                    "email",
+                    None,
+                );
+            }
             Ok((id, true))
         }
         None => {

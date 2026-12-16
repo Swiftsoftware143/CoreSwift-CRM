@@ -667,6 +667,8 @@
       <li><strong>Delete</strong> — remove an account you no longer need (owner or admin).</li>
     </ul>
     <p>A few rules are always enforced: an account always keeps at least one account; you cannot delete the account you are currently signed into (switch to another first); and two accounts in one account cannot share a name. Team members can switch and add accounts; only an owner or admin can rename, delete or change the default.</p>
+    <h3>Switching on the phone app</h3>
+    <p>In the CoreSwift Android app, tap the company name in the header to open <strong>Switch company</strong>. A member of more than one workspace sees their workspaces, with the current one marked; tapping another switches straight to it and every screen reloads with that workspace&rsquo;s data. The platform admin sees every company in the same sheet: picking one opens that company with no password prompt, your own session is kept, and <strong>Back to my workspace</strong> returns to it. Switching never asks for a password. A single-workspace account that is not the admin sees the company name as plain text, with no switcher. Signing out clears the stored session and any admin session, so a shared phone must sign in again before it can reach another company.</p>
   </div>
 </section>
 
@@ -2830,7 +2832,19 @@ on.</li>
 </ul>
 <p>The other half of the same need is already in automations: when a tag is applied you can also <strong>remove another tag</strong> from that contact, <strong>add them to a list</strong>, or <strong>take them off a list</strong> &mdash; which is how you move somebody from a nurture list to a client list in one step.</p>
 
-<h2 id="account-vs-workspace">An account and a workspace are not the same thing</h2>
+<section id="push-notifications"><h2>Notifications on your phone</h2>
+<p>The CoreSwift phone app (Android) can send a notification to your phone when something needs you: a due task, a new lead, a new deal, a new message or mention, a support ticket, or another account alert. Each person chooses what reaches their own phone — the choice follows the person to a new phone.</p>
+<ul>
+<li><strong>Turning phone notifications on.</strong> Sign in to the phone app and allow notifications when the phone asks. The app registers that phone to your account; one person may have several phones.</li>
+<li><strong>Your own switches.</strong> Open <strong>Profile → Notifications</strong>. Each notification type has its own switch in plain words: Due tasks, New leads, Deals, Messages and mentions, Support tickets, Other account alerts. Turn a type off and that phone receives nothing for it; turn it back on and it arrives again.</li>
+<li><strong>Quiet hours.</strong> On the same screen switch on quiet hours and pick a start and an end time (for example 22:00 to 07:00). The window is read in your own time zone and nothing is pushed during it. Times that cross midnight work as you would expect.</li>
+<li><strong>Saved on the server.</strong> Your answers are stored against your account, not on the phone, so signing in on a new phone brings the same switches and quiet hours with it.</li>
+<li><strong>Signing out.</strong> Signing out (or switching company in the app) unregisters that phone, so a shared or old phone stops receiving your notices.</li>
+<li><strong>A switch only controls phone push.</strong> The notice itself still appears in the console bell and in the app’s Inbox; turning a type off stops the phone buzzer, not the record.</li>
+<li><strong>If the phone blocks notifications.</strong> When the phone’s own permission is off, the screen says so in plain words and offers a button that opens the phone’s notification settings — it never shows a switch as on while the phone would block the notice.</li>
+<li><strong>Tapping a notification opens the right screen.</strong> A due task opens Today, a new lead opens that contact, a deal opens Deals, a message or support ticket opens Inbox.</li>
+</ul>
+<p>If a phone stops receiving notifications after you reinstall the app or restore the phone, sign in again — the app registers the new token and the old one is switched off automatically when the push service reports it is no longer registered.</p></section><h2 id="account-vs-workspace">An account and a workspace are not the same thing</h2>
 <p>An <strong>account</strong> is the business — it is what you signed up for, what your plan belongs to, and what
 your data is separated by. A <strong>workspace</strong> lives <em>inside</em> an account, for splitting one
 business's work (by branch, brand or team) without a second login.</p>

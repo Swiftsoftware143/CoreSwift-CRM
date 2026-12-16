@@ -266,6 +266,51 @@ pub async fn start_worker(
     })?;
     sched.add(job6).await?;
 
+    // Job 6b: Every 10 seconds — drain the push queue (kanban t_645cef1c). Every committed
+    // `notifications` insert lands here through the database trigger; [push::deliver] applies the
+    // user's own type switch and quiet hours, then posts to Expo. A blank EXPO_PUSH_SEND_URL or a
+    // refused credential logs and skips, never failing the notification itself.
+    let db6b = db.clone();
+    let job6b = Job::new_async("*/10 * * * * *", move |_uuid, _lock| {
+        let db = db6b.clone();
+        svc(async move {
+            let n = crate::notifications::push::process_queue(&db).await;
+            if n > 0 {
+                tracing::info!(processed = n, "push queue drained");
+            }
+        })
+    })?;
+    sched.add(job6b).await?;
+
+    // Job 6c: Every 60 seconds — fetch Expo receipts for tickets sent a moment ago; a receipt
+    // that answers DeviceNotRegistered deactivates that device (kanban t_645cef1c). At most 300
+    // ids per request, newest pending first, and only the last day's tickets are checked.
+    let db6c = db.clone();
+    let job6c = Job::new_async("20 * * * * *", move |_uuid, _lock| {
+        let db = db6c.clone();
+        svc(async move {
+            let n = crate::notifications::push::check_receipts(&db).await;
+            if n > 0 {
+                tracing::info!(receipts = n, "push receipts resolved");
+            }
+        })
+    })?;
+    sched.add(job6c).await?;
+
+    // Job 6d: Every 5 minutes — due-task notices (kanban t_645cef1c): one notice per open task
+    // due today or overdue (max 3 days) for its assignee, idempotent on the task id.
+    let db6d = db.clone();
+    let job6d = Job::new_async("0 */5 * * * *", move |_uuid, _lock| {
+        let db = db6d.clone();
+        svc(async move {
+            let n = crate::notifications::fanout::due_tasks_tick(&db).await;
+            if n > 0 {
+                tracing::info!(notices = n, "due-task notices written");
+            }
+        })
+    })?;
+    sched.add(job6d).await?;
+
     // Job 7: Daily at 3:00 AM — purge expired email data
     let db7 = db.clone();
     let job7 = Job::new_async("0 0 3 * * *", move |_uuid, _lock| {

@@ -397,6 +397,14 @@
 //!        (another account's id is 404, never a link). The router now counts 804 mounted routes /
 //!        781 on /api** (804 = 781 + 23 root-level mounts).
 //!
+//!   +4 mounts (2026-12-16, kanban t_645cef1c), PUSH NOTIFICATIONS server half:
+//!        `/api/notifications/devices` (GET list + POST register), `DELETE /api/notifications/devices`
+//!        (and `POST /api/notifications/devices/unregister`) and
+//!        `GET|PUT /api/notifications/preferences`. Session-only (no PUBLIC / API_KEY / INTERNAL
+//!        entry); the caller's own tenant and user come from the session claims. The router itself
+//!        now counts 808 mounted routes / 785 on /api** (808 = 785 + 23 root-level mounts), which
+//!        is what the census test pins.
+//!
 //! # Credentials accepted
 //!
 //! * **App JWT** — `Authorization: Bearer <jwt>`, HS256 over `JWT_SECRET`, `iss=coreswift`,
@@ -2579,11 +2587,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            804,
+            808,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 781,
+            api, 785,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

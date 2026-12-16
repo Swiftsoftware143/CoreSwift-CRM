@@ -158,6 +158,9 @@ async fn evaluate_rule(db: &PgPool, rule: &AutomationRule) -> Result<usize, AppE
 /// rule query, and a failure here must not fail the create.
 pub fn contact_created(db: PgPool, tenant_id: Uuid, contact_id: Uuid) {
     crate::tenant_context::spawn_scoped(async move {
+        // One notice per active seat for a new lead (kanban t_645cef1c); probe contacts write
+        // nothing. Runs on the same spawned task as the automation rules.
+        crate::notifications::fanout::contact_created(db.clone(), tenant_id, contact_id);
         for label in ["contact.created", "ContactCreated"] {
             crate::events::dispatcher::dispatch_rule_event(
                 &db,

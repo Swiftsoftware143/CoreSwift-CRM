@@ -1,4 +1,6 @@
+pub mod fanout;
 pub mod handlers;
+pub mod push;
 pub mod title;
 
 use crate::AppState;
@@ -11,6 +13,24 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/:id/read", axum::routing::post(handlers::mark_read))
         .route("/read-all", axum::routing::post(handlers::mark_all_read))
         .route("/unread-count", axum::routing::get(handlers::unread_count))
+        // Push devices (the phone that receives this user's pushes; kanban t_645cef1c)
+        .route(
+            "/devices",
+            axum::routing::get(handlers::list_devices).post(handlers::register_device),
+        )
+        .route(
+            "/devices",
+            axum::routing::delete(handlers::unregister_device),
+        )
+        .route(
+            "/devices/unregister",
+            axum::routing::post(handlers::unregister_device),
+        )
+        // Per-user push preferences (type switches + quiet hours)
+        .route(
+            "/preferences",
+            axum::routing::get(handlers::get_preferences).put(handlers::save_preferences),
+        )
         // Notification Rules CRUD
         .route("/rules", axum::routing::get(handlers::list_rules))
         .route("/rules", axum::routing::post(handlers::create_rule))

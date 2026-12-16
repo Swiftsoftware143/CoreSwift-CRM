@@ -1770,6 +1770,17 @@ pub async fn upsert(
     // Evaluate is not self-maintaining (2026-11-21). Bounded: only lists with rules are evaluated.
     crate::lists::evaluator::refresh_dynamic_lists(&state.db, tenant_id).await;
 
+    // A brand-new deal announces itself to the workspace's active seats (kanban t_645cef1c);
+    // an update does not (no notice noise on every edit).
+    if created {
+        crate::notifications::fanout::deal_created(
+            state.db.clone(),
+            tenant_id,
+            deal.id,
+            actor.user_id,
+        );
+    }
+
     Ok(UpsertOutcome {
         deal,
         created,

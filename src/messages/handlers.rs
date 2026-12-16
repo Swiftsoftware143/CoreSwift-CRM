@@ -168,6 +168,37 @@ pub async fn create(
     .await
     .map_err(|e| AppError::Internal(e.to_string()))?;
 
+    // One notice per active seat for the new message (kanban t_645cef1c). A manual message is
+    // written by a team member, so the writer themselves is not notified.
+    let sender_label = payload.sender_name.trim().to_string();
+    let from_label = if !sender_label.is_empty() {
+        sender_label
+    } else if let Some(email) = payload
+        .sender_email
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+    {
+        email
+    } else if let Some(uid) = sender_id {
+        sqlx::query_scalar::<_, String>("SELECT name FROM users WHERE id = $1")
+            .bind(uid)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "a teammate".to_string())
+    } else {
+        "a teammate".to_string()
+    };
+    crate::notifications::fanout::message_received(
+        state.db.clone(),
+        tenant_id,
+        subject.as_deref().unwrap_or(""),
+        &from_label,
+        "manual",
+        sender_id,
+    );
+
     Ok((StatusCode::CREATED, Json(json!({ "message": message }))))
 }
 
@@ -336,7 +367,22 @@ pub async fn webhook_receive(
     .await;
 
     match result {
-        Ok(msg) => Json(json!({ "ok": true, "message_id": msg.id })).into_response(),
+        Ok(msg) => {
+            let from_label = if !payload.sender_name.trim().is_empty() {
+                payload.sender_name.clone()
+            } else {
+                payload.sender_email.clone().unwrap_or_default()
+            };
+            crate::notifications::fanout::message_received(
+                state.db.clone(),
+                tenant_id,
+                subject.as_deref().unwrap_or(""),
+                &from_label,
+                "webhook",
+                None,
+            );
+            Json(json!({ "ok": true, "message_id": msg.id })).into_response()
+        }
         Err(e) => Json(json!({
             "ok": false,
             "error": format!("Failed to store message: {}", e)
