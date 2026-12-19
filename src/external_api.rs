@@ -606,6 +606,18 @@ pub(crate) async fn apply_tags(
     contact_id: Uuid,
     tags: &[String],
 ) -> Result<(), AppError> {
+    // The shared temperature vocabulary (kanban t_6eb0d9fc): a workspace that has never been
+    // seeded gets the canonical hot/warm/cold rows before a pushed temperature tag lands, so the
+    // tag carries its standard colour and joins the exclusive "Lead Temperature" group.
+    if tags
+        .iter()
+        .any(|t| crate::tags::temperature::is_temperature(t))
+    {
+        if let Err(e) = crate::tags::temperature::seed_for_tenant(&s.db, tenant_id).await {
+            tracing::warn!(tenant = %tenant_id, error = %e,
+                "default temperature tags could not be seeded before a tag push");
+        }
+    }
     for raw in tags {
         if raw.trim().is_empty() {
             continue;
@@ -613,6 +625,21 @@ pub(crate) async fn apply_tags(
         // `tags.name` is varchar(100): an over-long pushed tag used to answer the caller the raw
         // 500 from this INSERT. Refuse it with the field named (kanban t_4be4ae4c).
         let name = crate::security::tag_name::normalize_or_validation(raw)?;
+        // THE TEMPERATURE RULE (kanban t_6eb0d9fc, mirror of FunnelSwift
+        // `enforce_temperature_exclusivity`): the hottest tag wins — a warm tag can never cool a
+        // hot contact. Migration 309's trigger skips the row from the database; checking first
+        // means this door does not even try, and the `TagAdded` fan-out stays quiet.
+        if crate::tags::temperature::is_temperature(&name) {
+            let assigned =
+                crate::tags::temperature::assigned_names(&s.db, tenant_id, "contact", contact_id)
+                    .await
+                    .map_err(AppError::Database)?;
+            if let Some(hotter) = crate::tags::temperature::hotter_present(&assigned, &name) {
+                tracing::debug!(tenant = %tenant_id, incoming = %name, hotter = %hotter,
+                    "temperature rule: a hotter tag is already assigned; the cooler one was not applied");
+                continue;
+            }
+        }
         // Reuse an existing tag that differs only in case or surrounding space.
         //
         // `idx_tags_name_tenant` is unique on the EXACT name, so without this lookup "Palm Bay",
@@ -1237,7 +1264,8 @@ pub async fn external_list_calendars(
 ///   "first_name": "...", "last_name": "...", "email": "...", "phone": "...",
 ///   // ... any other built-in fields ...
 ///   "list_id": "uuid",           // optional — target list
-///   "tags": ["a", "b"],          // optional
+///   "tags": ["a", "b"],          // optional — additive; temperature tags obey hot > warm > cold
+///   "remove_tags": ["b"],        // optional — tag NAMES to take off the contact (kanban t_6eb0d9fc)
 ///   "fields": { "budget": "5000", "preferred_product": "Pro" },  // custom data points
 ///   "source_app": "incentiveswift",
 ///   "metadata": { "ada_workspace_id": "..." }   // optional; source_app/last_source_app are reserved
@@ -1271,7 +1299,13 @@ pub async fn external_push_contact(
         // `tenant_id` / `aid` are explicitly IGNORED: the key resolves the tenant, and a
         // body field must never be able to steer a lead into another account. Ignoring it
         // (rather than storing it as a custom field) keeps that visible in the contract.
-        if k == "list_id" || k == "tags" || k == "fields" || k == "source_app" || k == "metadata" {
+        if k == "list_id"
+            || k == "tags"
+            || k == "remove_tags"
+            || k == "fields"
+            || k == "source_app"
+            || k == "metadata"
+        {
             continue;
         }
         if k.eq_ignore_ascii_case("tenant_id") || k.eq_ignore_ascii_case("aid") {
@@ -1354,6 +1388,20 @@ pub async fn external_push_contact(
         }
     }
 
+    // Optional tag removals (kanban t_6eb0d9fc): FunnelSwift's tag sync sends the lead's FULL
+    // current tag list in `tags` plus the names that were taken off in `remove_tags`. Removals run
+    // BEFORE additions, so a tag carrying both arrays is not re-added by its own removal and a
+    // deliberate cool-down (remove "hot" + add "warm") lands in one push.
+    let mut tags_removed: usize = 0;
+    if let Some(remove) = body.get("remove_tags").and_then(|v| v.as_array()) {
+        let names: Vec<String> = remove
+            .iter()
+            .filter_map(|t| t.as_str().map(String::from))
+            .collect();
+        tags_removed =
+            crate::tags::remove_by_name(&s.db, tenant_id, "contact", contact_id, &names).await?;
+    }
+
     // Optional tags
     if let Some(tags) = body.get("tags").and_then(|v| v.as_array()) {
         let tags: Vec<String> = tags
@@ -1386,6 +1434,7 @@ pub async fn external_push_contact(
             "source_raw": source_raw,
             "list_assigned": body.get("list_id").is_some(),
             "tags_applied": body.get("tags").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0),
+            "tags_removed": tags_removed,
             "auto_created_fields": created_fields,
         })),
     ))

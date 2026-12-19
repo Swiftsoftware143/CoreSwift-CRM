@@ -1,6 +1,7 @@
 pub mod handlers;
 pub mod internal_handler;
 pub mod models;
+pub mod temperature;
 pub mod triggers;
 
 use crate::AppState;
@@ -106,6 +107,17 @@ pub async fn apply_by_name(
             "booking named a tag this account does not have; no tag applied");
         return Ok(None);
     };
+    // THE TEMPERATURE RULE (kanban t_6eb0d9fc): the hottest tag wins — a warm tag can never cool
+    // a hot contact. The database trigger (migration 309) skips the row anyway; refusing here
+    // keeps the caller's return value honest (Ok(None) = nothing was applied).
+    if temperature::is_temperature(&tag_name) {
+        let existing = temperature::assigned_names(db, tenant_id, entity_type, entity_id).await?;
+        if let Some(hotter) = temperature::hotter_present(&existing, &tag_name) {
+            tracing::debug!(tenant = %tenant_id, incoming = %tag_name, hotter = %hotter,
+                "temperature rule: a hotter tag is already assigned; the cooler one was not applied");
+            return Ok(None);
+        }
+    }
     sqlx::query(
         "INSERT INTO tag_assignments(id, tag_id, entity_type, entity_id, tenant_id, assigned_by)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
@@ -158,13 +170,28 @@ pub async fn apply_or_create_by_name(
     if tag_name.is_empty() {
         return Ok(None);
     }
-    let existing: Option<uuid::Uuid> = sqlx::query_scalar(
+    let mut existing: Option<uuid::Uuid> = sqlx::query_scalar(
         "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
     )
     .bind(tenant_id)
     .bind(&tag_name)
     .fetch_optional(db)
     .await?;
+    // A temperature tag the account does not have yet is a DEFAULT tag: seed the canonical set
+    // (name, colour, exclusive group) instead of minting a bare uncategorised row.
+    if existing.is_none() && temperature::is_temperature(&tag_name) {
+        if let Err(e) = temperature::seed_for_tenant(db, tenant_id).await {
+            tracing::warn!(tenant = %tenant_id, error = %e,
+                "default temperature tags could not be seeded on demand");
+        }
+        existing = sqlx::query_scalar(
+            "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(&tag_name)
+        .fetch_optional(db)
+        .await?;
+    }
     if existing.is_none() {
         sqlx::query(
             "INSERT INTO tags (id, tenant_id, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -176,4 +203,65 @@ pub async fn apply_or_create_by_name(
         .await?;
     }
     apply_by_name(db, tenant_id, entity_type, entity_id, &tag_name, actor).await
+}
+
+/// REMOVE a tag BY NAME from one record — the mirror of [`apply_by_name`].
+///
+/// Written for the contact writer's `remove_tags` arm (kanban t_6eb0d9fc): FunnelSwift's tag sync
+/// sends the lead's full current tag list in `tags` plus the names taken off in `remove_tags`. The
+/// deletion is tenant-scoped and fires `TagRemoved` per tag that was actually assigned, so the
+/// automation that listens for the removal runs exactly as it does for the console's unassign.
+/// Names the account does not have (or a record that did not carry them) are a quiet no-op.
+pub async fn remove_by_name(
+    db: &sqlx::PgPool,
+    tenant_id: uuid::Uuid,
+    entity_type: &str,
+    entity_id: uuid::Uuid,
+    names: &[String],
+) -> Result<usize, crate::errors::AppError> {
+    let mut removed = 0usize;
+    for raw in names {
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let name = crate::security::tag_name::normalize_or_validation(raw)?;
+        let tag_id: Option<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM tags
+              WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2))
+              LIMIT 1",
+        )
+        .bind(tenant_id)
+        .bind(&name)
+        .fetch_optional(db)
+        .await
+        .map_err(crate::errors::AppError::Database)?;
+        let Some(tag_id) = tag_id else {
+            continue;
+        };
+        let r = sqlx::query(
+            "DELETE FROM tag_assignments
+              WHERE tenant_id = $1 AND tag_id = $2 AND entity_type = $3 AND entity_id = $4",
+        )
+        .bind(tenant_id)
+        .bind(tag_id)
+        .bind(entity_type)
+        .bind(entity_id)
+        .execute(db)
+        .await
+        .map_err(crate::errors::AppError::Database)?;
+        if r.rows_affected() > 0 {
+            removed += r.rows_affected() as usize;
+            crate::automation::engine::fire_tag_trigger(
+                db,
+                tenant_id,
+                entity_type,
+                entity_id,
+                tag_id,
+                "TagRemoved",
+            )
+            .await;
+            crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+        }
+    }
+    Ok(removed)
 }

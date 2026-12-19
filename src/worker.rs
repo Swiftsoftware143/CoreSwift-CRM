@@ -210,6 +210,26 @@ pub async fn start_worker(
     })?;
     sched.add(job3b).await?;
 
+    // Job 3d: Every 10 minutes — seed the default lead-temperature tags (hot / warm / cold) in
+    // every active workspace that is missing any of them (kanban t_6eb0d9fc). Signup seeds inside
+    // its own transaction; this sweep covers every other door that mints a tenant, so "every
+    // account has the default tags" is a property of the DATA and not of nine call sites.
+    let db3d = db.clone();
+    let job3d = Job::new_async("0 7/10 * * * *", move |_uuid, _lock| {
+        let db = db3d.clone();
+        svc(async move {
+            match crate::tags::temperature::ensure_all(&db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    seeded = n,
+                    "temperature tags: seeded default tags in workspaces missing them"
+                ),
+                Err(e) => tracing::error!(error = %e, "temperature tags: sweep failed this tick"),
+            }
+        })
+    })?;
+    sched.add(job3d).await?;
+
     // Job 3c: Every 10 minutes — give a key to any workspace that has NEVER held one (plan §6
     // rule 5, kanban t_a68c7658). The doors that create a workspace inside their own transaction
     // mint there and fail closed, so they cannot produce a keyless row; this sweep covers the two

@@ -500,7 +500,7 @@ pub async fn assign_tag(
     if !valid.contains(&r.entity_type.as_str()) {
         return Err(AppError::Validation("Invalid entity_type".into()));
     }
-    sqlx::query_as::<_, Tag>("SELECT * FROM tags WHERE id=$1 AND tenant_id=$2")
+    let tag = sqlx::query_as::<_, Tag>("SELECT * FROM tags WHERE id=$1 AND tenant_id=$2")
         .bind(r.tag_id)
         .bind(t)
         .fetch_optional(&s.db)
@@ -524,6 +524,21 @@ pub async fn assign_tag(
             "{} {} not found",
             r.entity_type, r.entity_id
         )));
+    }
+    // THE TEMPERATURE RULE (kanban t_6eb0d9fc): one temperature tag per record and the hottest
+    // wins — assigning "warm" to a contact already marked "hot" is refused with a sentence instead
+    // of a silent no-op (the database trigger from migration 309 skips the row). Applying a hotter
+    // tag drops the cooler ones in the same write.
+    if super::temperature::is_temperature(&tag.name) {
+        let assigned =
+            super::temperature::assigned_names(&s.db, t, &r.entity_type, r.entity_id).await?;
+        if let Some(hotter) = super::temperature::hotter_present(&assigned, &tag.name) {
+            return Err(super::temperature::cooler_refusal(
+                &r.entity_type,
+                hotter,
+                &tag.name,
+            ));
+        }
     }
     // IDEMPOTENT (kanban t_21b29b36): assigning a tag twice is one assignment, and the caller is
     // answered the row that exists instead of a 409 it cannot act on.

@@ -889,6 +889,19 @@ pub async fn move_stage(
         crate::products::record_deal_purchase_logged(&state.db, tenant_id, deal_id).await;
     }
 
+    // FIRST PAID DEAL → HOT (kanban t_6eb0d9fc): when a contact's FIRST deal reaches the paid/won
+    // state (a stage flagged `is_won`), apply `hot` and drop `warm`/`cold` in that write. Gated on
+    // the not-won → won transition so re-saving a closed deal changes nothing; the helper counts
+    // the contact's won deals, so a SECOND won deal leaves the contact as it is.
+    if stage.is_won && !deal.is_won {
+        if let Err(e) =
+            crate::tags::temperature::promote_on_first_won_deal(&state.db, tenant_id, deal_id).await
+        {
+            tracing::warn!(deal = %deal_id, error = %e,
+                "the contact's first won deal could not promote it to hot");
+        }
+    }
+
     sqlx::query(
         "INSERT INTO opportunity_stage_history (id, opportunity_id, from_stage_id, to_stage_id, moved_by)
          VALUES ($1,$2,$3,$4,$5)",
@@ -1629,6 +1642,20 @@ pub async fn upsert(
         fire_stage_hooks(state, tenant_id, deal.id, target_stage_id, actor).await;
     }
 
+    // FIRST PAID DEAL → HOT (kanban t_6eb0d9fc): the upsert door (outside push, a deal born won or
+    // closed through it). Same transition gate and same helper; the helper counts the contact's
+    // won deals, so a second deal on the same contact changes nothing.
+    let won_now = matches!(flags, Some((true, _)));
+    let was_won = existing.as_ref().map(|d| d.is_won).unwrap_or(false);
+    if won_now && !was_won {
+        if let Err(e) =
+            crate::tags::temperature::promote_on_first_won_deal(&state.db, tenant_id, deal.id).await
+        {
+            tracing::warn!(deal = %deal.id, error = %e,
+                "the contact's first won deal could not promote it to hot");
+        }
+    }
+
     if created && closed_by_stage {
         // A DEAL BORN ON A CLOSED STAGE RUNS THE SAME CLOSE PATH (2026-12-08): the stage move and
         // "Mark won" both feed the product purchase ledger, the won-deal campaign and the contact's
@@ -1866,6 +1893,18 @@ pub async fn set_status(
     // already-won deal cannot double-count it.
     if is_won {
         crate::products::record_deal_purchase_logged(&state.db, tenant_id, deal_id).await;
+    }
+
+    // FIRST PAID DEAL → HOT (kanban t_6eb0d9fc): "Mark won" (console, API, outside push) is the
+    // third door a deal reaches the paid/won state by. Only the not-won → won transition promotes,
+    // so re-saving a won deal changes nothing; the helper applies hot + drops warm/cold together.
+    if is_won && !deal.is_won {
+        if let Err(e) =
+            crate::tags::temperature::promote_on_first_won_deal(&state.db, tenant_id, deal_id).await
+        {
+            tracing::warn!(deal = %deal_id, error = %e,
+                "the contact's first won deal could not promote it to hot");
+        }
     }
 
     touch(
