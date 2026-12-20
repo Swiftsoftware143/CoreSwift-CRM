@@ -607,7 +607,7 @@ pub(crate) async fn apply_tags(
     tags: &[String],
 ) -> Result<(), AppError> {
     // The shared temperature vocabulary (kanban t_6eb0d9fc): a workspace that has never been
-    // seeded gets the canonical hot/warm/cold rows before a pushed temperature tag lands, so the
+    // seeded gets the canonical hot/warm rows before a pushed temperature tag lands, so the
     // tag carries its standard colour and joins the exclusive "Lead Temperature" group.
     if tags
         .iter()
@@ -625,6 +625,12 @@ pub(crate) async fn apply_tags(
         // `tags.name` is varchar(100): an over-long pushed tag used to answer the caller the raw
         // 500 from this INSERT. Refuse it with the field named (kanban t_4be4ae4c).
         let name = crate::security::tag_name::normalize_or_validation(raw)?;
+        // The retired temperature word (David, 2026-12-20): a pushed "cold" is not a temperature —
+        // a contact that is not tagged hot is simply warm — so it is ignored here instead of being
+        // minted as a tag row.
+        if name.eq_ignore_ascii_case("cold") {
+            continue;
+        }
         // THE TEMPERATURE RULE (kanban t_6eb0d9fc, mirror of FunnelSwift
         // `enforce_temperature_exclusivity`): the hottest tag wins — a warm tag can never cool a
         // hot contact. Migration 309's trigger skips the row from the database; checking first
@@ -1264,7 +1270,7 @@ pub async fn external_list_calendars(
 ///   "first_name": "...", "last_name": "...", "email": "...", "phone": "...",
 ///   // ... any other built-in fields ...
 ///   "list_id": "uuid",           // optional — target list
-///   "tags": ["a", "b"],          // optional — additive; temperature tags obey hot > warm > cold
+///   "tags": ["a", "b"],          // optional — additive; temperature tags obey hot > warm
 ///   "remove_tags": ["b"],        // optional — tag NAMES to take off the contact (kanban t_6eb0d9fc)
 ///   "fields": { "budget": "5000", "preferred_product": "Pro" },  // custom data points
 ///   "source_app": "incentiveswift",

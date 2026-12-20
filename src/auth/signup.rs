@@ -333,8 +333,9 @@ pub async fn create_account(
     }
 
     // ── 1e. the default lead-temperature tags (kanban t_6eb0d9fc) ─────────────────────────────
-    // hot / warm / cold arrive WITH the workspace, the same three names and colours FunnelSwift
-    // seeds as system tags so a tag pushed across the connection matches 1:1 by name. A savepoint
+    // hot / warm arrive WITH the workspace, the same two names and colours FunnelSwift
+    // seeds as system tags so a tag pushed across the connection matches 1:1 by name (warm is the
+    // default: a contact that is not tagged hot counts as warm). A savepoint
     // like the template library: a default tag is a product default, never a condition of having
     // an account (the worker's `temperature::ensure_all` sweep fills any workspace that missed it).
     if sqlx::query("SAVEPOINT temperature_tags")

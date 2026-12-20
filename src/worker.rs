@@ -210,8 +210,8 @@ pub async fn start_worker(
     })?;
     sched.add(job3b).await?;
 
-    // Job 3d: Every 10 minutes — seed the default lead-temperature tags (hot / warm / cold) in
-    // every active workspace that is missing any of them (kanban t_6eb0d9fc). Signup seeds inside
+    // Job 3d: Every 10 minutes — seed the default lead-temperature tags (hot / warm) in every
+    // active workspace that is missing either of them (kanban t_6eb0d9fc). Signup seeds inside
     // its own transaction; this sweep covers every other door that mints a tenant, so "every
     // account has the default tags" is a property of the DATA and not of nine call sites.
     let db3d = db.clone();

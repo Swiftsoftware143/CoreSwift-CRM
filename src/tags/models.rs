@@ -82,7 +82,7 @@ pub struct TagAttachedSequence {
 pub struct CreateCategoryRequest {
     pub name: String,
     pub color: Option<String>,
-    /// True = one tag from this category per contact (Hot OR Warm OR Cold). Assigning a second one
+    /// True = one tag from this category per contact (Hot OR Warm). Assigning a second one
     /// removes the first — enforced by a database trigger, so every writer obeys it.
     #[serde(default)]
     pub is_exclusive: bool,

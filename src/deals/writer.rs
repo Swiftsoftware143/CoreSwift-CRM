@@ -890,7 +890,7 @@ pub async fn move_stage(
     }
 
     // FIRST PAID DEAL → HOT (kanban t_6eb0d9fc): when a contact's FIRST deal reaches the paid/won
-    // state (a stage flagged `is_won`), apply `hot` and drop `warm`/`cold` in that write. Gated on
+    // state (a stage flagged `is_won`), apply `hot` and drop `warm` in that write. Gated on
     // the not-won → won transition so re-saving a closed deal changes nothing; the helper counts
     // the contact's won deals, so a SECOND won deal leaves the contact as it is.
     if stage.is_won && !deal.is_won {
@@ -1897,7 +1897,7 @@ pub async fn set_status(
 
     // FIRST PAID DEAL → HOT (kanban t_6eb0d9fc): "Mark won" (console, API, outside push) is the
     // third door a deal reaches the paid/won state by. Only the not-won → won transition promotes,
-    // so re-saving a won deal changes nothing; the helper applies hot + drops warm/cold together.
+    // so re-saving a won deal changes nothing; the helper applies hot + drops warm together.
     if is_won && !deal.is_won {
         if let Err(e) =
             crate::tags::temperature::promote_on_first_won_deal(&state.db, tenant_id, deal_id).await
