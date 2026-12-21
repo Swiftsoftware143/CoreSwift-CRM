@@ -213,6 +213,26 @@ pub fn is_reserved(value: &str) -> bool {
     RESERVED_SUBDOMAINS.contains(&value)
 }
 
+/// The account's OWN main-domain booking address (e.g. `booking.swiftsoftware.net`), stored at
+/// `tenants.settings -> domains -> calendar -> host` — the same slot the domain console writes and
+/// the mail-compliance screen reports. `None` when the account has none (or the stored value is not
+/// a legal hostname), so callers fall back to the account subdomain.
+pub async fn tenant_booking_host(
+    db: &PgPool,
+    tenant_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT settings->'domains'->'calendar'->>'host' FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    Ok(raw
+        .and_then(|h| normalise_domain(&h))
+        .filter(|h| valid_domain(h)))
+}
+
 /// Normalise a domain a customer typed or pasted: strip a scheme, a path, a port, a trailing dot and
 /// any `www.`-preserving case. Returns the bare lowercase host, or `None` when nothing usable is
 /// left. This is deliberately forgiving — an operator pasting `https://Calendar.Acme.com/` means the

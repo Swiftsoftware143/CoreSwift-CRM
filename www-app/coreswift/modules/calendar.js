@@ -1080,6 +1080,12 @@ function bkDetailPanel() {
 
 
 function bkFullLink(slug) {
+  // The booking subdomain on the account's OWN main domain (e.g.
+  // https://booking.swiftsoftware.net/book/demo) is the customer-facing link; the shared host
+  // below is only the fallback for an account that has no main-domain booking host.
+  if (CALHOST && CALHOST.booking_host) {
+    return 'https://' + CALHOST.booking_host + '/book/' + slug;
+  }
   return 'https://booking.coreswiftcrm.com/book/' + slug;
 }
 

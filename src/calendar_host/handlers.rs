@@ -120,12 +120,14 @@ pub async fn get_host(
     // STEP 1b's starting point: the business name, slugified and made free. The owner edits it; the
     // preview (`GET /check`) tells them whether what they typed is usable.
     let proposal = super::proposed_subdomain(&s.db, tenant_id).await?;
+    let booking_host = super::tenant_booking_host(&s.db, tenant_id).await?;
     if let Some(map) = payload.as_object_mut() {
         map.insert("active_calendars".into(), json!(calendars));
         map.insert("active_bookings".into(), json!(bookings));
         map.insert("account_slug".into(), json!(account_slug));
         map.insert("proposal".into(), json!(proposal));
         map.insert("reserved_words".into(), json!(super::RESERVED_SUBDOMAINS));
+        map.insert("booking_host".into(), json!(booking_host));
     }
     Ok(Json(payload))
 }
@@ -815,6 +817,17 @@ async fn calendar_listings(
     // while the console listed all four. The page now reads what the console writes; the legacy table
     // is still consulted when it is the only thing present, so a calendar from before the engine
     // existed keeps working.
+    // The customer-facing printed link hangs off the account's OWN main domain when it has one
+    // (`booking.<main domain>`, e.g. `booking.swiftsoftware.net/book/<slug>`), with the account
+    // subdomain as the fallback (David, 2026-12-21 — Muse bus seq 7275).
+    let booking_host = super::tenant_booking_host(&s.db, tenant_id).await?;
+    let account_subdomain: Option<String> = sqlx::query_scalar(
+        "SELECT subdomain FROM calendar_hosts WHERE tenant_id = $1 AND is_active LIMIT 1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+
     let mut listings = Vec::with_capacity(calendars.len());
     for cal in calendars {
         // AN APPOINTMENT CALENDAR HAS NO `booking_slots` ROWS. Its open dates are DERIVED from the
@@ -913,22 +926,33 @@ async fn calendar_listings(
         // first-generation `calendar_slots`/`slot_bookings` pair, while the listing above reads the
         // engine the console writes to — so a visitor picked a real open position, filled the form,
         // and got "Slot type not found". The workspace's booking page quotes and books on that same
-        // engine, so a position from it hands off there; the address is the console's own published
-        // shared link (`/b/<workspace>/<calendar>`), which resolves for every workspace and is not
-        // this host (whose catch-all would serve this page again). A calendar that only has legacy
-        // slot rows keeps the inline form it was built for.
+        // engine, so a position from it hands off there; the printed link is the booking subdomain
+        // on the account's OWN main domain (`book_url` above), with the account subdomain as the
+        // fallback. A calendar that only has legacy slot rows keeps the inline form it was built
+        // for.
         let engine = if positions.is_empty() {
             "legacy"
         } else {
             "modern"
         };
         let book_url = if engine == "modern" {
-            Some(format!(
-                "https://booking.{}/b/{}/{}",
-                system_domain(s),
-                tenant_slug,
-                cal.slug
-            ))
+            Some(match booking_host.as_deref() {
+                // The customer-facing link is the booking subdomain on the account's OWN main
+                // domain (`booking.<main domain>/book/<slug>`), e.g.
+                // https://booking.swiftsoftware.net/book/demo.
+                Some(host) => format!("https://{host}/book/{}", cal.slug),
+                // No main-domain booking host configured: the account subdomain keeps working.
+                None => match account_subdomain.as_deref() {
+                    Some(sub) => format!("https://{sub}.{}/b/{}", system_domain(s), cal.slug),
+                    // No host row yet: the shared door still resolves the workspace from the path.
+                    None => format!(
+                        "https://booking.{}/b/{}/{}",
+                        system_domain(s),
+                        tenant_slug,
+                        cal.slug
+                    ),
+                },
+            })
         } else {
             None
         };
