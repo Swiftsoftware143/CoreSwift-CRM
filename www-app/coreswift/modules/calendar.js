@@ -1081,10 +1081,12 @@ function bkDetailPanel() {
 
 function bkFullLink(slug) {
   // The booking subdomain on the account's OWN main domain (e.g.
-  // https://booking.swiftsoftware.net/book/demo) is the customer-facing link; the shared host
+  // https://booking.swiftsoftware.net/b/demo) is the customer-facing link; the shared host
   // below is only the fallback for an account that has no main-domain booking host.
+  // `/b/<slug>` is the booking SPA door on all six main-domain booking vhosts (`/book/<x>` is the
+  // XRide dispatch quote route on booking.xridedrivers.com and 404s for a calendar slug).
   if (CALHOST && CALHOST.booking_host) {
-    return 'https://' + CALHOST.booking_host + '/book/' + slug;
+    return 'https://' + CALHOST.booking_host + '/b/' + slug;
   }
   return 'https://booking.coreswiftcrm.com/book/' + slug;
 }

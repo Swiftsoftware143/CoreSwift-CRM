@@ -818,8 +818,12 @@ async fn calendar_listings(
     // is still consulted when it is the only thing present, so a calendar from before the engine
     // existed keeps working.
     // The customer-facing printed link hangs off the account's OWN main domain when it has one
-    // (`booking.<main domain>`, e.g. `booking.swiftsoftware.net/book/<slug>`), with the account
+    // (`booking.<main domain>`, e.g. `booking.swiftsoftware.net/b/<slug>`), with the account
     // subdomain as the fallback (David, 2026-12-21 — Muse bus seq 7275).
+    // The path is `/b/<slug>` on every one of the six main-domain booking vhosts: that is the
+    // booking SPA door they all share. `/book/<slug>` is NOT uniform — on
+    // booking.xridedrivers.com `/book/<token>` is the XRide dispatch quote route and answers 404
+    // for a calendar slug (measured 2026-12-21 signed-out).
     let booking_host = super::tenant_booking_host(&s.db, tenant_id).await?;
     let account_subdomain: Option<String> = sqlx::query_scalar(
         "SELECT subdomain FROM calendar_hosts WHERE tenant_id = $1 AND is_active LIMIT 1",
@@ -938,9 +942,9 @@ async fn calendar_listings(
         let book_url = if engine == "modern" {
             Some(match booking_host.as_deref() {
                 // The customer-facing link is the booking subdomain on the account's OWN main
-                // domain (`booking.<main domain>/book/<slug>`), e.g.
-                // https://booking.swiftsoftware.net/book/demo.
-                Some(host) => format!("https://{host}/book/{}", cal.slug),
+                // domain, e.g. https://booking.swiftsoftware.net/b/demo — `/b/` is the one path
+                // every vhost serves the booking SPA on (see the note above).
+                Some(host) => format!("https://{host}/b/{}", cal.slug),
                 // No main-domain booking host configured: the account subdomain keeps working.
                 None => match account_subdomain.as_deref() {
                     Some(sub) => format!("https://{sub}.{}/b/{}", system_domain(s), cal.slug),
