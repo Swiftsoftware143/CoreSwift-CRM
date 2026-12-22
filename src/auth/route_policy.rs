@@ -678,6 +678,15 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // (account + address + mail class) and writes one suppression row for THAT account — it can
     // neither read nor name another tenant's data, and it cannot lift a suppression.
     "/api/public/unsubscribe/:token",
+    // THE PUBLIC NEWSLETTER SUBSCRIBE DOOR (kanban t_b6748c6a): the per-list hosted page under
+    // `/s/subscribe/:token` (root level, not guarded) and its three JSON arms here. Anonymous by
+    // necessity — a city reader has no session — and the token in the path is the credential: it
+    // resolves ONE row of `newsletter_public_lists` (workspace + existing "<City> - Subscribers"
+    // list + existing city newsletter tag). The subscribe arm answers 422 for a malformed email,
+    // 409 for a suppressed/unsubscribed address, 429 past its own per-IP bucket, and is idempotent.
+    "/api/public/newsletter/:token",
+    "/api/public/newsletter/:token/subscribe",
+    "/api/public/newsletter/:token/unsubscribe",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
     // provider has no session; the HMAC signature over timestamp+token is the credential, verified
     // before a row is written. It attributes an event only to the account this app itself logged as
@@ -1757,6 +1766,13 @@ mod tests {
             src: include_str!("../mail_compliance/mod.rs"),
             func: "public_router",
         },
+        // The public newsletter subscribe door (kanban t_b6748c6a): one nested router with the
+        // three anonymous JSON arms; its hosted page is a root-level route in `main.rs`.
+        Nest {
+            prefix: "/api/public/newsletter",
+            src: include_str!("../newsletter_public.rs"),
+            func: "public_router",
+        },
         // Custom Objects (migration 204): the REST surface and, separately, the MCP door. Two rows
         // because they are two nests — `main.rs` mounts `/api/objects` and `/api/mcp`, and each
         // router's own literals are read from its own file.
@@ -2579,26 +2595,34 @@ mod tests {
     /// `/api/agent-drafts` (GET queue + POST insert), `/generate`, `/summary`, `/:id/approve` and
     /// `/:id/decline`, all on `agent_drafts::router` and all on the key allowlist above. Re-measured
     /// from the router: 789 mounted `.route(..)` calls / 767 on `/api**` (789 = 767 /api + the 22
-    /// root-level mounts). +3 on 2026-12-13 for the mail assistant's new arms: `POST /api/ai/actions/preview`,
+    /// +3 on 2026-12-13 for the mail assistant's new arms: `POST /api/ai/actions/preview`,
     /// `POST /api/ai/actions/apply` and `GET /api/mail/needs-reply`.
+    ///
+    /// +5 mounts / +4 on `/api**` (2026-12-22, kanban t_b6748c6a — the public newsletter subscribe
+    /// door): `GET /api/public/newsletter/:token`, `POST /api/public/newsletter/:token/subscribe`
+    /// and `POST /api/public/newsletter/:token/unsubscribe` on the `newsletter_public::public_router`
+    /// nest, plus the hosted page `GET /s/subscribe/:token` at the root. `GET /api/lists/subscribers`
+    /// (console read) lives on the lists router and was picked up by the existing lists nest row.
+    /// Re-measured from the router: 813 mounted `.route(..)` calls / 789 on `/api**` (813 = 789
+    /// /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            808,
+            813,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 785,
+            api, 789,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
         // the DAV tree (`/portal/logo`, the three `/dav…` mounts and the two
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0).
-        assert_eq!(mounted.len() - api, 23);
+        assert_eq!(mounted.len() - api, 24);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

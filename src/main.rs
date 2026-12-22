@@ -93,6 +93,9 @@ pub mod messages;
 pub mod module_registry;
 pub mod monitoring;
 pub mod native_apps;
+/// Public newsletter subscribe door (kanban t_b6748c6a) — the per-list anonymous page and JSON
+/// arms Letterman's contact-sync posts a city subscriber to.
+pub mod newsletter_public;
 pub mod notifications;
 pub mod observability;
 pub mod outbox;
@@ -1902,6 +1905,28 @@ pub fn build_router(state: AppState) -> Router {
                 body_read_deadline,
                 body_deadline::body_read_deadline_middleware,
             )),
+        )
+        // THE PUBLIC NEWSLETTER DOOR (kanban t_b6748c6a): one hosted page per list at
+        // /s/subscribe/:token (root-level, like the support portal: anonymous by definition) and
+        // the JSON arms at /api/public/newsletter/:token[/subscribe|/unsubscribe], named in
+        // `auth::route_policy::PUBLIC_ROUTES`. The token resolves the workspace, its existing
+        // "<City> - Subscribers" list and its existing city newsletter tag; the nest carries the
+        // body deadline and its own tight per-IP bucket.
+        .route(
+            "/s/subscribe/:token",
+            axum::routing::get(newsletter_public::page),
+        )
+        .nest(
+            "/api/public/newsletter",
+            newsletter_public::public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
         )
         // Tickets public endpoints (root level)
         .route(

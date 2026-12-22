@@ -42,6 +42,11 @@ pub struct RateLimiterState {
     /// credential only selects a tier and can never escape the caller's own per-IP bound.
     pub console_limiter:
         Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
+    /// The anonymous newsletter subscribe door (kanban t_b6748c6a): a tight bucket (10/min per
+    /// IP) on top of the general API limit, so a public form that writes contacts, list members
+    /// and tags cannot be sprayed from one address.
+    pub newsletter_limiter:
+        Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
 }
 
 impl RateLimiterState {
@@ -57,11 +62,13 @@ impl RateLimiterState {
         let auth_quota = Quota::per_minute(auth_burst);
         let api_quota = Quota::per_minute(api_burst);
         let console_quota = Quota::per_minute(console_burst);
+        let newsletter_quota = Quota::per_minute(nonzero!(10u32));
 
         Self {
             auth_limiter: Arc::new(GovernorRateLimiter::keyed(auth_quota)),
             api_limiter: Arc::new(GovernorRateLimiter::keyed(api_quota)),
             console_limiter: Arc::new(GovernorRateLimiter::keyed(console_quota)),
+            newsletter_limiter: Arc::new(GovernorRateLimiter::keyed(newsletter_quota)),
         }
     }
 }
@@ -79,6 +86,27 @@ pub async fn auth_rate_limit_middleware(
     match state.auth_limiter.check_key(&ip) {
         Ok(_) => next.run(req).await,
         Err(_) => rate_limit_response(),
+    }
+}
+
+/// Public newsletter subscribe door rate limiting middleware (kanban t_b6748c6a) — layered on
+/// the `/api/public/newsletter` nest: 10 requests/min per client IP, in addition to the general
+/// anonymous API bucket. Loopback is skipped like every other limiter (on-box probes).
+pub async fn newsletter_rate_limit_middleware(
+    State(state): State<RateLimiterState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let ip = extract_client_ip(&req);
+    if is_internal(ip) {
+        return next.run(req).await;
+    }
+    match state.newsletter_limiter.check_key(&ip) {
+        Ok(_) => next.run(req).await,
+        Err(_) => {
+            tracing::warn!(%ip, "newsletter subscribe door rate limit hit");
+            rate_limit_response()
+        }
     }
 }
 

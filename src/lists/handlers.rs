@@ -11,6 +11,58 @@ use axum::{
 use serde_json::json;
 use uuid::Uuid;
 
+/// GET /api/lists/subscribers — the newsletter per-list mapping read (kanban t_b6748c6a): each
+/// city publication beside the existing "<City> - Subscribers" list it feeds, that list's live
+/// member count, and the public subscribe address printed for the newsletter lane.
+pub async fn newsletter_subscribers(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<i32>,
+    )> = sqlx::query_as(
+        "SELECT n.token, n.city, n.city_slug, n.publication, n.domain, n.tag_name,
+                l.name, l.member_count
+           FROM newsletter_public_lists n
+           JOIN lists l ON l.id = n.list_id AND l.tenant_id = n.tenant_id
+          WHERE n.tenant_id = $1 AND n.is_active = true AND l.is_active = true
+          ORDER BY n.city",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+    let subscriptions: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(
+            |(token, city, city_slug, publication, domain, tag_name, list_name, member_count)| {
+                let base = crate::newsletter_public::PUBLIC_BASE_URL;
+                json!({
+                    "token": token,
+                    "city": city,
+                    "city_slug": city_slug,
+                    "publication": publication,
+                    "domain": domain,
+                    "tag_name": tag_name,
+                    "list_name": list_name,
+                    "subscribers": member_count.unwrap_or(0),
+                    "subscribe_url": format!("{base}/s/subscribe/{token}"),
+                    "api_subscribe_url": format!("{base}/api/public/newsletter/{token}/subscribe"),
+                    "api_unsubscribe_url": format!("{base}/api/public/newsletter/{token}/unsubscribe"),
+                })
+            },
+        )
+        .collect();
+    Ok(Json(json!({ "subscriptions": subscriptions })))
+}
+
 pub async fn list(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,

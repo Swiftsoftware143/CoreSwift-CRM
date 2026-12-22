@@ -10,6 +10,11 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/", axum::routing::get(handlers::list))
         .route("/", axum::routing::post(handlers::create))
+        // Static path before `/:id` (kanban t_b6748c6a): the newsletter mapping + counts.
+        .route(
+            "/subscribers",
+            axum::routing::get(handlers::newsletter_subscribers),
+        )
         .route("/:id", axum::routing::get(handlers::get))
         .route("/:id", axum::routing::patch(handlers::update))
         .route("/:id", axum::routing::delete(handlers::delete))

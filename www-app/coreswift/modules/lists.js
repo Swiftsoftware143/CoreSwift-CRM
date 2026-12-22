@@ -9,10 +9,36 @@
 function listsShell() {
   return pageHeader('Lists', 'Contact lists for segmentation',
     '<button class="btn btn-primary btn-sm" onclick="lsNewList()">+ New List</button>') +
+  // NEWSLETTER SUBSCRIBERS (kanban t_b6748c6a): the per-city public subscribe lists, their live
+  // member counts and the public address each publication's signup form uses. Reads
+  // GET /api/lists/subscribers (newsletter_public_lists joined to lists.member_count).
+  '<div id="lsNewsletter" style="margin-bottom:16px"></div>' +
   '<div id="listsTable"><div class="loading-wrap"><div class="spinner"></div> Loading lists...</div></div>' +
   '<div id="lsDetail" style="margin-top:16px"></div>';
 }
+async function lsLoadNewsletter() {
+  const box = document.getElementById('lsNewsletter');
+  if (!box) return;
+  try {
+    const subs = famList(await API.get('/lists/subscribers'), 'subscriptions');
+    if (!subs.length) { box.innerHTML = ''; return; }
+    const rows = subs.map(function (s) {
+      const url = s.subscribe_url || '';
+      return [
+        fh(s.publication || ''),
+        fh(s.city || ''),
+        s.subscribers !== null && s.subscribers !== undefined ? s.subscribers : 0,
+        '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">' + fh(url) + '</a>',
+      ];
+    });
+    box.innerHTML = '<h3 style="margin:0 0 8px;font-size:15px">Newsletter subscribers</h3>' +
+      '<p style="margin:0 0 8px;color:var(--text-secondary);font-size:13px">Each city list has its own public subscribe page. Counts below are the live members of the list it feeds.</p>' +
+      dataTable(['Publication', 'City', 'Subscribers', 'Public subscribe page'], rows,
+        'No newsletter lists are mapped for this workspace.');
+  } catch (e) { /* the lists table carries the error */ box.innerHTML = ''; }
+}
 async function loadListsTab() {
+  lsLoadNewsletter();
   const el = document.getElementById('listsTable');
   if (!el) return;
   try {
