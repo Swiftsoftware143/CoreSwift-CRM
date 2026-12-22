@@ -443,7 +443,7 @@ hr{{border:0;border-top:1px solid #e5e7eb;margin:26px 0 18px}}
 (function(){{
   var token = "{t}";
   var base = "/api/public/newsletter/" + encodeURIComponent(token);
-  function send(path, payload, msgEl, okText){{
+  function send(path, payload){{
     return fetch(base + path, {{
       method: "POST",
       headers: {{ "Content-Type": "application/json" }},
@@ -461,10 +461,10 @@ hr{{border:0;border-top:1px solid #e5e7eb;margin:26px 0 18px}}
       website: document.getElementById("website").value
     }};
     btn.disabled = true; btn.textContent = "Subscribing...";
-    send("/subscribe", payload, msg).then(function(res){{
+    send("/subscribe", payload).then(function(res){{
       btn.disabled = false; btn.textContent = "Subscribe";
       if (res.status === 200 && res.body && res.body.subscribed) {{
-        msg.className = "msg ok"; msg.textContent = okText || "You are subscribed. Thank you!";
+        msg.className = "msg ok"; msg.textContent = "You are subscribed. Thank you!";
         sf.reset();
       }} else {{
         msg.className = "msg err";
@@ -480,7 +480,7 @@ hr{{border:0;border-top:1px solid #e5e7eb;margin:26px 0 18px}}
     e.preventDefault();
     var msg = document.getElementById("umsg");
     msg.className = "msg"; msg.textContent = "";
-    send("/unsubscribe", {{ email: document.getElementById("uemail").value, website: "" }}, msg).then(function(res){{
+    send("/unsubscribe", {{ email: document.getElementById("uemail").value, website: "" }}).then(function(res){{
       if (res.status === 200 && res.body && res.body.unsubscribed) {{
         msg.className = "msg ok"; msg.textContent = "You have been unsubscribed.";
         uf.reset();
