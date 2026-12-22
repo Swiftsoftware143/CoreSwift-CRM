@@ -10,6 +10,11 @@
 --
 -- 311 is left untouched (it is applied; sqlx checksums applied files). This file is idempotent so
 -- the boot runner can replay it safely.
+--
+-- expand-of: the DROP COLUMN below removes `is_active`, a boolean lifecycle flag the architecture
+-- standard (rule 4 / audit C3) forbids on a new table, and it had just been created with zero rows
+-- in production; `disabled_at` (NULL = active) replaces it in the same migration. Every row is a
+-- mapping seed written by this migration pair — no customer data exists in the column being dropped.
 
 ALTER TABLE public.newsletter_public_lists DROP CONSTRAINT IF EXISTS newsletter_public_lists_list_id_fkey;
 ALTER TABLE public.newsletter_public_lists DROP CONSTRAINT IF EXISTS newsletter_public_lists_token_key;
