@@ -64,7 +64,7 @@ async fn mapping_by_token(s: &AppState, token: &str) -> Result<Option<Mapping>, 
         "SELECT n.tenant_id, n.list_id, l.name, n.city, n.publication, n.domain, n.tag_name
            FROM newsletter_public_lists n
            JOIN lists l ON l.id = n.list_id AND l.tenant_id = n.tenant_id
-          WHERE n.token = $1 AND n.is_active = true",
+          WHERE n.token = $1 AND n.disabled_at IS NULL",
     )
     .bind(token)
     .fetch_optional(&s.db)

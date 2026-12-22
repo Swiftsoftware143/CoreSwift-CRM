@@ -33,7 +33,7 @@ pub async fn newsletter_subscribers(
                 l.name, l.member_count
            FROM newsletter_public_lists n
            JOIN lists l ON l.id = n.list_id AND l.tenant_id = n.tenant_id
-          WHERE n.tenant_id = $1 AND n.is_active = true AND l.is_active = true
+          WHERE n.tenant_id = $1 AND n.disabled_at IS NULL AND l.is_active = true
           ORDER BY n.city",
     )
     .bind(t)
