@@ -485,10 +485,24 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         };
 
         // ── RULE 4: the account's own automation lane, or a recorded refusal.
-        let automation_domain =
-            crate::communications::providers::account_main_domain(db, d.tenant_id)
+        // THE CAMPAIGN'S OWN SENDER DECIDES THE BASE when it named one (kanban t_198daf74): the lane
+        // is `mg.<the domain of its From address>`, exactly as it is `mg.<main domain>` when the
+        // campaign names none. A campaign may send from any domain the workspace has verified, so the
+        // ladder starts from the campaign; a domain it has NOT verified keeps the derived base and is
+        // then REFUSED BY NAME in `load_automation_delivery_config` — never silently re-based onto the
+        // workspace's main domain.
+        let automation_domain = match d
+            .campaign_from_address
+            .as_deref()
+            .and_then(crate::sender_identity::address_domain)
+        {
+            Some(base) => Some(crate::communications::providers::automation_subdomain(
+                &base,
+            )),
+            None => crate::communications::providers::account_main_domain(db, d.tenant_id)
                 .await
-                .map(|base| crate::communications::providers::automation_subdomain(&base));
+                .map(|base| crate::communications::providers::automation_subdomain(&base)),
+        };
 
         let msg_id = Uuid::new_v4();
         let _ = sqlx::query(
