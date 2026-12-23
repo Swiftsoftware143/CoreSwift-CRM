@@ -46,6 +46,7 @@ use crate::AppState;
 pub const MAX_NAME: usize = 120;
 pub const MAX_BODY: usize = 6000;
 pub const MAX_PS: usize = 500;
+pub const MAX_PSS: usize = 500;
 
 /// One signature in the library.
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -55,6 +56,7 @@ pub struct SignatureRow {
     pub name: String,
     pub body_html: String,
     pub ps_text: String,
+    pub pss_text: String,
     pub show_logo: bool,
     pub is_default: bool,
 }
@@ -83,7 +85,7 @@ impl Rendered {
 pub async fn list(db: &PgPool, tenant_id: Uuid) -> Result<Vec<SignatureRow>, sqlx::Error> {
     sqlx::query_as::<_, SignatureRow>(concat!(
         "SELECT ",
-        "id, tenant_id, name, body_html, ps_text, show_logo, is_default",
+        "id, tenant_id, name, body_html, ps_text, pss_text, show_logo, is_default",
         " FROM email_signatures WHERE tenant_id = $1 ORDER BY is_default DESC, created_at"
     ))
     .bind(tenant_id)
@@ -98,7 +100,7 @@ pub async fn load_one(
 ) -> Result<Option<SignatureRow>, sqlx::Error> {
     sqlx::query_as::<_, SignatureRow>(concat!(
         "SELECT ",
-        "id, tenant_id, name, body_html, ps_text, show_logo, is_default",
+        "id, tenant_id, name, body_html, ps_text, pss_text, show_logo, is_default",
         " FROM email_signatures WHERE id = $1 AND tenant_id = $2"
     ))
     .bind(id)
@@ -113,7 +115,7 @@ pub async fn default_row(
 ) -> Result<Option<SignatureRow>, sqlx::Error> {
     sqlx::query_as::<_, SignatureRow>(concat!(
         "SELECT ",
-        "id, tenant_id, name, body_html, ps_text, show_logo, is_default",
+        "id, tenant_id, name, body_html, ps_text, pss_text, show_logo, is_default",
         " FROM email_signatures WHERE tenant_id = $1 AND is_default ORDER BY created_at LIMIT 1"
     ))
     .bind(tenant_id)
@@ -373,6 +375,7 @@ fn strip_tags(html: &str) -> String {
 pub fn block_html(
     body_html: &str,
     ps_html: &str,
+    pss_html: &str,
     logo: Option<&LogoSrc>,
     rule_color: &str,
 ) -> String {
@@ -407,6 +410,14 @@ pub fn block_html(
         inner.push_str(&format!(
             "<div style=\"font:13.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#374151;margin-top:10px\"><strong style=\"color:#111827\">P.S.</strong> {}</div>",
             ps
+        ));
+    }
+    // The second postscript (P.P.S.) — a softer second nudge under the P.S., same inline-style shape.
+    let pss = pss_html.trim();
+    if !pss.is_empty() {
+        inner.push_str(&format!(
+            "<div style=\"font:13.5px/1.6 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#374151;margin-top:6px\"><strong style=\"color:#111827\">P.P.S.</strong> {}</div>",
+            pss
         ));
     }
     if inner.is_empty() {
@@ -450,7 +461,9 @@ pub async fn render_one_with_vars(
 ) -> Rendered {
     let (body, mut unresolved) = merge_tokens::render_html(&row.body_html, value);
     let (ps, ps_unresolved) = merge_tokens::render_html(&row.ps_text, value);
+    let (pss, pss_unresolved) = merge_tokens::render_html(&row.pss_text, value);
     unresolved.extend(ps_unresolved);
+    unresolved.extend(pss_unresolved);
     unresolved.sort();
     unresolved.dedup();
 
@@ -465,6 +478,7 @@ pub async fn render_one_with_vars(
     let html = block_html(
         &body_html,
         &linkify(&body_to_email_html(&tidy_lines(&ps))),
+        &linkify(&body_to_email_html(&tidy_lines(&pss))),
         if row.show_logo { logo.as_ref() } else { None },
         &rule_color,
     );
@@ -478,6 +492,10 @@ pub async fn render_one_with_vars(
     if !ps_text_plain.trim().is_empty() {
         text_lines.push(format!("P.S. {}", ps_text_plain.trim()));
     }
+    let pss_text_plain = strip_tags(&pss);
+    if !pss_text_plain.trim().is_empty() {
+        text_lines.push(format!("P.P.S. {}", pss_text_plain.trim()));
+    }
 
     let tokens_used = {
         let mut used: Vec<String> = Vec::new();
@@ -487,7 +505,10 @@ pub async fn render_one_with_vars(
             .unwrap_or_default()
         {
             let needle = format!("{{{{{}}}}}", k);
-            if row.body_html.contains(&needle) || row.ps_text.contains(&needle) {
+            if row.body_html.contains(&needle)
+                || row.ps_text.contains(&needle)
+                || row.pss_text.contains(&needle)
+            {
                 used.push(k.clone());
             }
         }
@@ -581,6 +602,8 @@ pub struct SignatureBody {
     pub body_html: String,
     #[serde(default)]
     pub ps_text: String,
+    #[serde(default)]
+    pub pss_text: String,
     #[serde(default = "default_true")]
     pub show_logo: bool,
     #[serde(default)]
@@ -601,7 +624,7 @@ fn clean(value: &str, max: usize, label: &str) -> Result<String, AppError> {
     Ok(v.to_string())
 }
 
-fn validated(req: &SignatureBody) -> Result<(String, String, String), AppError> {
+fn validated(req: &SignatureBody) -> Result<(String, String, String, String), AppError> {
     let name = clean(&req.name, MAX_NAME, "The signature name")?;
     if name.is_empty() {
         return Err(AppError::Validation(
@@ -611,12 +634,13 @@ fn validated(req: &SignatureBody) -> Result<(String, String, String), AppError> 
     }
     let body = clean(&req.body_html, MAX_BODY, "The signature text")?;
     let ps = clean(&req.ps_text, MAX_PS, "The P.S. line")?;
-    if body.is_empty() && ps.is_empty() && !req.show_logo {
+    let pss = clean(&req.pss_text, MAX_PSS, "The P.P.S. line")?;
+    if body.is_empty() && ps.is_empty() && pss.is_empty() && !req.show_logo {
         return Err(AppError::Validation(
-            "A signature needs text, a PS line or the logo — otherwise it prints nothing.".into(),
+            "A signature needs text, a P.S. line, a P.P.S. line or the logo — otherwise it prints nothing.".into(),
         ));
     }
-    Ok((name, body, ps))
+    Ok((name, body, ps, pss))
 }
 
 /// `GET /api/signatures` — the library, the default, and what the default renders right now.
@@ -658,7 +682,7 @@ pub async fn create_handler(
     Json(req): Json<SignatureBody>,
 ) -> ApiResult<Json<Value>> {
     let tenant_id = tenant_of(&c)?;
-    let (name, body, ps) = validated(&req)?;
+    let (name, body, ps, pss) = validated(&req)?;
 
     let existing: i64 =
         sqlx::query_scalar("SELECT count(*) FROM email_signatures WHERE tenant_id = $1")
@@ -684,13 +708,14 @@ pub async fn create_handler(
             .map_err(AppError::Database)?;
     }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO email_signatures (tenant_id, name, body_html, ps_text, show_logo, is_default)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+        "INSERT INTO email_signatures (tenant_id, name, body_html, ps_text, pss_text, show_logo, is_default)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
     )
     .bind(tenant_id)
     .bind(&name)
     .bind(&body)
     .bind(&ps)
+    .bind(&pss)
     .bind(req.show_logo)
     .bind(make_default)
     .fetch_one(&mut *tx)
@@ -718,7 +743,7 @@ pub async fn update_handler(
     Json(req): Json<SignatureBody>,
 ) -> ApiResult<Json<Value>> {
     let tenant_id = tenant_of(&c)?;
-    let (name, body, ps) = validated(&req)?;
+    let (name, body, ps, pss) = validated(&req)?;
 
     let mut tx = s.db.begin().await.map_err(AppError::Database)?;
     if req.is_default {
@@ -730,8 +755,8 @@ pub async fn update_handler(
     }
     let updated: Option<(Uuid, bool)> = sqlx::query_as(
         "UPDATE email_signatures
-            SET name = $3, body_html = $4, ps_text = $5, show_logo = $6,
-                is_default = CASE WHEN $7 THEN true ELSE is_default END,
+            SET name = $3, body_html = $4, ps_text = $5, pss_text = $6, show_logo = $7,
+                is_default = CASE WHEN $8 THEN true ELSE is_default END,
                 updated_at = NOW()
           WHERE id = $1 AND tenant_id = $2
           RETURNING id, is_default",
@@ -741,6 +766,7 @@ pub async fn update_handler(
     .bind(&name)
     .bind(&body)
     .bind(&ps)
+    .bind(&pss)
     .bind(req.show_logo)
     .bind(req.is_default)
     .fetch_optional(&mut *tx)
@@ -919,6 +945,8 @@ pub struct PreviewBody {
     pub body_html: String,
     #[serde(default)]
     pub ps_text: String,
+    #[serde(default)]
+    pub pss_text: String,
     #[serde(default = "default_true")]
     pub show_logo: bool,
 }
@@ -933,25 +961,28 @@ pub async fn preview_handler(
     Json(req): Json<PreviewBody>,
 ) -> ApiResult<Json<Value>> {
     let tenant_id = tenant_of(&c)?;
-    let (body, ps) = if let Some(id) = req.id {
+    let (body, ps, pss) = if let Some(id) = req.id {
         match load_one(&s.db, tenant_id, id)
             .await
             .map_err(AppError::Database)?
         {
-            Some(row) => (row.body_html, row.ps_text),
-            None => (req.body_html, req.ps_text),
+            Some(row) => (row.body_html, row.ps_text, row.pss_text),
+            None => (req.body_html, req.ps_text, req.pss_text),
         }
     } else {
         (
             clean(&req.body_html, MAX_BODY, "The signature text")?,
             clean(&req.ps_text, MAX_PS, "The P.S. line")?,
+            clean(&req.pss_text, MAX_PSS, "The P.P.S. line")?,
         )
     };
     let vars = merge_tokens::build_vars(&s.db, tenant_id, None, &json!({})).await;
     let value = vars.to_value();
     let (rendered_body, mut unresolved) = merge_tokens::render_html(&body, &value);
     let (rendered_ps, ps_unresolved) = merge_tokens::render_html(&ps, &value);
+    let (rendered_pss, pss_unresolved) = merge_tokens::render_html(&pss, &value);
     unresolved.extend(ps_unresolved);
+    unresolved.extend(pss_unresolved);
     unresolved.sort();
     unresolved.dedup();
     let logo = if req.show_logo {
@@ -966,6 +997,7 @@ pub async fn preview_handler(
     let html = block_html(
         &linkify(&body_to_email_html(&tidy_lines(&rendered_body))),
         &linkify(&body_to_email_html(&tidy_lines(&rendered_ps))),
+        &linkify(&body_to_email_html(&tidy_lines(&rendered_pss))),
         logo.as_ref(),
         &rule_color,
     );
@@ -1026,15 +1058,25 @@ mod tests {
             height: 40,
             alt: "Acme".into(),
         };
-        let html = block_html("David", "Book a call", Some(&logo), "#de0a07");
+        let html = block_html("David", "Book a call", "", Some(&logo), "#de0a07");
         assert!(html.contains("P.S."));
         assert!(html.contains("logo.png"));
         assert!(html.contains("Book a call"));
     }
 
     #[test]
+    fn the_block_carries_ps_and_pps_lines_separately() {
+        let html = block_html("David", "Book a call", "Or just reply", None, "#de0a07");
+        assert!(html.contains("<strong style=\"color:#111827\">P.S.</strong> Book a call"));
+        assert!(html.contains("<strong style=\"color:#111827\">P.P.S.</strong> Or just reply"));
+        // A blank second postscript prints nothing at all.
+        let one = block_html("David", "Book a call", "", None, "#de0a07");
+        assert!(!one.contains("P.P.S."));
+    }
+
+    #[test]
     fn an_empty_signature_renders_nothing() {
-        assert_eq!(block_html("", "", None, "#000000"), "");
+        assert_eq!(block_html("", "", "", None, "#000000"), "");
     }
 
     #[test]

@@ -280,7 +280,7 @@ function sigRenderList() {
         '<div><strong>' + escapeHtml(s.name) + '</strong> ' +
         (s.id === SIGS.defaultId ? '<span class="badge badge-primary">Default — inbox &amp; broadcasts</span>' : '') +
         '<div class="form-hint" style="margin:2px 0 0">' +
-        (s.show_logo ? 'Logo · ' : '') + (s.ps_text ? 'P.S. line · ' : '') +
+        (s.show_logo ? 'Logo · ' : '') + (s.ps_text ? 'P.S. line · ' : '') + (s.pss_text ? 'P.P.S. line · ' : '') +
         escapeHtml(String((s.body_html || '').replace(/<[^>]*>/g, ' ').trim().slice(0, 90) || 'no text')) + '…</div></div>' +
         '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
         '<button class="btn btn-secondary btn-xs" onclick="sigEdit(\'' + escapeHtmlAttr(s.id) + '\')">Edit</button>' +
@@ -304,14 +304,14 @@ function sigFind(id) {
 }
 
 function sigNew() {
-  SIGS.editing = { id: null, name: '', body_html: '', ps_text: '', show_logo: true, is_default: !SIGS.rows.length };
+  SIGS.editing = { id: null, name: '', body_html: '', ps_text: '', pss_text: '', show_logo: true, is_default: !SIGS.rows.length };
   sigRenderEditor();
 }
 
 function sigEdit(id) {
   var s = sigFind(id);
   if (!s) return;
-  SIGS.editing = { id: s.id, name: s.name, body_html: s.body_html, ps_text: s.ps_text, show_logo: !!s.show_logo, is_default: s.id === SIGS.defaultId };
+  SIGS.editing = { id: s.id, name: s.name, body_html: s.body_html, ps_text: s.ps_text, pss_text: s.pss_text || '', show_logo: !!s.show_logo, is_default: s.id === SIGS.defaultId };
   sigRenderEditor();
 }
 
@@ -332,6 +332,10 @@ function sigRenderEditor() {
     '<textarea id="sigPs" data-ops="sig-ps" rows="2" placeholder="P.S. Book a 15-minute call — {{business.calendar_link}}" oninput="sigCapture()">' + escapeHtml(e.ps_text || '') + '</textarea>' +
     '<p class="form-hint" style="margin:2px 0 0">Printed under the signature as <strong>P.S.</strong> — the one line people read after the message.</p>' +
     sigTokenChips('sigPs') + '</div>' +
+    '<div class="form-group" style="margin-bottom:10px"><label for="sigPss">P.P.S. line (second nudge, optional)</label>' +
+    '<textarea id="sigPss" data-ops="sig-pps" rows="2" placeholder="P.P.S. If it is easier, just reply to this email — {{business.calendar_link}}" oninput="sigCapture()">' + escapeHtml(e.pss_text || '') + '</textarea>' +
+    '<p class="form-hint" style="margin:2px 0 0">Printed under the P.S. as <strong>P.P.S.</strong> — a second, softer nudge. Merge fields work here too.</p>' +
+    sigTokenChips('sigPss') + '</div>' +
     '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin:6px 0 12px"><input type="checkbox" id="sigShowLogo" data-ops="sig-logo"' + (e.show_logo ? ' checked' : '') + ' onchange="sigCapture()"> Show the workspace logo above the text</label>' +
     '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin:0 0 12px"><input type="checkbox" id="sigDefault" data-ops="sig-default"' + (e.is_default ? ' checked' : '') + '> Use this as the workspace default (inbox and broadcasts)</label>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
@@ -349,10 +353,11 @@ function sigRenderEditor() {
 function sigCapture() {
   var e = SIGS.editing;
   if (!e) return;
-  var n = document.getElementById('sigName'), b = document.getElementById('sigBody'), p = document.getElementById('sigPs'), l = document.getElementById('sigShowLogo'), d = document.getElementById('sigDefault');
+  var n = document.getElementById('sigName'), b = document.getElementById('sigBody'), p = document.getElementById('sigPs'), q = document.getElementById('sigPss'), l = document.getElementById('sigShowLogo'), d = document.getElementById('sigDefault');
   if (n) e.name = n.value;
   if (b) e.body_html = b.value;
   if (p) e.ps_text = p.value;
+  if (q) e.pss_text = q.value;
   if (l) e.show_logo = l.checked;
   if (d) e.is_default = d.checked;
   sigSchedulePreview();
@@ -370,7 +375,7 @@ async function sigPreview() {
   if (!e || !frame) return;
   try {
     var d = await API.post('/signatures/preview', {
-      body_html: e.body_html || '', ps_text: e.ps_text || '', show_logo: !!e.show_logo
+      body_html: e.body_html || '', ps_text: e.ps_text || '', pss_text: e.pss_text || '', show_logo: !!e.show_logo
     });
     frame.srcdoc = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:14px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">' +
       (d.html || '<p style="color:#6b7280;font-size:13px">Nothing to show yet — type the signature text above.</p>') + '</body></html>';
@@ -394,7 +399,7 @@ async function sigSave() {
   if (!e.name || !e.name.trim()) { toast('Give this signature a name first', 'error'); return; }
   SIGS.busy = true;
   if (note) note.textContent = 'Saving…';
-  var body = { name: e.name, body_html: e.body_html, ps_text: e.ps_text, show_logo: !!e.show_logo, is_default: !!e.is_default };
+  var body = { name: e.name, body_html: e.body_html, ps_text: e.ps_text, pss_text: e.pss_text || '', show_logo: !!e.show_logo, is_default: !!e.is_default };
   try {
     if (e.id) await API.put('/signatures/' + e.id, body);
     else await API.post('/signatures', body);

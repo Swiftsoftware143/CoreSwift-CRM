@@ -227,7 +227,7 @@ async function loadBrandingTab() {
     // per-campaign assignment — was unreachable from the screen an operator actually uses.
     '<span class="card-title">Signature library</span>' +
       '<span class="badge badge-muted" id="sigLibCount">&#8230;</span>',
-    '<div class="form-hint" style="margin-bottom:12px">Reusable signatures: text, your logo and an optional P.S. block, with merge tokens filled per recipient at send time. An automation or campaign can name its own signature; everything else uses the workspace default.</div>' +
+    '<div class="form-hint" style="margin-bottom:12px">Reusable signatures: text, your logo, an optional P.S. (the call to action) and an optional P.P.S. (a second nudge), with merge tokens filled per recipient at send time. An automation or campaign can name its own signature; everything else uses the workspace default.</div>' +
     '<div id="sigLibRows"><div class="loading-wrap"><div class="spinner"></div> Loading signatures...</div></div>' +
     '<div id="sigLibEditor" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">' +
       '<div style="font-weight:600;margin-bottom:8px" id="sigLibEditorTitle">New signature</div>' +
@@ -236,6 +236,8 @@ async function loadBrandingTab() {
         '<div class="form-hint">Tokens such as {{business_name}}, {{business_address}}, {{business_phone}} and {{sender_name}} are filled from the business profile for each recipient. A line whose token is empty disappears entirely &mdash; it never prints the word undefined.</div></div>' +
       '<div class="form-group"><label>P.S. line (optional)</label><input type="text" id="sigLibPs" maxlength="500" placeholder="P.S. Book a call: https://...">' +
         '<div class="form-hint">Links in the P.S. are rewritten per recipient, so a click can tag the contact and start the tag-driven automation.</div></div>' +
+      '<div class="form-group"><label>P.P.S. line (optional)</label><input type="text" id="sigLibPss" maxlength="500" placeholder="P.P.S. If it is easier, just reply to this email.">' +
+        '<div class="form-hint">Printed under the P.S. as <strong>P.P.S.</strong> &mdash; a second, softer nudge. Merge tokens work here too.</div></div>' +
       '<label style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="sigLibLogo" checked> Show my workspace logo above the text</label>' +
       '<label style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="sigLibDefault"> Use as the workspace default</label>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
@@ -386,6 +388,7 @@ function renderSignatureLibrary() {
             (isDef ? ' <span class="badge badge-success">default</span>' : '') +
             (r.show_logo ? ' <span class="badge badge-muted">logo</span>' : '') +
             (r.ps_text ? ' <span class="badge badge-muted">P.S.</span>' : '') +
+            (r.pss_text ? ' <span class="badge badge-muted">P.P.S.</span>' : '') +
           '</div>' +
           '<div class="form-hint" style="margin:2px 0 0">' + (escapeHtml(snippet) || 'No text yet') + '</div>' +
         '</div>' +
@@ -404,7 +407,7 @@ function sigLibField(id) {
 
 function sigLibNew() {
   SIG_EDIT_ID = null;
-  ['sigLibName', 'sigLibBody', 'sigLibPs'].forEach(function (id) {
+  ['sigLibName', 'sigLibBody', 'sigLibPs', 'sigLibPss'].forEach(function (id) {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
@@ -425,6 +428,7 @@ function sigLibEdit(id) {
   set('sigLibName', row.name || '');
   set('sigLibBody', row.body_html || '');
   set('sigLibPs', row.ps_text || '');
+  set('sigLibPss', row.pss_text || '');
   const logo = document.getElementById('sigLibLogo');
   if (logo) logo.checked = !!row.show_logo;
   const def = document.getElementById('sigLibDefault');
@@ -450,6 +454,7 @@ async function sigLibSave() {
     name: name,
     body_html: sigLibField('sigLibBody').trim(),
     ps_text: sigLibField('sigLibPs').trim(),
+    pss_text: sigLibField('sigLibPss').trim(),
     show_logo: !!(document.getElementById('sigLibLogo') || {}).checked,
     is_default: !!(document.getElementById('sigLibDefault') || {}).checked,
   };
@@ -495,6 +500,7 @@ async function sigLibPreview() {
   const payload = {
     body_html: sigLibField('sigLibBody'),
     ps_text: sigLibField('sigLibPs'),
+    pss_text: sigLibField('sigLibPss'),
     show_logo: !!(document.getElementById('sigLibLogo') || {}).checked,
   };
   if (SIG_EDIT_ID && !payload.body_html.trim()) payload.id = SIG_EDIT_ID;

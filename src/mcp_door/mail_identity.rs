@@ -183,9 +183,9 @@ fn set_business_profile_spec() -> ToolSpec {
 fn list_signatures_spec() -> ToolSpec {
     ToolSpec::read(
         "coreswift_list_signatures",
-        "READ. The signature LIBRARY: each named signature's text, P.S. line, logo choice, and which \
-         one is the workspace default (the one the inbox and a broadcast use unless they pick \
-         another). Merge tokens such as {{business.phone}} are rendered per recipient at send.",
+        "READ. The signature LIBRARY: each named signature's text, P.S. line, P.P.S. line, logo choice, \
+         and which one is the workspace default (the one the inbox and a broadcast use unless they \
+         pick another). Merge tokens such as {{business.phone}} are rendered per recipient at send.",
     )
     .schema(no_args())
     .min_role(Role::ReadOnly)
@@ -195,9 +195,10 @@ fn create_signature_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_signature",
         "WRITE. Add a signature to the library. `body_html` may contain merge tokens from the \
-         published catalogue; `ps_text` is the marketing P.S. whose links are tracked per recipient; \
-         `show_logo` prints the workspace logo above the text. The FIRST signature of a workspace \
-         becomes the default.",
+         published catalogue; `ps_text` is the marketing P.S. (the call to action) and `pss_text` is \
+         the optional P.P.S. (a second, softer nudge) — both support merge tokens and their links are \
+         tracked per recipient; `show_logo` prints the workspace logo above the text. The FIRST \
+         signature of a workspace becomes the default.",
     )
     .schema(json!({
         "type": "object",
@@ -205,6 +206,7 @@ fn create_signature_spec() -> ToolSpec {
             "name": { "type": "string", "description": "How a person tells it apart, e.g. \"Booking desk\"." },
             "body_html": { "type": "string" },
             "ps_text": { "type": "string" },
+            "pss_text": { "type": "string" },
             "show_logo": { "type": "boolean" },
             "is_default": { "type": "boolean" }
         },
@@ -226,6 +228,7 @@ fn update_signature_spec() -> ToolSpec {
             "name": { "type": "string" },
             "body_html": { "type": "string" },
             "ps_text": { "type": "string" },
+            "pss_text": { "type": "string" },
             "show_logo": { "type": "boolean" },
             "is_default": { "type": "boolean" }
         },
