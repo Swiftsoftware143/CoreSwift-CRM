@@ -125,14 +125,22 @@ pub struct PrivateEmailBox {
     pub forwarding_enabled: bool,
     pub signature: Option<String>,
     /// This address's signature choice (migration 143, kanban t_b671a0f7): `inherit` uses the
-    /// workspace default, `custom` uses the five columns below (blank fields fall back per field),
-    /// `off` adds no signature at all.
+    /// workspace default, `library` uses the named Library row in `signature_id` (migration 314,
+    /// kanban t_030e1845), `custom` uses the five columns below (blank fields fall back per field)
+    /// plus the two postscript lines, `off` adds no signature at all.
     pub signature_mode: String,
+    /// The Library signature this address sends with when `signature_mode = library`. NULL (or a
+    /// row gone from the library) falls back to the workspace default.
+    pub signature_id: Option<Uuid>,
     pub signature_full_name: Option<String>,
     pub signature_job_title: Option<String>,
     pub signature_company: Option<String>,
     pub signature_phone: Option<String>,
     pub signature_line: Option<String>,
+    /// Per-address P.S. / P.P.S. for `signature_mode = custom` (migration 314); printed only when
+    /// typed, never inherited from the workspace default.
+    pub signature_ps_text: Option<String>,
+    pub signature_pss_text: Option<String>,
     pub status: String,
     /// Whether mail to this address ALSO creates a ticket (migration 125). Every message reaches
     /// the inbox either way; this is the routing decision on top of it, and the user can tick or
@@ -419,6 +427,21 @@ pub struct UpdateMailboxRequest {
     /// conversation became a set-only door that could never be cleared.
     #[serde(default, deserialize_with = "deserialize_optional_nullable_uuid")]
     pub user_id: Option<Option<Uuid>>,
+    /// ── Signature for this address (migration 314, kanban t_030e1845) ───────────────────────────
+    /// `inherit` | `library` | `custom` | `off`. Absent leaves the address's choice alone.
+    pub signature_mode: Option<String>,
+    /// The Library row for `library`; double option so absent = leave, null = clear, uuid = set.
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_uuid")]
+    pub signature_id: Option<Option<Uuid>>,
+    /// `custom` fields. Absent leaves the stored value alone; an empty string CLEARS it (a cleared
+    /// field falls back to the workspace default, which is what blank means everywhere else here).
+    pub signature_full_name: Option<String>,
+    pub signature_job_title: Option<String>,
+    pub signature_company: Option<String>,
+    pub signature_phone: Option<String>,
+    pub signature_line: Option<String>,
+    pub signature_ps_text: Option<String>,
+    pub signature_pss_text: Option<String>,
 }
 
 /// `{"user_id": "…"}` -> `Some(Some(id))`, `{"user_id": null}` -> `Some(None)`, absent -> `None`.

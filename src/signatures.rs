@@ -144,6 +144,23 @@ pub async fn resolve_chain(
     default_row(db, tenant_id).await
 }
 
+/// The Library row ONE MAILBOX sends with (kanban t_030e1845): its own named pick when
+/// `signature_mode = library` and the row still exists in this workspace, otherwise the workspace
+/// default. A deleted or foreign id is simply absent from the tenant-scoped lookup, so it falls back
+/// the same way the campaign/automation rungs do — never to another tenant's wording.
+pub async fn mailbox_row(
+    db: &PgPool,
+    tenant_id: Uuid,
+    picked: Option<Uuid>,
+) -> Result<Option<SignatureRow>, sqlx::Error> {
+    if let Some(id) = picked {
+        if let Some(row) = load_one(db, tenant_id, id).await? {
+            return Ok(Some(row));
+        }
+    }
+    default_row(db, tenant_id).await
+}
+
 // ── Rendering ──────────────────────────────────────────────────────────────────────────────────
 
 /// HTML-escape for the block's own chrome (the PS text, the alt attribute).
@@ -278,7 +295,7 @@ fn strip_event_attrs(tag: &str) -> String {
 /// because `block_html` prints the bold label itself. Without this a field whose placeholder reads
 /// "P.S. Book a call" renders as "P.S. P.S. Book a call". A label must be followed by whitespace,
 /// punctuation or nothing, so a line starting "Please…" is never touched.
-fn strip_ps_label(text: &str) -> String {
+pub(crate) fn strip_ps_label(text: &str) -> String {
     let t = text.trim_start();
     let lower = t.to_ascii_lowercase();
     for label in [

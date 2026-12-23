@@ -1252,6 +1252,7 @@
       + '<label class="f">Address</label><select id="sMailbox">' + opts + '</select>'
       + '<label class="f">This address sends</label><select id="sMode">'
       + '<option value="inherit">With the workspace signature</option>'
+      + '<option value="library">With a signature from the Library (chosen on your Mailboxes screen)</option>'
       + '<option value="custom">With its own signature below</option>'
       + '<option value="off">Without a signature</option></select>'
       + '<div id="sFields"></div>'
@@ -1291,7 +1292,9 @@
             var hint = $('sHint');
             hint.textContent = (d && d.mode === 'custom')
               ? 'A blank field uses the workspace value for that field. The workspace signature is set in Email Branding in the CRM.'
-              : 'The workspace signature and logo are set in Email Branding in the CRM. This address does not have its own wording.';
+              : ((d && d.mode === 'library')
+                ? 'This address prints the Library signature chosen for it on your Mailboxes screen. Pick a different Library signature there.'
+                : 'The workspace signature and logo are set in Email Branding in the CRM. This address does not have its own wording.');
             var prev = $('sPreview');
             prev.innerHTML = (d && d.html)
               ? '<div style="font-size:11px;color:var(--muted);margin-bottom:4px">What goes under the message today</div><div style="border:1px solid var(--line);border-radius:8px;padding:12px;background:#fff">' + d.html + '</div>'

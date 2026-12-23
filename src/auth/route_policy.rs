@@ -2605,17 +2605,24 @@ mod tests {
     /// (console read) lives on the lists router and was picked up by the existing lists nest row.
     /// Re-measured from the router: 813 mounted `.route(..)` calls / 789 on `/api**` (813 = 789
     /// /api + the 24 root-level mounts).
+    ///
+    /// +1 mount on `/api**` (2026-12-23, kanban t_030e1845 — the per-address Library signature
+    /// chooser): `POST /api/private-email/signature/preview` returns what the Inbox -> Mailboxes ->
+    /// Edit chooser would print for a choice not saved yet. It sits on the private-email router
+    /// behind the same auth middleware as every sibling there, so it joins no allowlist. Re-measured
+    /// from the router: 814 mounted `.route(..)` calls / 790 on `/api**` (814 = 790 /api + the 24
+    /// root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            813,
+            814,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 789,
+            api, 790,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

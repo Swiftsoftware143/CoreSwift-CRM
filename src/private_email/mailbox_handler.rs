@@ -290,6 +290,61 @@ pub async fn update_mailbox(
         }
     }
 
+    // ── SIGNATURE FOR THIS ADDRESS (migration 314, kanban t_030e1845) ─────────────────────────────
+    // The Inbox -> Mailboxes -> Edit chooser speaks four states: the workspace default (`inherit`),
+    // a NAMED Library row (`library` + signature_id), one written for this address (`custom`, five
+    // fields + P.S. + P.P.S.) or none (`off`). `library` names a row of THIS workspace's Library, so
+    // a foreign id is answered 422 with the same sentence the campaign door uses instead of quietly
+    // falling back to another tenant's wording.
+    let mut sig_mode: Option<String> = None;
+    if let Some(m) = req.signature_mode.as_deref() {
+        let m = m.trim().to_ascii_lowercase();
+        if !matches!(m.as_str(), "inherit" | "library" | "custom" | "off") {
+            return Err(AppError::Validation(
+                "Choose one of: the workspace default, a signature from the Library, one written for this address, or no signature.".into(),
+            ));
+        }
+        sig_mode = Some(m);
+    }
+    if let Some(Some(sig_id)) = req.signature_id {
+        let owned: Option<(Uuid,)> =
+            sqlx::query_as("SELECT id FROM email_signatures WHERE id = $1 AND tenant_id = $2")
+                .bind(sig_id)
+                .bind(account_id)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(AppError::Database)?;
+        if owned.is_none() {
+            return Err(AppError::Validation(
+                "That signature is not in this workspace's library.".into(),
+            ));
+        }
+    }
+    // `library` with no signature anywhere (not in this request, not already on the row) would print
+    // the workspace default under a label that promised a chosen signature — answer a plain 422.
+    if sig_mode.as_deref() == Some("library") && req.signature_id.is_none() {
+        let current: Option<Option<Uuid>> = sqlx::query_scalar(
+            "SELECT signature_id FROM private_email_boxes WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(box_id)
+        .bind(account_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::Database)?;
+        if current.flatten().is_none() {
+            return Err(AppError::Validation(
+                "Pick a signature from the Library for this address, or choose the workspace default.".into(),
+            ));
+        }
+    }
+    let sig_full_name = clean_mailbox_sig_field(req.signature_full_name, 120, "Name")?;
+    let sig_job_title = clean_mailbox_sig_field(req.signature_job_title, 120, "Title")?;
+    let sig_company = clean_mailbox_sig_field(req.signature_company, 120, "Company")?;
+    let sig_phone = clean_mailbox_sig_field(req.signature_phone, 60, "Phone")?;
+    let sig_line = clean_mailbox_sig_field(req.signature_line, 160, "Line")?;
+    let sig_ps = clean_mailbox_sig_field(req.signature_ps_text, 500, "P.S.")?;
+    let sig_pss = clean_mailbox_sig_field(req.signature_pss_text, 500, "P.P.S.")?;
+
     let row = sqlx::query_as::<_, PrivateEmailBox>(
         r#"
         UPDATE private_email_boxes
@@ -297,6 +352,15 @@ pub async fn update_mailbox(
             forwarding_enabled = COALESCE($4, forwarding_enabled),
             creates_ticket = COALESCE($5, creates_ticket),
             user_id = CASE WHEN $6::bool THEN $7::uuid ELSE user_id END,
+            signature_mode = COALESCE($8::text, signature_mode),
+            signature_id = CASE WHEN $9::bool THEN $10::uuid ELSE signature_id END,
+            signature_full_name = CASE WHEN $11::text IS NOT NULL THEN NULLIF(btrim($11), '') ELSE signature_full_name END,
+            signature_job_title = CASE WHEN $12::text IS NOT NULL THEN NULLIF(btrim($12), '') ELSE signature_job_title END,
+            signature_company   = CASE WHEN $13::text IS NOT NULL THEN NULLIF(btrim($13), '') ELSE signature_company END,
+            signature_phone     = CASE WHEN $14::text IS NOT NULL THEN NULLIF(btrim($14), '') ELSE signature_phone END,
+            signature_line      = CASE WHEN $15::text IS NOT NULL THEN NULLIF(btrim($15), '') ELSE signature_line END,
+            signature_ps_text   = CASE WHEN $16::text IS NOT NULL THEN NULLIF(btrim($16), '') ELSE signature_ps_text END,
+            signature_pss_text  = CASE WHEN $17::text IS NOT NULL THEN NULLIF(btrim($17), '') ELSE signature_pss_text END,
             updated_at = NOW()
         WHERE id = $1 AND tenant_id = $2
         RETURNING *
@@ -309,9 +373,19 @@ pub async fn update_mailbox(
     .bind(req.creates_ticket)
     // `mentioned` / `person`: an absent key leaves the assignment alone, an explicit null clears it,
     // a uuid sets it. Binding a bare Option<Option<Uuid>> is not a thing sqlx can carry, so the two
-    // facts travel as two binds and the CASE decides.
+    // facts travel as two binds and the CASE decides. The signature choice uses the same shape.
     .bind(req.user_id.is_some())
     .bind(req.user_id.flatten())
+    .bind(&sig_mode)
+    .bind(req.signature_id.is_some())
+    .bind(req.signature_id.flatten())
+    .bind(&sig_full_name)
+    .bind(&sig_job_title)
+    .bind(&sig_company)
+    .bind(&sig_phone)
+    .bind(&sig_line)
+    .bind(&sig_ps)
+    .bind(&sig_pss)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::Database)?;
@@ -319,6 +393,27 @@ pub async fn update_mailbox(
     match row {
         Some(mb) => Ok(Json(serde_json::to_value(&mb).unwrap())),
         None => Err(AppError::NotFound("Mailbox not found".into())),
+    }
+}
+
+/// Clean one optional per-address signature field. `None` (key absent) means leave the stored value
+/// alone; `Some("")` means CLEAR it (blank falls back to the workspace default on the custom path).
+fn clean_mailbox_sig_field(
+    v: Option<String>,
+    max: usize,
+    label: &str,
+) -> Result<Option<String>, AppError> {
+    match v {
+        None => Ok(None),
+        Some(s) => {
+            let t = s.trim();
+            if t.chars().count() > max {
+                return Err(AppError::Validation(format!(
+                    "{label} is too long (the most is {max} characters)."
+                )));
+            }
+            Ok(Some(t.to_string()))
+        }
     }
 }
 

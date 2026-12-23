@@ -167,6 +167,11 @@ pub struct Resolved {
     pub signature: Signature,
     /// The legacy free-text column, appended after the five fields.
     pub legacy: Option<String>,
+    /// Per-address P.S. / P.P.S. (migration 314, `custom` only). Printed only when typed — never
+    /// inherited from the workspace default, so a library row's postscript cannot leak onto an
+    /// address that wrote its own.
+    pub ps: Option<String>,
+    pub pss: Option<String>,
 }
 
 impl Resolved {
@@ -175,13 +180,67 @@ impl Resolved {
     }
     /// True when there is nothing to add to a message.
     pub fn is_empty(&self) -> bool {
-        self.is_off() || (self.signature.is_blank() && self.legacy_is_blank())
+        self.is_off()
+            || (self.signature.is_blank()
+                && self.legacy_is_blank()
+                && self.ps_is_blank()
+                && self.pss_is_blank())
     }
     fn legacy_is_blank(&self) -> bool {
         self.legacy
             .as_deref()
             .map(|s| s.trim().is_empty())
             .unwrap_or(true)
+    }
+    fn ps_is_blank(&self) -> bool {
+        self.ps
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+    }
+    fn pss_is_blank(&self) -> bool {
+        self.pss
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+    }
+
+    /// The plain-text lines for this choice, postscripts included — what the text/plain part of the
+    /// message carries under the `--` line.
+    pub fn text_lines(&self) -> Vec<String> {
+        let mut out = self.signature.text_lines(self.legacy.as_deref());
+        if let Some(ps) = self.ps.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(format!("P.S. {ps}"));
+        }
+        if let Some(pss) = self.pss.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            out.push(format!("P.P.S. {pss}"));
+        }
+        out
+    }
+}
+
+/// Fill merge tokens in a per-address P.S. / P.P.S. and drop a label the author typed, so the block
+/// prints the bold label exactly once — the same treatment a Library row's own postscript gets in
+/// `signatures::render_one_with_vars`. Returns `None` when nothing would print.
+pub async fn render_mailbox_postscript(
+    db: &PgPool,
+    tenant_id: Uuid,
+    text: Option<&str>,
+    contact: Option<&crate::merge_tokens::ContactVars>,
+) -> Option<String> {
+    let raw = text?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let vars =
+        crate::merge_tokens::build_vars(db, tenant_id, contact, &serde_json::json!({})).await;
+    let (rendered, _unresolved) = crate::merge_tokens::render_html(raw, &vars.to_value());
+    let cleaned = crate::signatures::strip_ps_label(&rendered);
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
     }
 }
 
@@ -268,14 +327,42 @@ pub fn resolve(
             .map(|s| s.to_string())
     };
     Resolved {
-        mode: if mode == "custom" || mode == "off" {
+        // `library` is kept as its own state: the send path and the composer read it to look up the
+        // address's named Library row, and fall back to the workspace default if that row is gone.
+        mode: if matches!(mode, "custom" | "off" | "library") {
             mode.to_string()
         } else {
             "inherit".to_string()
         },
         signature,
         legacy,
+        ps: None,
+        pss: None,
     }
+}
+
+/// Resolve one mailbox's choice INCLUDING the two postscript lines (migration 314, kanban
+/// t_030e1845). P.S. / P.P.S. belong to the `custom` choice only and print only when typed, so they
+/// are attached here rather than inside [`resolve`].
+pub fn resolve_mailbox(
+    mode: &str,
+    own: &Signature,
+    legacy: Option<&str>,
+    own_ps: Option<&str>,
+    own_pss: Option<&str>,
+    workspace: &Signature,
+) -> Resolved {
+    let mut resolved = resolve(mode, own, legacy, workspace);
+    if resolved.mode == "custom" {
+        let pick = |v: Option<&str>| {
+            v.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        };
+        resolved.ps = pick(own_ps);
+        resolved.pss = pick(own_pss);
+    }
+    resolved
 }
 
 /// The size to draw a stored logo at, in CSS pixels.
@@ -324,8 +411,25 @@ pub fn html(
     logo: Option<LogoSrc>,
     rule_color: &str,
 ) -> String {
+    html_with_postscripts(sig, legacy, None, None, logo, rule_color)
+}
+
+/// The same block with the per-address P.S. / P.P.S. (migration 314, kanban t_030e1845) printed
+/// under the structured lines. `ps` / `pss` are PLAIN TEXT (merge tokens already filled, a typed
+/// "P.S." label already dropped) and are escaped here; `None` or blank prints nothing, which is what
+/// keeps an address that never typed a postscript byte-for-byte what it sent before.
+pub fn html_with_postscripts(
+    sig: &Signature,
+    legacy: Option<&str>,
+    ps: Option<&str>,
+    pss: Option<&str>,
+    logo: Option<LogoSrc>,
+    rule_color: &str,
+) -> String {
     let lines = sig.text_lines(legacy);
-    if lines.is_empty() && logo.is_none() {
+    let ps = ps.map(str::trim).filter(|s| !s.is_empty());
+    let pss = pss.map(str::trim).filter(|s| !s.is_empty());
+    if lines.is_empty() && logo.is_none() && ps.is_none() && pss.is_none() {
         return String::new();
     }
 
@@ -407,6 +511,20 @@ pub fn html(
             ));
         }
     }
+    // The two postscripts print under the lines, with the bold label the Library block uses so the
+    // same wording looks the same whichever choice produced it.
+    if let Some(p) = ps {
+        body.push_str(&format!(
+            "<div style=\"margin-top:8px;color:#374151\"><strong style=\"color:#111827\">P.S.</strong> {}</div>",
+            esc(p).replace('\n', "<br>")
+        ));
+    }
+    if let Some(p) = pss {
+        body.push_str(&format!(
+            "<div style=\"margin-top:4px;color:#374151\"><strong style=\"color:#111827\">P.P.S.</strong> {}</div>",
+            esc(p).replace('\n', "<br>")
+        ));
+    }
     let lines_html = if body.is_empty() {
         String::new()
     } else {
@@ -475,16 +593,20 @@ pub async fn get_signature(
     };
 
     let resolved = match &mailbox {
-        Some(m) => resolve(
+        Some(m) => resolve_mailbox(
             &m.mode,
             &m.signature,
             m.legacy.as_deref(),
+            m.ps_text.as_deref(),
+            m.pss_text.as_deref(),
             &workspace.signature,
         ),
         None => Resolved {
             mode: "inherit".into(),
             signature: workspace.signature.clone(),
             legacy: None,
+            ps: None,
+            pss: None,
         },
     };
 
@@ -494,11 +616,18 @@ pub async fn get_signature(
     // carrying a phone number the moment the Business Profile became the one record every token
     // reads: the composer would show an old number and the message would leave with the new one.
     // `custom` and `off` stay the person's explicit choice and keep the five fields / silence.
+    // `library` (kanban t_030e1845) shows the NAMED row this address picked, falling back to the
+    // workspace default when the row has been deleted — signatures::mailbox_row is the same lookup.
     let library_state = resolved.mode != "off" && resolved.mode != "custom";
     let mut library_html = String::new();
     let mut library_pick: Option<Value> = None;
     if library_state {
-        let row = crate::signatures::resolve_chain(&s.db, tenant_id, None, None)
+        let picked = if resolved.mode == "library" {
+            mailbox.as_ref().and_then(|m| m.signature_id)
+        } else {
+            None
+        };
+        let row = crate::signatures::mailbox_row(&s.db, tenant_id, picked)
             .await
             .map_err(AppError::Database)?;
         if let Some(row) = row {
@@ -522,9 +651,11 @@ pub async fn get_signature(
         (String::new(), "none")
     } else {
         (
-            html(
+            html_with_postscripts(
                 &resolved.signature,
                 resolved.legacy.as_deref(),
+                resolved.ps.as_deref(),
+                resolved.pss.as_deref(),
                 logo_src,
                 &workspace.rule_color,
             ),
@@ -539,7 +670,10 @@ pub async fn get_signature(
             "id": m.id,
             "email_address": m.email_address,
             "mode": resolved.mode,
+            "signature_id": m.signature_id,
             "own": m.signature,
+            "ps_text": m.ps_text,
+            "pss_text": m.pss_text,
         })),
         "workspace": workspace.signature,
         "resolved": resolved.signature,
@@ -559,6 +693,153 @@ pub async fn get_signature(
         } else {
             "This signature is added to every message from this address. Untick the box to leave it off one message."
         },
+    })))
+}
+
+/// `POST /api/private-email/signature/preview` — what the Inbox -> Mailboxes -> Edit chooser will
+/// print for a choice that has NOT been saved yet (migration 314, kanban t_030e1845).
+///
+/// Every branch calls the same renderer the send path calls — `signatures::mailbox_row` + `render_one`
+/// for a Library pick, `resolve_mailbox` + `html_with_postscripts` for the address's own fields —
+/// with the public logo URL instead of the `cid:` reference, so the preview cannot describe a block
+/// the mailer would not emit.
+#[derive(Debug, Deserialize)]
+pub struct MailboxPreviewBody {
+    /// inherit | library | custom | off
+    pub mode: String,
+    #[serde(default)]
+    pub signature_id: Option<Uuid>,
+    #[serde(default)]
+    pub full_name: Option<String>,
+    #[serde(default)]
+    pub job_title: Option<String>,
+    #[serde(default)]
+    pub company: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub ps_text: Option<String>,
+    #[serde(default)]
+    pub pss_text: Option<String>,
+    /// The address's legacy free-text `signature` column, which still prints after the five fields.
+    #[serde(default)]
+    pub legacy: Option<String>,
+}
+
+pub async fn preview_mailbox_signature(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(req): Json<MailboxPreviewBody>,
+) -> ApiResult<Json<Value>> {
+    let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let workspace = load_workspace(&s.db, tenant_id).await?;
+    let mode = req.mode.trim().to_ascii_lowercase();
+    if !matches!(mode.as_str(), "inherit" | "library" | "custom" | "off") {
+        return Err(AppError::Validation(
+            "Choose one of: the workspace default, a signature from the Library, one written for this address, or no signature."
+                .into(),
+        ));
+    }
+    let legacy = req
+        .legacy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if mode == "off" {
+        return Ok(Json(json!({
+            "mode": "off",
+            "source": "none",
+            "has_signature": false,
+            "html": "",
+            "detail": "This address sends with no signature at all — the old free-text wording is not printed either.",
+        })));
+    }
+
+    if mode != "custom" {
+        let picked = if mode == "library" {
+            req.signature_id
+        } else {
+            None
+        };
+        // `inherit` and `library` both read the Library; a named id that is not in THIS workspace is
+        // absent from the lookup (`mailbox_row` is tenant-scoped) and falls back to the default.
+        if let Some(row) = crate::signatures::mailbox_row(&s.db, tenant_id, picked)
+            .await
+            .map_err(AppError::Database)?
+        {
+            let logo = crate::signatures::url_logo(&s.db, tenant_id).await;
+            let rendered = crate::signatures::render_one(&s.db, tenant_id, &row, None, logo).await;
+            if !rendered.is_empty() {
+                return Ok(Json(json!({
+                    "mode": mode,
+                    "source": "library",
+                    "has_signature": true,
+                    "signature": {"id": row.id, "name": row.name, "is_default": row.is_default},
+                    "html": rendered.html,
+                    "detail": format!(
+                        "Every message from this address prints the Library signature \"{}\".",
+                        row.name
+                    ),
+                })));
+            }
+        }
+        // No Library row in this workspace — fall through to the workspace five fields, exactly as
+        // GET /signature should an address have no Library row to send with.
+    }
+
+    let own = Signature {
+        full_name: req.full_name.unwrap_or_default(),
+        job_title: req.job_title.unwrap_or_default(),
+        company: req.company.unwrap_or_default(),
+        phone: req.phone.unwrap_or_default(),
+        line: req.line.unwrap_or_default(),
+    };
+    let (ps, pss) = if mode == "custom" {
+        (
+            render_mailbox_postscript(&s.db, tenant_id, req.ps_text.as_deref(), None).await,
+            render_mailbox_postscript(&s.db, tenant_id, req.pss_text.as_deref(), None).await,
+        )
+    } else {
+        (None, None)
+    };
+    let resolved = resolve_mailbox(
+        &mode,
+        &own,
+        legacy,
+        ps.as_deref(),
+        pss.as_deref(),
+        &workspace.signature,
+    );
+    if resolved.is_empty() {
+        return Ok(Json(json!({
+            "mode": resolved.mode,
+            "source": "none",
+            "has_signature": false,
+            "html": "",
+            "detail": "No signature would print for this address yet.",
+        })));
+    }
+    let logo_src = preview_logo(&workspace, &resolved);
+    let html = html_with_postscripts(
+        &resolved.signature,
+        resolved.legacy.as_deref(),
+        resolved.ps.as_deref(),
+        resolved.pss.as_deref(),
+        logo_src,
+        &workspace.rule_color,
+    );
+    Ok(Json(json!({
+        "mode": resolved.mode,
+        "source": "fields",
+        "has_signature": !html.is_empty(),
+        "html": html,
+        "resolved": resolved.signature,
+        "ps_text": resolved.ps,
+        "pss_text": resolved.pss,
+        "detail": "A blank field uses the workspace value for that field. The P.S. and P.P.S. print only when typed.",
     })))
 }
 
@@ -592,15 +873,45 @@ pub async fn put_signature(
 ) -> ApiResult<Json<Value>> {
     let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let mode = req.mode.trim().to_lowercase();
-    if !matches!(mode.as_str(), "inherit" | "custom" | "off") {
+    if !matches!(mode.as_str(), "inherit" | "library" | "custom" | "off") {
         return Err(AppError::Validation(
-            "Choose one of: use the workspace signature, write one for this address, or no signature."
+            "Choose one of: use the workspace signature, a signature from the Library, write one for this address, or no signature."
                 .into(),
         ));
     }
     let addr = req.mailbox.trim();
     if addr.is_empty() {
         return Err(AppError::Validation("Which address is this for?".into()));
+    }
+
+    // ── `library` (kanban t_030e1845) ─────────────────────────────────────────────────────────────
+    // The named row is chosen on the Inbox -> Mailboxes -> Edit screen (PATCH /private-email/boxes/:id),
+    // which is the ONE writer of signature_id. This door only records "send from the Library" and
+    // touches no field, so the named_nothing guard below does not apply — an empty body here IS the
+    // whole request. A mailbox with no signature_id yet resolves to the workspace default.
+    if mode == "library" {
+        let updated: Option<(Uuid,)> = sqlx::query_as(
+            "UPDATE private_email_boxes
+                SET signature_mode = 'library', updated_at = NOW()
+              WHERE tenant_id = $1 AND email_address = $2
+              RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(addr)
+        .fetch_optional(&s.db)
+        .await?;
+        let Some((id,)) = updated else {
+            return Err(AppError::NotFound(
+                "That address is not one of this workspace's mailboxes.".into(),
+            ));
+        };
+        return Ok(Json(json!({
+            "saved": true,
+            "mailbox_id": id,
+            "mailbox": addr,
+            "mode": "library",
+            "detail": "Saved. This address uses the signature chosen for it from the Library.",
+        })));
     }
 
     // Guard before anything is written: a request that names no field at all is a mistake, not a request to
@@ -687,6 +998,8 @@ pub async fn get_workspace_signature(
         mode: "inherit".into(),
         signature: workspace.signature.clone(),
         legacy: None,
+        ps: None,
+        pss: None,
     };
     let logo_src = preview_logo(&workspace, &resolved);
     let html = if resolved.is_empty() {
@@ -805,6 +1118,10 @@ struct MailboxChoice {
     mode: String,
     signature: Signature,
     legacy: Option<String>,
+    /// The Library row this address picked (migration 314); only read when `mode = library`.
+    signature_id: Option<Uuid>,
+    ps_text: Option<String>,
+    pss_text: Option<String>,
 }
 
 async fn load_mailbox_choice(
@@ -813,9 +1130,10 @@ async fn load_mailbox_choice(
     address: &str,
 ) -> Result<MailboxChoice, AppError> {
     let row = sqlx::query(
-        "SELECT id, email_address, signature_mode,
+        "SELECT id, email_address, signature_mode, signature_id,
                 signature_full_name, signature_job_title, signature_company,
-                signature_phone, signature_line, signature
+                signature_phone, signature_line, signature,
+                signature_ps_text, signature_pss_text
            FROM private_email_boxes
           WHERE tenant_id = $1 AND email_address = $2",
     )
@@ -862,6 +1180,18 @@ async fn load_mailbox_choice(
                 .unwrap_or_default(),
         },
         legacy: row.try_get::<Option<String>, _>("signature").ok().flatten(),
+        signature_id: row
+            .try_get::<Option<Uuid>, _>("signature_id")
+            .ok()
+            .flatten(),
+        ps_text: row
+            .try_get::<Option<String>, _>("signature_ps_text")
+            .ok()
+            .flatten(),
+        pss_text: row
+            .try_get::<Option<String>, _>("signature_pss_text")
+            .ok()
+            .flatten(),
     })
 }
 
@@ -1033,5 +1363,71 @@ mod tests {
         assert!(h.contains("&lt;b&gt;"));
         assert!(h.contains("<br>second line"));
         assert!(!h.contains("<b>"));
+    }
+
+    #[test]
+    fn per_address_postscripts_print_only_for_custom_and_only_when_typed() {
+        let ws = Signature {
+            full_name: "Workspace Name".into(),
+            ..Default::default()
+        };
+        let own = Signature {
+            full_name: "Address Name".into(),
+            ..Default::default()
+        };
+        // custom: the address's own fields win and both postscripts print.
+        let c = resolve_mailbox(
+            "custom",
+            &own,
+            None,
+            Some("  Book a call  "),
+            Some("P.P.S. Reply STOP"),
+            &ws,
+        );
+        assert_eq!(c.signature.full_name, "Address Name");
+        assert_eq!(c.ps.as_deref(), Some("Book a call"));
+        // typed "P.P.S." prefix is dropped by render_mailbox_postscript, so raw trim here is fine.
+        assert_eq!(c.pss.as_deref(), Some("P.P.S. Reply STOP"));
+        let h = html_with_postscripts(
+            &c.signature,
+            None,
+            c.ps.as_deref(),
+            c.pss.as_deref(),
+            None,
+            "#4f46e5",
+        );
+        assert!(h.contains("<strong style=\"color:#111827\">P.S.</strong> Book a call"));
+        assert!(h.contains("<strong style=\"color:#111827\">P.P.S.</strong> P.P.S. Reply STOP"));
+
+        // inherit / library keep ONLY the workspace fields — the address's postscripts never leak in.
+        for mode in ["inherit", "library"] {
+            let r = resolve_mailbox(mode, &own, None, Some("Book a call"), Some("Nudge"), &ws);
+            assert_eq!(r.signature.full_name, "Workspace Name");
+            assert!(r.ps.is_none() && r.pss.is_none());
+        }
+        // custom with no typed postscript prints none — blank means nothing, not "inherit from workspace".
+        let blank = resolve_mailbox("custom", &own, None, None, Some("   "), &ws);
+        assert!(blank.ps.is_none() && blank.pss.is_none());
+        let plain = html_with_postscripts(&blank.signature, None, None, None, None, "#4f46e5");
+        assert!(!plain.contains("P.S."));
+        // off prints nothing at all, postscripts included.
+        let off = resolve_mailbox(
+            "off",
+            &own,
+            Some("legacy wording"),
+            Some("x"),
+            Some("y"),
+            &ws,
+        );
+        assert!(off.is_empty());
+        assert!(html_with_postscripts(
+            &off.signature,
+            off.legacy.as_deref(),
+            off.ps.as_deref(),
+            off.pss.as_deref(),
+            None,
+            "#4f46e5"
+        )
+        .is_empty());
     }
 }

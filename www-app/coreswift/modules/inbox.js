@@ -1639,26 +1639,142 @@ function peNewBoxPaint() {
 }
 
 // ── Private email: per-id mailbox + auto-reply actions ──────────────────────
+// Inbox -> Mailboxes -> Edit — the ONE place an address's signature is CHOSEN (kanban t_030e1845,
+// approved by David). Library -> Signatures stays the ONE place a signature is WRITTEN (text, P.S.,
+// P.P.S., logo). The dropdown has the four approved choices:
+//   Workspace default    the workspace's default Library signature (what every address did before)
+//   Choose from Library  any row of Library -> Signatures, with a server-rendered live preview
+//   Write one for this address  Name/Title/Company/Phone/Line + P.S. + P.P.S. + preview
+//   No signature         nothing is printed at all
+// Every preview comes from POST /private-email/signature/preview — the same renderer the send path
+// runs — so the pane can never describe a block the mailer would not emit. The legacy free-text
+// `signature` column is NOT touched here and still prints where it did before.
 function peEditBox(id) {
   const b = PE.boxes.filter(function (x) { return x.id === id; })[0];
   if (!b) { toast('Mailbox not found — reload the tab', 'error'); return; }
+  const mode0 = ['inherit', 'library', 'custom', 'off'].indexOf(b.signature_mode) >= 0 ? b.signature_mode : 'inherit';
+
+  function fld(id, label, val, ph) {
+    return '<div class="form-group"><label for="' + id + '">' + label + '</label>' +
+      '<input type="text" id="' + id + '" value="' + escapeHtmlAttr(val || '') + '" placeholder="' + escapeHtmlAttr(ph || '') + '" autocomplete="off"></div>';
+  }
+
   showModal('Mailbox ' + (b.email_address || ''),
-    '<div class="form-group"><label>Signature</label><textarea rows="4" id="peBoxSig">' + escapeHtml(b.signature || '') + '</textarea></div>' +
-    '<div class="form-group"><label>Forwarding</label><select id="peBoxFwd">' +
+    '<div class="form-group"><label for="peBoxSigMode">Signature for this address</label>' +
+      '<select id="peBoxSigMode">' +
+        '<option value="inherit">Workspace default</option>' +
+        '<option value="library">Choose from Library</option>' +
+        '<option value="custom">Write one for this address</option>' +
+        '<option value="off">No signature</option>' +
+      '</select>' +
+      '<span class="form-hint">Signatures themselves are written once in Library &rarr; Signatures (text, P.S., P.P.S., logo).</span></div>' +
+    '<div class="form-group" id="peBoxSigLibWrap" style="display:none">' +
+      '<label for="peBoxSigLib">Library signature</label><select id="peBoxSigLib"></select></div>' +
+    '<div id="peBoxSigOwnWrap" style="display:none">' +
+      fld('peBoxSigName', 'Name', b.signature_full_name, 'who the mail is from') +
+      fld('peBoxSigTitle', 'Title', b.signature_job_title, 'e.g. Publisher') +
+      fld('peBoxSigCompany', 'Company', b.signature_company, 'e.g. SwiftSoftware') +
+      fld('peBoxSigPhone', 'Phone', b.signature_phone, 'e.g. +1 305 555 0100') +
+      fld('peBoxSigLine', 'Line', b.signature_line, 'one short line under the details') +
+      fld('peBoxSigPs', 'P.S.', b.signature_ps_text, 'the call to action — prints only when typed') +
+      fld('peBoxSigPss', 'P.P.S.', b.signature_pss_text, 'a second, softer nudge — prints only when typed') +
+      '<span class="form-hint">A blank field uses the workspace value for that field. The P.S. and P.P.S. print only when typed.</span>' +
+    '</div>' +
+    '<div class="form-group"><label>Preview</label>' +
+      '<div id="peBoxSigPreview" style="border:1px solid var(--line);border-radius:8px;padding:12px;background:#fff">' +
+        '<span style="color:var(--muted);font-size:12px">Loading the signature…</span></div></div>' +
+    '<div class="form-group"><label for="peBoxFwd">Forwarding</label><select id="peBoxFwd">' +
       '<option value="on"' + (b.forwarding_enabled ? ' selected' : '') + '>On</option>' +
       '<option value="off"' + (b.forwarding_enabled ? '' : ' selected') + '>Off</option></select>' +
-    '<span class="form-hint">Signature is appended to outbound mail sent from this mailbox.</span></div>',
+    '<span class="form-hint">The signature is added to outbound mail from this mailbox at send time — editing a Library signature updates every address that uses it on the next send, and mail already sent is never rewritten.</span></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" id="peBoxSave">Save</button>');
+
+  const modeEl = document.getElementById('peBoxSigMode');
+  const libWrap = document.getElementById('peBoxSigLibWrap');
+  const libEl = document.getElementById('peBoxSigLib');
+  const ownWrap = document.getElementById('peBoxSigOwnWrap');
+  const prevEl = document.getElementById('peBoxSigPreview');
+  if (!modeEl || !libEl || !prevEl) return;
+
+  function val(id) { const el = document.getElementById(id); return el ? String(el.value || '') : ''; }
+  let seq = 0;
+  async function preview() {
+    const mine = ++seq;   // a slower answer for an earlier choice must never overwrite the latest
+    const m = modeEl.value;
+    const body = { mode: m, legacy: b.signature || '' };
+    if (m === 'library') body.signature_id = libEl.value || null;
+    if (m === 'custom') {
+      body.full_name = val('peBoxSigName'); body.job_title = val('peBoxSigTitle');
+      body.company = val('peBoxSigCompany'); body.phone = val('peBoxSigPhone');
+      body.line = val('peBoxSigLine'); body.ps_text = val('peBoxSigPs'); body.pss_text = val('peBoxSigPss');
+    }
+    try {
+      const d = await API.post('/private-email/signature/preview', body);
+      if (mine !== seq) return;
+      prevEl.innerHTML = (d && d.html)
+        ? d.html + '<div style="margin-top:10px;font-size:12px;color:var(--muted)">' + escapeHtml(d.detail || '') + '</div>'
+        : '<span style="color:var(--muted);font-size:12px">' + escapeHtml((d && d.detail) || 'Nothing would be added to messages from this address.') + '</span>';
+    } catch (e) {
+      if (mine !== seq) return;
+      prevEl.innerHTML = '<span style="color:var(--muted);font-size:12px">Could not draw the preview: ' + escapeHtml(e.message || 'unknown error') + '</span>';
+    }
+  }
+  function paint() {
+    const m = modeEl.value;
+    libWrap.style.display = m === 'library' ? '' : 'none';
+    ownWrap.style.display = m === 'custom' ? '' : 'none';
+    preview();
+  }
+
+  // The workspace's Library, default first (the endpoint orders it that way).
+  API.get('/signatures').then(function (d) {
+    const rows = (d && d.signatures) || [];
+    const def = rows.filter(function (r) { return r.is_default; })[0];
+    const opt = modeEl.querySelector('option[value="inherit"]');
+    if (opt) opt.textContent = def ? ('Workspace default — ' + def.name) : 'Workspace default';
+    if (!rows.length) {
+      libEl.innerHTML = '<option value="">No signatures in the Library yet — write one in Library &rarr; Signatures</option>';
+    } else {
+      libEl.innerHTML = rows.map(function (r) {
+        return '<option value="' + escapeHtmlAttr(r.id) + '">' + escapeHtml(r.name) + (r.is_default ? ' (default)' : '') + '</option>';
+      }).join('');
+      const pick = rows.filter(function (r) { return r.id === b.signature_id; })[0];
+      libEl.value = (pick || def || rows[0]).id;
+    }
+    modeEl.value = mode0;
+    paint();
+  }).catch(function (e) {
+    libEl.innerHTML = '<option value="">Could not load the Library: ' + escapeHtml(e.message || '') + '</option>';
+    modeEl.value = mode0;
+    paint();
+  });
+
+  modeEl.addEventListener('change', paint);
+  libEl.addEventListener('change', preview);
+  ['peBoxSigName', 'peBoxSigTitle', 'peBoxSigCompany', 'peBoxSigPhone', 'peBoxSigLine', 'peBoxSigPs', 'peBoxSigPss'].forEach(function (i) {
+    const el = document.getElementById(i);
+    if (el) el.addEventListener('input', preview);
+  });
+
   const s = document.getElementById('peBoxSave');
   if (!s) return;
   s.addEventListener('click', async function () {
     s.disabled = true;
     try {
-      await API.patch('/private-email/boxes/' + encodeURIComponent(id), {
-        signature: String(document.getElementById('peBoxSig').value || ''),
-        forwarding_enabled: String(document.getElementById('peBoxFwd').value) === 'on'
-      });
+      const m = modeEl.value;
+      const payload = { signature_mode: m, forwarding_enabled: val('peBoxFwd') === 'on' };
+      if (m === 'library' && libEl.value) payload.signature_id = libEl.value;
+      if (m === 'custom') {
+        payload.signature_full_name = val('peBoxSigName');
+        payload.signature_job_title = val('peBoxSigTitle');
+        payload.signature_company = val('peBoxSigCompany');
+        payload.signature_phone = val('peBoxSigPhone');
+        payload.signature_line = val('peBoxSigLine');
+        payload.signature_ps_text = val('peBoxSigPs');
+        payload.signature_pss_text = val('peBoxSigPss');
+      }
+      await API.patch('/private-email/boxes/' + encodeURIComponent(id), payload);
       closeModal(); toast('Mailbox updated', 'success'); await loadInboxTab();
     } catch (e) { toast('Could not save: ' + e.message, 'error'); s.disabled = false; }
   });

@@ -79,10 +79,17 @@ pub async fn deliver(
         // tokens allowed), so the composer appends whatever the workspace has pre-populated instead
         // of five fixed fields. Appended HERE, at send, never into the stored draft: changing the
         // default must not rewrite a message somebody already wrote.
-        // A mailbox set to `custom` keeps its own five fields, and `off` prints nothing — those two
-        // states are the person's explicit choice and the library does not override them.
+        // `inherit` (and an unnamed mailbox) sends the workspace default; `library` (migration 314,
+        // kanban t_030e1845) sends the NAMED row this address picked, and falls back to the workspace
+        // default when that row has since left the Library; `custom` keeps the address's own five
+        // fields (+ its own P.S. / P.P.S.) and `off` prints nothing at all.
         if mailbox.signature_mode != "off" && mailbox.signature_mode != "custom" {
-            if let Some(row) = crate::signatures::resolve_chain(db, tenant_id, None, None)
+            let picked = if mailbox.signature_mode == "library" {
+                mailbox.signature_id
+            } else {
+                None
+            };
+            if let Some(row) = crate::signatures::mailbox_row(db, tenant_id, picked)
                 .await
                 .map_err(AppError::Database)?
             {
@@ -139,10 +146,36 @@ pub async fn deliver(
                 phone: mailbox.signature_phone.clone().unwrap_or_default(),
                 line: mailbox.signature_line.clone().unwrap_or_default(),
             };
-            let resolved = super::signature::resolve(
+            let (ps, pss) = if mailbox.signature_mode == "custom" {
+                // P.S. / P.P.S. written for this address: merge tokens filled per recipient. Only
+                // the `custom` choice prints them — a library row carries its own.
+                let contact =
+                    crate::merge_tokens::ContactVars::load_by_email(db, tenant_id, to).await;
+                (
+                    super::signature::render_mailbox_postscript(
+                        db,
+                        tenant_id,
+                        mailbox.signature_ps_text.as_deref(),
+                        contact.as_ref(),
+                    )
+                    .await,
+                    super::signature::render_mailbox_postscript(
+                        db,
+                        tenant_id,
+                        mailbox.signature_pss_text.as_deref(),
+                        contact.as_ref(),
+                    )
+                    .await,
+                )
+            } else {
+                (None, None)
+            };
+            let resolved = super::signature::resolve_mailbox(
                 &mailbox.signature_mode,
                 &own,
                 mailbox.signature.as_deref(),
+                ps.as_deref(),
+                pss.as_deref(),
                 &workspace.signature,
             );
             if !resolved.is_empty() {
@@ -151,13 +184,15 @@ pub async fn deliver(
                     Some((src, logo)) => (Some(src), Some(logo.clone())),
                     None => (None, None),
                 };
-                body_html.push_str(&super::signature::html(
+                body_html.push_str(&super::signature::html_with_postscripts(
                     &resolved.signature,
                     resolved.legacy.as_deref(),
+                    resolved.ps.as_deref(),
+                    resolved.pss.as_deref(),
                     logo_src,
                     &workspace.rule_color,
                 ));
-                let lines = resolved.signature.text_lines(resolved.legacy.as_deref());
+                let lines = resolved.text_lines();
                 if !lines.is_empty() {
                     body_text = format!("{}\n\n--\n{}", body, lines.join("\n"));
                 }

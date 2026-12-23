@@ -215,6 +215,12 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/signature",
             axum::routing::get(signature::get_signature).put(signature::put_signature),
         )
+        // What the Mailboxes -> Edit chooser will print for a choice not saved yet (kanban
+        // t_030e1845): the same renderer the send path runs, with the public logo URL.
+        .route(
+            "/signature/preview",
+            axum::routing::post(signature::preview_mailbox_signature),
+        )
         .route(
             "/signature/workspace",
             axum::routing::get(signature::get_workspace_signature)
