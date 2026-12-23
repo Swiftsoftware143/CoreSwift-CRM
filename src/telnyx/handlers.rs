@@ -1235,9 +1235,11 @@ pub async fn list_numbers(
     let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
 
     let numbers = sqlx::query_as::<_, TelnyxNumber>(
+        // Only ATTACHED numbers: a detached (or released) row is history, not a number this
+        // workspace can send from or receive on (kanban t_5fe3ab07).
         "SELECT id, tenant_id, phone_number, friendly_name, provider, capabilities, is_active, telnyx_connection_id, created_at, updated_at
          FROM telnyx_numbers
-         WHERE tenant_id = $1
+         WHERE tenant_id = $1 AND is_active = true
          ORDER BY phone_number ASC"
     )
     .bind(tenant_id)

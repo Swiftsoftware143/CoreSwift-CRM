@@ -359,7 +359,12 @@ pub async fn update_config(
     };
 
     let mut derived_note: Option<String> = None;
-    if new_pk.is_empty() && !env_set {
+    // Never derive while the operator is CLEARING something: a cleared signing key stays cleared,
+    // and a cleared fleet key has nothing left to derive from (kanban t_5fe3ab07 — this arm used to
+    // re-store the account key right after `clear_public_key`, leaving inbound verification ON on a
+    // deployment whose operator had just turned it off).
+    let clearing = req.clear_public_key.unwrap_or(false) || req.clear_api_key.unwrap_or(false);
+    if new_pk.is_empty() && !env_set && !clearing {
         // A new fleet key was just saved (or one is stored and the signing key is still missing):
         // ask Telnyx for the account public key, so inbound verification comes up with no second
         // paste. Best effort — a failure is reported, the panel stays usable.
