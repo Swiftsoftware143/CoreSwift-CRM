@@ -2809,6 +2809,15 @@ on.</li>
 </ul>
 <p>The confirm before sending repeats those same numbers, so you cannot preview one audience and send to another. Delivery then goes through the ordinary mail pass: your universal footer, the one-click opt-out header, the suppression list and the mail pause all apply, because a broadcast only <em>queues</em> its messages &mdash; it does not have its own sender.</p>
 <p>For one person, do not use a broadcast: open the inbox and write to them there, where the thread belongs.</p>
+<h2 id="sender">Who the message is from &mdash; per sequence, per list</h2>
+<p>By default every message a workspace sends leaves as <em>one</em> sender identity: the workspace&rsquo;s own sending address and display name. A campaign or a list can now say otherwise, so a newsletter can leave as <em>David Giraudy, Publisher, Boca Luxe Ledger</em> from <code>david@bocaluxeledger.com</code> while another sequence goes out as <em>David Giraudy, Founder / Account Manager, ZaarHub</em> from <code>david@zaarhub.com</code>.</p>
+<ul>
+<li><strong>A campaign</strong>: open the campaign and use the <strong>Sender for this sequence</strong> card &mdash; type the <em>From name</em> and the <em>From address</em>, then <strong>Save sender</strong>. The badge below the fields says whether this sequence sends with its own sender or the workspace identity.</li>
+<li><strong>A list</strong>: on <strong>Lists</strong> each row has a <strong>Sender</strong> button. Fill it in once and every broadcast to that list sends as that name and address unless the broadcast names its own.</li>
+<li><strong>A broadcast</strong>: the Broadcast screen has <em>From name</em> and <em>From address</em> fields. Leave them empty and the list&rsquo;s own sender is used, then the workspace identity. &ldquo;Who would get this?&rdquo; says in one sentence which sender will be used before you press send.</li>
+</ul>
+<p>The From address has to sit on a domain the workspace has <strong>verified</strong> (Inbox &rarr; Email Domains &amp; Sending), or be one of its own mailboxes. Anything else is refused when you save, with the domain named &mdash; nothing is sent from an address the workspace does not own. A campaign sends from <code>mg.&lt;its domain&gt;</code>, the same subdomain its automation mail already uses; a broadcast sends from the domain itself.</p>
+<p>Two merge fields follow the audience so one signature can be reused everywhere: <code>{{list.name}}</code> is the list a broadcast is going to, and <code>{{publication}}</code> is the newsletter publication bound to that list (it falls back to the list&rsquo;s own name). A field with no value is reported on the preview, never quietly mailed as an empty space.</p>
 
 <h2 id="what-each-feature-needs">What each feature needs before it works</h2>
 <p>Nothing here fails silently. When a feature is missing something it needs, the screen says so in a sentence and offers the control beside it &mdash; create the missing list there, or pick one from what already exists. The same list appears in the inline guide (the <strong>&bull;</strong> on every screen) under <em>What this needs first</em>.</p>

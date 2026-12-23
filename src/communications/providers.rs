@@ -492,6 +492,7 @@ pub fn platform_send_config(
         smtp_tls: true,
         from_email: Some(mail.from.clone()),
         from_name: None,
+        refusal: None,
         whatsapp_phone_number_id: None,
         whatsapp_api_token: None,
     }
@@ -561,6 +562,11 @@ pub struct DeliveryConfig {
     pub smtp_tls: bool,
     pub from_email: Option<String>,
     pub from_name: Option<String>,
+    /// A REFUSAL decided while the config was being resolved, checked before any provider traffic
+    /// (kanban t_198daf74): a queued message whose own From address names a domain this workspace has
+    /// NOT verified is refused with the domain named, never silently re-sent from the workspace
+    /// identity. `None` = nothing to report, which is every ordinary message.
+    pub refusal: Option<String>,
     pub whatsapp_phone_number_id: Option<String>,
     pub whatsapp_api_token: Option<String>,
 }
@@ -733,6 +739,14 @@ pub fn address_cannot_receive(to: &str) -> Option<String> {
 /// `mail_class` is chosen by the CALLER because only the caller knows whether it is sending a
 /// receipt, a notification or a campaign.
 pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) -> DeliveryOutcome {
+    // ── A SENDER IDENTITY THAT CANNOT BE HONOURED (kanban t_198daf74) ─────────────────────────────
+    // A campaign or list may name its own From address. When that address sits on a domain this
+    // workspace has NOT verified, the send path refuses HERE, naming the domain — it never quietly
+    // falls back to the workspace identity, which would mail a stranger from an address the operator
+    // did not choose. Checked before the channel arm so both email and sms rows carry the same reason.
+    if let Some(reason) = cfg.refusal.as_deref() {
+        return DeliveryOutcome::permanent(reason.to_string());
+    }
     if cfg.channel.as_str() != "email" {
         return match cfg.channel.as_str() {
             "sms" => {
@@ -1017,6 +1031,15 @@ fn unsubscribe_from_headers(headers: &[(String, String)]) -> Option<String> {
         .filter(|url| !url.is_empty())
 }
 
+/// The `from` form parameter one Mailgun delivery carries: the header the recipient's client shows.
+///
+/// One function, so the bytes the provider RECEIVES (`params["from"] = "Name <addr>"`) are the bytes
+/// a unit test can pin and the bytes the campaign/broadcast preview reports (kanban t_198daf74).
+pub fn mailgun_from_param(cfg: &DeliveryConfig) -> String {
+    let from = cfg.from_email.as_deref().unwrap_or("noreply@crm-swift.com");
+    crate::sender_identity::from_header(from, cfg.from_name.as_deref())
+}
+
 /// Send email through the transport resolved in `load_delivery_config` — the workspace's own
 /// Mailgun domain/key, or the platform's. The URL is resolved once, at config time, so this
 /// function cannot disagree with the transport the caller reported.
@@ -1046,23 +1069,12 @@ async fn deliver_via_mailgun(
         .clone()
         .unwrap_or_else(|| url.split("/v3/").nth(1).unwrap_or("").to_string());
 
-    // On the platform transport `from_email` is already EMAIL_FROM (set in load_delivery_config);
-    // the tenant's own identity rides along as Reply-To so replies still reach the workspace.
-    let from = cfg.from_email.as_deref().unwrap_or("noreply@crm-swift.com");
     // WHITE-LABEL (David, 2026-11-30: no vendor trace on a client-facing surface; the tenant's
     // display name is the identity). A bare address renders in a mail client as the address alone,
-    // so the workspace's own name is composed in front of it when the caller supplied one. The
-    // address is untouched — only the display name is added, and a header that already carries a
-    // display name is left exactly as it was.
-    let from_header = match cfg
-        .from_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|n| !n.is_empty() && !n.contains('\r') && !n.contains('\n'))
-    {
-        Some(name) if !from.contains('<') => format!("{name} <{from}>"),
-        _ => from.to_string(),
-    };
+    // so the display name is composed in front of it when the config carries one — the workspace's
+    // own name, or the campaign/list choice (kanban t_198daf74) — and the header that goes to the
+    // provider is the ONE function the screen preview and the unit tests read.
+    let from_header = mailgun_from_param(cfg);
 
     let mut params = std::collections::HashMap::new();
     params.insert("from", from_header.as_str());
@@ -1695,7 +1707,7 @@ pub async fn load_delivery_config(
         None
     };
 
-    DeliveryConfig {
+    let mut cfg = DeliveryConfig {
         tenant_id,
         msg_id,
         channel: channel.to_string(),
@@ -1725,6 +1737,120 @@ pub async fn load_delivery_config(
         smtp_tls: true,
         from_email: resolved.from,
         from_name: field("from_name").or(branding_from_name),
+        refusal: None,
+    };
+
+    // ── THE MESSAGE'S OWN FROM IDENTITY (kanban t_198daf74) ─────────────────────────────────────────
+    // A campaign or a list may send as its own address and display name. The SNAPSHOT written when
+    // the row was queued is the only input, so editing the campaign later cannot rewrite a message
+    // already in flight. No snapshot = the config above, byte-for-byte what every existing row gets.
+    let ov = crate::sender_identity::snapshot(db, tenant_id, msg_id).await;
+    if !ov.is_empty() {
+        if ov.from_address.is_some() {
+            apply_named_sender(db, &mut cfg, NamedLane::Domain, &ov).await;
+        } else if let Some(name) = ov.from_name.as_deref() {
+            // A NAME with no address keeps the workspace address and only takes the display name.
+            cfg.from_name = Some(name.to_string());
+        }
+    }
+    cfg
+}
+
+/// Which sending domain a NAMED sender's lane is built on (kanban t_198daf74).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedLane {
+    /// An ordinary message (broadcast / list mail): the verified domain the address sits on.
+    Domain,
+    /// The automation lane (campaigns, automations): `mg.<the domain the address sits on>`.
+    AutomationSubdomain,
+}
+
+/// Re-point an already-resolved config at the From identity the MESSAGE ITSELF named — the message's
+/// own campaign/list choice, never the workspace's.
+///
+/// The named domain must be a VERIFIED sending domain of this workspace; when it is not, the config
+/// is left carrying a `refusal` that NAMES the domain (see [`DeliveryConfig::refusal`]), so `deliver`
+/// refuses before any provider traffic instead of silently mailing from the workspace identity.
+/// Credentials are never invented: the workspace's own relay for that domain when it brought one, else
+/// its Mailgun key for that domain, else the account-wide Mailgun key (the same ladder the automation
+/// lane already resolves), else a refusal that says which domain lacks a key.
+async fn apply_named_sender(
+    db: &PgPool,
+    cfg: &mut DeliveryConfig,
+    lane: NamedLane,
+    ov: &crate::sender_identity::SenderChoice,
+) {
+    let Some(addr) = ov.from_address.as_deref() else {
+        return;
+    };
+    let tenant_id = cfg.tenant_id;
+    let Some(base) = crate::sender_identity::address_domain(addr) else {
+        cfg.refusal = Some(format!(
+            "The sender address '{addr}' cannot be used: it is not a usable email address. Nothing was sent."
+        ));
+        return;
+    };
+    if !crate::sender_identity::domain_verified(db, tenant_id, &base).await {
+        cfg.refusal = Some(format!(
+            "This message was queued to send as {addr}, but the domain {base} is not a verified \
+             sending domain on this workspace. Nothing was sent — verify {base} in Inbox -> Email \
+             Domains & Sending, or clear the campaign/list sender."
+        ));
+        return;
+    }
+
+    let sending = match lane {
+        NamedLane::Domain => base.clone(),
+        NamedLane::AutomationSubdomain => automation_subdomain(&base),
+    };
+    // The identity is REPLACED WHOLE: the chosen address and the chosen name. A name that was not
+    // chosen is deliberately not filled from the workspace, which would compose a third identity
+    // ("ZaarHub <david@city.com>") nobody asked for.
+    cfg.from_email = Some(addr.to_string());
+    cfg.from_name = ov.from_name.clone();
+    cfg.mailgun_domain = Some(sending.clone());
+    cfg.byok_source = Some(ByokSource::PrivateEmail.as_str());
+    cfg.transport = TransportSource::Tenant;
+
+    // The workspace's own relay for this domain wins when it brought one (kanban B208).
+    if let Some(own) = own_smtp_lane(db, tenant_id, &base).await {
+        cfg.email_provider = "smtp_relay".to_string();
+        cfg.mailgun_url = None;
+        cfg.mailgun_api_key = None;
+        cfg.smtp_host = Some(own.host);
+        cfg.smtp_port = own.port;
+        cfg.smtp_username = own.username;
+        cfg.smtp_password = own.password;
+        cfg.smtp_tls = own.tls;
+        return;
+    }
+
+    let key = match mailgun_key_for_domain(db, tenant_id, &base).await {
+        Some(k) => Some(k),
+        None => private_mailgun_byok(db, tenant_id)
+            .await
+            .map(|b| (b.api_key, b.region.unwrap_or_else(|| "us".to_string()))),
+    };
+    cfg.email_provider = "mailgun".to_string();
+    cfg.smtp_host = None;
+    cfg.smtp_port = None;
+    cfg.smtp_username = None;
+    cfg.smtp_password = None;
+    match key {
+        Some((api_key, region)) => {
+            cfg.mailgun_url = Some(mailgun_endpoint(&sending, Some(&region)));
+            cfg.mailgun_api_key = Some(api_key);
+            cfg.transport = TransportSource::Tenant;
+        }
+        None => {
+            cfg.mailgun_url = Some(mailgun_endpoint(&sending, Some("us")));
+            cfg.mailgun_api_key = None;
+            cfg.transport = TransportSource::None;
+            cfg.refusal = Some(format!(
+                "This message was queued to send as {addr}, but no Mailgun key is stored for the \
+                 sending domain {base}. Nothing was sent."
+            ));
+        }
     }
 }
 
@@ -1938,7 +2064,7 @@ pub async fn load_automation_delivery_config(
     // and this lane sends through THAT. Read before the Mailgun ladder so an account holding both
     // does what its configuration says, and fall through silently when it holds neither.
     if let Some(own) = own_smtp_lane(db, tenant_id, &base_domain).await {
-        return DeliveryConfig {
+        let mut cfg = DeliveryConfig {
             tenant_id,
             msg_id,
             channel: "email".to_string(),
@@ -1963,9 +2089,21 @@ pub async fn load_automation_delivery_config(
             smtp_tls: own.tls,
             from_email: Some(own.from_email),
             from_name: None,
+            refusal: None,
             whatsapp_phone_number_id: None,
             whatsapp_api_token: None,
         };
+        // A campaign's own From identity (kanban t_198daf74): its domain becomes the lane's base, so
+        // the sending domain is `mg.<that domain>` and the From is the address the campaign named.
+        let ov = crate::sender_identity::snapshot(db, tenant_id, msg_id).await;
+        if !ov.is_empty() {
+            if ov.from_address.is_some() {
+                apply_named_sender(db, &mut cfg, NamedLane::AutomationSubdomain, &ov).await;
+            } else if let Some(name) = ov.from_name.as_deref() {
+                cfg.from_name = Some(name.to_string());
+            }
+        }
+        return cfg;
     }
 
     let (transport, url, api_key, byok_source) = match key {
@@ -1986,7 +2124,7 @@ pub async fn load_automation_delivery_config(
         ),
     };
 
-    DeliveryConfig {
+    let mut cfg = DeliveryConfig {
         tenant_id,
         msg_id,
         channel: "email".to_string(),
@@ -2011,9 +2149,20 @@ pub async fn load_automation_delivery_config(
         smtp_tls: true,
         from_email: Some(format!("noreply@{automation_domain}")),
         from_name: None,
+        refusal: None,
         whatsapp_phone_number_id: None,
         whatsapp_api_token: None,
+    };
+    // A campaign's own From identity (kanban t_198daf74), the same rule as the relay arm above.
+    let ov = crate::sender_identity::snapshot(db, tenant_id, msg_id).await;
+    if !ov.is_empty() {
+        if ov.from_address.is_some() {
+            apply_named_sender(db, &mut cfg, NamedLane::AutomationSubdomain, &ov).await;
+        } else if let Some(name) = ov.from_name.as_deref() {
+            cfg.from_name = Some(name.to_string());
+        }
     }
+    cfg
 }
 
 /// What recording one attempt did to the row.
@@ -2227,9 +2376,27 @@ mod tests {
             smtp_tls: true,
             from_email: None,
             from_name: None,
+            refusal: None,
             whatsapp_phone_number_id: None,
             whatsapp_api_token: None,
         }
+    }
+
+    /// kanban t_198daf74 — the `from` parameter the provider actually receives, for a campaign or a
+    /// list that named its own sender. Pinned as a string because this is the exact value that lands
+    /// in `params["from"]` on the Mailgun form.
+    #[test]
+    fn the_mailgun_from_parameter_carries_the_named_sender() {
+        let mut cfg = email_cfg("dana@example.invalid");
+        cfg.from_email = Some("david@bocaluxeledger.com".to_string());
+        cfg.from_name = Some("David Giraudy, Publisher, Boca Luxe Ledger".to_string());
+        assert_eq!(
+            mailgun_from_param(&cfg),
+            "David Giraudy, Publisher, Boca Luxe Ledger <david@bocaluxeledger.com>"
+        );
+        // No display name: the bare address, exactly as an ordinary workspace message.
+        cfg.from_name = None;
+        assert_eq!(mailgun_from_param(&cfg), "david@bocaluxeledger.com");
     }
 
     /// kanban t_ac5aac89 — the ownership question layer 2 asks is "does this workspace hold the

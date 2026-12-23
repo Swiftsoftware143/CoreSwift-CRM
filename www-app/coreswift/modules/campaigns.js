@@ -240,6 +240,21 @@ async function cmDetails(id) {
       '</div>' +
       '<div class="badge ' + (camp.signature_id ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
         (camp.signature_id ? 'This sequence carries its own signature' : 'This sequence uses the workspace default') + '</div>', '');
+    // ── THE SEQUENCE'S SENDER (kanban t_198daf74; David's sender ruling 2026-12-22) ──────────────
+    // The From name and From address every email in THIS sequence leaves as — "David Giraudy,
+    // Publisher, Boca Luxe Ledger" from david@<newsletter domain>. Empty sends as the workspace
+    // identity. The address must sit on a domain the workspace has verified.
+    h += '<br>' + card('📇 Sender for this sequence',
+      '<p class="config-desc" style="margin:0 0 10px">What recipients see in their inbox as the sender. Leave both empty to send as the workspace identity; fill them in and only this sequence sends as that name and address.</p>' +
+      '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
+        '<div style="flex:1;min-width:240px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">From name</label>' +
+        '<input type="text" id="cmFromName" placeholder="David Giraudy, Publisher, Boca Luxe Ledger" value="' + escapeHtml(camp.from_name || '') + '"></div>' +
+        '<div style="flex:1;min-width:240px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">From address</label>' +
+        '<input type="text" id="cmFromAddr" placeholder="david@yourdomain.com" value="' + escapeHtml(camp.from_address || '') + '"></div>' +
+        '<button class="btn btn-secondary btn-sm" onclick="cmSaveSender(\'' + id + '\')">Save sender</button>' +
+      '</div>' +
+      '<div class="badge ' + ((camp.from_address || camp.from_name) ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
+        ((camp.from_address || camp.from_name) ? 'This sequence sends with its own sender' : 'This sequence sends as the workspace identity') + '</div>', '');
     // ── THE BOOKING CHAIN (kanban t_7ddbd0c4) ───────────────────────────────────────────────────
     // Three separate questions, so three separate switches: does a booking END this sequence, does
     // a booking START one, and does a recorded no-show offer a re-book. Each is a plain checkbox
@@ -337,6 +352,18 @@ async function cmSaveSignature(cid) {
   try {
     await API.patch('/campaigns/' + cid, { signature_id: val });
     toast(val ? 'Signature saved for this sequence' : 'This sequence uses the workspace default', 'success');
+    cmDetails(cid);
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+// Saving the sequence's own sender (kanban t_198daf74). Both empty clears back to the workspace
+// identity; the address is validated on the server, so an unverified domain comes back as the
+// reason in the toast and nothing is saved.
+async function cmSaveSender(cid) {
+  const name = ((document.getElementById('cmFromName') || {}).value || '').trim();
+  const addr = ((document.getElementById('cmFromAddr') || {}).value || '').trim();
+  try {
+    await API.patch('/campaigns/' + cid, { from_address: addr, from_name: name });
+    toast((addr || name) ? 'Sender saved for this sequence' : 'This sequence sends as the workspace identity', 'success');
     cmDetails(cid);
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }

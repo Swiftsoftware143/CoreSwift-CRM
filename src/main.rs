@@ -118,6 +118,7 @@ pub mod sales_linkage;
 pub mod scoring;
 pub mod secret_box;
 pub mod security;
+pub mod sender_identity;
 pub mod sequence_events;
 pub mod signatures;
 pub mod sql_json;

@@ -45,6 +45,13 @@ window.bcLoad = async function () {
         '<div id="bcSigNote" class="muted" style="font-size:12px;margin-top:4px"></div>' +
         '<iframe id="bcSigPreview" sandbox="" style="display:none;width:100%;height:150px;border:1px solid var(--border,#333);border-radius:8px;background:#fff;margin-top:6px"></iframe>' +
       '</div>' +
+      // THE SENDER (kanban t_198daf74): what recipients see as the From. Both empty = the list's own
+      // sender when the audience is a list, else the workspace identity — the server resolves it and
+      // reports which one it used under the buttons.
+      '<div class="form-group"><label>From name</label>' +
+        '<input id="bcFromName" type="text" placeholder="Leave empty for the list or workspace sender — e.g. David Giraudy, Publisher, Boca Luxe Ledger"></div>' +
+      '<div class="form-group"><label>From address</label>' +
+        '<input id="bcFromAddr" type="text" placeholder="Leave empty for the list or workspace sender — e.g. david@yourdomain.com"></div>' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
         '<button class="btn btn-secondary btn-sm" onclick="bcPreview()">Who would get this?</button>' +
         '<button class="btn btn-primary btn-sm" onclick="bcSend()">Send it now</button>' +
@@ -113,7 +120,24 @@ function bcAudience() {
     : { list_id: (document.getElementById('bcList') || {}).value };
   // '' means "let the backend resolve the workspace default" — never send an empty id.
   if (sig) base.signature_id = sig;
+  const fromName = ((document.getElementById('bcFromName') || {}).value || '').trim();
+  const fromAddr = ((document.getElementById('bcFromAddr') || {}).value || '').trim();
+  // Empty = let the server inherit the list's own sender, then the workspace identity.
+  if (fromName) base.from_name = fromName;
+  if (fromAddr) base.from_address = fromAddr;
   return base;
+}
+
+// The resolved From identity in one sentence (kanban t_198daf74), so the operator sees the sender
+// the server will actually use before pressing send.
+function bcSenderLine(sd) {
+  if (!sd) return '';
+  const who = sd.from_address
+    ? (sd.from_name ? sd.from_name + ' <' + sd.from_address + '>' : sd.from_address)
+    : null;
+  const src = sd.source === 'list' ? ' (the list\'s own sender)'
+    : sd.source === 'request' ? ' (set here)' : '';
+  return who ? ' Sending as ' + who + src + '.' : ' Sending as the workspace identity.';
 }
 
 window.bcPreview = async function () {
@@ -124,7 +148,7 @@ window.bcPreview = async function () {
       body: (document.getElementById('bcBody') || {}).value || 'preview'
     }));
     out.textContent = 'Would send to ' + d.would_send + '. Left out: ' + d.no_address + ' with no address, '
-      + d.suppressed + ' opted out, ' + d.duplicate_addresses + ' duplicate address(es).';
+      + d.suppressed + ' opted out, ' + d.duplicate_addresses + ' duplicate address(es).' + bcSenderLine(d.sender);
   } catch (e) { out.textContent = 'Could not check: ' + e.message; }
 };
 
@@ -139,7 +163,7 @@ window.bcSend = async function () {
     + who.no_address + ' have no address, ' + who.suppressed + ' have opted out — they will not be mailed.')) return;
   try {
     const r = await API.post('/broadcasts', Object.assign(bcAudience(), { subject: subject, body: body, send: true }));
-    out.textContent = 'Queued ' + r.queued + '. Left out: ' + r.no_address + ' no address, ' + r.suppressed + ' opted out.';
+    out.textContent = 'Queued ' + r.queued + '. Left out: ' + r.no_address + ' no address, ' + r.suppressed + ' opted out.' + bcSenderLine(r.sender);
     toast('Queued ' + r.queued + ' message(s).', 'success');
   } catch (e) { out.textContent = 'Could not send: ' + e.message; toast('Could not send: ' + e.message, 'error'); }
 };

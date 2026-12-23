@@ -55,6 +55,128 @@ pub struct BroadcastRequest {
     /// workspace falls back rather than failing the send.
     #[serde(default)]
     pub signature_id: Option<Uuid>,
+    /// The From address THIS broadcast sends as (kanban t_198daf74). Omitted = the list's own saved
+    /// sender when the audience is a list, else the workspace identity. Must sit on a verified sending
+    /// domain of this workspace (or be one of its mailboxes), else the request is refused 4xx naming
+    /// the domain.
+    #[serde(default)]
+    pub from_address: Option<String>,
+    /// The From display name ("David Giraudy, Publisher, Boca Luxe Ledger"). Omitted = the list's.
+    #[serde(default)]
+    pub from_name: Option<String>,
+}
+
+/// The From identity ONE broadcast sends as, plus the audience's own names for the merge tokens
+/// (kanban t_198daf74).
+struct BroadcastSender {
+    choice: crate::sender_identity::SenderChoice,
+    /// `{{list.name}}` — the list's own name, when the audience carries one.
+    list_name: Option<String>,
+    /// `{{publication}}` — the newsletter publication bound to that list, else its own name.
+    publication: Option<String>,
+    /// `request` | `list` | `workspace` — what the screen badges.
+    source: &'static str,
+}
+
+/// Resolve the sender + audience names for one broadcast request: the REQUEST's own From choice, else
+/// the LIST's saved sender, else the workspace identity — the same chain shape as the signature pick.
+/// Both halves go through the ONE writer validator (`sender_identity::clean_address`), so an
+/// unverified domain is a 4xx that NAMES the domain, before anything is queued.
+async fn broadcast_sender(
+    s: &AppState,
+    t: Uuid,
+    r: &BroadcastRequest,
+) -> Result<BroadcastSender, AppError> {
+    let list: Option<(String, Option<String>, Option<String>)> =
+        match r.audience.list_id {
+            Some(id) => sqlx::query_as(
+                "SELECT name, from_address, from_name FROM lists WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(t)
+            .fetch_optional(&s.db)
+            .await?,
+            None => None,
+        };
+    let (list_name, list_address, list_from_name) = match list {
+        Some((n, a, f)) => (Some(n), a, f),
+        None => (None, None, None),
+    };
+    let from_address = match r.from_address.as_deref().or(list_address.as_deref()) {
+        Some(raw) => crate::sender_identity::clean_address(&s.db, t, raw).await?,
+        None => None,
+    };
+    let from_name = match r.from_name.as_deref().or(list_from_name.as_deref()) {
+        Some(raw) => {
+            let cleaned = crate::sender_identity::clean_name(raw)?;
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            }
+        }
+        None => None,
+    };
+    // {{publication}} is the newsletter publication bound to this list (`newsletter_public_lists`);
+    // a list with no newsletter row falls back to its own name, so one Publisher signature still
+    // names the audience it is going to.
+    let publication = match (&list_name, r.audience.list_id) {
+        (Some(n), Some(id)) => {
+            let p: Option<String> = sqlx::query_scalar(
+                "SELECT publication FROM newsletter_public_lists                   WHERE tenant_id = $1 AND list_id = $2 AND disabled_at IS NULL",
+            )
+            .bind(t)
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await?;
+            Some(
+                p.map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| n.clone()),
+            )
+        }
+        _ => None,
+    };
+    let request_named = r.from_address.is_some() || r.from_name.is_some();
+    let list_named = list_address.is_some() || list_from_name.is_some();
+    let source = if request_named {
+        "request"
+    } else if list_named {
+        "list"
+    } else {
+        "workspace"
+    };
+    Ok(BroadcastSender {
+        choice: crate::sender_identity::SenderChoice {
+            from_address,
+            from_name,
+        },
+        list_name,
+        publication,
+        source,
+    })
+}
+
+/// The extra merge variables one broadcast carries beside the Business Profile: the list's own name
+/// and its publication (kanban t_198daf74).
+fn sender_vars(sender: &BroadcastSender) -> Value {
+    let mut extra = serde_json::Map::new();
+    if let Some(name) = &sender.list_name {
+        extra.insert("list.name".to_string(), json!(name));
+    }
+    if let Some(pubn) = &sender.publication {
+        extra.insert("publication".to_string(), json!(pubn));
+    }
+    Value::Object(extra)
+}
+
+/// The From identity as the screen reports it.
+fn sender_json(sender: &BroadcastSender) -> Value {
+    json!({
+        "from_address": sender.choice.from_address,
+        "from_name": sender.choice.from_name,
+        "source": sender.source,
+    })
 }
 
 /// One resolved audience, with the reasons people were left out.
@@ -256,8 +378,10 @@ pub async fn preview(
         Value::Null
     };
     // What the message will actually say: the body rendered against the Business Profile (the ONE
-    // source of business/contact tokens) and the signature the chain resolves to.
-    let vars = crate::merge_tokens::build_vars(&s.db, t, None, &json!({})).await;
+    // source of business/contact tokens) and the signature the chain resolves to. `{{list.name}}` and
+    // `{{publication}}` come from the audience itself (kanban t_198daf74).
+    let sender = broadcast_sender(&s, t, &r).await?;
+    let vars = crate::merge_tokens::build_vars(&s.db, t, None, &sender_vars(&sender)).await;
     let value = vars.to_value();
     let (rendered_body, unresolved) = crate::merge_tokens::render(&r.body, &value);
     let sig_row = crate::signatures::resolve_chain(&s.db, t, None, r.signature_id)
@@ -279,6 +403,9 @@ pub async fn preview(
     Ok(Json(json!({
         "would_send": res.recipients.len(),
         "signature": signature,
+        // The From identity this broadcast would send as (kanban t_198daf74): the same resolution the
+        // queue writes into `outbound_messages.from_address/from_name`.
+        "sender": sender_json(&sender),
         "rendered_body": rendered_body,
         "unresolved_tokens": unresolved,
         "no_address": res.no_address,
@@ -328,7 +455,8 @@ pub async fn send(
     // The body and the signature are rendered PER RECIPIENT so `{{contact.first_name}}` is that
     // person and `{{business.phone}}` is the ONE Business Profile number. The business half is built
     // once; only the contact keys change inside the loop.
-    let base_vars = crate::merge_tokens::build_vars(&s.db, t, None, &json!({})).await;
+    let sender = broadcast_sender(&s, t, &r).await?;
+    let base_vars = crate::merge_tokens::build_vars(&s.db, t, None, &sender_vars(&sender)).await;
     let base = base_vars.to_value();
     let sig_row = crate::signatures::resolve_chain(&s.db, t, None, r.signature_id)
         .await
@@ -398,8 +526,9 @@ pub async fn send(
         // door — campaigns, communications, email, automation — inserts 'queued').
         sqlx::query(
             r#"INSERT INTO outbound_messages
-                   (tenant_id, contact_id, channel, to_address, subject, body, status, is_html)
-               VALUES ($1, $2, 'email', $3, $4, $5, 'queued', $6)"#,
+                   (tenant_id, contact_id, channel, to_address, subject, body, status, is_html,
+                    from_address, from_name)
+               VALUES ($1, $2, 'email', $3, $4, $5, 'queued', $6, $7, $8)"#,
         )
         .bind(t)
         .bind(contact_id)
@@ -407,6 +536,10 @@ pub async fn send(
         .bind(&subject_r)
         .bind(&final_body)
         .bind(is_html)
+        // THE FROM IDENTITY EACH MESSAGE CARRIES (kanban t_198daf74), snapshotted per recipient so a
+        // later edit of the list's sender cannot rewrite mail already in the queue. NULL = workspace.
+        .bind(sender.choice.from_address.as_deref())
+        .bind(sender.choice.from_name.as_deref())
         .execute(&s.db)
         .await
         .map_err(AppError::Database)?;
@@ -426,6 +559,7 @@ pub async fn send(
             Some(row) => json!({"id": row.id, "name": row.name}),
             None => Value::Null,
         },
+        "sender": sender_json(&sender),
         "unresolved_tokens": unresolved_all,
         // Stated, because the queue is not the inbox: the worker delivers these, applying the suppression
         // list, the footer, the unsubscribe headers and the platform mail pause.

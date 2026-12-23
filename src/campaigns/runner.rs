@@ -59,6 +59,10 @@ struct DueEnrolment {
     phase: String,
     /// The booked slot, when a step's delay is counted from it (`delay_anchor = 'booking_start'`).
     anchor_at: Option<DateTime<Utc>>,
+    /// The campaign's own From identity (kanban t_198daf74). NULL = the workspace identity; the values
+    /// are SNAPSHOTTED onto the outbound row, which is what the mailer reads.
+    campaign_from_address: Option<String>,
+    campaign_from_name: Option<String>,
 }
 
 /// What one tick did — returned so the caller can log a real number rather than a guess.
@@ -102,9 +106,12 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         Option<String>,
         String,
         Option<DateTime<Utc>>,
+        Option<String>,
+        Option<String>,
     )>(
         "SELECT e.id, e.campaign_id, c.tenant_id, c.name, e.entity_type, e.entity_id, e.current_step,
-                e.branch_from_step, c.review_url, e.phase, e.anchor_at
+                e.branch_from_step, c.review_url, e.phase, e.anchor_at,
+                c.from_address, c.from_name
            FROM email_campaign_enrollments e
            JOIN email_campaigns c ON c.id = e.campaign_id
           WHERE e.status = 'active'
@@ -131,6 +138,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             review_url,
             phase,
             anchor_at,
+            campaign_from_address,
+            campaign_from_name,
         )| DueEnrolment {
             enrolment_id,
             campaign_id,
@@ -143,6 +152,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             review_url,
             phase,
             anchor_at,
+            campaign_from_address,
+            campaign_from_name,
         },
     )
     .collect::<Vec<_>>();
@@ -483,8 +494,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         let _ = sqlx::query(
             "INSERT INTO outbound_messages
                 (id, tenant_id, contact_id, channel, to_address, subject, body, status,
-                 automation_domain, template_data)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9)",
+                 automation_domain, template_data, from_address, from_name)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', $8, $9, $10, $11)",
         )
         .bind(msg_id)
         .bind(d.tenant_id)
@@ -505,6 +516,19 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             "step_order": step_order,
             "channel": if is_sms { "sms" } else { "email" },
         }) as Value)
+        // THE CAMPAIGN'S OWN SENDER, SNAPSHOTTED (kanban t_198daf74). The mailer reads these two
+        // columns, so editing the campaign after the row was queued cannot rewrite a message already
+        // in flight. NULL = the workspace identity, exactly as before.
+        .bind(if is_sms {
+            None
+        } else {
+            d.campaign_from_address.as_deref()
+        })
+        .bind(if is_sms {
+            None
+        } else {
+            d.campaign_from_name.as_deref()
+        })
         .execute(db)
         .await;
 

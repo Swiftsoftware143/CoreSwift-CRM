@@ -270,6 +270,21 @@ pub const CATALOG: &[TokenDef] = &[
         fallback: "",
         example: "Managing Partner",
     },
+    // ── Audience: the list a broadcast is going to, and the publication it belongs to ───────────
+    TokenDef {
+        token: "list.name",
+        label: "List name",
+        group: "Audience",
+        fallback: "",
+        example: "Boca Raton",
+    },
+    TokenDef {
+        token: "publication",
+        label: "Publication name",
+        group: "Audience",
+        fallback: "",
+        example: "Boca Luxe Ledger",
+    },
     // ── Object: the thing being talked about, supplied by the sending surface ──────────────────
     TokenDef {
         token: "object.name",
@@ -356,6 +371,10 @@ pub fn is_known(key: &str) -> bool {
         || key.starts_with("sender.")
         || key.starts_with("object.")
         || key.starts_with("app.")
+        // The audience's own names (kanban t_198daf74): one Publisher signature prints the city
+        // publication name per list. Supplied by the broadcast surface, never by the database.
+        || key.starts_with("list.")
+        || key == "publication"
         || LEGACY.contains(&key)
 }
 

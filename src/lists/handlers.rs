@@ -218,12 +218,29 @@ pub async fn create(
     let rules = r
         .rules
         .map(|r| serde_json::to_value(r).unwrap_or(serde_json::Value::Array(vec![])));
+    // THIS LIST'S OWN SENDER (kanban t_198daf74): validated here, so an unverified domain is a 4xx
+    // naming the domain at save time rather than a broadcast that cannot leave later.
+    let from_address = match r.from_address.as_deref() {
+        Some(raw) => crate::sender_identity::clean_address(&s.db, t, raw).await?,
+        None => None,
+    };
+    let from_name = match r.from_name.as_deref() {
+        Some(raw) => {
+            let cleaned = crate::sender_identity::clean_name(raw)?;
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            }
+        }
+        None => None,
+    };
     // THE LIST AND ITS WELCOME AUTOMATION ARE ONE WRITE (David, 2026-12-11). A list that exists
     // without a welcome automation is an incomplete list, so both rows commit together — a failure
     // minting the automation rolls the list back rather than leaving one half-built.
     let mut tx = s.db.begin().await?;
-    let list = sqlx::query_as::<_,List>("INSERT INTO lists(id,tenant_id,name,description,list_type,dynamic_rules) VALUES($1,$2,$3,$4,$5,$6) RETURNING *")
-        .bind(Uuid::new_v4()).bind(t).bind(&r.name).bind(&r.description).bind(&lt).bind(&rules).fetch_one(&mut *tx).await.map_err(|e| {
+    let list = sqlx::query_as::<_,List>("INSERT INTO lists(id,tenant_id,name,description,list_type,dynamic_rules,from_address,from_name) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *")
+        .bind(Uuid::new_v4()).bind(t).bind(&r.name).bind(&r.description).bind(&lt).bind(&rules).bind(&from_address).bind(&from_name).fetch_one(&mut *tx).await.map_err(|e| {
             if let sqlx::Error::Database(ref d) = e { if d.constraint() == Some("idx_lists_name_tenant") { return AppError::Duplicate(format!("List '{}' exists", r.name)); } }
             AppError::Database(e)
         })?;
@@ -294,8 +311,27 @@ pub async fn update(
     let rules = r
         .rules
         .map(|r| serde_json::to_value(r).unwrap_or(serde_json::Value::Array(vec![])));
-    Ok(Json(json!(sqlx::query_as::<_,List>("UPDATE lists SET name=COALESCE($1,name), description=COALESCE($2,description), list_type=COALESCE($7,list_type), dynamic_rules=COALESCE($3,dynamic_rules), is_active=COALESCE($4,is_active), updated_at=NOW() WHERE id=$5 AND tenant_id=$6 RETURNING *")
-        .bind(&r.name).bind(&r.description).bind(&rules).bind(r.is_active).bind(id).bind(t).bind(&r.list_type).fetch_optional(&s.db).await.map_err(|e| {
+    // THE LIST'S OWN SENDER, tri-state (kanban t_198daf74): absent leaves it, '' clears it, a named
+    // address must sit on a verified domain of THIS workspace (else a 4xx naming the domain).
+    let from_address_given = r.from_address.is_some();
+    let from_address_value: Option<String> = match r.from_address.as_deref() {
+        Some(raw) => crate::sender_identity::clean_address(&s.db, t, raw).await?,
+        None => None,
+    };
+    let from_name_given = r.from_name.is_some();
+    let from_name_value: Option<String> = match r.from_name.as_deref() {
+        Some(raw) => {
+            let cleaned = crate::sender_identity::clean_name(raw)?;
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            }
+        }
+        None => None,
+    };
+    Ok(Json(json!(sqlx::query_as::<_,List>("UPDATE lists SET name=COALESCE($1,name), description=COALESCE($2,description), list_type=COALESCE($7,list_type), dynamic_rules=COALESCE($3,dynamic_rules), is_active=COALESCE($4,is_active), from_address=CASE WHEN $8 THEN $9 ELSE from_address END, from_name=CASE WHEN $10 THEN $11 ELSE from_name END, updated_at=NOW() WHERE id=$5 AND tenant_id=$6 RETURNING *")
+        .bind(&r.name).bind(&r.description).bind(&rules).bind(r.is_active).bind(id).bind(t).bind(&r.list_type).bind(from_address_given).bind(&from_address_value).bind(from_name_given).bind(&from_name_value).fetch_optional(&s.db).await.map_err(|e| {
             // 086 added idx_lists_name_tenant, so renaming a list onto an existing name in the
             // same tenant is now a real violation on this path too.
             if let sqlx::Error::Database(ref d) = e {

@@ -15,6 +15,10 @@ pub struct List {
     pub is_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The From identity a broadcast to this list sends as when the request names none (kanban
+    /// t_198daf74). NULL = the workspace identity.
+    pub from_address: Option<String>,
+    pub from_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -40,6 +44,10 @@ pub struct CreateListRequest {
     pub description: Option<String>,
     pub list_type: Option<String>,
     pub rules: Option<Vec<ListRule>>,
+    /// This list's own From identity for broadcasts to it (kanban t_198daf74). Optional, so every
+    /// existing caller keeps working and a list with neither is the workspace identity.
+    pub from_address: Option<String>,
+    pub from_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -49,6 +57,10 @@ pub struct UpdateListRequest {
     pub list_type: Option<String>,
     pub rules: Option<Vec<ListRule>>,
     pub is_active: Option<bool>,
+    /// The list's own From address. An empty string CLEARS it; absent leaves it as it was.
+    pub from_address: Option<String>,
+    /// The list's own From display name ("David Giraudy, Publisher, Boca Luxe Ledger"). '' clears.
+    pub from_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

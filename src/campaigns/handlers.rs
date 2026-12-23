@@ -309,6 +309,29 @@ pub async fn update(
         None => None,
     };
 
+    // ── THE SEQUENCE'S OWN SENDER (kanban t_198daf74; David's sender ruling 2026-12-22) ────────────
+    // "David Giraudy, Publisher, <Newsletter Name>" from david@<domain>, per campaign. '' CLEARS it
+    // back to the workspace identity; a named address must sit on a domain THIS workspace has
+    // verified (or be one of its mailboxes), so an unverified domain is a 4xx naming the domain here
+    // rather than a send that cannot leave.
+    let from_address_given = r.from_address.is_some();
+    let from_address_value: Option<String> = match r.from_address.as_deref() {
+        Some(raw) => crate::sender_identity::clean_address(&s.db, tid, raw).await?,
+        None => None,
+    };
+    let from_name_given = r.from_name.is_some();
+    let from_name_value: Option<String> = match r.from_name.as_deref() {
+        Some(raw) => {
+            let cleaned = crate::sender_identity::clean_name(raw)?;
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            }
+        }
+        None => None,
+    };
+
     let campaign = sqlx::query_as::<_, EmailCampaign>(
         r#"UPDATE email_campaigns SET
             name = COALESCE($1, name),
@@ -320,6 +343,8 @@ pub async fn update(
             enrol_on_booking = COALESCE($10, enrol_on_booking),
             enrol_on_no_show = COALESCE($11, enrol_on_no_show),
             signature_id = CASE WHEN $12 THEN $13 ELSE signature_id END,
+            from_address = CASE WHEN $14 THEN $15 ELSE from_address END,
+            from_name = CASE WHEN $16 THEN $17 ELSE from_name END,
             updated_at = NOW()
            WHERE id = $7 AND tenant_id = $8 RETURNING *"#,
     )
@@ -336,6 +361,10 @@ pub async fn update(
     .bind(r.enrol_on_no_show)
     .bind(signature_given)
     .bind(signature_value)
+    .bind(from_address_given)
+    .bind(&from_address_value)
+    .bind(from_name_given)
+    .bind(&from_name_value)
     .fetch_optional(&s.db)
     .await?
     .ok_or(AppError::NotFound("Campaign not found".into()))?;
@@ -1802,6 +1831,54 @@ pub async fn preview(
         html.push_str(&gate.footer_html);
     }
 
+    // ── THE SENDER THIS PREVIEW WOULD LEAVE AS (kanban t_198daf74) ────────────────────────────────
+    // The mailer resolves the From identity at send from the campaign's own choice, else the workspace
+    // identity (the automation lane's `noreply@mg.<main domain>` under the workspace display name).
+    // The preview reports the SAME two answers, from the same row and the same helper, so a screen
+    // cannot show one sender and the inbox receive another.
+    let (camp_from_address, camp_from_name): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT from_address, from_name FROM email_campaigns WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?
+    .unwrap_or((None, None));
+    let username_from_name = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT settings->'communications'->>'from_name' FROM tenants WHERE id = $1",
+    )
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?
+    .flatten()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty());
+    let branding_from_name = crate::branding::identity(&s.db, tid).await.email_from;
+    let campaign_named = camp_from_address.is_some() || camp_from_name.is_some();
+    let effective_from = match &camp_from_address {
+        Some(a) => a.clone(),
+        None => match crate::communications::providers::account_main_domain(&s.db, tid).await {
+            Some(base) => format!(
+                "noreply@{}",
+                crate::communications::providers::automation_subdomain(&base)
+            ),
+            None => String::new(),
+        },
+    };
+    let effective_from_name = match &camp_from_name {
+        Some(n) => Some(n.clone()),
+        None => username_from_name
+            .clone()
+            .or_else(|| Some(branding_from_name).filter(|n| !n.trim().is_empty())),
+    };
+    let domain_ok = match camp_from_address
+        .as_deref()
+        .and_then(crate::sender_identity::address_domain)
+    {
+        Some(d) => Some(crate::sender_identity::domain_verified(&s.db, tid, &d).await),
+        None => None,
+    };
+
     Ok(Json(json!({
         "step_order": rendered.step_order,
         "subject": rendered.subject,
@@ -1813,6 +1890,14 @@ pub async fn preview(
         "contact_id": contact_id,
         "would_be_blocked": gate.blocked.is_some(),
         "blocked_reason": gate.blocked,
+        "sender": {
+            "from_address": camp_from_address,
+            "from_name": camp_from_name,
+            "source": if campaign_named { "campaign" } else { "workspace" },
+            "effective_from": effective_from,
+            "effective_from_name": effective_from_name,
+            "domain_verified": domain_ok,
+        },
     })))
 }
 

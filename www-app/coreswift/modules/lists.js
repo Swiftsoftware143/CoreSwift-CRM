@@ -45,12 +45,19 @@ async function loadListsTab() {
     const lists = famList(await API.get('/lists'), 'lists');
     const rows = lists.map(function (l) {
       const dyn = l.list_type === 'dynamic';
+      // THE LIST'S OWN SENDER (kanban t_198daf74): what a broadcast to this list sends as when the
+      // request names nothing. Blank = the workspace identity.
+      const sender = l.from_address || l.from_name
+        ? ((l.from_name ? fh(l.from_name) + ' ' : '') + (l.from_address ? '&lt;' + fh(l.from_address) + '&gt;' : '')).trim()
+        : '<span class="badge badge-muted">Workspace sender</span>';
       return [
         fh(l.name),
         l.member_count !== null && l.member_count !== undefined ? l.member_count : '—',
         '<span class="badge ' + (dyn ? 'badge-primary' : 'badge-muted') + '">' + fh(l.list_type) + '</span>',
+        sender,
         l.created_at ? new Date(l.created_at).toLocaleDateString() : '—',
         '<button class="btn btn-secondary btn-xs" onclick="lsMembers(\'' + l.id + '\')">Members</button>' +
+        '<button class="btn btn-secondary btn-xs" onclick="lsSender(\'' + l.id + '\')">Sender</button>' +
         // EVERY list has a welcome automation (David, 2026-12-11). The button is on every row,
         // static or dynamic, because the automation belongs to the list, not to how membership is
         // decided.
@@ -59,7 +66,7 @@ async function loadListsTab() {
                '<button class="btn btn-primary btn-xs" onclick="lsEvaluate(\'' + l.id + '\')">Evaluate</button>' : '')
       ];
     });
-    el.innerHTML = dataTable(['Name', 'Members', 'Type', 'Created', 'Actions'], rows,
+    el.innerHTML = dataTable(['Name', 'Members', 'Type', 'Sender', 'Created', 'Actions'], rows,
       'No lists yet. Create a list to segment your contacts.');
   } catch (e) { famErr(el, 'Lists', e); }
 }
@@ -242,6 +249,34 @@ async function lsEvaluateNow() {
     toast('Evaluated: ' + (res.total_matched || 0) + ' match, ' + (res.added || 0) + ' added, ' + (res.removed || 0) + ' removed.', 'success');
     loadListsTab();
   } catch (e) { toast('Evaluate failed: ' + e.message, 'error'); }
+}
+
+// The list's own sender default (kanban t_198daf74). Empty both = the workspace identity; the
+// address must sit on a domain this workspace has verified, and the server says so in the toast.
+async function lsSender(listId) {
+  let l = {};
+  try { l = await API.get('/lists/' + listId); } catch (e) { l = {}; }
+  showModal('Sender for this list',
+    '<p class="config-desc" style="margin:0 0 10px">What a broadcast to this list sends as when the ' +
+      'broadcast screen leaves the sender empty. Leave both blank to use the workspace identity.</p>' +
+    '<div class="form-group"><label>From name</label>' +
+      '<input type="text" id="lsFromName" placeholder="David Giraudy, Publisher, Boca Luxe Ledger" value="' +
+      escapeHtml(l.from_name || '') + '"></div>' +
+    '<div class="form-group"><label>From address</label>' +
+      '<input type="text" id="lsFromAddr" placeholder="david@yourdomain.com" value="' +
+      escapeHtml(l.from_address || '') + '"></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="lsSaveSender(\'' + listId + '\')">Save sender</button>');
+}
+async function lsSaveSender(listId) {
+  const name = ((document.getElementById('lsFromName') || {}).value || '').trim();
+  const addr = ((document.getElementById('lsFromAddr') || {}).value || '').trim();
+  try {
+    await API.patch('/lists/' + listId, { from_address: addr, from_name: name });
+    closeModal();
+    toast((addr || name) ? 'List sender saved' : 'This list uses the workspace sender', 'success');
+    loadListsTab();
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }
 
 function lsNewList() {

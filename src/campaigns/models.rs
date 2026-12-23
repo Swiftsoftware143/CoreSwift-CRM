@@ -25,6 +25,9 @@ pub struct EmailCampaign {
     pub enrol_on_no_show: bool,
     /// The signature THIS sequence appends (kanban t_f88afff0). NULL = the workspace default.
     pub signature_id: Option<Uuid>,
+    /// The From identity this sequence sends as (kanban t_198daf74). NULL = the workspace identity.
+    pub from_address: Option<String>,
+    pub from_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -135,6 +138,13 @@ pub struct UpdateCampaignRequest {
     /// The signature this sequence appends (kanban t_f88afff0). An empty string returns it to the
     /// workspace default; absent leaves it as it was.
     pub signature_id: Option<String>,
+    /// The From address this sequence sends as (kanban t_198daf74). An empty string CLEARS it back to
+    /// the workspace identity; absent leaves it as it was. Must sit on a verified sending domain of
+    /// this workspace (or be one of its active mailboxes), else the save is refused with the domain
+    /// named.
+    pub from_address: Option<String>,
+    /// The From display name ("David Giraudy, Publisher, Boca Luxe Ledger"). An empty string clears.
+    pub from_name: Option<String>,
 }
 
 /// POST /api/campaigns/review-request — build the review-request sequence in one call.
