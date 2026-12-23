@@ -134,7 +134,7 @@ async function loadTrackedLinksTab() {
 }
 
 // The suggestion chips: each one names the kind of link and prefixes the label, so a customer gets
-// the product's default vocabulary without inventing it. "Interest: MissedCall Responder".
+// the product's default vocabulary without inventing it. "Interest: MissedCall Respondr".
 function tlKindPick(kind) {
   TL_KIND = kind;
   const label = document.getElementById('tlLabel');
@@ -186,14 +186,14 @@ async function showAddLinkModal() {
         '<button type="button" id="tlKind_custom" class="btn btn-sm btn-primary" onclick="tlKindPick(\'custom\')">Something else</button>' +
       '</div></div>' +
     '<div class="form-group"><label for="tlLabel">Label</label>' +
-      '<input type="text" id="tlLabel" maxlength="120" placeholder="Interest: MissedCall Responder">' +
+      '<input type="text" id="tlLabel" maxlength="120" placeholder="Interest: MissedCall Respondr">' +
       '<span class="form-hint">Shown in the click log. The suggestions above fill the prefix for you.</span></div>' +
     '<div class="form-group"><label for="tlUrl">Destination URL</label>' +
       '<input type="url" id="tlUrl" placeholder="https://example.com/offer"></div>' +
     '<div class="form-group"><label>On click, apply tag(s)</label>' +
       '<div id="tlTags" style="max-height:170px;overflow:auto"><div style="color:var(--text-muted);font-size:13px">Loading tags...</div></div>' +
       '<div style="display:flex;gap:6px;margin-top:8px">' +
-        '<input type="text" id="tlNewTag" placeholder="Or create a tag, e.g. Interest: MissedCall Responder" style="flex:1">' +
+        '<input type="text" id="tlNewTag" placeholder="Or create a tag, e.g. Interest: MissedCall Respondr" style="flex:1">' +
         '<button class="btn btn-secondary btn-sm" type="button" onclick="tlNewTag()">Create</button>' +
       '</div>' +
       '<span class="form-hint">None ticked = the click is counted but tags nobody.</span></div>',

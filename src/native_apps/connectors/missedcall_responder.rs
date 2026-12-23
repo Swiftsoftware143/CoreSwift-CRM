@@ -1,16 +1,16 @@
-//! MissedCall Responder Connector
+//! MissedCall Respondr Connector
 //!
 //! Callback Pro SaaS — React + TypeScript app for handling missed calls.
 //! Features: SMS auto-reply with hybrid LLM suite, lead kanban board, tenant management,
 //! BYOK (bring your own key) for SMS provider, event bus.
 //!
-//! CRM Swift pushes contacts/leads into MissedCall Responder and pulls
+//! CRM Swift pushes contacts/leads into MissedCall Respondr and pulls
 //! conversation history and lead status back.
 //!
 //! Access: Admin + Tenant
 //!
 //! ── REAL ROUTES (measured live 2026-10-02, kanban t_b43e4604) ─────────────────────────
-//! Every path this file built sat under a bare `/api/*`, which MissedCall Responder does not
+//! Every path this file built sat under a bare `/api/*`, which MissedCall Respondr does not
 //! serve: its routes are mounted under `/api/v1/*`. A bare `/api/*` path never reaches the
 //! router at all — MissedCall's auth middleware answers 401 "Missing authorization header"
 //! to EVERY unauthenticated `/api/*` request, bogus paths included, so a 401 there is not
@@ -33,7 +33,7 @@
 //! MissedCall connection could ever be created and `GET /api/native/apps` advertised nine
 //! names, none of which a live request could reach.
 //!
-//! MissedCall Responder's REAL surface, measured live with the same token:
+//! MissedCall Respondr's REAL surface, measured live with the same token:
 //!   GET|POST /api/v1/leads      -> 200 [] / 400 (needs `name`)
 //!   GET|POST /api/v1/contacts   -> 200 [] / 400 (needs `name`)
 //!   GET      /api/v1/messages   -> 200 []          (the conversation history)
@@ -57,7 +57,7 @@ use std::collections::HashMap;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
 
-/// Test the MissedCall Responder connection.
+/// Test the MissedCall Respondr connection.
 ///
 /// Probes `GET {base}/api/v1/leads`, which sits behind MissedCall's auth middleware: a
 /// usable credential answers 200, a rejected one 401/403. Deliberately NOT
@@ -77,7 +77,7 @@ pub async fn test(creds: &serde_json::Value) -> (bool, String) {
         .await
     {
         Ok(resp) if resp.status().is_success() => {
-            (true, "MissedCall Responder connection successful".into())
+            (true, "MissedCall Respondr connection successful".into())
         }
         Ok(resp)
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -86,7 +86,7 @@ pub async fn test(creds: &serde_json::Value) -> (bool, String) {
             (
                 false,
                 format!(
-                    "MissedCall Responder rejected the credential (HTTP {})",
+                    "MissedCall Respondr rejected the credential (HTTP {})",
                     resp.status()
                 ),
             )
@@ -94,13 +94,13 @@ pub async fn test(creds: &serde_json::Value) -> (bool, String) {
         Ok(resp) => (
             false,
             format!(
-                "MissedCall Responder returned status {} — check the base URL points at the host, not a path",
+                "MissedCall Respondr returned status {} — check the base URL points at the host, not a path",
                 resp.status()
             ),
         ),
         Err(e) => (
             false,
-            format!("MissedCall Responder connection failed: {}", e),
+            format!("MissedCall Respondr connection failed: {}", e),
         ),
     }
 }
@@ -139,7 +139,7 @@ pub async fn push_entity(
             read_response(resp, "push").await
         }
         _ => Err(format!(
-            "MissedCall Responder does not support entity type: {}",
+            "MissedCall Respondr does not support entity type: {}",
             entity_type
         )),
     }
@@ -180,7 +180,7 @@ pub async fn pull_entity(
             read_response(resp, "pull").await
         }
         _ => Err(format!(
-            "MissedCall Responder does not support pulling entity type: {}",
+            "MissedCall Respondr does not support pulling entity type: {}",
             entity_type
         )),
     }
@@ -224,7 +224,7 @@ async fn read_response(
 /// round-trip the push side already has.
 pub fn get_meta() -> serde_json::Value {
     serde_json::json!({
-        "name": "MissedCall Responder",
+        "name": "MissedCall Respondr",
         "slug": "missedcall-responder",
         "description": "Callback Pro SaaS — missed call handling with SMS auto-reply, hybrid LLM suite, lead kanban",
         "auth_type": "api_key",
@@ -235,7 +235,7 @@ pub fn get_meta() -> serde_json::Value {
             "pull": ["leads", "contacts", "messages", "call_logs"]
         },
         "features": [
-            "Push qualified CRM contacts as leads into MissedCall Responder",
+            "Push qualified CRM contacts as leads into MissedCall Respondr",
             "Pull conversation history for enrichment scoring",
             "Sync lead and call-log status back into CRM"
         ]
@@ -248,14 +248,14 @@ fn extract_creds(creds: &serde_json::Value) -> Result<(String, String), String> 
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .ok_or("MissedCall Responder API key (bearer token) is required")?
+        .ok_or("MissedCall Respondr API key (bearer token) is required")?
         .to_string();
     let base_url = creds
         .get("base_url")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|u| !u.is_empty())
-        .ok_or("MissedCall Responder base URL is required")?
+        .ok_or("MissedCall Respondr base URL is required")?
         .trim_end_matches('/')
         .to_string();
     Ok((api_key, base_url))

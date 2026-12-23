@@ -64,7 +64,7 @@ const IC_ADMIN_ROLES = ['owner', 'account_owner', 'admin', 'agency_admin'];
 const IC_SISTERS = [
   { slug:'funnelswift',          name:'FunnelSwift',          url:'https://app.funnelswift.net',         pitch:'Sales funnels and landing pages. Funnel opt-ins land in CoreSwift as contacts.' },
   { slug:'workflowswift',        name:'WorkflowSwift',        url:'https://app.workflowswift.com',       pitch:'Workflow automation on n8n — enrich and route leads before they reach the CRM.' },
-  { slug:'missedcall-responder', name:'MissedCall Responder', url:'https://app.missedcallrespondr.com',   pitch:'Missed-call text-back. Every recovered caller becomes a lead in CoreSwift.' },
+  { slug:'missedcall-responder', name:'MissedCall Respondr', url:'https://app.missedcallrespondr.com',   pitch:'Missed-call text-back. Every recovered caller becomes a lead in CoreSwift.' },
   { slug:'adaswift',             name:'AdaSwift',             url:'https://app.adaswift.com',            pitch:'Accessibility scanning and client reporting for agencies.' },
   { slug:'multi-directory',      name:'Multi-Directory',      url:'https://zaarhub.com',                 pitch:'Publish and follow up across business directories.' },
   { slug:'incentiveswift',       name:'IncentiveSwift',       url:'https://app.incentiveswift.com',      pitch:'Loyalty programmes and rewards campaigns. Pull its campaigns and contacts into the CRM, push CRM contacts into a programme.' },

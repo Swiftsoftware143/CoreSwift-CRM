@@ -274,7 +274,7 @@ fn create_tracked_link_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_tracked_link",
         "WRITE. Create (or re-save) a tracked link. `tag_ids` is the tag set a click applies — one tag \
-         for an interest (e.g. \"Interest: MissedCall Responder\"), several for a visit. The same \
+         for an interest (e.g. \"Interest: MissedCall Respondr\"), several for a visit. The same \
          destination updates the same row instead of minting a duplicate. Links inside a sent message \
          are rewritten per recipient automatically; unsubscribe links never are.",
     )

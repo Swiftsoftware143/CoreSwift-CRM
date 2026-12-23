@@ -152,7 +152,7 @@ _Last updated: 2026-10-02_
   `/api/v1/*` (the old `/v1/*` was answered by nginx's SPA shell, 200 to any credential)
 - ✅ WorkflowSwift (admin+tenant) - push workflow/trigger, pull workflows/instances/credits
   (`/api/v1/*`; every old path 404'd — kanban t_b43e4604)
-- ✅ MissedCall Responder (admin+tenant) - push lead/contact, pull leads/contacts/messages/
+- ✅ MissedCall Respondr (admin+tenant) - push lead/contact, pull leads/contacts/messages/
   call_logs; the old tenant_config/sms_reply/tenant_settings/conversations names were retired
   (no such far-side entity — kanban t_b43e4604)
 - ✅ Multi-Directory App (admin-only) - PULL ONLY: listings/reviews/analytics. The old push

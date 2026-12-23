@@ -1,6 +1,6 @@
 //! Hub Integration Center — CoreSwift is the CRM hub and the single home for every lead.
 //!
-//! The sisters (ADASwift, FunnelSwift, IncentiveSwift, WorkflowSwift, MissedCall Responder,
+//! The sisters (ADASwift, FunnelSwift, IncentiveSwift, WorkflowSwift, MissedCall Respondr,
 //! Multi-Directory, FunnelSwift-Mobile) are **capture** apps: data flows DOWNWARD into
 //! CoreSwift. This module is the hub-side surface that answers both directions of the
 //! relationship, from live data — never from a hardcoded array in a SPA:
@@ -69,7 +69,7 @@ pub const LEAD_SOURCES: &[LeadSource] = &[
     },
     LeadSource {
         key: "missedcallrespondr",
-        name: "MissedCall Responder",
+        name: "MissedCall Respondr",
         description: "Missed-call text-back — every recovered caller becomes a contact.",
         icon: "phone",
         url: "https://missedcallrespondr.com",

@@ -11,7 +11,7 @@ pub struct TrackedLink {
     pub tag_id: Option<Uuid>,
     pub slug: String,
     pub target_url: String,
-    /// What the operator calls this link ("MissedCall Responder demo").
+    /// What the operator calls this link ("MissedCall Respondr demo").
     pub label: Option<String>,
     /// Which suggestion it came from: interest | visited | offer | custom.
     pub link_kind: Option<String>,

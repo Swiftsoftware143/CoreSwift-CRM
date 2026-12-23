@@ -3,7 +3,7 @@
 ## The Product
 **Name:** CoreSwift CRM (renamed from CRM Swift, June 25, 2026)
 **Future name:** Just **CoreSwift** (drop "CRM" once established)
-**What it is:** Multi-tenant operating system that sits at the center of all SwiftSoftware apps — FunnelSwift, WorkflowSwift, AdaSwift, MissedCall Responder, CheatLayer. Handles CRM, automation, AI, communications, billing, and integrations.
+**What it is:** Multi-tenant operating system that sits at the center of all SwiftSoftware apps — FunnelSwift, WorkflowSwift, AdaSwift, MissedCall Respondr, CheatLayer. Handles CRM, automation, AI, communications, billing, and integrations.
 
 ## The Repo
 - **GitHub:** `Swiftsoftware204/CRMSwift` (rename repo to `CoreSwift` when ready)

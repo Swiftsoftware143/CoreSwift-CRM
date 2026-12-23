@@ -46,7 +46,7 @@ pub static NATIVE_APPS: &[AppConnector] = &[
     },
     AppConnector {
         slug: "missedcall-responder",
-        name: "MissedCall Responder",
+        name: "MissedCall Respondr",
         description: "Callback Pro SaaS — missed call handling with SMS auto-reply, hybrid LLM suite, lead kanban board.",
         auth_type: "api_key",
         auth_fields: &["api_key", "base_url"],
