@@ -8,7 +8,6 @@
  */
 
 
-
 // ── Telnyx tab: the account's own Telnyx key, numbers and outbound SMS ─────────
 const TX = { config: null, numbers: [], available: null };
 
@@ -18,7 +17,8 @@ function telnyxShell() {
     '<div id="txConfig"><div class="loading-wrap"><div class="spinner"></div> Loading Telnyx configuration...</div></div>' +
     '<br><div id="txNumbers"><div class="loading-wrap"><div class="spinner"></div> Loading numbers...</div></div>' +
     '<br><div id="txSend"></div>' +
-    '<br><div id="txAvailable"></div>';
+    '<br><div id="txAvailable"></div>' +
+    '<br><div id="txActivity"></div>';
 }
 
 async function loadTelnyxTab() {
@@ -33,16 +33,23 @@ async function loadTelnyxTab() {
     cfgEl.innerHTML = icErr('Could not read the Telnyx configuration', cfgErr);
   } else {
     const on = !!(cfg && cfg.api_key_set);
+    const mode = (cfg && cfg.mode) || 'none';
+    const shared = mode === 'platform';   // the shared FLEET Telnyx account (managed by the platform)
+    const modeLabel = shared ? 'shared fleet account' : mode;
     cfgEl.innerHTML = card('☎️ Telnyx configuration',
-      '<p style="color:var(--text-secondary)">Mode: <strong>' + escapeHtml((cfg && cfg.mode) || 'none') + '</strong>' +
+      '<p style="color:var(--text-secondary)">Mode: <strong>' + escapeHtml(modeLabel) + '</strong>' +
       (on ? ' · key <code>' + escapeHtml((cfg && cfg.api_key_masked) || '') + '</code>' : '') + '</p>' +
       (on
-        ? '<p style="color:var(--text-secondary);margin:0">Reads and sends below use the key stored on THIS account.</p>'
+        ? '<p style="color:var(--text-secondary);margin:0">' + (shared
+            ? 'Reads and sends below use the SHARED FLEET Telnyx account' +
+              ((cfg && cfg.messaging_profile_id) ? ' (messaging profile <code>' + escapeHtml(cfg.messaging_profile_id) + '</code>)' : '') +
+              '. Add your own Telnyx API key to send from your own account instead.'
+            : 'Reads and sends below use the key stored on THIS account.') + '</p>'
         : '<p style="color:var(--text-secondary);margin:0"><strong>Telnyx is not configured for this account.</strong> Number search and sending both call ' +
           'api.telnyx.com, so nothing below can succeed until a key is stored. Add it here or under <em>Provider keys</em> in the ' +
-          'Integration Center — both write the same per-account slot (never a platform-wide default).</p>'),
-      '<button class="btn ' + (on ? 'btn-secondary' : 'btn-primary') + ' btn-sm" onclick="txOpenKey()">' +
-      (on ? 'Replace Telnyx key' : 'Add Telnyx key') + '</button>');
+          'Integration Center.</p>'),
+      '<button class="btn ' + (on && !shared ? 'btn-secondary' : 'btn-primary') + ' btn-sm" onclick="txOpenKey()">' +
+      (shared ? 'Add your own Telnyx key' : (on ? 'Replace Telnyx key' : 'Add Telnyx key')) + '</button>');
   }
 
   const numEl = document.getElementById('txNumbers');
@@ -56,15 +63,46 @@ async function loadTelnyxTab() {
       n.is_active ? '<span class="badge badge-success">active</span>' : '<span class="badge badge-muted">inactive</span>',
       '<button class="btn btn-ghost btn-xs" data-tx="release" data-id="' + escapeHtmlAttr(n.id) + '">Release</button>'
     ]);
+    const sharedAcct = !!(TX.config && TX.config.mode === 'platform');
     numEl.innerHTML = card('📱 Numbers this account owns',
-      '<p style="color:var(--text-secondary);margin:0">An outbound SMS can only be sent FROM a number listed here — the API refuses any other sender.</p>',
-      '<button class="btn btn-primary btn-sm" onclick="txOpenAddNumber()">+ Add number</button>') +
+      '<p style="color:var(--text-secondary);margin:0">' + (sharedAcct
+        ? 'Texts from this workspace leave from a number on the shared fleet account that the operator attached to it. Ask support to add or move a number.'
+        : 'An outbound SMS can only be sent FROM a number listed here — the API refuses any other sender.') + '</p>',
+      sharedAcct ? '' : '<button class="btn btn-primary btn-sm" onclick="txOpenAddNumber()">+ Add number</button>') +
       dataTable(['Number', 'Name', 'Provider', 'State', ''], rows,
-        'No numbers on this account yet — add one, or search Telnyx for an available number below.');
+        sharedAcct
+          ? 'No number is attached to this workspace yet — ask support to attach a fleet number.'
+          : 'No numbers on this account yet — add one, or search Telnyx for an available number below.');
   }
   txRenderSend();
   txRenderAvailable();
+  txRenderActivity();
   txBind(document.getElementById('tabPanels'));
+}
+
+// Recent SMS activity: inbound replies and delivery receipts both land in this workspace's own
+// event stream (`source=telnyx`), so a text received or a delivery confirmed is visible here.
+async function txRenderActivity() {
+  const el = document.getElementById('txActivity');
+  if (!el) return;
+  try {
+    const d = await API.get('/events?source=telnyx&per_page=10');
+    const rows = ((d && (d.events || d.items)) || []).map(ev => {
+      const p = (ev && ev.payload) || {};
+      const when = (ev && ev.created_at) ? String(ev.created_at).replace('T', ' ').slice(0, 16) : '';
+      const kind = (ev && ev.event_type) || '';
+      const detail = kind === 'sms.received'
+        ? ((p.from || '') + ' → ' + (p.to || '') + ': ' + (p.text || ''))
+        : ((p.phone || p.to || '') + ' · ' + (p.status || p.provider_status || '') + (p.detail ? ' — ' + p.detail : ''));
+      return [escapeHtml(when), escapeHtml(kind), escapeHtml(detail)];
+    });
+    el.innerHTML = card('🎬 Recent SMS activity',
+      dataTable(['When', 'What', 'Detail'], rows,
+        'No texts or delivery receipts recorded for this workspace yet.'));
+  } catch (e) {
+    el.innerHTML = card('🎬 Recent SMS activity',
+      '<p style="color:var(--text-secondary);margin:0">Could not read the SMS activity: ' + escapeHtml(e.message) + '</p>');
+  }
 }
 
 function txConfigured() { return !!(TX.config && TX.config.api_key_set); }
@@ -206,10 +244,14 @@ function txOpenAddNumber() {
 }
 
 async function txRelease(id) {
-  if (!confirmThen('Release this number from your account? Inbound SMS to it will stop arriving as leads.')) return;
+  const sharedAcct = !!(TX.config && TX.config.mode === 'platform');
+  const ask = sharedAcct
+    ? 'Detach this number from this workspace? Texts to it will stop arriving here; the number stays on the fleet account.'
+    : 'Release this number from your account? Inbound SMS to it will stop arriving as leads.';
+  if (!confirmThen(ask)) return;
   try {
     await API.del('/telnyx/numbers/' + encodeURIComponent(id));
-    toast('Number released', 'success'); await loadTelnyxTab();
+    toast(sharedAcct ? 'Number detached' : 'Number released', 'success'); await loadTelnyxTab();
   } catch (e) { toast('Could not release: ' + e.message, 'error'); }
 }
 
@@ -238,6 +280,18 @@ function txBind(root) {
 // This card mapped a CoreSwift event to an AdaSwift campaign. Live measurement: nothing ever read a
 // trigger's `trigger_on`, so a mapping could never fire a campaign, and its routes
 // (`/native/apps/ada-campaigns`) are gone. The manual connector push is the only path to AdaSwift.
-
-TAB_RENDERERS['telnyx'] = () => telnyxShell();
+TAB_RENDERERS['telnyx'] = telnyxShell;
 TAB_LOADERS['telnyx'] = loadTelnyxTab;
+// The ADMIN_MENU entry `telnyx-admin` rendered a placeholder ("Configure Telnyx provider settings
+// for all tenants.") and nothing else, while this screen — config, numbers, send-a-text, search —
+// has been here and wired since the module shipped. Same shell, same loader: an operator reaching
+// the admin entry now gets the working screen instead of a dead end. (Nothing platform-wide is
+// writable through the API: /api/telnyx/config writes THIS account's BYOK row, exactly as the
+// Integration Center does, and the install-wide key is read-only from the environment.)
+TAB_RENDERERS['telnyx-admin'] = telnyxShell;
+TAB_LOADERS['telnyx-admin'] = loadTelnyxTab;
+/* tab registry entry moved out of the base literal */
+TAB_RENDERERS['telnyx'] = () => telnyxShell();
+
+/* tab registry entry moved out of the base literal */
+TAB_RENDERERS['telnyx-admin'] = () => telnyxShell();

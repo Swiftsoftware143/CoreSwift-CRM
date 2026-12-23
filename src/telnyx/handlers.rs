@@ -309,7 +309,8 @@ struct TelnyxKey {
 /// `is_active = true`, and the row-count test called that BYOK).
 async fn tenant_telnyx_key(db: &sqlx::PgPool, tenant_id: Uuid) -> Result<Option<String>, AppError> {
     let stored: Option<String> = sqlx::query_scalar(
-        "SELECT api_key FROM provider_keys WHERE tenant_id = $1 AND provider = 'telnyx' AND is_active = true"
+        "SELECT api_key FROM provider_keys WHERE tenant_id = $1 AND provider = 'telnyx' \
+         AND scope = 'tenant' AND is_active = true",
     )
     .bind(tenant_id)
     .fetch_optional(db)
@@ -332,7 +333,63 @@ async fn tenant_has_own_telnyx(db: &sqlx::PgPool, tenant_id: Uuid) -> Result<boo
     Ok(tenant_telnyx_key(db, tenant_id).await?.is_some())
 }
 
-/// Get the Telnyx key for this workspace: prefer BYOK, fall back to global config.
+/// The platform workspace: the account that holds the shared fleet Telnyx credential
+/// (kanban t_5fe3ab07). Same lookup `legal_library` uses for the operator's own tenant.
+pub async fn platform_workspace_id(db: &sqlx::PgPool) -> Result<Option<Uuid>, AppError> {
+    let id: Option<Uuid> = crate::tenant_context::service(async {
+        sqlx::query_scalar(
+            "SELECT id FROM tenants \
+              WHERE slug = 'swiftsoftware' OR lower(coalesce(name, '')) LIKE '%swiftsoftware%' \
+              ORDER BY (slug = 'swiftsoftware') DESC, created_at ASC LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await
+    })
+    .await?;
+    Ok(id)
+}
+
+/// The shared FLEET Telnyx key — the `provider_keys` row with `scope = 'platform'` (migration 315).
+///
+/// One Telnyx account (the fleet's) carries every workspace that has not brought its own key.
+/// The value is sealed with the platform workspace's id (`secret_box`), so the row is read in the
+/// declared Service scope: a workspace sending through the fleet account never sees the row, only
+/// the send the platform paid for. An empty or unopenable value is the same state as "not
+/// configured".
+pub async fn platform_telnyx_key(db: &sqlx::PgPool) -> Result<Option<String>, AppError> {
+    let row: Option<(Uuid, String)> = crate::tenant_context::service(async {
+        sqlx::query_as(
+            "SELECT tenant_id, api_key FROM provider_keys \
+              WHERE provider = 'telnyx' AND scope = 'platform' AND is_active = true \
+                AND api_key <> '' ORDER BY updated_at DESC LIMIT 1",
+        )
+        .fetch_optional(db)
+        .await
+    })
+    .await?;
+    Ok(row.and_then(|(owner, stored)| {
+        let key = crate::secret_box::open(owner, &stored);
+        (!key.trim().is_empty()).then_some(key)
+    }))
+}
+
+/// The workspace's own `profile_id` (its Telnyx connection) from its provider_keys metadata.
+async fn tenant_telnyx_profile(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+) -> Result<Option<String>, AppError> {
+    let profile: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT NULLIF(metadata->>'profile_id', '') FROM provider_keys \
+          WHERE tenant_id = $1 AND provider = 'telnyx' AND scope = 'tenant'",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(profile.flatten())
+}
+
+/// Get the Telnyx key for this workspace: BYOK first, then the shared FLEET account, then the
+/// retired global row.
 ///
 /// Returns WHICH key and WHOSE it is in one answer, because the callers that meter a request
 /// (`webhook`, `send_sms`) must not be able to reach a different verdict than the one that signed
@@ -346,7 +403,18 @@ async fn resolve_telnyx_key(db: &sqlx::PgPool, tenant_id: Uuid) -> Result<Telnyx
         });
     }
 
-    // Fall back to a centrally-configured deployment.
+    // The shared FLEET Telnyx account (kanban t_5fe3ab07): every workspace without its own key
+    // sends through the one account, so `tenant_owned = false` and the caller meters it as
+    // platform usage.
+    if let Some(api_key) = platform_telnyx_key(db).await? {
+        return Ok(TelnyxKey {
+            api_key,
+            tenant_owned: false,
+        });
+    }
+
+    // Legacy: a centrally-configured row (telnyx_config.api_key is retired empty by migration 283;
+    // this arm only answers an older database).
     //
     // "No credential stored" is a USER-FIXABLE state, not a server fault. Answering 500 made every
     // Telnyx surface look broken for an account that has simply not added a key (proven live
@@ -380,12 +448,13 @@ async fn resolve_telnyx_key(db: &sqlx::PgPool, tenant_id: Uuid) -> Result<Telnyx
 async fn telnyx_api_request(
     db: &sqlx::PgPool,
     tenant_id: Uuid,
+    api_base: &str,
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
 ) -> Result<(reqwest::StatusCode, Value), AppError> {
     let api_key = resolve_telnyx_key(db, tenant_id).await?.api_key;
-    let url = format!("https://api.telnyx.com/v2{}", path);
+    let url = format!("{api_base}/v2{path}");
     let client = reqwest::Client::new();
 
     let mut req = client
@@ -567,7 +636,7 @@ pub async fn send_sms(
 
     let client = reqwest::Client::new();
     let resp = client
-        .post("https://api.telnyx.com/v2/messages")
+        .post(format!("{}/v2/messages", state.config.telnyx_api_base))
         .header("Authorization", format!("Bearer {}", api_key))
         .json(&payload)
         .timeout(std::time::Duration::from_secs(15))
@@ -890,20 +959,45 @@ async fn process_inbound_sms(state: &AppState, body: &Value) -> ApiResult<Value>
 
     tracing::info!("Telnyx SMS webhook received: event_type={}", event_type);
 
-    // Only process inbound SMS messages
-    if event_type != "message.received" {
-        return Ok(json!({"status": "ack"}));
+    // The SMS arm answers three shapes of event: an inbound text (routed to the workspace that
+    // owns the number it arrived on) and the two delivery receipts for a text we sent
+    // (kanban t_5fe3ab07). Anything else is acked so Telnyx stops redelivering it.
+    match event_type.as_str() {
+        "message.received" => return record_inbound_sms(state, body).await,
+        "message.sent" | "message.finalized" | "message.delivery_update" => {
+            return apply_sms_receipt(state, &event_type, body).await;
+        }
+        _ => return Ok(json!({"status": "ack"})),
     }
+}
 
-    let from_number = body
-        .pointer("/data/payload/from")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+/// A Telnyx party as a phone number: the messaging API sends `{ "phone_number": "…" }` objects
+/// (and an array for `to`), while older call events send a bare string. Read every shape so a real
+/// delivery is never dropped as "no number" — the previous `as_str()` read returned None for
+/// EVERY real `message.received`, so inbound SMS could never be routed (kanban t_5fe3ab07).
+fn party_number(pointer: &Value) -> Option<String> {
+    pointer
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| {
+            pointer
+                .pointer("/phone_number")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            pointer
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(party_number)
+        })
+}
 
-    let to_number = body
-        .pointer("/data/payload/to")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
+/// The inbound-SMS arm: a person texting a number this workspace owns (kanban t_5fe3ab07).
+async fn record_inbound_sms(state: &AppState, body: &Value) -> ApiResult<Value> {
+    let from_number = body.pointer("/data/payload/from").and_then(party_number);
+
+    let to_number = body.pointer("/data/payload/to").and_then(party_number);
 
     let text = body
         .pointer("/data/payload/text")
@@ -912,8 +1006,9 @@ async fn process_inbound_sms(state: &AppState, body: &Value) -> ApiResult<Value>
         .unwrap_or_default();
 
     let telnyx_msg_id = body
-        .pointer("/data/id")
+        .pointer("/data/payload/id")
         .and_then(|v| v.as_str())
+        .or_else(|| body.pointer("/data/id").and_then(|v| v.as_str()))
         .map(|s| s.to_string());
 
     tracing::info!(
@@ -984,6 +1079,152 @@ async fn process_inbound_sms(state: &AppState, body: &Value) -> ApiResult<Value>
     Ok(json!({"status": "received"}))
 }
 
+/// Map Telnyx's own status word for one recipient to this app's `outbound_messages.status`.
+/// `None` = a word that says nothing about delivery (queued / accepted), so nothing changes.
+fn map_delivery_word(word: &str) -> Option<&'static str> {
+    match word.trim().to_ascii_lowercase().as_str() {
+        "delivered" => Some("delivered"),
+        "sent" | "sending" => Some("sent"),
+        "delivery_failed"
+        | "delivery_unconfirmed"
+        | "failed"
+        | "rejected"
+        | "expired"
+        | "undelivered" => Some("failed"),
+        _ => None,
+    }
+}
+
+/// Apply one outbound MESSAGE event (`message.sent`, `message.finalized`, `message.delivery_update`)
+/// to the `outbound_messages` row the send path wrote, keyed by Telnyx's own message id
+/// (kanban t_5fe3ab07).
+///
+/// The provider's own words decide the outcome; `delivered` is TERMINAL (no later event may
+/// un-confirm a delivery); a failure carries Telnyx's own sentence into `error_message`. An event
+/// whose id matches no open row changes nothing and is acked, so Telnyx stops redelivering it.
+async fn apply_sms_receipt(state: &AppState, event_type: &str, body: &Value) -> ApiResult<Value> {
+    let provider_id = body
+        .pointer("/data/payload/id")
+        .and_then(|v| v.as_str())
+        .or_else(|| body.pointer("/data/id").and_then(|v| v.as_str()))
+        .unwrap_or_default()
+        .to_string();
+    if provider_id.is_empty() {
+        return Ok(json!({"status": "ack", "matched": false}));
+    }
+
+    let word = body
+        .pointer("/data/payload/to/0/status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let errors: Vec<String> = body
+        .pointer("/data/payload/errors")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| {
+                    e.pointer("/detail")
+                        .or_else(|| e.pointer("/title"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // A failure is reported two ways — a failure word or a non-empty `errors` array. Either is the
+    // provider's verdict, and the error text is Telnyx's own sentence.
+    let mapped = if errors.is_empty() {
+        map_delivery_word(word).or_else(|| {
+            // `message.finalized` with no recipient word and no error is Telnyx saying the carrier
+            // is done with the message: delivered.
+            (event_type == "message.finalized").then_some("delivered")
+        })
+    } else {
+        Some("failed")
+    };
+
+    let Some(status) = mapped else {
+        return Ok(json!({"status": "ack", "matched": false}));
+    };
+
+    let detail = if status == "failed" {
+        if errors.is_empty() {
+            Some(format!(
+                "Telnyx reported {} for this message",
+                if word.is_empty() { event_type } else { word }
+            ))
+        } else {
+            Some(errors.join("; "))
+        }
+    } else {
+        None
+    };
+
+    // `delivered` is terminal; a sent/delivered receipt fills `sent_at` if the send path left it
+    // NULL. The UPDATE is keyed on the provider message id and returns the row's tenant so the
+    // activity record lands in the workspace that sent it.
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "UPDATE outbound_messages \
+            SET status = $1, \
+                error_message = COALESCE($2, error_message), \
+                sent_at = CASE WHEN $1 IN ('sent', 'delivered') THEN COALESCE(sent_at, NOW()) ELSE sent_at END \
+          WHERE message_id = $3 AND channel = 'sms' AND status <> 'delivered' \
+      RETURNING id, tenant_id",
+    )
+    .bind(status)
+    .bind(detail.as_deref())
+    .bind(&provider_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let Some((message_row_id, tenant_id)) = row else {
+        tracing::info!(
+            event = %event_type,
+            provider_message_id = %provider_id,
+            "Telnyx SMS receipt matched no open outbound row (already delivered or unknown id)"
+        );
+        return Ok(json!({"status": "ack", "matched": false}));
+    };
+
+    let event_name = if status == "delivered" {
+        "sms.delivered"
+    } else if status == "failed" {
+        "sms.failed"
+    } else {
+        "sms.sent"
+    };
+    sqlx::query(
+        "INSERT INTO events (id, tenant_id, source, event_type, entity_type, entity_id, payload, title) \
+         VALUES ($1, $2, 'telnyx', $3, 'message', $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(event_name)
+    .bind(message_row_id)
+    .bind(json!({
+        "outbound_message_id": message_row_id,
+        "telnyx_message_id": provider_id,
+        "status": status,
+        "provider_status": word,
+        "detail": detail,
+    }))
+    .bind(format!("{event_name} from telnyx"))
+    .execute(&state.db)
+    .await?;
+
+    tracing::info!(
+        %tenant_id,
+        event = %event_type,
+        provider_message_id = %provider_id,
+        status,
+        "Telnyx SMS receipt applied"
+    );
+
+    Ok(json!({"status": "received", "event": event_type, "applied": status, "matched": true}))
+}
+
 // ---------------------------------------------------------------------------
 // 4. GET /api/telnyx/numbers — List purchased numbers for current tenant
 // ---------------------------------------------------------------------------
@@ -1044,73 +1285,63 @@ pub async fn purchase_number(
             ));
         }
 
-        // Reassign
-        sqlx::query("UPDATE telnyx_numbers SET tenant_id = $1, updated_at = NOW() WHERE id = $2")
-            .bind(tenant_id)
-            .bind(existing_id)
-            .execute(&state.db)
-            .await?;
+        // A number already assigned to another workspace is NOT the caller's to take (kanban
+        // t_5fe3ab07): the old reassign arm let any workspace claim a number another workspace was
+        // using and silently moved that workspace's inbound texts. On the shared fleet account the
+        // operator moves numbers between workspaces (POST /api/admin/telnyx-numbers).
+        tracing::warn!(
+            %tenant_id, %existing_id, %number,
+            "refused: number already assigned to another workspace"
+        );
+        return Err(AppError::Validation(format!(
+            "{} is already assigned to another workspace. Ask support to move it, or add your own \
+             Telnyx API key under Provider Keys to buy a number of your own.",
+            number
+        )));
+    }
 
-        return Ok((
-            StatusCode::OK,
-            Json(json!({
-                "id": existing_id,
-                "number": number,
-                "assigned": true,
-                "reassigned": true
-            })),
+    // A workspace on the shared FLEET account cannot buy a number by itself (kanban t_5fe3ab07):
+    // the purchase would be charged to the platform's Telnyx account with nothing collected from
+    // the workspace. The operator attaches fleet numbers to a workspace
+    // (`POST /api/admin/telnyx-numbers`); a workspace that wants to buy its own brings its own
+    // Telnyx key (BYOK) and buys it on its own account. The key resolution answers both questions
+    // at once, so the account that pays is the account that signs.
+    let key = resolve_telnyx_key(&state.db, tenant_id).await?;
+    if !key.tenant_owned {
+        return Err(AppError::Validation(
+            "Numbers on the shared fleet SMS account are added by the operator. Ask support to \
+             attach a number to this workspace, or add your own Telnyx API key under Provider \
+             Keys to buy a number on your own account."
+                .into(),
         ));
     }
 
-    // If not BYOK, purchase via Telnyx API
-    let byok = tenant_has_own_telnyx(&state.db, tenant_id).await?;
-    if !byok {
-        let global = get_global_config(&state.db).await?.ok_or_else(|| {
-            // Nothing was attempted: this deployment has no phone provider connected and the account
-            // has not brought its own key, so the "+ Add number" button cannot do its job. That is a
-            // missing OPERATOR configuration, not a server fault, and the fleet's rule for it is 503
-            // carried with a caller-facing sentence (AppError::ServiceUnavailable — the same rule
-            // added for the outbound SMS path in kanban t_2ed95642, and applied to this identical arm
-            // in missedcallrespondr, commit f29cfc5). This arm was MISSED: it answered 500 in
-            // operator words, which this app's Internal arm logs and reports as a bare server error —
-            // an alarm in monitoring plus jargon in the buyer's face. The dashboard prints this text
-            // after "Could not add: ", so it says what happened, that nothing was charged, and what
-            // the customer can do next.
-            AppError::ServiceUnavailable(
-                "Phone numbers can't be added yet — the phone service is not set up on this \
-                 deployment. Nothing was charged for this attempt. Please try again later or \
-                 contact support."
-                    .into(),
-            )
-        })?;
+    let client = reqwest::Client::new();
+    let mut purchase_payload = json!({
+        "phone_number": number,
+    });
+    if let Some(conn_id) = tenant_telnyx_profile(&state.db, tenant_id).await? {
+        purchase_payload["connection_id"] = json!(conn_id);
+    }
 
-        let client = reqwest::Client::new();
-        let mut purchase_payload = json!({
-            "phone_number": number,
-        });
-        if let Some(ref conn_id) = global.profile_id {
-            purchase_payload["connection_id"] = json!(conn_id);
-        }
+    let resp = client
+        .post(format!("{}/v2/phone_numbers", state.config.telnyx_api_base))
+        .header("Authorization", format!("Bearer {}", key.api_key))
+        .json(&purchase_payload)
+        .send()
+        .await
+        .map_err(|e| AppError::Internal(format!("Telnyx purchase error: {}", e)))?;
 
-        let resp = client
-            .post("https://api.telnyx.com/v2/phone_numbers")
-            .header("Authorization", format!("Bearer {}", global.api_key))
-            .json(&purchase_payload)
-            .send()
-            .await
-            .map_err(|e| AppError::Internal(format!("Telnyx purchase error: {}", e)))?;
+    let resp_status = resp.status();
+    let resp_body: Value = resp.json().await.map_err(|e| {
+        AppError::Internal(format!("Failed to parse Telnyx purchase response: {}", e))
+    })?;
 
-        let resp_status = resp.status();
-        let resp_body: Value = resp.json().await.map_err(|e| {
-            AppError::Internal(format!("Failed to parse Telnyx purchase response: {}", e))
-        })?;
-
-        if !resp_status.is_success() {
-            return Err(AppError::Internal(format!(
-                "Telnyx purchase failed ({}): {}",
-                resp_status, resp_body
-            )));
-        }
+    if !resp_status.is_success() {
+        return Err(AppError::Internal(format!(
+            "Telnyx purchase failed ({}): {}",
+            resp_status, resp_body
+        )));
     }
 
     // Insert locally
@@ -1156,23 +1387,24 @@ pub async fn delete_number(
     .await?
     .ok_or_else(|| AppError::NotFound("Number not found or not owned by account".into()))?;
 
-    // If not BYOK, release via Telnyx API
+    // A number on the shared FLEET account belongs to the platform: releasing it here only
+    // detaches it from this workspace and NEVER deletes it at Telnyx, which would take it away
+    // from every other workspace on the account (kanban t_5fe3ab07). A BYOK workspace owns its
+    // number at Telnyx and its release is real; a Telnyx refusal never blocks the local detach.
     let byok = tenant_has_own_telnyx(&state.db, tenant_id).await?;
-    if !byok {
-        if let Ok(Some(_)) = get_global_config(&state.db).await {
-            // Don't block on Telnyx release failure — soft-delete locally regardless
-            let _ = telnyx_api_request(
-                &state.db,
-                tenant_id,
-                reqwest::Method::DELETE,
-                &format!(
-                    "/phone_numbers/{}",
-                    number.phone_number.trim_start_matches('+')
-                ),
-                None,
-            )
-            .await;
-        }
+    if byok {
+        let _ = telnyx_api_request(
+            &state.db,
+            tenant_id,
+            &state.config.telnyx_api_base,
+            reqwest::Method::DELETE,
+            &format!(
+                "/phone_numbers/{}",
+                number.phone_number.trim_start_matches('+')
+            ),
+            None,
+        )
+        .await;
     }
 
     // Soft-delete
@@ -1204,6 +1436,7 @@ pub async fn search_available_numbers(
     let (status, body) = telnyx_api_request(
         &state.db,
         tenant_id,
+        &state.config.telnyx_api_base,
         reqwest::Method::GET,
         &format!(
             "/available_phone_numbers?filter[number][starts_with]={}&page[size]={}",
@@ -1257,7 +1490,7 @@ pub async fn get_config(
     // `api_key_set: false` while every real call fell through to a 500.
     let byok_key: Option<String> = sqlx::query_scalar(
         "SELECT api_key FROM provider_keys WHERE tenant_id = $1 AND provider = 'telnyx' \
-         AND is_active = true AND api_key <> ''",
+         AND scope = 'tenant' AND is_active = true AND api_key <> ''",
     )
     .bind(tenant_id)
     .fetch_optional(&state.db)
@@ -1277,6 +1510,21 @@ pub async fn get_config(
             "mode": "byok",
             "api_key_masked": mask_key(&key),
             "api_key_set": !key.is_empty(),
+        })));
+    }
+
+    // The shared FLEET account (kanban t_5fe3ab07): the deployment's own sealed Telnyx credential.
+    // Reported as its own mode so a workspace can tell "my key" from "the fleet account" — and so
+    // the screen can say where the sending number and account come from.
+    if let Some(key) = platform_telnyx_key(&state.db).await? {
+        let global = get_global_config(&state.db).await?;
+        return Ok(Json(json!({
+            "mode": "platform",
+            "api_key_set": true,
+            "api_key_masked": mask_key(&key),
+            "messaging_profile_id": global.as_ref().and_then(|c| c.messaging_profile_id.clone()),
+            "profile_id": global.as_ref().and_then(|c| c.profile_id.clone()),
+            "note": "Sending through the shared fleet Telnyx account. Add your own Telnyx API key to send from your own account.",
         })));
     }
 
@@ -1306,6 +1554,26 @@ pub async fn update_config(
     Json(req): Json<TelnyxConfigUpdate>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+
+    // The shared FLEET credential is written from the admin console (scope='platform'), never from
+    // a workspace's own config form: for the platform workspace the two rows would collide on
+    // (tenant_id, provider) and a workspace save would silently replace the fleet key (kanban
+    // t_5fe3ab07).
+    if let Some(existing_scope) = sqlx::query_scalar::<_, String>(
+        "SELECT scope FROM provider_keys WHERE tenant_id = $1 AND provider = 'telnyx'",
+    )
+    .bind(tenant_id)
+    .fetch_optional(&state.db)
+    .await?
+    {
+        if existing_scope == "platform" {
+            return Err(AppError::Validation(
+                "The fleet Telnyx key for this workspace is managed in the admin console \
+                 (Platform -> Telnyx). A workspace key cannot replace it."
+                    .into(),
+            ));
+        }
+    }
 
     // CS-21 (t_9da15119): this is the SECOND write path into `provider_keys.api_key`. It used to
     // bind the raw request value, so a Telnyx key saved here was stored in PLAINTEXT even after the

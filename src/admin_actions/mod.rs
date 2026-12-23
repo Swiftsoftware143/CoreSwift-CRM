@@ -28,6 +28,7 @@ pub mod handlers;
 pub mod provisioning_config;
 pub mod site_handler;
 pub mod telnyx_config;
+pub mod telnyx_numbers;
 
 use crate::AppState;
 use axum::{middleware, Router};
@@ -129,6 +130,19 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/telnyx-config",
             axum::routing::get(telnyx_config::get_config).put(telnyx_config::update_config),
+        )
+        // WHERE A SHARED-ACCOUNT TELNYX NUMBER ROUTES (kanban t_5fe3ab07). On the one fleet
+        // Telnyx account a workspace sends from a number the operator attached to it, and the
+        // attachment IS the inbound route: a text to that number belongs to that workspace. The
+        // number must exist on the fleet account before it is stored. On this router, so the
+        // platform-admin gate below covers every arm — a tenant `owner` is refused.
+        .route(
+            "/telnyx-numbers",
+            axum::routing::get(telnyx_numbers::list).post(telnyx_numbers::assign),
+        )
+        .route(
+            "/telnyx-numbers/:id",
+            axum::routing::delete(telnyx_numbers::unassign),
         )
         // Data-driven module & feature registry (CS-25..CS-27). The admin assigns MODULES and
         // individual FEATURES of each module to plans here; the catalogue itself lives in the

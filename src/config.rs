@@ -37,6 +37,11 @@ pub struct AppConfig {
     /// delivery against it and REFUSE when it is unset (kanban t_fd5000e1): an unverifiable delivery
     /// is never applied, so a deployment that has not set this key receives no inbound SMS or voice.
     pub telnyx_public_key: Option<String>,
+    /// Telnyx's API host. Overridable so an acceptance run can point the transport at a local
+    /// Telnyx-shaped stub and prove the whole send -> receipt -> inbound loop without holding a
+    /// credential (the same knob XrideDispatch carries, kanban t_edf692ca). `TELNYX_API_BASE`,
+    /// default `https://api.telnyx.com`.
+    pub telnyx_api_base: String,
     /// How far a Telnyx delivery's `telnyx-timestamp` may be from this server's clock, either way;
     /// inside it a captured delivery can still be replayed, so the replay guard only covers this
     /// window. `TELNYX_SIGNATURE_TOLERANCE_SECS`, clamped to `30..=86400`; Telnyx's own default is
@@ -164,6 +169,15 @@ impl AppConfig {
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
 
+        // Where Telnyx's REST API lives. Unset or blank falls back to the real host, so a stray
+        // `TELNYX_API_BASE=` line cannot break sending; a trailing slash is trimmed so URL joins
+        // stay `${base}/v2/...`.
+        let telnyx_api_base = env::var("TELNYX_API_BASE")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "https://api.telnyx.com".to_string());
+
         // Same posture as the body deadline below: a mistyped value falls back to the default and is
         // clamped, so it cannot become an outage. The floor is 30 s because a tighter window than
         // the sender's own clock skew would refuse genuine deliveries; the ceiling is 24 h because
@@ -205,6 +219,7 @@ impl AppConfig {
             affiliate_hmac_secret,
             funnelswift_url,
             telnyx_public_key,
+            telnyx_api_base,
             telnyx_signature_tolerance_secs,
             body_read_deadline_secs,
             calendar_system_domain: env::var("CALENDAR_SYSTEM_DOMAIN")

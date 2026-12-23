@@ -233,6 +233,27 @@ pub async fn upsert_provider_key(
     }
     let metadata = req.metadata.unwrap_or(json!({}));
     let scope = req.scope.unwrap_or_else(|| "tenant".to_string());
+    // `scope = 'platform'` is the shared FLEET credential (kanban t_5fe3ab07, migration 315): it
+    // is written from the admin console and read in the Service scope, so a workspace that holds
+    // the platform workspace's own id could otherwise plant or replace the key every workspace
+    // sends with. Only a platform admin may write it, and no caller may overwrite an existing
+    // platform row through this generic endpoint.
+    let existing_scope: Option<String> = sqlx::query_scalar(
+        "SELECT scope FROM provider_keys WHERE tenant_id = $1 AND provider = $2",
+    )
+    .bind(tenant_id)
+    .bind(&req.provider)
+    .fetch_optional(&s.db)
+    .await?;
+    if scope == "platform" || existing_scope.as_deref() == Some("platform") {
+        let admin = crate::auth::platform_admin::is_platform_admin(&s.db, &c.sub).await?;
+        if !admin {
+            return Err(AppError::ForbiddenReason(
+                "the shared fleet credential can only be changed from the platform admin console"
+                    .into(),
+            ));
+        }
+    }
 
     // A client that round-trips the value it was shown would otherwise overwrite the real secret with
     // the MASK. If the submitted value is exactly the mask of what is already stored, keep the stored

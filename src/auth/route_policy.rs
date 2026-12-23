@@ -2612,17 +2612,23 @@ mod tests {
     /// behind the same auth middleware as every sibling there, so it joins no allowlist. Re-measured
     /// from the router: 814 mounted `.route(..)` calls / 790 on `/api**` (814 = 790 /api + the 24
     /// root-level mounts).
+    ///
+    /// +2 mounts on `/api**` (2026-12-23, kanban t_5fe3ab07 — the shared fleet Telnyx account):
+    /// `GET|POST /api/admin/telnyx-numbers` attaches an existing fleet number to a workspace and
+    /// `DELETE /api/admin/telnyx-numbers/:id` detaches it. Both sit on the admin router behind
+    /// `require_platform_admin_middleware`, so they join no allowlist. Re-measured from the router:
+    /// 816 mounted `.route(..)` calls / 792 on `/api**` (816 = 792 /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            814,
+            816,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 790,
+            api, 792,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

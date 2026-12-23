@@ -32,7 +32,7 @@ function renderTelnyxAdmin(d) {
   if (!wrap) return;
   const mode = (d && d.mode) || 'none';
   const badge = mode === 'byok' ? '<span class="badge badge-success">● this account\'s own key</span>'
-    : (mode === 'global' ? '<span class="badge badge-primary">● platform key</span>'
+    : ((mode === 'platform' || mode === 'global') ? '<span class="badge badge-primary">● shared fleet account</span>'
     : '<span class="badge badge-error">● not configured</span>');
   const row = (label, value, hint) =>
     '<div class="config-item"><div class="config-info"><div class="config-label">' + label + '</div>' +
@@ -52,17 +52,28 @@ function renderTelnyxAdmin(d) {
   if (d && d.message) html += row('Note', escapeHtml(d.message), '');
   html += '</div></div></div>';
 
-  html += '<div class="card"><div class="card-header">Save a key</div><div class="card-body">' +
-    '<p class="config-desc" style="margin-bottom:14px">Paste the Telnyx API key for this account. It is encrypted before it is stored.</p>' +
-    '<div class="form-group" style="margin-bottom:12px"><label class="form-label">API key</label>' +
+  html += '<div class="card" style="margin-bottom:20px"><div class="card-header">Shared fleet Telnyx account</div><div class="card-body">' +
+    '<p class="config-desc" style="margin-bottom:14px">One Telnyx account carries every workspace that has not brought its own key. ' +
+    'The API key is encrypted before it is stored and is never shown again in full. Saving a messaging profile also points its ' +
+    'inbound webhook at <code>' + escapeHtml((d && d.inbound_webhook_url) || 'https://app.coreswiftcrm.com/api/telnyx/sms-webhook') + '</code>.</p>' +
+    '<div class="form-group" style="margin-bottom:12px"><label class="form-label">Fleet API key</label>' +
     '<input class="form-input" id="tx_api_key" type="password" placeholder="KEY…" autocomplete="off" value=""></div>' +
-    '<div class="form-group" style="margin-bottom:12px"><label class="form-label">Messaging profile ID (optional)</label>' +
-    '<input class="form-input" id="tx_msg_profile" placeholder="optional" value="' + escapeHtml((d && d.messaging_profile_id) || '') + '"></div>' +
+    '<div class="form-group" style="margin-bottom:12px"><label class="form-label">Messaging profile ID</label>' +
+    '<input class="form-input" id="tx_msg_profile" placeholder="the profile every fleet text leaves through" value="' + escapeHtml((d && d.messaging_profile_id) || '') + '"></div>' +
     '<div class="form-group" style="margin-bottom:16px"><label class="form-label">Voice profile / connection ID (optional)</label>' +
     '<input class="form-input" id="tx_profile" placeholder="optional" value="' + escapeHtml((d && d.profile_id) || '') + '"></div>' +
-    '<button class="btn btn-primary" onclick="saveTelnyxAdmin()">Save configuration</button> ' +
-    '<button class="btn btn-secondary" onclick="loadTelnyxNumbers()">Show numbers on this account</button>' +
-    '<div id="txNumbers" style="margin-top:16px"></div>' +
+    '<button class="btn btn-primary" onclick="saveTelnyxAdmin()">Save fleet account</button> ' +
+    '<button class="btn btn-danger" onclick="clearTelnyxFleetKey()">Clear fleet key</button>' +
+    '</div></div>';
+  html += '<div class="card"><div class="card-header">Numbers on the fleet account</div><div class="card-body">' +
+    '<p class="config-desc" style="margin-bottom:14px">Attach an existing fleet number to a workspace: a text sent to that number then lands in that workspace, and the workspace sends from it. ' +
+    'Telnyx is asked first, so a number nobody owns cannot be attached.</p>' +
+    '<div class="form-group" style="margin-bottom:10px"><label class="form-label">Number (E.164)</label>' +
+    '<input class="form-input" id="tx_fleet_number" placeholder="+1305…" autocomplete="off" value=""></div>' +
+    '<div class="form-group" style="margin-bottom:12px"><label class="form-label">Workspace slug</label>' +
+    '<input class="form-input" id="tx_fleet_slug" placeholder="e.g. swiftsoftware" autocomplete="off" value=""></div>' +
+    '<button class="btn btn-primary" onclick="attachFleetNumber()">Attach number</button>' +
+    '<div id="txFleetNumbers" style="margin-top:16px"></div>' +
     '</div></div>';
   wrap.innerHTML = html;
   // Inbound signing key (kanban t_e2017eb0) — rendered by loadTelnyxSigningKey() from
@@ -73,6 +84,7 @@ function renderTelnyxAdmin(d) {
   signBox.style.marginTop = '20px';
   wrap.appendChild(signBox);
   loadTelnyxSigningKey();
+  loadFleetNumbers();
 }
 
 // ========== TELNYX INBOUND SIGNING KEY (kanban t_e2017eb0) ==========
@@ -116,6 +128,13 @@ function renderTelnyxSigning(d) {
   if (d && d.public_key_preview) {
     html += row('Saved key', escapeHtml(d.public_key_preview),
       'A public key is not a secret — this is shown so you can tell WHICH key is in force.');
+  }
+  const fleet = (d && d.fleet) || null;
+  if (fleet) {
+    html += row('Fleet API key', fleet.api_key_set
+        ? '<span class="badge badge-success">● stored</span> <code>' + escapeHtml(fleet.api_key_masked || '') + '</code>'
+        : '<span class="badge badge-error">● not stored</span>',
+      'The shared Telnyx account key every workspace without its own key sends with.');
   }
   if (d && d.note) html += row('Status', escapeHtml(d.note), '');
   html += '</div>';
@@ -161,34 +180,81 @@ async function clearTelnyxSigningKey() {
 
 async function saveTelnyxAdmin() {
   const v = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  const payload = {
+    messaging_profile_id: v('tx_msg_profile'),
+    profile_id: v('tx_profile')
+  };
   const key = v('tx_api_key');
-  if (!key) { toast('Paste the Telnyx API key first — a blank save would store an empty secret.', 'warning'); return; }
+  if (key) payload.api_key = key;
+  if (!key && !payload.messaging_profile_id && !payload.profile_id) {
+    toast('Paste the fleet Telnyx API key first — a blank save would store nothing.', 'warning'); return;
+  }
   try {
-    await API.put('/telnyx/config', {
-      api_key: key,
-      profile_id: v('tx_profile') || null,
-      messaging_profile_id: v('tx_msg_profile') || null
-    });
-    toast('Telnyx configuration saved.', 'success');
+    const d = await API.put('/admin/telnyx-config', payload);
+    toast('Fleet Telnyx account saved. ' + ((d && d.webhook_note) || '') + ' Inbound verification: ' +
+      ((d && d.configured) ? 'ON' : 'OFF — paste the account public key below'), (d && d.configured) ? 'success' : 'warning');
     loadTelnyxAdmin();
   } catch (e) {
     toast('Save failed: ' + e.message, 'error');
   }
 }
 
-async function loadTelnyxNumbers() {
-  const box = document.getElementById('txNumbers');
-  if (!box) return;
-  box.innerHTML = '<div style="color:var(--text-muted)">Reading the numbers on this account…</div>';
+async function clearTelnyxFleetKey() {
+  if (!confirm('Clear the fleet Telnyx API key? Every workspace on the shared account stops sending until a key is saved again.')) return;
   try {
-    const d = await API.get('/telnyx/available');
-    const items = (d && d.items) || [];
-    box.innerHTML = items.length
-      ? '<div class="config-label" style="margin-bottom:8px">Numbers on this account</div><ul style="margin:0;padding-left:18px">' +
-        items.map(n => '<li>' + escapeHtml(n.phone_number || n.number || JSON.stringify(n)) + '</li>').join('') + '</ul>'
-      : '<div style="color:var(--text-muted)">The provider returned no numbers.</div>';
+    const d = await API.put('/admin/telnyx-config', { clear_api_key: true });
+    toast('Fleet Telnyx API key cleared.', 'warning');
+    loadTelnyxAdmin();
   } catch (e) {
-    box.innerHTML = '<div style="color:var(--error)">Could not read numbers: ' + escapeHtml(e.message) + '</div>';
+    toast('Could not clear the fleet key: ' + e.message, 'error');
+  }
+}
+
+async function loadFleetNumbers() {
+  const box = document.getElementById('txFleetNumbers');
+  if (!box) return;
+  box.innerHTML = '<div style="color:var(--text-muted)">Reading the numbers on the fleet account…</div>';
+  try {
+    const d = await API.get('/admin/telnyx-numbers');
+    const items = (d && d.items) || [];
+    if (!items.length) {
+      box.innerHTML = '<div style="color:var(--text-muted)">No fleet number is attached to any workspace yet.</div>';
+      return;
+    }
+    box.innerHTML = '<div class="config-label" style="margin-bottom:8px">Attached numbers</div>' +
+      '<table class="data-table"><thead><tr><th>Number</th><th>Workspace</th><th></th></tr></thead><tbody>' +
+      items.map(n => '<tr><td><code>' + escapeHtml(n.phone_number || '') + '</code></td>' +
+        '<td>' + escapeHtml(n.tenant_name || '') + ' <span style="color:var(--text-muted)">(' + escapeHtml(n.tenant_slug || '') + ')</span></td>' +
+        '<td><button class="btn btn-ghost btn-xs" onclick="detachFleetNumber(\'' + escapeHtmlAttr(n.id || '') + '\')">Detach</button></td></tr>').join('') +
+      '</tbody></table>';
+  } catch (e) {
+    box.innerHTML = '<div style="color:var(--error)">Could not read the fleet numbers: ' + escapeHtml(e.message) + '</div>';
+  }
+}
+
+async function attachFleetNumber() {
+  const v = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+  const number = v('tx_fleet_number');
+  const slug = v('tx_fleet_slug');
+  if (!number || !slug) { toast('A number and a workspace slug are both required.', 'warning'); return; }
+  try {
+    const d = await API.post('/admin/telnyx-numbers', { number: number, tenant_slug: slug });
+    toast((d && d.moved ? 'Moved ' : 'Attached ') + number + ' to ' + ((d && d.tenant_name) || slug), 'success');
+    loadFleetNumbers();
+  } catch (e) {
+    toast('Could not attach: ' + e.message, 'error');
+  }
+}
+
+async function detachFleetNumber(id) {
+  if (!id) return;
+  if (!confirm('Detach this number from its workspace? Texts to it will no longer route anywhere. Nothing is released at Telnyx.')) return;
+  try {
+    await API.del('/admin/telnyx-numbers/' + encodeURIComponent(id));
+    toast('Number detached.', 'success');
+    loadFleetNumbers();
+  } catch (e) {
+    toast('Could not detach: ' + e.message, 'error');
   }
 }
 TAB_RENDERERS['telnyx-admin'] = () => telnyxAdminShell();
