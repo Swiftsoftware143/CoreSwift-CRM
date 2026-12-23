@@ -1672,6 +1672,15 @@
        the card names which of the two is in force, so you never have to remove one to use the other. A delivery that fails that check is refused
        and nothing from it is applied.</p>
     <p class="config-desc">Save the key, then press <strong>Test</strong> to send yourself a message. The numbers list below shows what the account has bought and whether each one can send.</p>
+    <p><strong>Shared fleet account.</strong> One Telnyx account carries every workspace that has not brought its own key.
+       <strong>Save fleet account</strong> stores that account's API key (encrypted at rest and never shown in full again) and the
+       messaging profile every text leaves through; reading the account's signing key from Telnyx and pointing the profile's
+       inbound webhook at CoreSwift happen at the same save, so inbound texts and delivery receipts arrive with no second step.
+       <strong>Numbers on the fleet account</strong> attaches an existing number to a workspace (Telnyx is asked first, so a number
+       nobody owns cannot be attached) and <strong>Detach</strong> removes it again. A workspace on the shared account sends from the
+       number attached to it, sees each delivery confirmed on its message row and its delivery receipts in the activity stream,
+       and reads its incoming replies in the <strong>Recent SMS activity</strong> list on its own Telnyx screen. Add your own
+       Telnyx key on that screen to send from your own account instead.</p>
   </div>
 
   <div class="card">
