@@ -274,6 +274,36 @@ fn strip_event_attrs(tag: &str) -> String {
 /// "P.S. Follow us on Facebook: " — a dangling label. The line is removed instead; a required
 /// detail (name, phone) is never the only thing on its line in the shapes we render, and the
 /// Business Profile screen already lists what is missing.
+/// Remove a leading postscript label the author typed in the field ("P.S.", "P.P.S.", "PS:", "PPS.")
+/// because `block_html` prints the bold label itself. Without this a field whose placeholder reads
+/// "P.S. Book a call" renders as "P.S. P.S. Book a call". A label must be followed by whitespace,
+/// punctuation or nothing, so a line starting "Please…" is never touched.
+fn strip_ps_label(text: &str) -> String {
+    let t = text.trim_start();
+    let lower = t.to_ascii_lowercase();
+    for label in [
+        "p.p.s.", "p.p.s:", "p.p.s", "p.s.s.", "p.s.s:", "p.s.s", "pps.", "pps:", "pps", "pss.",
+        "pss:", "pss", "p.s.", "p.s:", "p.s", "ps.", "ps:", "ps",
+    ] {
+        if let Some(rest) = lower.strip_prefix(label) {
+            let ok = rest.is_empty()
+                || rest.starts_with(|c: char| {
+                    c.is_whitespace() || matches!(c, ':' | '.' | '-' | '—' | ',')
+                });
+            if ok {
+                let tail = &t[label.len()..];
+                return tail
+                    .trim_start_matches(|c: char| {
+                        c.is_whitespace() || matches!(c, ':' | '.' | '-' | '—' | ',')
+                    })
+                    .trim_start()
+                    .to_string();
+            }
+        }
+    }
+    t.to_string()
+}
+
 fn tidy_lines(rendered: &str) -> String {
     let mut kept: Vec<&str> = Vec::new();
     for line in rendered.split('\n') {
@@ -460,8 +490,11 @@ pub async fn render_one_with_vars(
     logo: Option<LogoSrc>,
 ) -> Rendered {
     let (body, mut unresolved) = merge_tokens::render_html(&row.body_html, value);
-    let (ps, ps_unresolved) = merge_tokens::render_html(&row.ps_text, value);
-    let (pss, pss_unresolved) = merge_tokens::render_html(&row.pss_text, value);
+    let (ps_raw, ps_unresolved) = merge_tokens::render_html(&row.ps_text, value);
+    let (pss_raw, pss_unresolved) = merge_tokens::render_html(&row.pss_text, value);
+    // The block prints the bold P.S./P.P.S. label itself, so a label the author typed is dropped.
+    let ps = strip_ps_label(&ps_raw);
+    let pss = strip_ps_label(&pss_raw);
     unresolved.extend(ps_unresolved);
     unresolved.extend(pss_unresolved);
     unresolved.sort();
@@ -979,8 +1012,10 @@ pub async fn preview_handler(
     let vars = merge_tokens::build_vars(&s.db, tenant_id, None, &json!({})).await;
     let value = vars.to_value();
     let (rendered_body, mut unresolved) = merge_tokens::render_html(&body, &value);
-    let (rendered_ps, ps_unresolved) = merge_tokens::render_html(&ps, &value);
-    let (rendered_pss, pss_unresolved) = merge_tokens::render_html(&pss, &value);
+    let (rendered_ps_raw, ps_unresolved) = merge_tokens::render_html(&ps, &value);
+    let (rendered_pss_raw, pss_unresolved) = merge_tokens::render_html(&pss, &value);
+    let rendered_ps = strip_ps_label(&rendered_ps_raw);
+    let rendered_pss = strip_ps_label(&rendered_pss_raw);
     unresolved.extend(ps_unresolved);
     unresolved.extend(pss_unresolved);
     unresolved.sort();
@@ -1062,6 +1097,15 @@ mod tests {
         assert!(html.contains("P.S."));
         assert!(html.contains("logo.png"));
         assert!(html.contains("Book a call"));
+    }
+
+    #[test]
+    fn a_typed_postscript_label_is_not_printed_twice() {
+        assert_eq!(strip_ps_label("P.S. Book a call"), "Book a call");
+        assert_eq!(strip_ps_label("P.P.S. Or reply"), "Or reply");
+        assert_eq!(strip_ps_label("PS: Book a call"), "Book a call");
+        assert_eq!(strip_ps_label("Please call me"), "Please call me");
+        assert_eq!(strip_ps_label("Book a call"), "Book a call");
     }
 
     #[test]

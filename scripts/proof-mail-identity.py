@@ -392,7 +392,7 @@ def main() -> int:
         check("D2 the message was delivered by the provider", status == "sent", f"status {status}")
         check("D3 the RECEIVED email carries the signature's new phone", "305 555 0142" in received_html,
               f"{len(received_html)} bytes")
-        check("D4 the RECEIVED email carries the P.S. block", "P.S. The offer is here" in received_html)
+        check("D4 the RECEIVED email carries the P.S. block", ">P.S.</strong> The offer is here" in received_html)
         check("D5 the RECEIVED email carries the logo image",
               "branding/logo/" in received_html or "cid:" in received_html)
 
