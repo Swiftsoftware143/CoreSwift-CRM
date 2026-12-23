@@ -152,19 +152,23 @@ pub async fn assign(
         )));
     }
 
-    // One active row per number (`telnyx_numbers_phone_number_is_active_key`): an existing active
-    // row is MOVED to the requested workspace, otherwise a new attachment is inserted.
+    // `telnyx_numbers` carries UNIQUE (phone_number, is_active): at most one ACTIVE and one
+    // INACTIVE row per number. An existing row — attached or detached — is re-used, never
+    // duplicated: a second INSERT would 500 on that index the first time a number is detached and
+    // attached again (measured live 2026-12-23, the `DETACH 500` this comment replaces).
     let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM telnyx_numbers WHERE phone_number = $1 AND is_active = true",
+        "SELECT id FROM telnyx_numbers WHERE phone_number = $1 \
+          ORDER BY is_active DESC, updated_at DESC LIMIT 1",
     )
     .bind(&number)
     .fetch_optional(&state.db)
     .await?;
+    let was_existing = existing.is_some();
 
     let id = match existing {
         Some(id) => {
             sqlx::query(
-                "UPDATE telnyx_numbers SET tenant_id = $1, \
+                "UPDATE telnyx_numbers SET tenant_id = $1, is_active = true, \
                         friendly_name = COALESCE($2, friendly_name), updated_at = NOW() \
                   WHERE id = $3",
             )
@@ -204,7 +208,7 @@ pub async fn assign(
         "tenant_slug": slug,
         "tenant_name": tenant_name,
         "attached": true,
-        "moved": existing.is_some(),
+        "moved": was_existing,
     })))
 }
 
@@ -213,9 +217,12 @@ pub async fn unassign(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, AppError> {
+    // Detach = the row goes. `telnyx_numbers` is UNIQUE (phone_number, is_active), so leaving an
+    // inactive row behind made the NEXT detach of the same number 500 on that index; nothing reads
+    // an inactive row (the tenant list shows attached numbers only) and the activity stream keeps
+    // the audit record.
     let number: Option<String> = sqlx::query_scalar(
-        "UPDATE telnyx_numbers SET is_active = false, updated_at = NOW() \
-          WHERE id = $1 AND is_active = true RETURNING phone_number",
+        "DELETE FROM telnyx_numbers WHERE id = $1 AND is_active = true RETURNING phone_number",
     )
     .bind(id)
     .fetch_optional(&state.db)

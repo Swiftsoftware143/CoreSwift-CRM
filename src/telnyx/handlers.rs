@@ -1409,8 +1409,10 @@ pub async fn delete_number(
         .await;
     }
 
-    // Soft-delete
-    sqlx::query("UPDATE telnyx_numbers SET is_active = false, updated_at = NOW() WHERE id = $1")
+    // Detach: the row is removed rather than soft-deleted. `telnyx_numbers` is UNIQUE
+    // (phone_number, is_active), so a second inactive row for the same number 500s on that index,
+    // and a released number is no longer one this workspace owns (kanban t_5fe3ab07).
+    sqlx::query("DELETE FROM telnyx_numbers WHERE id = $1")
         .bind(id)
         .execute(&state.db)
         .await?;
