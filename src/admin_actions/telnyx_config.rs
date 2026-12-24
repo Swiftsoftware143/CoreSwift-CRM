@@ -134,8 +134,11 @@ async fn derive_public_key(api_base: &str, api_key: &str) -> Result<String, Stri
         .map_err(|e| format!("could not reach Telnyx to read the account public key: {e}"))?;
     let status = answer.status().as_u16();
     let body: Value = answer.json().await.unwrap_or(Value::Null);
+    // Telnyx's live answer is `{"data":{"public":"<base64>"}}` (GET /v2/public_key, measured
+    // 2026-12-24); the `public_key` pointers stay for older/stubbed shapes.
     let candidate = body
-        .pointer("/data/public_key")
+        .pointer("/data/public")
+        .or_else(|| body.pointer("/data/public_key"))
         .or_else(|| body.pointer("/data/0/public_key"))
         .or_else(|| body.pointer("/public_key"))
         .and_then(|v| v.as_str())
