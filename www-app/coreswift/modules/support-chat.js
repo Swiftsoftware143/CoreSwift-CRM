@@ -13,11 +13,23 @@
 // the sign-in screen. One widget per page: the console loads no NewOaks embed, and the script tag
 // id makes a second load a no-op.
 
+function csSupportChatStyle() {
+  // The console already keeps the per-screen guide "?" in the bottom-right corner
+  // (inline-guide-widget.js, 48px at bottom 24 / right 24). One corner, no overlap: the support
+  // bubble sits directly ABOVE that button, never on top of it.
+  if (document.getElementById('coreswift-support-chat-style')) return;
+  var st = document.createElement('style');
+  st.id = 'coreswift-support-chat-style';
+  st.textContent = '.csb-fab{bottom:84px !important}';
+  document.head.appendChild(st);
+}
+
 function csSupportChatLoad() {
   if (!STATE.token) return;
   if (document.getElementById('coreswift-support-chat')) return;
   function inject(tid) {
     if (!STATE.token || !tid || document.getElementById('coreswift-support-chat')) return;
+    csSupportChatStyle();
     var s = document.createElement('script');
     s.id = 'coreswift-support-chat';
     s.src = '/s/' + encodeURIComponent(tid) + '/widget.js';
@@ -39,6 +51,8 @@ function csSupportChatLoad() {
 function csSupportChatUnload() {
   var s = document.getElementById('coreswift-support-chat');
   if (s) s.remove();
+  var st = document.getElementById('coreswift-support-chat-style');
+  if (st) st.remove();
   var leftovers = document.querySelectorAll('.csb-fab, #crm-support-root');
   for (var i = 0; i < leftovers.length; i++) leftovers[i].remove();
 }
