@@ -54,8 +54,15 @@ pub async fn auth_middleware(
     // workspace (no contacts, settings, billing, siblings, admin or agency tab). Enforced HERE,
     // server-side, so hiding a UI control is never the boundary (kanban t_000d7e38, Muse bus 9571).
     if claims.role == "client_analytics" {
+        // Inside a nested router axum strips the mount prefix from `req.uri()` (and keeps the
+        // client's url in the `OriginalUri` extension), so match the ORIGINAL path here.
+        let full_path = req
+            .extensions()
+            .get::<axum::extract::OriginalUri>()
+            .map(|u| u.path().to_string())
+            .unwrap_or_else(|| path.to_string());
         let allowed = matches!(
-            path,
+            full_path.as_str(),
             "/api/auth/me"
                 | "/api/v1/auth/me"
                 | "/api/auth/logout"
