@@ -535,6 +535,7 @@ function logout(silent) {
     } catch (_) { /* never block sign-out */ }
   }
   stopNotifPoll();
+  csSupportChatUnload();
   STATE.token = null;
   csSyncSessionCookie(null);
   STATE.user = null;
@@ -693,6 +694,7 @@ function showApp() {
   loadNotifCount();
   startNotifPoll();
   showCheckoutReceipt();
+  csSupportChatLoad();
 }
 
 // ── THE RECEIPT ON THE WAY BACK FROM A PAYMENT ────────────────────────────────────────────────

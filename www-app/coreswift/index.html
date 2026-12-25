@@ -197,7 +197,8 @@
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
-<script src="/modules/core.min.js?v=8155e2fa73"></script>
+<script src="/modules/core.min.js?v=0b41a57962"></script>
+<script src="/modules/support-chat.min.js?v=ad3f837b86"></script>
 <script src="/modules/feedback.min.js?v=7df9f09d5d"></script>
 <script src="/modules/billing.min.js?v=080acf8a27"></script>
 <script src="/modules/messages.min.js?v=39008a364f"></script>
@@ -503,7 +504,10 @@
 
   function syncVisibility() {
     ensureMounted();
-    fab.style.display = token() ? 'flex' : 'none';
+    // One corner, one button (2026-12-25): the in-app support chat bubble (support-chat.js) owns
+    // the floating slot while a session is live. Send feedback stays reachable from Settings.
+    var chat = document.getElementById('coreswift-support-chat');
+    fab.style.display = (token() && !chat) ? 'flex' : 'none';
   }
 
   // Every console in this fleet re-renders `document.body` at boot (the SPA paints its shell
