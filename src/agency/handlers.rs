@@ -79,10 +79,6 @@ struct AgencyClient {
     updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-const CLIENT_COLS: &str =
-    "id, business, website, domain, contact_name, phone, email, access_email, \
-                           company_id, contact_id, access_user_id, status, created_at, updated_at";
-
 fn client_json(c: &AgencyClient) -> serde_json::Value {
     json!({
         "id": c.id,
@@ -389,12 +385,14 @@ async fn fetch_client(
     tenant: Uuid,
     id: Uuid,
 ) -> Result<Option<AgencyClient>, sqlx::Error> {
-    let sql = format!("SELECT {CLIENT_COLS} FROM agency_clients WHERE id = $1 AND tenant_id = $2");
-    sqlx::query_as::<_, AgencyClient>(&sql)
-        .bind(id)
-        .bind(tenant)
-        .fetch_optional(&mut *conn)
-        .await
+    // ONE const literal (gate rule 5d: no run-time-built SQL).
+    sqlx::query_as::<_, AgencyClient>(
+        "SELECT id, business, website, domain, contact_name, phone, email, access_email, company_id, contact_id, access_user_id, status, created_at, updated_at FROM agency_clients WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_optional(&mut *conn)
+    .await
 }
 
 async fn access_email_taken(
@@ -445,12 +443,12 @@ pub async fn list(
 ) -> ApiResult<impl IntoResponse> {
     let tenant = tenant_of(&c)?;
     require_agency(&s, tenant).await?;
-    let sql = format!(
-        "SELECT {CLIENT_COLS} FROM agency_clients
-          WHERE tenant_id = $1 AND status <> 'archived'
-          ORDER BY lower(business)"
-    );
-    let rows: Vec<AgencyClient> = sqlx::query_as(&sql).bind(tenant).fetch_all(&s.db).await?;
+    let rows: Vec<AgencyClient> = sqlx::query_as(
+        "SELECT id, business, website, domain, contact_name, phone, email, access_email, company_id, contact_id, access_user_id, status, created_at, updated_at FROM agency_clients WHERE tenant_id = $1 AND status <> 'archived' ORDER BY lower(business)",
+    )
+    .bind(tenant)
+    .fetch_all(&s.db)
+    .await?;
     let clients: Vec<serde_json::Value> = rows.iter().map(client_json).collect();
     Ok(Json(json!({ "clients": clients })))
 }
@@ -813,16 +811,13 @@ pub async fn client_analytics(
     let Some(email) = email else {
         return Err(AppError::Unauthorized);
     };
-    let sql = format!(
-        "SELECT {CLIENT_COLS} FROM agency_clients
-          WHERE tenant_id = $1 AND lower(access_email) = lower($2) AND status <> 'archived'
-          LIMIT 1"
-    );
-    let client: Option<AgencyClient> = sqlx::query_as(&sql)
-        .bind(tenant)
-        .bind(&email)
-        .fetch_optional(&s.db)
-        .await?;
+    let client: Option<AgencyClient> = sqlx::query_as(
+        "SELECT id, business, website, domain, contact_name, phone, email, access_email, company_id, contact_id, access_user_id, status, created_at, updated_at FROM agency_clients WHERE tenant_id = $1 AND lower(access_email) = lower($2) AND status <> 'archived' LIMIT 1",
+    )
+    .bind(tenant)
+    .bind(&email)
+    .fetch_optional(&s.db)
+    .await?;
     let Some(client) = client else {
         return Err(AppError::NotFound(
             "No agency client matches this sign-in.".into(),
