@@ -338,7 +338,12 @@ pub async fn register(
             refresh_token,
             token_type: "None".to_string(),
             expires_in,
-            team_member: team_member_payload(user, platform_admin, Some(tenant_name.as_str())),
+            team_member: team_member_payload(
+                user,
+                platform_admin,
+                Some(tenant_name.as_str()),
+                false
+            ),
             platform_admin,
             // Truthful answer to "did the set-password link mail leave?"
             credentials_emailed,
@@ -478,13 +483,14 @@ pub async fn login(
 
     // The ACCOUNT's own name, so the console can say which account asked instead of "(unnamed)".
     let account_name = account_display_name(&state.db, user.tenant_id).await;
+    let is_agency = tenant_is_agency(&state.db, user.tenant_id).await;
 
     Ok(Json(json!(TokenResponse {
         access_token,
         refresh_token,
         token_type: "Bearer".to_string(),
         expires_in,
-        team_member: team_member_payload(user, platform_admin, account_name.as_deref()),
+        team_member: team_member_payload(user, platform_admin, account_name.as_deref(), is_agency),
         platform_admin,
     })))
 }
@@ -539,6 +545,19 @@ async fn account_display_name(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<Stri
         .await
         .ok()
         .flatten()
+}
+
+/// Whether this workspace runs the Agency tab (`tenants.is_agency`, kanban t_000d7e38). Best-effort
+/// like [`account_display_name`]: a failed read answers `false` — the console then hides the nav
+/// entry, and the server's own `require_agency` check is the boundary anyway.
+async fn tenant_is_agency(db: &sqlx::PgPool, tenant_id: Uuid) -> bool {
+    sqlx::query_scalar::<_, bool>("SELECT is_agency FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
 }
 
 /// GET /api/auth/me — Get current user profile.
@@ -628,7 +647,11 @@ pub async fn me(State(state): State<AppState>, request: Request) -> ApiResult<im
         None => None,
     };
 
-    let mut payload = team_member_payload(user, platform_admin, account_name.as_deref());
+    let is_agency = match account_tenant {
+        Some(tenant) => tenant_is_agency(&state.db, tenant).await,
+        None => false,
+    };
+    let mut payload = team_member_payload(user, platform_admin, account_name.as_deref(), is_agency);
     if impersonation {
         if let (Some(obj), Some(tenant)) = (payload.as_object_mut(), account_tenant) {
             obj.insert("account_id".to_string(), Value::String(tenant.to_string()));

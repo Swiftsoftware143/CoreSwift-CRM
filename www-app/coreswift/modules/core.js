@@ -559,6 +559,9 @@ function logout(silent) {
 // ends it — this call must never be able to block a working console.
 async function reconcileSession() {
   if (!STATE.token) return;
+  // The analytics-only client login has its own screen (csAgencyClientBoot); the console's plan
+  // and menu reconciliation does not apply to it and would call routes the server refuses.
+  if (STATE.user && STATE.user.role === 'client_analytics') return;
   try {
     const res = await fetch('/api/auth/me', { headers: { 'Authorization': 'Bearer ' + STATE.token } });
     if (res.status === 401) { logout(true); return; }
@@ -576,7 +579,8 @@ async function reconcileSession() {
       role: m.role != null ? m.role : STATE.user.role,
       company: m.company !== undefined ? m.company : STATE.user.company,
       avatar_url: m.avatar_url !== undefined ? m.avatar_url : STATE.user.avatar_url,
-      username: m.username !== undefined ? m.username : STATE.user.username
+      username: m.username !== undefined ? m.username : STATE.user.username,
+      is_agency: m.is_agency !== undefined ? !!m.is_agency : STATE.user.is_agency
     });
     // The platform flag is authoritative from the TOP of the payload (resolved from the database by
     // the token subject), and falls back to the team_member copy only if the top field is absent.
@@ -618,6 +622,7 @@ async function resumeFromServer(token) {
   if (typeof d.platform_admin === 'boolean') STATE.user.platform_admin = d.platform_admin;
   try { localStorage.setItem('crm_user', JSON.stringify(STATE.user)); } catch (e) {}
   showApp();
+  if (STATE.user.role === 'client_analytics') return;
   // The level is painted from THIS identity answer, so it cannot be blank while the person is known.
   paintPlanFromMe(d);
   reconcileSession();
@@ -654,6 +659,13 @@ function showApp() {
   // The header's visible label is the person's NAME (the raw address is the fallback).
   var un = document.getElementById('userName');
   if (un) un.textContent = STATE.user.name || STATE.user.email || '';
+  // A CLIENT ANALYTICS login (the SwiftImpact agency client's own dashboard, kanban t_000d7e38)
+  // is NOT the workspace console: it paints the one read-only analytics screen and nothing else.
+  // The server refuses every other route for this role; this keeps the console from calling them.
+  if (STATE.user && STATE.user.role === 'client_analytics' && typeof window.csAgencyClientBoot === 'function') {
+    window.csAgencyClientBoot();
+    return;
+  }
   // ONE answer the tab modules can read: is this person an account administrator? The server
   // enforces it (auth::middleware::require_account_admin_for); this only keeps a control that
   // would always be refused off the screen.
@@ -763,6 +775,10 @@ const MENU = [
   // invite, revoke and list files; nothing on any screen called it, so a tenant had no way to give
   // a client a sign-in. It sits beside Contacts because that is the list it acts on.
   { id:'client-portal', icon:'🗂️', label:'Clients & portal' },
+  // AGENCY (kanban t_000d7e38): SwiftImpact Solutions' OWN client roster, INSIDE that account
+  // only. `agencyOnly` hides the line unless the signed-in workspace is the agency account
+  // (tenants.is_agency on the auth payload); the server refuses every other workspace anyway.
+  { id:'agency', icon:'🤝', label:'Agency', agencyOnly:true },
   { id:'duplicates', icon:'🧬', label:'Duplicates' },
   { id:'industries', icon:'🏭', label:'Industries' },
   { type:'group', icon:'💰', label:'Sales', children:[
@@ -942,6 +958,7 @@ function renderSidebar() {
   let h = '';
   function item(it, indent) {
     if (it.roles && (!STATE.user || it.roles.indexOf(STATE.user.role) < 0)) return;
+    if (it.agencyOnly && !(STATE.user && STATE.user.is_agency === true)) return;
     const isGroup = it.type === 'group';
     if (isGroup) {
       const gid = 'group-'+it.label.toLowerCase().replace(/[^a-z]/g,'');

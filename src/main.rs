@@ -10,11 +10,12 @@ pub mod account;
 pub mod account_match;
 pub mod admin_actions;
 pub mod affiliate_provision;
-pub mod agent;
-pub mod agent_api;
 /// Operator agents: the channel-neutral draft store and the ONE approval queue (kanban
 /// t_ab92eb5a). Session OR the workspace's own `csk_` key on every route — see
 /// `src/agent_drafts/mod.rs`.
+pub mod agency;
+pub mod agent;
+pub mod agent_api;
 pub mod agent_drafts;
 pub mod ai;
 mod alerts;
@@ -1628,6 +1629,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Dashboard — aggregate stats
         .nest("/api/dashboard", dashboard::router(state.clone()))
+        // Agency — the SwiftImpact Solutions client roster (kanban t_000d7e38). Tenant-scoped to
+        // the ONE workspace with tenants.is_agency = true; never public, never a platform-admin
+        // arm. Deliberately SEPARATE from the portfolio module right below.
+        .nest("/api/agency", agency::router(state.clone()))
         // Portfolio — multi-entity portfolio companies
         .nest("/api/portfolio", portfolio::router(state.clone()))
         // Booking engine: ONE model, three calendar types (appointment / inventory / date_range).

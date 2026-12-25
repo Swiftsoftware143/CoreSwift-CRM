@@ -48,6 +48,31 @@ pub async fn auth_middleware(
     // are the caller's own; the request itself still runs in the scope decided below.
     let claims = crate::tenant_context::service(authenticate_bearer(&state, token)).await?;
 
+    // A CLIENT ANALYTICS login (`users.role = client_analytics`, minted by the Agency tab for a
+    // SwiftImpact client at its access_email) is a dashboard-only credential: the client's own
+    // analytics read plus the auth arms that keep the session alive — nothing else in the
+    // workspace (no contacts, settings, billing, siblings, admin or agency tab). Enforced HERE,
+    // server-side, so hiding a UI control is never the boundary (kanban t_000d7e38, Muse bus 9571).
+    if claims.role == "client_analytics" {
+        let allowed = matches!(
+            path,
+            "/api/auth/me"
+                | "/api/v1/auth/me"
+                | "/api/auth/logout"
+                | "/api/v1/auth/logout"
+                | "/api/auth/refresh"
+                | "/api/v1/auth/refresh"
+                | "/api/agency/client/analytics"
+        );
+        if !allowed {
+            return Err(AppError::ForbiddenReason(
+                "This sign-in is the read-only analytics dashboard for your business. It can open \
+                 that dashboard and sign out, and nothing else in the workspace."
+                    .into(),
+            ));
+        }
+    }
+
     // M7: the request carries its workspace from here on, fail-closed (no claims => no context).
     // A PLATFORM ADMIN operates ON tenants — the revenue roll-up, the plan ladder, the mailbox
     // fleet — so their console reads across workspaces BY DESIGN and runs in the service scope.

@@ -1504,6 +1504,11 @@ mod tests {
             func: "router",
         },
         Nest {
+            prefix: "/api/agency",
+            src: include_str!("../agency/mod.rs"),
+            func: "router",
+        },
+        Nest {
             prefix: "/api/portfolio",
             src: include_str!("../portfolio/mod.rs"),
             func: "router",
@@ -2618,17 +2623,25 @@ mod tests {
     /// `DELETE /api/admin/telnyx-numbers/:id` detaches it. Both sit on the admin router behind
     /// `require_platform_admin_middleware`, so they join no allowlist. Re-measured from the router:
     /// 816 mounted `.route(..)` calls / 792 on `/api**` (816 = 792 /api + the 24 root-level mounts).
+    ///
+    /// +4 mounts on `/api**` (2026-12-25, kanban t_000d7e38 — the SwiftImpact agency roster):
+    /// `GET|POST /api/agency/clients`, `PUT|DELETE /api/agency/clients/:id`,
+    /// `POST /api/agency/clients/:id/access` and `GET /api/agency/client/analytics`. All sit on
+    /// the tenant-scoped `/api/agency` router behind `auth_middleware` (the agency account's
+    /// `tenants.is_agency` check is in-handler, the client analytics login is restricted at the
+    /// middleware), so they join no allowlist. Re-measured from the router:
+    /// 820 mounted `.route(..)` calls / 796 on `/api**` (820 = 796 /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            816,
+            820,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 792,
+            api, 796,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

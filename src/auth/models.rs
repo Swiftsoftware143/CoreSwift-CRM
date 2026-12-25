@@ -101,11 +101,16 @@ pub fn team_member_payload(
     user: TeamMember,
     platform_admin: bool,
     account_name: Option<&str>,
+    is_agency: bool,
 ) -> Value {
     let mut body = serde_json::to_value(TeamMemberResponse::from(user))
         .unwrap_or_else(|_| Value::Object(Map::new()));
     if let Some(obj) = body.as_object_mut() {
         obj.insert("platform_admin".to_string(), Value::Bool(platform_admin));
+        // THE AGENCY FLAG (kanban t_000d7e38): tenants.is_agency opens the in-app Agency tab for
+        // the ONE account that runs it (SwiftImpact Solutions). The console hides the nav entry
+        // for every other workspace from this answer; the server refuses them regardless.
+        obj.insert("is_agency".to_string(), Value::Bool(is_agency));
         // THE ACCOUNT'S OWN NAME (kanban cron 2026-12-07). The console has always read
         // `user.account_name` (core.js/billing.js build the operator-facing plan-request note from
         // `user.company || user.account_name`), but no auth payload ever carried the field — so a
