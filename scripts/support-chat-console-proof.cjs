@@ -185,6 +185,8 @@ async function main() {
       !!l6.fab && !!l6.ig && !overlap && l6.fabHittable === true,
       JSON.stringify({ fab: l6.fab, guide: l6.ig, overlap: !!overlap, hittable: l6.fabHittable }));
 
+    fs.writeFileSync(path.join(EVIDENCE_DIR, 'console-support-chat-closed.png'), await page.screenshot());
+
     // ── L3 the bubble answers from a published help article ──────────────────────────────
     await page.click('.csb-fab');
     await page.waitForSelector('#crm-support-root.on', { timeout: 10000 });
