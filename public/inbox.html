@@ -117,6 +117,12 @@
 <script>window.chatpilotConfig = { chatbotId: "0dcd184fa285431d96042e6dbea0267b", domain: "https://www.newoaks.ai", chatModeOnly: true };</script>
 <script src="https://www.newoaks.ai/embed.min.js" charset="utf-8" defer></script>
 <script src="/nova-chat.js" defer></script>
+<style>
+/* Nova chat launcher is fixed bottom-right (56x56, 48px from each edge). Reserve that
+   corner inside the cookie banner (kanban t_9f8442e7) so no consent text or button
+   sits underneath it. */
+#cookie-banner > div { padding-right: 88px; }
+</style>
 </head>
 <body>
 
