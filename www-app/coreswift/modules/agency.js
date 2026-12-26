@@ -57,11 +57,11 @@ function agencyRender() {
       '<td>' + escapeHtml(c.phone || '—') + '</td>' +
       '<td>' + escapeHtml(c.email || '—') + '</td>' +
       '<td>' + login + '</td>' +
-      '<td style="white-space:nowrap">' +
-        '<button class="btn btn-ghost btn-xs" data-ops="agency-edit" onclick="agencyOpenForm(\'' + c.id + '\')">Edit</button> ' +
-        '<button class="btn btn-ghost btn-xs" data-ops="agency-access" onclick="agencySendLogin(\'' + c.id + '\',this)">Send analytics login</button> ' +
+      '<td><div style="display:flex;flex-wrap:wrap;gap:4px">' +
+        '<button class="btn btn-ghost btn-xs" data-ops="agency-edit" onclick="agencyOpenForm(\'' + c.id + '\')">Edit</button>' +
+        '<button class="btn btn-ghost btn-xs" data-ops="agency-access" onclick="agencySendLogin(\'' + c.id + '\',this)">Send login</button>' +
         '<button class="btn btn-ghost btn-xs" data-ops="agency-archive" onclick="agencyArchive(\'' + c.id + '\')">Archive</button>' +
-      '</td></tr>';
+      '</div></td></tr>';
   });
   rows += '</tbody></table></div>';
   wrap.innerHTML = card('Clients (' + AGENCY.items.length + ')', rows) +
