@@ -418,7 +418,7 @@ async function tlRenderTypes() {
   if (!el) return;
   let cats = [];
   try {
-    const d = await API.get('/tracked-links/catalog?include_disabled=1');
+    const d = await API.get('/tracked-links/catalog?include_disabled=true');
     cats = (d && Array.isArray(d.categories)) ? d.categories : [];
   } catch (e) { el.innerHTML = ''; return; }
   if (!cats.length) { el.innerHTML = ''; return; }
