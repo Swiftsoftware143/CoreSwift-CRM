@@ -2268,11 +2268,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/auth/erase-data": {
@@ -2351,11 +2347,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/auth/initial-password": {
@@ -2485,11 +2477,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/auth/logout": {
@@ -2608,11 +2596,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/auth/register": {
@@ -2672,11 +2656,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/auth/reset-password": {
@@ -2715,11 +2695,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/auth/session/check": {
@@ -3058,11 +3034,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/avatars/{user_id}": {
@@ -3089,11 +3061,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/billing/plans": {
@@ -4024,11 +3992,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/broadcasts": {
@@ -10895,11 +10859,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/google-calendar/status": {
@@ -10976,11 +10936,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/growth/attribution": {
@@ -13047,11 +13003,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/industries/limit": {
@@ -18515,11 +18467,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/files": {
@@ -18536,11 +18484,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/files/sign": {
@@ -18587,11 +18531,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/files/{id}": {
@@ -18618,11 +18558,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/files/{id}/complete": {
@@ -18649,11 +18585,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/files/{id}/download": {
@@ -18680,11 +18612,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/link": {
@@ -18719,11 +18647,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/link/consume": {
@@ -18758,11 +18682,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/me": {
@@ -18779,11 +18699,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/messages": {
@@ -18800,11 +18716,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       },
       "post": {
         "summary": "POST /api/portal/messages",
@@ -18840,11 +18752,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/messages/{id}": {
@@ -18871,11 +18779,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portal/messages/{id}/reply": {
@@ -18920,11 +18824,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/portfolio": {
@@ -22958,11 +22858,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/round-robin/assign": {
@@ -26805,11 +26701,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/v1/auth/erase-data": {
@@ -26888,11 +26780,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/v1/auth/initial-password": {
@@ -27022,11 +26910,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/v1/auth/logout": {
@@ -27145,11 +27029,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/v1/auth/register": {
@@ -27209,11 +27089,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/v1/auth/reset-password": {
@@ -27252,11 +27128,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/api/v1/auth/session/check": {
@@ -28748,7 +28620,11 @@
             }
           }
         },
-        "security": []
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/webhooks/mailgun/inbound": {
@@ -28852,7 +28728,11 @@
             }
           }
         },
-        "security": []
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/v1/webhooks/sendgrid/inbound/{token}": {
@@ -29554,11 +29434,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/inbound/v3/{key_prefix}/{event_type}": {
@@ -29620,11 +29496,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/inbound/{key_prefix}/{event_type}": {
@@ -29671,11 +29543,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/legal/{doc_key}": {
@@ -29719,11 +29587,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/portal": {
@@ -29740,11 +29604,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/portal/logo": {
@@ -29761,11 +29621,7 @@
             "description": "Missing or invalid API key"
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/subscribe/{token}": {
@@ -29792,11 +29648,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/support": {
@@ -29823,11 +29675,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/support/link": {
@@ -29872,11 +29720,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/support/link/consume": {
@@ -29921,11 +29765,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/support/login": {
@@ -29974,11 +29814,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/support/tickets": {
@@ -30005,11 +29841,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       },
       "post": {
         "summary": "POST /s/{tenant_id}/support/tickets",
@@ -30058,11 +29890,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/support/tickets/{id}": {
@@ -30097,11 +29925,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/support/tickets/{id}/messages": {
@@ -30154,11 +29978,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/ticket": {
@@ -30216,11 +30036,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_id}/widget.js": {
@@ -30247,11 +30063,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_slug}/widgets/{widget_slug}/embed.js": {
@@ -30286,11 +30098,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/s/{tenant_slug}/widgets/{widget_slug}/submit": {
@@ -30355,11 +30163,7 @@
             }
           }
         },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/t/{token}": {
@@ -30386,11 +30190,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/t/{token}/complete": {
@@ -30417,11 +30217,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       },
       "post": {
         "summary": "POST /t/{token}/complete",
@@ -30446,11 +30242,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     },
     "/track/{slug}": {
@@ -30477,11 +30269,7 @@
             }
           }
         ],
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
+        "security": []
       }
     }
   }
