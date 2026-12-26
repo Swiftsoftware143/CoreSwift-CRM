@@ -590,9 +590,11 @@ fn default_site_settings() -> serde_json::Value {
         // headline carries the gradient `<span>` and the shipped sub-headline carries `&amp;`.
         // The applier writes both VERBATIM (they are hero HTML, not prose), so a row whose hero equals
         // the shipped one renders the page byte-for-byte and `--check` reads `unchanged`
-        // (kanban t_9dede800). The sub-headline is the free-tier truth line (kanban t_7a503291):
-        // it names what the free tier includes and puts automation + AI scoring on Professional.
-        "homepage": { "headline": "One CRM That Replaces <span class=\"hero-gradient\">6+ Separate Tools</span>", "subheadline": "The free tier includes the full core CRM — contacts, pipelines, campaigns and SMS, calendar and bookings. Automations and AI scoring start on the Professional plan; paid plans also add private mailboxes, support tickets, and higher limits on contacts, users, pipelines and integrations." }
+        // (kanban t_9dede800). The sub-headline is the free-start line (kanban t_7a503291, restated by
+        // David 2026-12-26, bus 10167): a signed-out page offers ONLY the free start — it says what
+        // the free plan includes and that the paid plans (and their prices) are shown inside the app.
+        // It names no plan line, so the applier cannot republish a tier name over the served page.
+        "homepage": { "headline": "One CRM That Replaces <span class=\"hero-gradient\">6+ Separate Tools</span>", "subheadline": "The free plan includes the full core CRM — contacts, pipelines, campaigns and SMS, calendar and bookings. Automations, AI scoring, private mailboxes and support tickets come with the paid plans, which are shown inside the app once you sign in." }
     })
 }
 
@@ -724,12 +726,17 @@ mod tests {
         assert_eq!(d["canonical_url"], "https://coreswiftcrm.com/");
         let h = d["homepage"]["headline"].as_str().unwrap();
         assert!(h.starts_with("One CRM That Replaces <span class=\"hero-gradient\">"));
-        // The shipped sub-headline IS the served page's own copy — the free-tier truth line
-        // (kanban t_7a503291). Comparing against the served bytes is the real guard: a default
-        // that only resembles the page would make the first apply rewrite the live hero.
+        // The shipped sub-headline IS the served page's own copy — the free-start line
+        // (kanban t_7a503291; David 2026-12-26, bus 10167). Comparing against the served bytes is the
+        // real guard: a default that only resembles the page would make the first apply rewrite the
+        // live hero. It must carry NO plan line — a tier name here would republish itself onto the
+        // signed-out homepage on every applier run.
         let sh = d["homepage"]["subheadline"].as_str().unwrap();
-        assert!(sh.starts_with("The free tier includes the full core CRM"));
-        assert!(sh.contains("Automations and AI scoring start on the Professional plan"));
+        assert!(sh.starts_with("The free plan includes the full core CRM"));
+        assert!(sh.contains("come with the paid plans, which are shown inside the app"));
+        assert!(
+            !sh.contains("Professional") && !sh.contains("Starter") && !sh.contains("Enterprise")
+        );
         if let Ok(served) = fs::read_to_string("/opt/swift/nginx/www/coreswift/index.html") {
             assert!(served.contains(&format!("<p class=\"subtitle\">{}</p>", sh)));
         }
