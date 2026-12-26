@@ -102,6 +102,13 @@
   <p class="sub">Every change below is live in your workspace. Newest first.</p>
 
   <div class="day">
+    <h2>25 December 2026</h2>
+    <ul>
+      <li><b>Another app can now send you its companies, not only its people.</b> A tool that already posts contacts to <code>/api/external/contacts</code> with your workspace key can post the business to <code>/api/external/companies</code> (name, website, domain, phone, email, and the profile fields). It is find-or-create: the same business sent twice is one company, matched on the name or the website&rsquo;s domain, and a value you already filled in &mdash; a phone number, a website &mdash; is never overwritten; only blanks are filled. It answers with the company id and whether it was created. A read-only key is refused, and nothing can be written into another workspace.</li>
+    </ul>
+  </div>
+
+  <div class="day">
     <h2>8 December 2026</h2>
     <ul>
       <li><b>Every lead now says where it came from.</b> One vocabulary, written by every capture door &mdash; Facebook, Instagram, Google, LinkedIn, TikTok, YouTube, QR, Web-to-Lead, Import, Inbound Email, Booking, Purchase, Referral, Manual, API, Other &mdash; stored on the contact as its source and as a <b>Source:</b> tag. The contact&rsquo;s edit panel shows it as <i>Came from</i>, the Add Contact form has a Source picker, the API and the MCP tools take the same <code>source</code>, and a spelling nobody defined becomes <i>Other</i> rather than a tag of its own. It is recorded once, at first touch, and a later edit never rewrites it.</li>
