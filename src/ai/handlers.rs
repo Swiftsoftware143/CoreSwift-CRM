@@ -1976,7 +1976,7 @@ mod draft_audit_tests {
             email: "john@example.invalid".into(),
             phone: "+1 305 555 0199".into(),
             company: "Northwind".into(),
-            job_title: String::new(),
+            ..Default::default()
         }
     }
 

@@ -93,6 +93,13 @@ pub const CATALOG: &[TokenDef] = &[
         fallback: "",
         example: "Operations Manager",
     },
+    TokenDef {
+        token: "city",
+        label: "City (from the contact's city tag)",
+        group: "Contact",
+        fallback: "local",
+        example: "Palm Bay",
+    },
     // ── Business: the ONE record per workspace ─────────────────────────────────────────────────
     TokenDef {
         token: "business.name",
@@ -375,6 +382,9 @@ pub fn is_known(key: &str) -> bool {
         // publication name per list. Supplied by the broadcast surface, never by the database.
         || key.starts_with("list.")
         || key == "publication"
+        // The contact's city, read off the city tag (kanban t_748ba6be). The bare name is the one the
+        // campaign drafts type; `contact.city` is the same value in the dotted vocabulary.
+        || key == "city"
         || LEGACY.contains(&key)
 }
 
@@ -453,6 +463,18 @@ impl Vars {
             .insert("contact.company".into(), json!(c.company.trim()));
         self.map
             .insert("contact.job_title".into(), json!(c.job_title.trim()));
+        // `{{city}}` — the contact's own city. A city TAG outranks the contact's City field; a
+        // contact with neither leaves the key alone, so the list/publication fallback that
+        // `build_vars` already put there (or the catalogue's "local") stays in place.
+        let city = if !c.city_tag.trim().is_empty() {
+            c.city_tag.trim()
+        } else {
+            c.city.trim()
+        };
+        if !city.is_empty() {
+            self.map.insert("city".into(), json!(city));
+            self.map.insert("contact.city".into(), json!(city));
+        }
         self
     }
 }
@@ -661,6 +683,11 @@ pub struct ContactVars {
     pub phone: String,
     pub company: String,
     pub job_title: String,
+    /// The city the contact's city TAG names (`Palm Bay - Sponsor` → `Palm Bay`), read from the
+    /// workspace's city vocabulary. Empty when the contact carries no city tag.
+    pub city_tag: String,
+    /// The contact's own City field on the contact record (the fallback after the tag).
+    pub city: String,
 }
 
 impl ContactVars {
@@ -668,7 +695,7 @@ impl ContactVars {
     pub async fn load(db: &PgPool, tenant_id: Uuid, contact_id: Uuid) -> Option<Self> {
         use sqlx::Row;
         let row = sqlx::query(
-            "SELECT first_name, last_name, email, phone, company, job_title \
+            "SELECT first_name, last_name, email, phone, company, job_title, city \
                FROM contacts WHERE id = $1 AND tenant_id = $2",
         )
         .bind(contact_id)
@@ -683,6 +710,7 @@ impl ContactVars {
                 .flatten()
                 .unwrap_or_default()
         };
+        let city_tag = city_from_contact_tags(db, tenant_id, contact_id).await;
         Some(ContactVars {
             first_name: s("first_name"),
             last_name: s("last_name"),
@@ -690,6 +718,8 @@ impl ContactVars {
             phone: s("phone"),
             company: s("company"),
             job_title: s("job_title"),
+            city_tag,
+            city: s("city"),
         })
     }
 
@@ -703,7 +733,7 @@ impl ContactVars {
             return None;
         }
         let row = sqlx::query(
-            "SELECT first_name, last_name, email, phone, company, job_title
+            "SELECT id, first_name, last_name, email, phone, company, job_title, city
                FROM contacts
               WHERE tenant_id = $1 AND lower(email) = lower($2)
               ORDER BY updated_at DESC
@@ -721,6 +751,10 @@ impl ContactVars {
                 .flatten()
                 .unwrap_or_default()
         };
+        let city_tag = match row.try_get::<Uuid, _>("id") {
+            Ok(cid) => city_from_contact_tags(db, tenant_id, cid).await,
+            Err(_) => String::new(),
+        };
         Some(ContactVars {
             first_name: s("first_name"),
             last_name: s("last_name"),
@@ -728,6 +762,8 @@ impl ContactVars {
             phone: s("phone"),
             company: s("company"),
             job_title: s("job_title"),
+            city_tag,
+            city: s("city"),
         })
     }
 
@@ -736,6 +772,174 @@ impl ContactVars {
             .trim()
             .to_string()
     }
+}
+
+// ── The city vocabulary: which tag names a city, and what to print when there is none ────────────
+//
+// David, 2026-12-26 (kanban t_748ba6be): *"automations need not be city-specific copies. Use the
+// city tag as a merge field where relevant: contact tagged Palm Bay + business/sponsor, merge
+// renders Palm Bay."*
+//
+// The vocabulary IS the workspace's own newsletter publications (`newsletter_public_lists`): one row
+// per city, holding the city name, its publication name and its city tag code (`pb-zh-newsletter`).
+// Nothing about a city is hard-coded here, so a workspace with no city publications gets no city
+// tags — and `{{city}}` simply falls through to its fallbacks.
+//
+// A contact's city, in order (first hit wins):
+//   1. the city TAG on the contact — the tag name itself (`Palm Bay`), a `<City> - …` tag
+//      (`Palm Bay - Sponsor`, `Apopka - Newsletter`), the city's code tag (`pb-zh-newsletter`,
+//      `sp-biz-zh-interested`), the publication name (`Palm Bay Pulse`), or a tag filed under the
+//      city's own tag category. SEVERAL city tags: the most recently assigned one wins.
+//   2. the contact's own City field.
+//   3. the list / publication the message is going to (`Palm Bay - Subscribers` → Palm Bay).
+//   4. nothing — `render` prints the catalogue fallback `local` and reports `city` unresolved.
+
+/// One city publication, as the token reads it.
+#[derive(Debug, Clone)]
+pub struct CityRow {
+    pub city: String,
+    /// The short code in the city's newsletter tag (`pb` for `pb-zh-newsletter`).
+    pub code: String,
+    pub publication: String,
+    pub tag_name: String,
+}
+
+/// The tenant's city vocabulary, built from `newsletter_public_lists`.
+#[derive(Debug, Clone, Default)]
+pub struct CityVocab {
+    rows: Vec<CityRow>,
+}
+
+impl CityVocab {
+    pub fn new(mut rows: Vec<CityRow>) -> Self {
+        rows.sort_by(|a, b| a.city.to_lowercase().cmp(&b.city.to_lowercase()));
+        CityVocab { rows }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    fn norm(s: &str) -> String {
+        s.trim().to_lowercase()
+    }
+
+    /// Which city does this tag name? `category` is the tag's own category, when it has one.
+    pub fn city_for_tag(&self, tag: &str, category: &str) -> Option<String> {
+        let n = Self::norm(tag);
+        if n.is_empty() {
+            return None;
+        }
+        let c = Self::norm(category);
+        // Exact matches first: the city itself, its code, its newsletter tag, its publication, or a
+        // tag filed under the city's own category.
+        for r in &self.rows {
+            if n == Self::norm(&r.city)
+                || n == Self::norm(&r.tag_name)
+                || (!r.code.is_empty() && n == Self::norm(&r.code))
+                || (!r.publication.is_empty() && n == Self::norm(&r.publication))
+                || (!c.is_empty() && c == Self::norm(&r.city))
+            {
+                return Some(r.city.clone());
+            }
+        }
+        // Then the combined shape: `Palm Bay - Sponsor`, `Palm Bay-Newsletter`, `pb-biz-zh-interested`.
+        // The longest city name wins when two prefixes could match.
+        let mut best: Option<&CityRow> = None;
+        for r in &self.rows {
+            let city = Self::norm(&r.city);
+            let code = Self::norm(&r.code);
+            let hit = n.starts_with(&format!("{city} - "))
+                || n.starts_with(&format!("{city}-"))
+                || (!code.is_empty()
+                    && (n.starts_with(&format!("{code} - "))
+                        || n.starts_with(&format!("{code}-"))));
+            if hit {
+                match best {
+                    Some(b) if Self::norm(&b.city).len() >= city.len() => {}
+                    _ => best = Some(r),
+                }
+            }
+        }
+        best.map(|r| r.city.clone())
+    }
+
+    /// Which city does an audience name (a list name, or a publication name) name?
+    pub fn city_for_name(&self, name: &str) -> Option<String> {
+        self.city_for_tag(name, "")
+    }
+}
+
+async fn city_vocab(db: &PgPool, tenant_id: Uuid) -> CityVocab {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT city, tag_name, publication FROM newsletter_public_lists \
+          WHERE tenant_id = $1 AND disabled_at IS NULL ORDER BY city",
+    )
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    CityVocab::new(
+        rows.into_iter()
+            .map(|(city, tag_name, publication)| {
+                let code = tag_name
+                    .split('-')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                CityRow {
+                    city,
+                    code,
+                    publication,
+                    tag_name,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The city the contact's own tags name — newest city tag wins; empty when it carries none.
+async fn city_from_contact_tags(db: &PgPool, tenant_id: Uuid, contact_id: Uuid) -> String {
+    let vocab = city_vocab(db, tenant_id).await;
+    if vocab.is_empty() {
+        return String::new();
+    }
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT t.name, c.name \
+           FROM tag_assignments ta \
+           JOIN tags t ON t.id = ta.tag_id AND t.tenant_id = ta.tenant_id \
+           LEFT JOIN tag_categories c ON c.id = t.category_id AND c.tenant_id = t.tenant_id \
+          WHERE ta.tenant_id = $1 AND ta.entity_type = 'contact' AND ta.entity_id = $2 \
+          ORDER BY ta.assigned_at DESC, t.name ASC",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for (tag, category) in rows {
+        if let Some(city) = vocab.city_for_tag(&tag, category.as_deref().unwrap_or("")) {
+            return city;
+        }
+    }
+    String::new()
+}
+
+/// The city of the list/publication this send is going to, when the surface supplied one.
+async fn city_from_audience(db: &PgPool, tenant_id: Uuid, extra: &Value) -> Option<String> {
+    let vocab = city_vocab(db, tenant_id).await;
+    if vocab.is_empty() {
+        return None;
+    }
+    for key in ["list.name", "publication"] {
+        if let Some(name) = extra.get(key).and_then(|v| v.as_str()) {
+            if let Some(city) = vocab.city_for_name(name) {
+                return Some(city);
+            }
+        }
+    }
+    None
 }
 
 /// The complete variable set for one send: Business Profile + contact + what the surface knows.
@@ -773,6 +977,20 @@ pub async fn build_vars(
     // Legacy bare names + contact.* — one implementation, shared with the broadcast path.
     if let Some(c) = contact {
         vars = vars.with_contact(c);
+    }
+
+    // `{{city}}` — the contact's own city (tag first, then the contact's City field, both set by
+    // `with_contact`) outranks everything. With neither, the city of the list/publication this send
+    // is going to answers the token — the newsletter name ("Palm Bay - Subscribers" or "Palm Bay
+    // Pulse"). With no city anywhere the key stays unset, so `render` prints the catalogue fallback
+    // ("local") and reports it unresolved. `{{business.city}}` is deliberately NOT used here: it is
+    // the workspace's own city, and a reader whose city is unknown must not be addressed as the
+    // publisher's home town.
+    if !vars.has("city") {
+        if let Some(city) = city_from_audience(db, tenant_id, extra).await {
+            vars.map.insert("city".to_string(), json!(city));
+            vars.map.insert("contact.city".to_string(), json!(city));
+        }
     }
 
     vars
@@ -840,5 +1058,139 @@ mod tests {
         for t in CATALOG {
             assert!(seen.insert(t.token), "duplicate token {}", t.token);
         }
+    }
+
+    // ── `{{city}}` from the city tag (kanban t_748ba6be) ──────────────────────────────────────
+
+    fn vocab() -> CityVocab {
+        CityVocab::new(vec![
+            CityRow {
+                city: "Apopka".into(),
+                code: "ap".into(),
+                publication: "Rooted in Apopka".into(),
+                tag_name: "ap-zh-newsletter".into(),
+            },
+            CityRow {
+                city: "Palm Bay".into(),
+                code: "pb".into(),
+                publication: "Palm Bay Pulse".into(),
+                tag_name: "pb-zh-newsletter".into(),
+            },
+            CityRow {
+                city: "St. Petersburg".into(),
+                code: "sp".into(),
+                publication: "Bay Breeze Bulletin".into(),
+                tag_name: "sp-zh-newsletter".into(),
+            },
+        ])
+    }
+
+    #[test]
+    fn the_city_token_is_known_and_prints_local_when_unfilled() {
+        assert!(is_known("city"));
+        assert!(is_known("contact.city"));
+        let (out, unresolved) = render("You're in — {{city}} news arrives Monday", &json!({}));
+        assert_eq!(out, "You're in — local news arrives Monday");
+        assert_eq!(unresolved, vec!["city".to_string()]);
+    }
+
+    #[test]
+    fn a_city_tag_names_its_city() {
+        let v = vocab();
+        assert_eq!(v.city_for_tag("Palm Bay", "").as_deref(), Some("Palm Bay"));
+        assert_eq!(
+            v.city_for_tag("Palm Bay - Sponsor", "").as_deref(),
+            Some("Palm Bay")
+        );
+        assert_eq!(
+            v.city_for_tag("pb-zh-newsletter", "").as_deref(),
+            Some("Palm Bay")
+        );
+        assert_eq!(
+            v.city_for_tag("pb-biz-zh-interested", "").as_deref(),
+            Some("Palm Bay")
+        );
+        assert_eq!(
+            v.city_for_tag("PB - Sponsor", "").as_deref(),
+            Some("Palm Bay")
+        );
+        assert_eq!(
+            v.city_for_tag("Apopka - Newsletter", "").as_deref(),
+            Some("Apopka")
+        );
+        assert_eq!(
+            v.city_for_tag("sp-biz-zh-interested", "").as_deref(),
+            Some("St. Petersburg")
+        );
+        // A tag filed under the city's own category, whatever its name.
+        assert_eq!(
+            v.city_for_tag("Sponsor 2026", "Palm Bay").as_deref(),
+            Some("Palm Bay")
+        );
+        // Not city tags.
+        assert_eq!(v.city_for_tag("warm", "Lifecycle"), None);
+        assert_eq!(v.city_for_tag("source:multidirectory", "Source"), None);
+        assert_eq!(v.city_for_tag("application", ""), None);
+    }
+
+    #[test]
+    fn an_audience_name_names_its_city() {
+        let v = vocab();
+        assert_eq!(
+            v.city_for_name("Palm Bay - Subscribers").as_deref(),
+            Some("Palm Bay")
+        );
+        assert_eq!(
+            v.city_for_name("Palm Bay Pulse").as_deref(),
+            Some("Palm Bay")
+        );
+        assert_eq!(v.city_for_name("All Prospects"), None);
+    }
+
+    #[test]
+    fn a_contact_city_tag_outranks_its_city_field_and_renders() {
+        let c = ContactVars {
+            first_name: "Probe".into(),
+            city_tag: "Palm Bay".into(),
+            city: "Apopka".into(),
+            ..Default::default()
+        };
+        let vars = Vars::new().with_contact(&c).to_value();
+        let (out, unresolved) = render("You're in — {{city}} news arrives Monday", &vars);
+        assert_eq!(out, "You're in — Palm Bay news arrives Monday");
+        assert!(unresolved.is_empty());
+        // The dotted spelling reads the same value.
+        let (out2, _) = render("{{contact.city}}", &vars);
+        assert_eq!(out2, "Palm Bay");
+    }
+
+    #[test]
+    fn the_contact_city_field_answers_when_no_city_tag_does() {
+        let c = ContactVars {
+            city_tag: String::new(),
+            city: "Apopka".into(),
+            ..Default::default()
+        };
+        let vars = Vars::new().with_contact(&c).to_value();
+        let (out, _) = render("in {{city}}", &vars);
+        assert_eq!(out, "in Apopka");
+    }
+
+    #[test]
+    fn a_contact_with_neither_keeps_the_audience_city_the_base_set() {
+        // The broadcast path builds the base (contact None) from the list, then patches the contact.
+        let base = Vars::new()
+            .set("city", "Palm Bay")
+            .set("contact.city", "Palm Bay")
+            .to_value();
+        let c = ContactVars {
+            city_tag: String::new(),
+            city: String::new(),
+            ..Default::default()
+        };
+        let vars = Vars::from_value(&base).with_contact(&c).to_value();
+        let (out, unresolved) = render("the {{city}} newsletter", &vars);
+        assert_eq!(out, "the Palm Bay newsletter");
+        assert!(unresolved.is_empty());
     }
 }
