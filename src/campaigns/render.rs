@@ -296,6 +296,15 @@ pub async fn render_step(
     );
     // The signature this sequence carries, plus the dotted token catalogue (kanban t_f88afff0).
     let contact_vars = crate::merge_tokens::ContactVars::load(db, tenant_id, contact_id).await;
+    // THE SUBJECT carries the same vocabulary as the body — the SEND path renders it with
+    // `merge_tokens::render` (runner.rs), so the preview does too: an operator previewing a step
+    // whose subject says `{{city}}` or `{{contact.first_name}}` sees the words the person receives,
+    // never the raw token (kanban t_748ba6be).
+    let subject = {
+        let vars =
+            crate::merge_tokens::build_vars(db, tenant_id, contact_vars.as_ref(), &json!({})).await;
+        crate::merge_tokens::render(&subject, &vars.to_value()).0
+    };
     let (text, html) = finish_message(
         db,
         tenant_id,
