@@ -104,7 +104,9 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         ToolSpec::write(
             "coreswift_update_template",
             "WRITE. Rename a template, move it to another category row, or rewrite its steps. The \
-             code is stable and cannot be changed. Steps are a list of {subject, body, delay_days}."
+             code is stable and cannot be changed. Steps are a list of {channel, subject, body, \
+             delay_days} where channel is email (default) or sms — an sms step sends body as the \
+             text, carries no subject and is capped at 480 characters."
         )
         .schema(json!({
             "type":"object",
@@ -115,6 +117,7 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
                 "description": {"type":"string"},
                 "goal": {"type":"string"},
                 "steps": {"type":"array","items":{"type":"object","properties":{
+                    "channel":{"type":"string","enum":["email","sms"]},
                     "subject":{"type":"string"},"body":{"type":"string"},
                     "delay_days":{"type":"integer","minimum":0,"maximum":365},
                     "purpose":{"type":"string"}},
@@ -166,12 +169,16 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         state,
         ToolSpec::write(
             "coreswift_rename_template_category",
-            "WRITE. Rename one category row of the template library."
+            "WRITE. Rename one category row (a vertical pack is a category row) and/or set which \
+             plan may install it: min_plan_rank 0 Free, 1 Starter, 2 Professional, 3 Enterprise. \
+             The install gate uses the higher of this rank and the template's own. Send a name, a \
+             min_plan_rank, or both."
         )
         .schema(json!({
             "type":"object",
-            "properties": {"category_id":{"type":"string"},"name":{"type":"string"}},
-            "required":["category_id","name"],
+            "properties": {"category_id":{"type":"string"},"name":{"type":"string"},
+                "min_plan_rank":{"type":"integer","minimum":0,"maximum":3}},
+            "required":["category_id"],
             "additionalProperties": false
         }))
         .min_role(Role::Workspace),
@@ -339,13 +346,18 @@ async fn create_category(st: &AppState, ctx: &Ctx, a: &Value) -> Result<Value, T
 }
 async fn rename_category(st: &AppState, ctx: &Ctx, a: &Value) -> Result<Value, ToolError> {
     let id = id_arg(a, "category_id")?;
-    let name = required(a, "name")?;
+    let payload = body(a, &["name", "min_plan_rank"]);
+    if payload.is_empty() {
+        return Err(ToolError::Invalid(
+            "name and/or min_plan_rank is required".into(),
+        ));
+    }
     forward(
         st,
         ctx,
         "PATCH",
         &format!("v1/templates/categories/{id}"),
-        json!({"name": name}),
+        Value::Object(payload),
     )
     .await
 }
