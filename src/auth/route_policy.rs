@@ -852,6 +852,11 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // idempotent on external_ref. The key resolves the workspace, so a caller cannot book into
     // another account; a `read_only` key is refused by the role check like every other write.
     "/api/external/bookings",
+    // THE COMPANY WRITER (kanban t_f5b95f1b): the SwiftImpact agency → CoreSwift client sync
+    // pushes an agency client's BUSINESS with the workspace's key. Find-or-create on lower(name)
+    // or domain, so a repeat push leaves ONE companies row; the key resolves the workspace, and a
+    // `read_only` key is refused by the role check like every other write arm.
+    "/api/external/companies",
     // The data-mapping intake: a sibling app reports one event with the account's issued key. The
     // tenant comes from the key, never from the payload, so a caller cannot name another tenant.
     "/api/data-mapping/events",
@@ -1176,6 +1181,9 @@ mod tests {
 
         // ── the /api/external write arms, plus the data-mapping intake ────────────────────────
         assert!(!is_read_only_allowed("POST", "/api/external/contacts"));
+        // the company writer is a WRITE arm: a read-only key must stay refused (kanban t_f5b95f1b)
+        assert!(!is_read_only_allowed("POST", "/api/external/companies"));
+        assert!(is_api_key_route("/api/external/companies"));
         assert!(!is_read_only_allowed("POST", "/api/external/deals"));
         assert!(!is_read_only_allowed(
             "PATCH",
@@ -2631,17 +2639,24 @@ mod tests {
     /// `tenants.is_agency` check is in-handler, the client analytics login is restricted at the
     /// middleware), so they join no allowlist. Re-measured from the router:
     /// 820 mounted `.route(..)` calls / 796 on `/api**` (820 = 796 /api + the 24 root-level mounts).
+    ///
+    /// +1 mount on `/api**` (2026-12-25, kanban t_f5b95f1b — the company writer the SwiftImpact
+    /// agency → CoreSwift client sync pushes a client's business to): `POST /api/external/companies`
+    /// on the external router, on `API_KEY_ROUTES` (a write arm: `read_only` keys are refused by the
+    /// role check). It creates no contact — that half stays on `POST /api/external/contacts`.
+    /// Re-measured from the router: 821 mounted `.route(..)` calls / 797 on `/api**`
+    /// (821 = 797 /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            820,
+            821,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 796,
+            api, 797,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

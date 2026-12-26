@@ -29,6 +29,14 @@
 //!     GET  /api/external/lists     → { items, total, has_more, returned, lists }  (paginated)
 //!     GET  /api/external/contacts  → { items, total, has_more, returned, contacts } (paginated, tags inline)
 //!     POST /api/external/contacts  → 201 { id, source_app, list_assigned, tags_applied, auto_created_fields }
+//!     POST /api/external/companies → 200 { id, created: false, ... } (existing) / 201 { id, created: true, ... }
+//!          THE COMPANY WRITER (kanban t_f5b95f1b). Find-or-create the tenant's company by
+//!          lower(name) OR by bare domain (normalized; derived from `website` when no `domain` is
+//!          sent). Body: name (required — `company`/`company_name` accepted), website, domain,
+//!          phone, email, industry, size, city, state, country, address_line1, address_line2,
+//!          postal_code, notes, description, source_app. An existing row gets ONLY its EMPTY
+//!          fields filled — a curated value is never overwritten. Creates no contact: the spoke
+//!          upserts that through `/contacts`. A repeat push leaves ONE companies row.
 //!     GET  /api/external/contact-fields → { fields:[{key,label,type,custom}], total } — the field
 //!          mapper's right-hand column: the five standard contact keys plus this workspace's ACTIVE
 //!          `contact_custom_fields`. Read-only; the tenant comes from the key, so no workspace is ever
@@ -1446,6 +1454,251 @@ pub async fn external_push_contact(
     ))
 }
 
+// ── COMPANY WRITER (kanban t_f5b95f1b) ───────────────────────────────────────────────────────
+//
+// The SwiftImpact agency → CoreSwift client sync pushes TWO halves for every agency client: the
+// person through `POST /api/external/contacts` and the BUSINESS through this door. Until this
+// existed the agency side had nowhere to send the company, so every client save stopped at a 403
+// and the Companies screen never saw the agency's clients (kanban t_823a85fe).
+//
+// FIND-OR-CREATE, never a blind insert: the same business pushed twice is ONE `companies` row.
+// The lookup is tenant-scoped, case-insensitive on the name, and also matches the bare DOMAIN
+// when the caller sent one (or when the website names one), so "Acme Ltd" / "acme.com" spelled
+// two ways is still one organisation. An existing row has ONLY its EMPTY fields filled — a push
+// can never overwrite a website, phone or email a person already curated — and it is answered
+// with `created: false` and HTTP 200; a new row answers 201. `tenant_id` in the body is ignored
+// exactly like the contacts surface: the key resolves the workspace.
+//
+// It creates no contact (the spoke upserts that separately) and no deal.
+
+/// A company's web address reduced to its bare host: no scheme, no `www.`, no path or port,
+/// lower-case. `None` when nothing usable is left, so a junk `website` never becomes a domain
+/// that swallows a later company.
+fn company_host(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    let after_scheme = s
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(s.as_str());
+    let host = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    let host = host.rsplit_once('@').map(|(_, h)| h).unwrap_or(host);
+    let host = host.split(':').next().unwrap_or("").trim();
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let host = host.trim_end_matches('.').trim();
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
+/// One optional text field off an external-API body: NUL-free, trimmed, empty → `None`, and
+/// clipped to the column's width so an over-long push cannot raise a 500 from Postgres.
+fn company_opt(obj: &serde_json::Map<String, Value>, key: &str, max: usize) -> Option<String> {
+    obj.get(key)
+        .and_then(value_to_string)
+        .map(|v| crate::security::free_text::strip_nul(&v))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.chars().take(max).collect())
+}
+
+/// POST /api/external/companies — find-or-create the business an outside system is pushing.
+///
+/// Body: { "name": "Acme Ltd",            (required — `company` / `company_name` accepted)
+///         "website": "https://acme.com", "domain": "acme.com", "phone": "...", "email": "...",
+///         "industry", "size", "city", "state", "country", "address_line1", "address_line2",
+///         "postal_code", "notes", "description", "source_app": "missedcallrespondr" }
+///
+/// Response: 200 { id, created: false, name, domain, website } for a row that already existed,
+///           201 { id, created: true,  name, domain, website } for a row created here.
+pub async fn external_upsert_company(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, key_id) = resolve_key(&s, &headers).await?;
+    let obj = body
+        .as_object()
+        .ok_or_else(|| AppError::BadRequest("body must be an object".into()))?;
+
+    let name_raw = ["name", "company", "company_name"]
+        .iter()
+        .find_map(|k| company_opt(obj, k, 300))
+        .ok_or_else(|| AppError::BadRequest("name is required".into()))?;
+    let name = crate::security::free_text::single_line(&name_raw, "Company name", 255)?;
+
+    let website = company_opt(obj, "website", 255);
+    // The DOMAIN is the second identity: normalize whatever arrived, or derive it from a website.
+    let domain = company_opt(obj, "domain", 255)
+        .and_then(|d| company_host(&d))
+        .or_else(|| website.as_deref().and_then(company_host));
+    let phone = company_opt(obj, "phone", 50);
+    let email = company_opt(obj, "email", 255);
+    let industry = company_opt(obj, "industry", 100);
+    let size = company_opt(obj, "size", 50);
+    let city = company_opt(obj, "city", 100);
+    let state = company_opt(obj, "state", 100);
+    let country = company_opt(obj, "country", 100);
+    let address_line1 = company_opt(obj, "address_line1", 255);
+    let address_line2 = company_opt(obj, "address_line2", 255);
+    let postal_code = company_opt(obj, "postal_code", 50);
+    let notes = company_opt(obj, "notes", 4000);
+    let description = company_opt(obj, "description", 4000);
+
+    // Attribution is the hub's job: normalize the spoke's slug, keep the raw wire value for audit.
+    let source_raw = body
+        .get("source_app")
+        .and_then(|v| v.as_str())
+        .unwrap_or("external")
+        .trim()
+        .to_string();
+    let source_norm = crate::integration_center::normalize_source_app(&source_raw);
+    let source_label = if source_norm.trim().is_empty() {
+        source_raw.clone()
+    } else {
+        source_norm
+    };
+    let metadata = json!({
+        "source_app": source_label,
+        "last_source_app": source_label,
+        "source_raw": source_raw,
+        "source_api_key_id": key_id.to_string(),
+    });
+
+    let mut tx = s.db.begin().await.map_err(AppError::Database)?;
+    // ONE critical section per (workspace, business name) so two presses that arrive together
+    // cannot both miss the lookup and insert a second row.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1::text))")
+        .bind(format!(
+            "external-company:{tenant_id}:{}",
+            name.to_lowercase()
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::Database)?;
+
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM companies
+          WHERE tenant_id = $1 AND is_active = true
+            AND ( lower(name) = lower($2)
+                  OR ($3::text IS NOT NULL AND lower(COALESCE(domain, '')) = $3::text) )
+          ORDER BY (lower(name) = lower($2)) DESC, created_at ASC
+          LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(&name)
+    .bind(domain.as_deref())
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+
+    if let Some(id) = existing {
+        // Fill ONLY what is empty; a curated website / phone / email is never overwritten.
+        let row = sqlx::query(
+            "UPDATE companies
+                SET website       = COALESCE(NULLIF(btrim(website), ''), $3),
+                    domain        = COALESCE(NULLIF(btrim(domain), ''), $4),
+                    phone         = COALESCE(NULLIF(btrim(phone), ''), $5),
+                    email         = COALESCE(NULLIF(btrim(email), ''), $6),
+                    industry      = COALESCE(NULLIF(btrim(industry), ''), $7),
+                    size          = COALESCE(NULLIF(btrim(size), ''), $8),
+                    city          = COALESCE(NULLIF(btrim(city), ''), $9),
+                    state         = COALESCE(NULLIF(btrim(state), ''), $10),
+                    country       = COALESCE(NULLIF(btrim(country), ''), $11),
+                    address_line1 = COALESCE(NULLIF(btrim(address_line1), ''), $12),
+                    address_line2 = COALESCE(NULLIF(btrim(address_line2), ''), $13),
+                    postal_code   = COALESCE(NULLIF(btrim(postal_code), ''), $14),
+                    notes         = COALESCE(NULLIF(btrim(notes), ''), $15),
+                    description   = COALESCE(NULLIF(btrim(description), ''), $16),
+                    updated_at    = NOW()
+              WHERE id = $1 AND tenant_id = $2
+              RETURNING id, name, domain, website",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .bind(&website)
+        .bind(&domain)
+        .bind(&phone)
+        .bind(&email)
+        .bind(&industry)
+        .bind(&size)
+        .bind(&city)
+        .bind(&state)
+        .bind(&country)
+        .bind(&address_line1)
+        .bind(&address_line2)
+        .bind(&postal_code)
+        .bind(&notes)
+        .bind(&description)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(AppError::Database)?;
+
+        tx.commit().await.map_err(AppError::Database)?;
+        let out_id: Uuid = row.get("id");
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "id": out_id.to_string(),
+                "created": false,
+                "name": row.get::<String, _>("name"),
+                "domain": row.try_get::<Option<String>, _>("domain").ok().flatten(),
+                "website": row.try_get::<Option<String>, _>("website").ok().flatten(),
+            })),
+        ));
+    }
+
+    let new_id = Uuid::new_v4();
+    let row = sqlx::query(
+        "INSERT INTO companies (id, tenant_id, name, website, domain, phone, email, industry,
+                                size, city, state, country, address_line1, address_line2,
+                                postal_code, notes, description, metadata)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+         RETURNING id, name, domain, website",
+    )
+    .bind(new_id)
+    .bind(tenant_id)
+    .bind(&name)
+    .bind(&website)
+    .bind(&domain)
+    .bind(&phone)
+    .bind(&email)
+    .bind(&industry)
+    .bind(&size)
+    .bind(&city)
+    .bind(&state)
+    .bind(&country)
+    .bind(&address_line1)
+    .bind(&address_line2)
+    .bind(&postal_code)
+    .bind(&notes)
+    .bind(&description)
+    .bind(&metadata)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+    tx.commit().await.map_err(AppError::Database)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": row.get::<Uuid, _>("id").to_string(),
+            "created": true,
+            "name": row.get::<String, _>("name"),
+            "domain": row.try_get::<Option<String>, _>("domain").ok().flatten(),
+            "website": row.try_get::<Option<String>, _>("website").ok().flatten(),
+        })),
+    ))
+}
+
 // ── DEAL WRITER (David, 2026-11-20 — kanban t_2df68850) ─────────────────────────────────────
 //
 // An outside system (XRide Dispatch is the first) turns an unbooked quote into a deal and keeps
@@ -1666,6 +1919,11 @@ pub fn router() -> axum::Router<AppState> {
             "/deals",
             get(external_list_deals).post(external_upsert_deal),
         )
+        // THE COMPANY WRITER (kanban t_f5b95f1b): the SwiftImpact agency → CoreSwift client sync
+        // pushes a client's BUSINESS here, find-or-create on lower(name) or domain, so saving the
+        // same client twice leaves ONE companies row. The key resolves the workspace; the contact
+        // row is upserted separately through `/contacts`.
+        .route("/companies", post(external_upsert_company))
         .route("/deals/:external_ref/stage", patch(external_deal_stage))
         .route("/deals/:external_ref/status", post(external_deal_status))
         // THE BOOKING INTAKE (kanban t_49566d49). A spoke — MissedCall's light booking, a phone
@@ -1706,5 +1964,38 @@ mod probe_identity_tests {
         assert!(!probe_identity(None));
         assert!(!probe_identity(Some("")));
         assert!(!probe_identity(Some("   ")));
+    }
+}
+
+/// The company writer's one identity rule (kanban t_f5b95f1b): a website and a typed domain
+/// must reduce to the SAME bare host, so `https://www.Acme.com/pricing` and `ACME.com` are one
+/// organisation and never two companies rows.
+#[cfg(test)]
+mod company_host_tests {
+    use super::company_host;
+
+    #[test]
+    fn website_and_domain_reduce_to_one_host() {
+        for raw in [
+            "https://www.Acme.com/pricing?plan=pro",
+            "ACME.com",
+            "http://acme.com:8080/",
+            "acme.com.",
+            "  www.acme.com  ",
+        ] {
+            assert_eq!(
+                company_host(raw).as_deref(),
+                Some("acme.com"),
+                "{raw} must reduce to the bare host"
+            );
+        }
+    }
+
+    #[test]
+    fn junk_and_empty_never_become_a_domain() {
+        assert_eq!(company_host(""), None);
+        assert_eq!(company_host("   "), None);
+        assert_eq!(company_host("https://"), None);
+        assert_eq!(company_host("https://www./"), None);
     }
 }
