@@ -1,0 +1,53 @@
+{
+  "probe_tenant": "36bceab9-e91b-490a-9209-bb6c3e0e8327",
+  "list_status": 200,
+  "template_total": 91,
+  "categories": [
+    "Agency",
+    "E-Commerce",
+    "Generic",
+    "Local Directory",
+    "SaaS",
+    "HVAC",
+    "Plumbing",
+    "Dental",
+    "Salon",
+    "Real Estate",
+    "Restaurant",
+    "Legal",
+    "Courier"
+  ],
+  "get_hvac01": {
+    "status": 200,
+    "merge_fields": [
+      "business.name",
+      "contact.first_name",
+      "sender.name"
+    ],
+    "unknown_fields": [],
+    "steps": 2
+  },
+  "install": {
+    "status": 200,
+    "campaign_id": "3be348c9-bd2c-4cf3-b232-66ee7d38904d",
+    "message": "Installed as a draft. Nothing is sent until you activate it."
+  },
+  "installed_campaign": {
+    "status": "draft",
+    "sms_steps": 1,
+    "email_steps": 1
+  },
+  "clone": {
+    "status": 200,
+    "code": "HVAC-01-C1",
+    "name": "Copy of Welcome a new HVAC enquiry"
+  },
+  "activation_refusal": {
+    "status": 422,
+    "names_token": "booking_link",
+    "snippet": "{\"code\": 422, \"error\": true, \"message\": \"This sequence cannot be activated: 1 merge field cannot be filled \\u2014 step 1 body uses {{ booking_link }}. Edit the step and activate again (the field list is under Merge fields).\"}"
+  },
+  "campaign_after_refusal": "draft",
+  "probe_active_campaigns": 0,
+  "swept": true
+}
