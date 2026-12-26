@@ -104,9 +104,14 @@ struct LinkMeta {
     destination: String,
     tags: Vec<Uuid>,
     label: String,
+    completion_tag: Option<Uuid>,
+    completion_after: i32,
+    automation_rule: Option<Uuid>,
+    category: String,
+    bot_filter: bool,
 }
 
-/// Find-or-create the ONE link row for this destination, and load the tags configured on it.
+/// Find-or-create the ONE link row for this destination, and load what a click must do.
 async fn link_for(db: &PgPool, tenant_id: Uuid, url: &str) -> Result<LinkMeta, sqlx::Error> {
     let hash = hash_url(url);
     let label = label_for(url);
@@ -126,15 +131,34 @@ async fn link_for(db: &PgPool, tenant_id: Uuid, url: &str) -> Result<LinkMeta, s
     .fetch_one(db)
     .await?;
 
-    // The row's own label wins over the derived one once an operator has named the link.
-    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT label, target_url FROM tracked_links WHERE id = $1 AND tenant_id = $2",
+    // The row's own label wins over the derived one once an operator has named the link, and the
+    // click behaviour (tags, completion tag, link automation) is snapshotted into the token.
+    let row: Option<(
+        Option<String>,
+        Option<String>,
+        Option<Uuid>,
+        i32,
+        Option<Uuid>,
+        String,
+        bool,
+    )> = sqlx::query_as(
+        "SELECT label, target_url, completion_tag_id, completion_after_clicks, automation_rule_id, \
+                category, bot_filter \
+           FROM tracked_links WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant_id)
     .fetch_optional(db)
     .await?;
-    let (stored_label, destination) = row.unwrap_or((None, None));
+    let (
+        stored_label,
+        destination,
+        completion_tag,
+        completion_after,
+        automation_rule,
+        category,
+        bot_filter,
+    ) = row.unwrap_or((None, None, None, 0, None, "custom".to_string(), true));
     let tags: Vec<Uuid> =
         sqlx::query_scalar("SELECT tag_id FROM tracked_link_tags WHERE tracked_link_id = $1")
             .bind(id)
@@ -148,7 +172,39 @@ async fn link_for(db: &PgPool, tenant_id: Uuid, url: &str) -> Result<LinkMeta, s
         label: stored_label
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(label),
+        completion_tag,
+        completion_after,
+        automation_rule,
+        category,
+        bot_filter,
     })
+}
+
+/// The workspace's own tracking host, when it has set one (tenants.settings->links->tracking_domain).
+/// A host only — no scheme, no path, no whitespace — so a bad setting falls back to the fleet base.
+async fn tenant_tracking_base(db: &PgPool, tenant_id: Uuid) -> Option<String> {
+    let host: Option<String> = sqlx::query_scalar(
+        "SELECT NULLIF(settings->'links'->>'tracking_domain', '') FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .flatten();
+    let h = host?.trim().to_ascii_lowercase();
+    let ok = !h.is_empty()
+        && h.len() <= 253
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+        && !h.starts_with('.')
+        && !h.ends_with('.');
+    if ok {
+        Some(format!("https://{h}"))
+    } else {
+        tracing::warn!(tenant = %tenant_id, "ignoring an unusable tracking_domain setting");
+        None
+    }
 }
 
 struct Ctx<'a> {
@@ -170,6 +226,27 @@ impl Ctx<'_> {
             self.cache.insert(key.clone(), meta);
         }
         let meta = self.cache.get(&key)?;
+        // The per-recipient token ledger row (migration 321). A failure to write it never stops
+        // tracking: the signed payload already carries everything the redirect needs.
+        let token_id = match sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO link_tokens (id, tenant_id, tracked_link_id, contact_id, outbound_message_id) \
+             VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.tenant_id)
+        .bind(meta.id)
+        .bind(self.contact_id)
+        .bind(self.msg_id)
+        .fetch_optional(self.db)
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(tenant = %self.tenant_id, link = %meta.id, error = %e,
+                    "link_tokens ledger row could not be written; tracking continues");
+                None
+            }
+        };
         let payload = LinkPayload {
             t: self.tenant_id,
             c: self.contact_id,
@@ -178,6 +255,12 @@ impl Ctx<'_> {
             d: meta.destination.clone(),
             g: meta.tags.clone(),
             b: meta.label.clone(),
+            k: token_id,
+            z: meta.completion_tag,
+            q: meta.completion_after,
+            a: meta.automation_rule,
+            cat: meta.category.clone(),
+            f: meta.bot_filter,
             x: 0,
         };
         Some(format!(
@@ -278,7 +361,9 @@ pub async fn wrap_for_recipient(
         tenant_id,
         contact_id,
         msg_id,
-        base: public_base(),
+        base: tenant_tracking_base(db, tenant_id)
+            .await
+            .unwrap_or_else(public_base),
         now: Utc::now().timestamp(),
         cache: HashMap::new(),
     };

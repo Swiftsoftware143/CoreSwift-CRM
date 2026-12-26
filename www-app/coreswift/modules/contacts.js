@@ -927,12 +927,58 @@ async function ctLoadTags(cid) {
         : '<option value="">No tags left to add</option>') + '</select></div>' +
       '<button class="btn btn-primary btn-sm" id="ctTagAdd"' + (avail.length ? '' : ' disabled') + '>Assign</button>' +
     '</div>' +
-    (all.length ? '' : '<p style="color:var(--text-secondary);margin-top:10px">No tags exist yet — create some on the Tags tab.</p>');
+    (all.length ? '' : '<p style="color:var(--text-secondary);margin-top:10px">No tags exist yet — create some on the Tags tab.</p>') +
+    // kanban t_30de16b1: the contact record shows the links they clicked and the automations
+    // they were entered into (and why), alongside their tags.
+    '<div id="ctLinkActivity" style="margin-top:16px;border-top:1px solid var(--border);padding-top:12px">' +
+      '<div class="loading-wrap" style="padding:8px"><div class="spinner"></div> Loading link activity...</div></div>';
   const add = document.getElementById('ctTagAdd');
   if (add) add.addEventListener('click', function () {
     const sel = document.getElementById('ctTagPick');
     if (sel && sel.value) ctAssignTag(cid, sel.value);
   });
+  ctLoadLinkActivity(cid);
+}
+
+async function ctLoadLinkActivity(cid) {
+  const el = document.getElementById('ctLinkActivity');
+  if (!el) return;
+  let d;
+  try { d = await API.get('/tracked-links/contact/' + encodeURIComponent(cid) + '/activity'); }
+  catch (e) { el.innerHTML = '<div class="config-desc">Could not load link activity: ' + escapeHtml(e.message) + '</div>'; return; }
+  const links = (d && Array.isArray(d.links_clicked)) ? d.links_clicked : [];
+  const autos = (d && Array.isArray(d.automations)) ? d.automations : [];
+  let html = '<h4 style="margin:0 0 8px">Links clicked</h4>';
+  if (links.length) {
+    const rows = links.map(function (l) {
+      return [
+        escapeHtml(String(l.label || l.target_url || 'Link')),
+        escapeHtml(String(l.category || 'custom')),
+        String(l.clicks || 0),
+        l.completed ? '<span class="badge" style="background:#059669;color:#fff">Completed</span>' : '<span style="color:var(--text-muted)">Clicked</span>',
+        l.last_clicked_at ? new Date(l.last_clicked_at).toLocaleString() : '—'
+      ];
+    });
+    html += dataTable(['Link', 'Type', 'Clicks', 'Status', 'Last click'], rows, '');
+  } else {
+    html += '<div class="config-desc">No tracked-link clicks on this contact yet.</div>';
+  }
+  html += '<h4 style="margin:16px 0 8px">Automations entered</h4>';
+  if (autos.length) {
+    const rows = autos.map(function (a) {
+      const via = a.entered_via === 'link' ? 'Link clicked' : (a.entered_via === 'action' ? 'Another automation' : 'Trigger');
+      return [
+        escapeHtml(String(a.name || 'Automation')),
+        escapeHtml(via),
+        a.entered_at ? new Date(a.entered_at).toLocaleString() : '—',
+        a.exited_at ? 'Stopped ' + new Date(a.exited_at).toLocaleString() : 'Active'
+      ];
+    });
+    html += dataTable(['Automation', 'Why entered', 'Entered', 'Status'], rows, '');
+  } else {
+    html += '<div class="config-desc">No automation has been entered for this contact yet.</div>';
+  }
+  el.innerHTML = html;
 }
 
 async function ctAssignTag(cid, tagId) {

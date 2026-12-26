@@ -10,7 +10,19 @@ pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
         .route("/", axum::routing::get(handlers::list_tracked_links))
         .route("/", axum::routing::post(handlers::create_tracked_link))
-        // The per-link editor: destination, label, and the "on click apply tag(s)" set.
+        // The link-type catalogue the editor's picker reads (before /:id so the literal wins).
+        .route("/catalog", axum::routing::get(handlers::link_catalog))
+        // A contact record's link panel: links clicked, and why an automation was entered.
+        .route(
+            "/contact/:contact_id/activity",
+            axum::routing::get(handlers::contact_link_activity),
+        )
+        // The people behind a link's click number.
+        .route(
+            "/:id/clicks",
+            axum::routing::get(handlers::list_link_clicks),
+        )
+        // The per-link editor: destination, label, type, automation and the "on click apply tag(s)" set.
         .route(
             "/:id",
             axum::routing::put(handlers::update_tracked_link).delete(handlers::delete_tracked_link),
@@ -41,5 +53,12 @@ pub fn public_router() -> Router<AppState> {
 
 /// Public (no auth) signed redirect router — mounted at /t (every link in a sent message).
 pub fn signed_router() -> Router<AppState> {
-    Router::new().route("/:token", axum::routing::get(handlers::redirect_signed))
+    Router::new()
+        .route("/:token", axum::routing::get(handlers::redirect_signed))
+        // Completion signal: clicked vs completed survey (kanban t_30de16b1).
+        .route(
+            "/:token/complete",
+            axum::routing::get(handlers::redirect_signed_complete)
+                .post(handlers::post_signed_complete),
+        )
 }

@@ -101,6 +101,10 @@ pub async fn create_rule(
         // stored "opened" event out to the contact it belongs to, so this label has a real emitter —
         // it is what the default cadence's "Email opened — follow up" step runs on.
         "email.opened",
+        // A REAL (non-bot) click on a tracked link (kanban t_30de16b1). Emitted by the signed
+        // redirect's background task after the click row is written.
+        "LinkClicked",
+        "link.clicked",
     ];
     if !valid_t.contains(&r.trigger_type.as_str()) {
         return Err(AppError::Validation("Invalid trigger_type".into()));
@@ -120,6 +124,12 @@ pub async fn create_rule(
         // The automation can hand work to a person (kanban t_95b5125d).
         "CreateTask",
         "create_task",
+        // The link-tagging spec's two automation actions (kanban t_30de16b1): enter or stop
+        // another automation for the same contact.
+        "StartAutomation",
+        "start_automation",
+        "StopAutomation",
+        "stop_automation",
     ];
     if !valid_a.contains(&r.action_type.as_str()) {
         return Err(AppError::Validation("Invalid action_type".into()));

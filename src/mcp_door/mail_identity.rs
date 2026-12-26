@@ -273,18 +273,20 @@ fn list_tracked_links_spec() -> ToolSpec {
 fn create_tracked_link_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_tracked_link",
-        "WRITE. Create (or re-save) a tracked link. `tag_ids` is the tag set a click applies — one tag \
-         for an interest (e.g. \"Interest: MissedCall Respondr\"), several for a visit. The same \
-         destination updates the same row instead of minting a duplicate. Links inside a sent message \
-         are rewritten per recipient automatically; unsubscribe links never are.",
+        "WRITE. Create (or re-save) a tracked link. `category` is the link type from the catalogue (survey | offer | booking | content | download | outgoing | preference | custom) and pre-fills its default click tag when `tag_ids` is omitted. `tag_ids` is the tag set a click applies. `automation_rule_id` optionally starts an automation on a real click (entered once per contact). `completion_tag_id` / `completion_after_clicks` are the clicked-vs-completed rule. Bot/scanner clicks never tag or start automations. The same destination updates the same row; unsubscribe links are never tracked.",
     )
     .schema(json!({
         "type": "object",
         "properties": {
             "target_url": { "type": "string" },
             "label": { "type": "string" },
+            "category": { "type": "string", "enum": ["survey", "offer", "booking", "content", "download", "outgoing", "preference", "custom"] },
             "link_kind": { "type": "string", "enum": ["interest", "visited", "offer", "custom"] },
-            "tag_ids": { "type": "array", "items": { "type": "string" } }
+            "tag_ids": { "type": "array", "items": { "type": "string" } },
+            "automation_rule_id": { "type": "string" },
+            "completion_tag_id": { "type": "string" },
+            "completion_after_clicks": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "bot_filter": { "type": "boolean" }
         },
         "required": ["target_url"],
         "additionalProperties": false
@@ -295,8 +297,7 @@ fn create_tracked_link_spec() -> ToolSpec {
 fn update_tracked_link_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_update_tracked_link",
-        "WRITE. Edit a tracked link's destination, label or tag set. An absent field is left alone; \
-         `tag_ids: []` clears the set (the click is still counted).",
+        "WRITE. Edit a tracked link's destination, label, type, tag set, start-automation or completion rule. An absent field is left alone; `tag_ids: []` clears the set (the click is still counted); automation_rule_id/completion_tag_id \"\" or \"none\" clears them.",
     )
     .schema(json!({
         "type": "object",
@@ -304,8 +305,13 @@ fn update_tracked_link_spec() -> ToolSpec {
             "link_id": { "type": "string" },
             "target_url": { "type": "string" },
             "label": { "type": "string" },
+            "category": { "type": "string", "enum": ["survey", "offer", "booking", "content", "download", "outgoing", "preference", "custom"] },
             "link_kind": { "type": "string", "enum": ["interest", "visited", "offer", "custom"] },
-            "tag_ids": { "type": "array", "items": { "type": "string" } }
+            "tag_ids": { "type": "array", "items": { "type": "string" } },
+            "automation_rule_id": { "type": "string" },
+            "completion_tag_id": { "type": "string" },
+            "completion_after_clicks": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "bot_filter": { "type": "boolean" }
         },
         "required": ["link_id"],
         "additionalProperties": false

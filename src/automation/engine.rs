@@ -667,3 +667,243 @@ pub async fn fire_stage_trigger(
         }
     }
 }
+
+// ── LINK-CLICKED TRIGGER, START/STOP AUTOMATION AND THE RE-ENTRY LEDGER (kanban t_30de16b1) ──────
+//
+// The Dec 26 link-tagging spec adds two trigger/action families:
+//   * trigger "LinkClicked" / "link.clicked" — a REAL (non-bot) click on a tracked link fires the
+//     rule. trigger_config may pin `link_id` (or `link_ids: [..]`) and/or `category`; absent = any
+//     link click fires it.
+//   * actions "StartAutomation" / "StopAutomation" — a rule can enter or stop another rule for the
+//     same contact. `action_config.rule_id` names the target rule.
+//
+// LOOP PREVENTION: `automation_entries` is UNIQUE (rule_id, contact_id). An automation is entered
+// ONCE per contact. A rule opts in to re-entry explicitly with `allow_reentry: true` in its
+// trigger_config or action_config. Because tag-ACTION writes never fan a TagAdded trigger back out
+// (existing rule, actions.rs), and every rule-to-rule hand-off goes through this ledger, a click ->
+// automation -> tag -> automation cycle terminates.
+
+/// Does this rule allow being entered more than once per contact?
+pub(crate) fn allows_reentry(rule: &AutomationRule) -> bool {
+    rule.trigger_config
+        .get("allow_reentry")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || rule
+            .action_config
+            .get("allow_reentry")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+}
+
+/// Insert the per-contact entry row. `Ok(false)` means the contact had already been entered.
+pub(crate) async fn enter_once(
+    db: &PgPool,
+    tenant_id: Uuid,
+    rule_id: Uuid,
+    contact_id: Uuid,
+    via: &str,
+    source_link: Option<Uuid>,
+) -> Result<bool, sqlx::Error> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO automation_entries (id, tenant_id, rule_id, contact_id, entered_via, source_tracked_link_id) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (rule_id, contact_id) DO NOTHING \
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(rule_id)
+    .bind(contact_id)
+    .bind(via)
+    .bind(source_link)
+    .fetch_optional(db)
+    .await?;
+    Ok(id.is_some())
+}
+
+/// Enter one automation rule for a contact (the StartAutomation action and a link's own automation).
+/// Returns `true` when the rule was entered and fired; `false` when it was already entered, inactive
+/// or not permitted by the plan (all silent no-ops, logged).
+pub async fn start_automation(
+    db: &PgPool,
+    tenant_id: Uuid,
+    rule_id: Uuid,
+    contact_id: Uuid,
+    source_link: Option<Uuid>,
+    via: &str,
+) -> Result<bool, AppError> {
+    let rule = sqlx::query_as::<_, AutomationRule>(concat!(
+        "SELECT ",
+        rule_columns!(),
+        " FROM automation_rules WHERE id = $1 AND tenant_id = $2 AND is_active IS NOT FALSE"
+    ))
+    .bind(rule_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await?;
+    let Some(rule) = rule else {
+        tracing::info!(tenant = %tenant_id, rule = %rule_id, "start automation: rule missing, inactive, or another workspace's");
+        return Ok(false);
+    };
+    let automations = automations_enabled(db, tenant_id).await;
+    if !rule_allowed(automations, &rule) {
+        return Ok(false);
+    }
+    if allows_reentry(&rule) {
+        let _ = enter_once(db, tenant_id, rule.id, contact_id, via, source_link).await;
+    } else if !enter_once(db, tenant_id, rule.id, contact_id, via, source_link).await? {
+        tracing::info!(tenant = %tenant_id, rule = %rule.id, contact = %contact_id,
+            "automation already entered for this contact — re-entry blocked");
+        return Ok(false);
+    }
+    // Boxed: fire_rule -> action StartAutomation -> start_automation -> fire_rule is a real
+    // async cycle; the compiler cannot size it (E0733), the same shape as the lists refresh box
+    // in automation/actions.rs.
+    match Box::pin(fire_rule(
+        db, &rule, tenant_id, "contact", contact_id, false,
+    ))
+    .await
+    {
+        Ok(_) => Ok(true),
+        Err(e) => {
+            tracing::warn!(rule = %rule.id, error = %e, "start automation: action failed");
+            Err(e)
+        }
+    }
+}
+
+/// Stop one automation for a contact: cancel every waiting step for that rule+contact and close the
+/// entry (exited_at). Tag-triggered work that already ran stays recorded.
+pub async fn stop_automation(
+    db: &PgPool,
+    tenant_id: Uuid,
+    rule_id: Uuid,
+    contact_id: Uuid,
+) -> Result<u64, AppError> {
+    let cancelled = sqlx::query(
+        "UPDATE delayed_actions \
+            SET cancelled = true, \
+                status = 'cancelled', \
+                result = jsonb_build_object('condition', condition_type, 'reason', 'automation stopped', 'executed', false), \
+                updated_at = NOW() \
+          WHERE source_rule_id = $1 AND tenant_id = $2 AND entity_id = $3 \
+            AND executed = false AND cancelled = false",
+    )
+    .bind(rule_id)
+    .bind(tenant_id)
+    .bind(contact_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE automation_entries SET exited_at = NOW() \
+          WHERE tenant_id = $1 AND rule_id = $2 AND contact_id = $3 AND exited_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(rule_id)
+    .bind(contact_id)
+    .execute(db)
+    .await?;
+    Ok(cancelled)
+}
+
+/// Fire a tenant's LinkClicked automations for one REAL (non-bot) link click.
+///
+/// Runs inside the click's background task (tenant scope). Errors are logged, never returned to a
+/// visitor who has already been redirected.
+pub async fn fire_link_clicked_trigger(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    tracked_link_id: Uuid,
+    category: &str,
+) {
+    let rules = match sqlx::query_as::<_, AutomationRule>(concat!(
+        "SELECT ",
+        rule_columns!(),
+        " FROM automation_rules \
+          WHERE tenant_id = $1 AND trigger_type IN ('LinkClicked', 'link.clicked') \
+            AND is_active IS NOT FALSE ORDER BY created_at"
+    ))
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(tenant = %tenant_id, error = %e, "LinkClicked: could not load rules");
+            return;
+        }
+    };
+    if rules.is_empty() {
+        return;
+    }
+    let automations = automations_enabled(db, tenant_id).await;
+    for rule in rules {
+        if !rule_allowed(automations, &rule) {
+            continue;
+        }
+        let cfg = &rule.trigger_config;
+        let matches = match cfg.get("link_id").and_then(|v| v.as_str()) {
+            Some(s) if !s.trim().is_empty() && s != "*" => s
+                .parse::<Uuid>()
+                .map(|id| id == tracked_link_id)
+                .unwrap_or(false),
+            _ => match cfg.get("link_ids").and_then(|v| v.as_array()) {
+                Some(arr) if !arr.is_empty() => arr.iter().filter_map(|v| v.as_str()).any(|s| {
+                    s.parse::<Uuid>()
+                        .map(|id| id == tracked_link_id)
+                        .unwrap_or(false)
+                }),
+                _ => true,
+            },
+        };
+        if !matches {
+            continue;
+        }
+        if let Some(cat) = cfg.get("category").and_then(|v| v.as_str()) {
+            if !cat.trim().is_empty() && !cat.eq_ignore_ascii_case(category) {
+                continue;
+            }
+        }
+        if allows_reentry(&rule) {
+            let _ = enter_once(
+                db,
+                tenant_id,
+                rule.id,
+                contact_id,
+                "link",
+                Some(tracked_link_id),
+            )
+            .await;
+        } else {
+            match enter_once(
+                db,
+                tenant_id,
+                rule.id,
+                contact_id,
+                "link",
+                Some(tracked_link_id),
+            )
+            .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::debug!(rule = %rule.id, contact = %contact_id,
+                        "LinkClicked: automation already entered — re-entry blocked");
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(rule = %rule.id, error = %e, "LinkClicked: entry ledger write failed");
+                    continue;
+                }
+            }
+        }
+        if let Err(e) = fire_rule(db, &rule, tenant_id, "contact", contact_id, false).await {
+            count_fire(db, rule.id).await;
+            tracing::warn!(rule = %rule.id, action = %rule.action_type, error = %e,
+                "LinkClicked automation action failed");
+        }
+    }
+}

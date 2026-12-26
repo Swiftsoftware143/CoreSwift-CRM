@@ -23,6 +23,15 @@ pub async fn execute_action(
         "send_email" => exec_send_email(db, rule, tenant_id, entity_type, entity_id).await,
         "send_sms" => exec_send_sms(db, rule, tenant_id, entity_type, entity_id).await,
         "scoring.update" => exec_scoring_update(db, rule, tenant_id, entity_id).await,
+        // 1. LINK-TAGGING ENGINE (kanban t_30de16b1): a rule can enter or stop ANOTHER automation
+        // for the same contact. The re-entry ledger in engine::start_automation prevents a
+        // click -> automation -> tag -> automation cycle from spinning.
+        "StartAutomation" | "start_automation" => {
+            exec_start_automation(db, rule, tenant_id, entity_type, entity_id).await
+        }
+        "StopAutomation" | "stop_automation" => {
+            exec_stop_automation(db, rule, tenant_id, entity_type, entity_id).await
+        }
         // 1. HAND THE WORK TO A PERSON (kanban t_95b5125d). Before this, the only actions were
         // notifications and messages: a hot lead could be announced and still owe nobody anything.
         // This writes a real task through the ONE task writer, with an assignee and a due date.
@@ -112,6 +121,60 @@ async fn exec_remove_tag(
         .bind(entity_id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// Action `StartAutomation` / `start_automation`: enter the rule named by
+/// `action_config.rule_id` (alias `automation_id`) for this contact. Re-entry is governed by the
+/// TARGET rule's own allow_reentry flag and the automation_entries ledger.
+async fn exec_start_automation(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+) -> Result<(), AppError> {
+    if entity_type != "contact" {
+        tracing::info!(rule = %rule.id, entity_type, "StartAutomation needs a contact subject");
+        return Ok(());
+    }
+    let rid = rule
+        .action_config
+        .get("rule_id")
+        .or_else(|| rule.action_config.get("automation_id"))
+        .and_then(|v| v.as_str())
+        .ok_or(AppError::Validation("Missing rule_id".into()))?;
+    let target =
+        Uuid::parse_str(rid).map_err(|_| AppError::Validation("Invalid rule_id".into()))?;
+    if target == rule.id {
+        tracing::info!(rule = %rule.id, "StartAutomation refused to enter itself");
+        return Ok(());
+    }
+    super::engine::start_automation(db, tenant_id, target, entity_id, None, "action").await?;
+    Ok(())
+}
+
+/// Action `StopAutomation` / `stop_automation`: cancel waiting steps and close the entry for the
+/// rule named by `action_config.rule_id` (alias `automation_id`).
+async fn exec_stop_automation(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+) -> Result<(), AppError> {
+    if entity_type != "contact" {
+        return Ok(());
+    }
+    let rid = rule
+        .action_config
+        .get("rule_id")
+        .or_else(|| rule.action_config.get("automation_id"))
+        .and_then(|v| v.as_str())
+        .ok_or(AppError::Validation("Missing rule_id".into()))?;
+    let target =
+        Uuid::parse_str(rid).map_err(|_| AppError::Validation("Invalid rule_id".into()))?;
+    super::engine::stop_automation(db, tenant_id, target, entity_id).await?;
     Ok(())
 }
 

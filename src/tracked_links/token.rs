@@ -44,8 +44,30 @@ pub struct LinkPayload {
     /// Human label, for the click log.
     #[serde(default)]
     pub b: String,
+    /// `link_tokens.id` ledger row minted with this token (kanban t_30de16b1).
+    #[serde(default)]
+    pub k: Option<Uuid>,
+    /// Completion tag id — applied only on a completion signal (or after `q` clicks).
+    #[serde(default)]
+    pub z: Option<Uuid>,
+    /// How many real clicks on this link complete it (0 = completion signal only).
+    #[serde(default)]
+    pub q: i32,
+    /// Automation rule this link starts when clicked (optional).
+    #[serde(default)]
+    pub a: Option<Uuid>,
+    /// Link category slug (from link_categories), for the LinkClicked trigger's filter.
+    #[serde(default)]
+    pub cat: String,
+    /// Bot/scanner filtering on? (defaults on for tokens minted before this field existed).
+    #[serde(default = "default_true")]
+    pub f: bool,
     /// Expiry, unix seconds.
     pub x: i64,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn key(secret: &str) -> String {
@@ -112,6 +134,12 @@ mod tests {
             d: "https://example.com/offer".into(),
             g: vec![Uuid::new_v4()],
             b: "Interest: Demo".into(),
+            k: None,
+            z: None,
+            q: 0,
+            a: None,
+            cat: "offer".into(),
+            f: true,
             x: 0,
         }
     }

@@ -2655,19 +2655,22 @@ mod tests {
     /// `API_KEY_ROUTES` as write arms (a `read_only` key is refused them). The single-template read
     /// joined the EXISTING `GET /api/v1/templates/:id` route (no new mount) and is on
     /// `READ_ONLY_KEY_ROUTES`. Neither activates a campaign nor sends.
-    /// Re-measured from the router: 823 mounted `.route(..)` calls / 799 on `/api**`
-    /// (823 = 799 /api + the 24 root-level mounts).
+    /// +3 mounts on `/api**` (2026-12-26, kanban t_30de16b1 — the link-tagging engine):
+    /// `GET /api/tracked-links/catalog`, `GET /api/tracked-links/:id/clicks` and
+    /// `GET /api/tracked-links/contact/:contact_id/activity`, all on the authenticated tracked-links
+    /// router (no allowlist entry needed). Re-measured from the router:
+    /// 826 mounted `.route(..)` calls / 802 on `/api**` (826 = 802 /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            823,
+            826,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 799,
+            api, 802,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

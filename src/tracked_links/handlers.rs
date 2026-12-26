@@ -7,10 +7,11 @@ use chrono::{DateTime, Utc};
 use rand::Rng;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::models::*;
-use super::token;
+use super::token::{self, LinkPayload};
 use crate::auth::models::Claims;
 use crate::errors::{ApiResult, AppError};
 use crate::AppState;
@@ -34,6 +35,11 @@ fn hash_url(url: &str) -> String {
     let mut h = Sha256::new();
     h.update(url.trim().as_bytes());
     format!("{:x}", h.finalize())
+}
+
+fn is_clear_choice(raw: &str) -> bool {
+    let t = raw.trim();
+    t.is_empty() || t.eq_ignore_ascii_case("none")
 }
 
 /// Every tag id the caller supplied, de-duplicated, in wire order.
@@ -88,13 +94,120 @@ fn validate_destination(raw: &str) -> Result<String, AppError> {
     Ok(url.to_string())
 }
 
+// ── Link-type catalogue (link_categories) ───────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct CategoryRow {
+    slug: String,
+    label: String,
+    click_tag_name: Option<String>,
+    completion_tag_name: Option<String>,
+    completion_after_clicks: i32,
+    is_enabled: bool,
+    sort_order: i32,
+}
+
+/// Legacy kinds map onto a launch category; a catalogue slug stays itself.
+fn normalize_category(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "interest" => "offer".to_string(),
+        "visited" => "content".to_string(),
+        "survey" | "offer" | "booking" | "content" | "download" | "outgoing" | "preference"
+        | "custom" => raw.trim().to_ascii_lowercase(),
+        _ => "custom".to_string(),
+    }
+}
+
+async fn load_category(s: &AppState, slug: &str) -> Result<CategoryRow, AppError> {
+    let row: Option<CategoryRow> = sqlx::query_as(
+        "SELECT slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
+                is_enabled, sort_order \
+           FROM link_categories WHERE slug = $1 AND is_enabled = true",
+    )
+    .bind(slug)
+    .fetch_optional(&s.db)
+    .await?;
+    row.ok_or_else(|| {
+        AppError::Validation(format!(
+            "Unknown link type '{slug}' — use one from the link-type list"
+        ))
+    })
+}
+
+/// Find-or-create the workspace's tag with this name (the category default), returning its id.
+async fn ensure_tag(
+    s: &AppState,
+    tenant_id: Uuid,
+    name: &str,
+    color: &str,
+) -> Result<Uuid, AppError> {
+    let clean: String = name.trim().chars().take(100).collect();
+    if clean.is_empty() {
+        return Err(AppError::Validation("Tag name is empty".into()));
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tags (id, tenant_id, name, color, is_active) VALUES ($1, $2, $3, $4, true) \
+         ON CONFLICT (tenant_id, name) DO UPDATE SET is_active = true RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(&clean)
+    .bind(color)
+    .fetch_one(&s.db)
+    .await?;
+    Ok(id)
+}
+
+async fn validate_one_tag(s: &AppState, tenant_id: Uuid, id: Uuid) -> Result<Uuid, AppError> {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tags WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await?;
+    found.ok_or_else(|| AppError::NotFound("tag not found on this account".into()))
+}
+
+async fn resolve_rule_choice(s: &AppState, tenant_id: Uuid, raw: &str) -> Result<Uuid, AppError> {
+    let id = Uuid::parse_str(raw.trim())
+        .map_err(|_| AppError::Validation("Invalid automation rule".into()))?;
+    let ok: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM automation_rules WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await?;
+    ok.ok_or_else(|| AppError::NotFound("automation not found on this account".into()))
+}
+
+/// What the editor asked to do to a nullable link field on an update.
+enum Choice {
+    Leave,
+    Clear,
+    Set(Uuid),
+}
+
+fn completion_choice(raw: Option<&str>) -> Result<Option<Choice>, AppError> {
+    match raw {
+        None => Ok(None),
+        Some(v) if is_clear_choice(v) => Ok(Some(Choice::Clear)),
+        Some(v) => {
+            let id = Uuid::parse_str(v.trim())
+                .map_err(|_| AppError::Validation("Invalid completion tag".into()))?;
+            Ok(Some(Choice::Set(id)))
+        }
+    }
+}
+
 // ── POST /api/tracked-links ──────────────────────────────────────────────────────────────────────
 
 /// Create (or return) the ONE tracked link for a destination.
 ///
-/// The link editor is per-destination: a link carries a label and the tag(s) a click must apply.
-/// Re-saving the same destination updates the same row and its tag set instead of minting a second
-/// row that would split the click count.
+/// The link editor is per-destination: a link carries a type (category), a label, the tag(s) a
+/// click applies, an optional automation to start and an optional completion tag. Re-saving the
+/// same destination updates the same row and its behaviour instead of minting a second row that
+/// would split the click count. When no tags are chosen the category's default CLICK tag is
+/// ensured on this workspace and pre-filled.
 pub async fn create_tracked_link(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -102,30 +215,98 @@ pub async fn create_tracked_link(
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = tenant_of(&c)?;
     let target_url = validate_destination(&r.target_url)?;
-    let tags = valid_tags(&s, tenant_id, &requested_tags(&r)).await?;
+
+    let raw_cat = r
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .or_else(|| r.link_kind.as_deref())
+        .unwrap_or("custom");
+    let category_slug = normalize_category(raw_cat);
+    let cat = load_category(&s, &category_slug).await?;
+
+    let explicit_tags = r.tag_ids.is_some() || r.tag_id.is_some();
+    let tags = if explicit_tags {
+        valid_tags(&s, tenant_id, &requested_tags(&r)).await?
+    } else if let Some(name) = cat.click_tag_name.as_deref() {
+        vec![ensure_tag(&s, tenant_id, name, "#2563EB").await?]
+    } else {
+        Vec::new()
+    };
+
+    let completion_tag_id = match r.completion_tag_id.as_deref() {
+        Some(v) if is_clear_choice(v) => None,
+        Some(v) => {
+            let id = Uuid::parse_str(v.trim())
+                .map_err(|_| AppError::Validation("Invalid completion tag".into()))?;
+            Some(validate_one_tag(&s, tenant_id, id).await?)
+        }
+        None => match cat.completion_tag_name.as_deref() {
+            Some(name) if !name.trim().is_empty() => {
+                Some(ensure_tag(&s, tenant_id, name, "#059669").await?)
+            }
+            _ => None,
+        },
+    };
+
+    let completion_after = if completion_tag_id.is_some() {
+        r.completion_after_clicks
+            .unwrap_or(cat.completion_after_clicks)
+            .clamp(0, 100)
+    } else {
+        0
+    };
+
+    let automation_rule_id = match r.automation_rule_id.as_deref() {
+        Some(v) if !is_clear_choice(v) => Some(resolve_rule_choice(&s, tenant_id, v).await?),
+        _ => None,
+    };
+
+    let kind = match r.link_kind.as_deref().map(str::trim) {
+        Some(k)
+            if matches!(
+                k,
+                "interest"
+                    | "visited"
+                    | "offer"
+                    | "custom"
+                    | "survey"
+                    | "booking"
+                    | "content"
+                    | "download"
+                    | "outgoing"
+                    | "preference"
+            ) =>
+        {
+            k.to_string()
+        }
+        _ => category_slug.clone(),
+    };
     let label = r
         .label
         .as_deref()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .map(|l| l.chars().take(120).collect::<String>());
-    let kind = r
-        .link_kind
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| matches!(*k, "interest" | "visited" | "offer" | "custom"))
-        .unwrap_or("custom")
-        .to_string();
+    let bot_filter = r.bot_filter.unwrap_or(true);
     let hash = hash_url(&target_url);
 
     let mut tx = s.db.begin().await?;
     let id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO tracked_links (id, tenant_id, tag_id, slug, target_url, target_hash, label, link_kind)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        r#"INSERT INTO tracked_links
+               (id, tenant_id, tag_id, slug, target_url, target_hash, label, link_kind, category,
+                automation_rule_id, completion_tag_id, completion_after_clicks, bot_filter)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
            ON CONFLICT (tenant_id, target_hash) WHERE target_hash IS NOT NULL
            DO UPDATE SET target_url = EXCLUDED.target_url,
                          label = COALESCE(EXCLUDED.label, tracked_links.label),
-                         link_kind = EXCLUDED.link_kind
+                         link_kind = EXCLUDED.link_kind,
+                         category = EXCLUDED.category,
+                         automation_rule_id = EXCLUDED.automation_rule_id,
+                         completion_tag_id = EXCLUDED.completion_tag_id,
+                         completion_after_clicks = EXCLUDED.completion_after_clicks,
+                         bot_filter = EXCLUDED.bot_filter
            RETURNING id"#,
     )
     .bind(Uuid::new_v4())
@@ -136,6 +317,11 @@ pub async fn create_tracked_link(
     .bind(&hash)
     .bind(&label)
     .bind(&kind)
+    .bind(&category_slug)
+    .bind(automation_rule_id)
+    .bind(completion_tag_id)
+    .bind(completion_after)
+    .bind(bot_filter)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -170,11 +356,45 @@ pub async fn create_tracked_link(
             tag_ids: tags,
             label,
             link_kind: kind,
+            category: category_slug,
+            automation_rule_id,
+            completion_tag_id,
+            completion_after_clicks: completion_after,
+            bot_filter,
             slug: slug.clone(),
             target_url,
             tracking_url: format!("/track/{slug}"),
         })),
     ))
+}
+
+// ── GET /api/tracked-links/catalog ──────────────────────────────────────────────────────────────
+
+/// The link-type picker's source of truth: the launch categories, their default click tag and
+/// completion tag. Workspace-agnostic (the catalogue is global; the tags are ensured on demand).
+pub async fn link_catalog(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let _ = tenant_of(&c)?;
+    let rows: Vec<CategoryRow> = sqlx::query_as(
+        "SELECT slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
+                is_enabled, sort_order \
+           FROM link_categories WHERE is_enabled = true ORDER BY sort_order, label",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Json(json!({
+        "categories": rows.iter().map(|c| json!({
+            "slug": c.slug,
+            "label": c.label,
+            "click_tag_name": c.click_tag_name,
+            "completion_tag_name": c.completion_tag_name,
+            "completion_after_clicks": c.completion_after_clicks,
+            "is_enabled": c.is_enabled,
+            "sort_order": c.sort_order,
+        })).collect::<Vec<_>>()
+    })))
 }
 
 // ── GET /api/tracked-links ───────────────────────────────────────────────────────────────────────
@@ -194,13 +414,27 @@ pub async fn list_tracked_links(
 
     let mut results: Vec<serde_json::Value> = Vec::new();
     for link in &links {
-        let (click_count, last_click): (i64, Option<DateTime<Utc>>) = sqlx::query_as(
-            "SELECT COUNT(*), MAX(clicked_at) FROM link_clicks WHERE tracked_link_id=$1",
+        // Real clicks only for the headline number; scanner clicks are reported separately so an
+        // operator can see them without them inflating the count.
+        let (click_count, bot_click_count, people_count, completed_count, last_click): (
+            i64,
+            i64,
+            i64,
+            i64,
+            Option<DateTime<Utc>>,
+        ) = sqlx::query_as(
+            "SELECT COUNT(*) FILTER (WHERE is_bot = false)::bigint, \
+                    COUNT(*) FILTER (WHERE is_bot = true)::bigint, \
+                    COUNT(DISTINCT contact_id) FILTER (WHERE is_bot = false)::bigint, \
+                    COUNT(DISTINCT contact_id) FILTER (WHERE completed_at IS NOT NULL)::bigint, \
+                    MAX(clicked_at) FILTER (WHERE is_bot = false) \
+               FROM link_clicks WHERE tracked_link_id=$1 AND tenant_id=$2",
         )
         .bind(link.id)
+        .bind(tenant_id)
         .fetch_one(&s.db)
         .await
-        .unwrap_or((0, None));
+        .unwrap_or((0, 0, 0, 0, None));
 
         let tags: Vec<(Uuid, String, Option<String>)> = sqlx::query_as(
             "SELECT t.id, t.name, t.color FROM tracked_link_tags lt
@@ -212,6 +446,31 @@ pub async fn list_tracked_links(
         .await
         .unwrap_or_default();
 
+        let automation_rule_name: Option<String> = match link.automation_rule_id {
+            Some(rid) => sqlx::query_scalar(
+                "SELECT name FROM automation_rules WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(rid)
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        let completion_tag_name: Option<String> = match link.completion_tag_id {
+            Some(tid) => {
+                sqlx::query_scalar("SELECT name FROM tags WHERE id = $1 AND tenant_id = $2")
+                    .bind(tid)
+                    .bind(tenant_id)
+                    .fetch_optional(&s.db)
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            None => None,
+        };
+
         results.push(json!({
             "id": link.id,
             "tenant_id": link.tenant_id,
@@ -219,8 +478,18 @@ pub async fn list_tracked_links(
             "target_url": link.target_url,
             "label": link.label,
             "link_kind": link.link_kind,
+            "category": link.category,
+            "automation_rule_id": link.automation_rule_id,
+            "automation_rule_name": automation_rule_name,
+            "completion_tag_id": link.completion_tag_id,
+            "completion_tag_name": completion_tag_name,
+            "completion_after_clicks": link.completion_after_clicks,
+            "bot_filter": link.bot_filter,
             "created_at": link.created_at,
             "click_count": click_count,
+            "bot_click_count": bot_click_count,
+            "people_count": people_count,
+            "completed_count": completed_count,
             "last_clicked_at": last_click,
             "tag_id": tags.first().map(|t| t.0),
             "tag_name": tags.first().map(|t| t.1.clone()),
@@ -232,6 +501,143 @@ pub async fn list_tracked_links(
     }
 
     Ok(Json(json!({"links": results})))
+}
+
+// ── GET /api/tracked-links/:id/clicks — the people behind a click count ─────────────────────────
+
+pub async fn list_link_clicks(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = tenant_of(&c)?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tracked_links WHERE id=$1 AND tenant_id=$2")
+            .bind(id)
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!("Tracked link {id} not found")));
+    }
+    let rows: Vec<(Uuid, String, Option<String>, i64, Option<DateTime<Utc>>, bool)> =
+        sqlx::query_as(
+            "SELECT c.id, \
+                    COALESCE(NULLIF(btrim(COALESCE(c.first_name,''::text) || ' ' || \
+                                             COALESCE(c.last_name,''::text)), ''), c.email::text, 'Unnamed'), \
+                    c.email, \
+                    COUNT(*)::bigint, \
+                    MAX(lc.clicked_at), \
+                    COALESCE(bool_or(lc.completed_at IS NOT NULL), false) \
+               FROM link_clicks lc \
+               JOIN contacts c ON c.id = lc.contact_id AND c.tenant_id = lc.tenant_id \
+              WHERE lc.tracked_link_id = $1 AND lc.tenant_id = $2 AND lc.is_bot = false \
+              GROUP BY c.id, c.first_name, c.last_name, c.email \
+              ORDER BY MAX(lc.clicked_at) DESC LIMIT 500",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_all(&s.db)
+        .await?;
+    let bot_clicks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM link_clicks WHERE tracked_link_id=$1 AND tenant_id=$2 AND is_bot=true",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_one(&s.db)
+    .await
+    .unwrap_or(0);
+
+    Ok(Json(json!({
+        "link_id": id,
+        "bot_clicks": bot_clicks,
+        "contacts": rows.iter().map(|(cid, name, email, clicks, last, completed)| json!({
+            "contact_id": cid,
+            "name": name,
+            "email": email,
+            "clicks": clicks,
+            "last_clicked_at": last,
+            "completed": completed,
+        })).collect::<Vec<_>>()
+    })))
+}
+
+// ── GET /api/tracked-links/contact/:contact_id/activity — the contact record's link panel ──────
+
+pub async fn contact_link_activity(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(contact_id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = tenant_of(&c)?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM contacts WHERE id = $1 AND tenant_id = $2")
+            .bind(contact_id)
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!(
+            "Contact {contact_id} not found"
+        )));
+    }
+    let links: Vec<(
+        Uuid,
+        String,
+        String,
+        String,
+        i64,
+        Option<DateTime<Utc>>,
+        bool,
+    )> = sqlx::query_as(
+        "SELECT tl.id, \
+                COALESCE(NULLIF(tl.label, ''), tl.target_url), \
+                tl.category, tl.target_url, \
+                COUNT(*)::bigint, MAX(lc.clicked_at), \
+                COALESCE(bool_or(lc.completed_at IS NOT NULL), false) \
+           FROM link_clicks lc \
+           JOIN tracked_links tl ON tl.id = lc.tracked_link_id AND tl.tenant_id = lc.tenant_id \
+          WHERE lc.tenant_id = $1 AND lc.contact_id = $2 AND lc.is_bot = false \
+          GROUP BY tl.id, tl.label, tl.category, tl.target_url \
+          ORDER BY MAX(lc.clicked_at) DESC LIMIT 100",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(&s.db)
+    .await?;
+
+    let automations: Vec<(Uuid, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> =
+        sqlx::query_as(
+            "SELECT ae.rule_id, ar.name, ae.entered_via, ae.entered_at, ae.exited_at \
+               FROM automation_entries ae \
+               JOIN automation_rules ar ON ar.id = ae.rule_id AND ar.tenant_id = ae.tenant_id \
+              WHERE ae.tenant_id = $1 AND ae.contact_id = $2 \
+              ORDER BY ae.entered_at DESC LIMIT 100",
+        )
+        .bind(tenant_id)
+        .bind(contact_id)
+        .fetch_all(&s.db)
+        .await?;
+
+    Ok(Json(json!({
+        "contact_id": contact_id,
+        "links_clicked": links.iter().map(|(lid, label, category, url, clicks, last, completed)| json!({
+            "tracked_link_id": lid,
+            "label": label,
+            "category": category,
+            "target_url": url,
+            "clicks": clicks,
+            "last_clicked_at": last,
+            "completed": completed,
+        })).collect::<Vec<_>>(),
+        "automations": automations.iter().map(|(rule_id, name, via, entered_at, exited_at)| json!({
+            "rule_id": rule_id,
+            "name": name,
+            "entered_via": via,
+            "entered_at": entered_at,
+            "exited_at": exited_at,
+        })).collect::<Vec<_>>(),
+    })))
 }
 
 // ── PUT /api/tracked-links/:id — the per-link editor ─────────────────────────────────────────────
@@ -266,32 +672,108 @@ pub async fn update_tracked_link(
         .link_kind
         .as_deref()
         .map(str::trim)
-        .filter(|k| matches!(*k, "interest" | "visited" | "offer" | "custom"))
-        .map(str::to_string);
+        .filter(|k| !k.is_empty())
+        .map(|k| k.chars().take(40).collect::<String>());
+    let category = match r
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => {
+            let slug = normalize_category(raw);
+            load_category(&s, &slug).await?;
+            Some(slug)
+        }
+        None => None,
+    };
     let tags = match r.tag_ids.as_ref() {
         Some(ids) => Some(valid_tags(&s, tenant_id, ids).await?),
         None => None,
     };
+    let completion_req = completion_choice(r.completion_tag_id.as_deref())?;
+    let completion_choice = match completion_req {
+        None | Some(Choice::Leave) => Choice::Leave,
+        Some(Choice::Clear) => Choice::Clear,
+        Some(Choice::Set(tid)) => Choice::Set(validate_one_tag(&s, tenant_id, tid).await?),
+    };
+    let automation = match r.automation_rule_id.as_deref() {
+        None => Choice::Leave,
+        Some(v) if is_clear_choice(v) => Choice::Clear,
+        Some(v) => Choice::Set(resolve_rule_choice(&s, tenant_id, v).await?),
+    };
+    let completion_after = r.completion_after_clicks.map(|v| v.clamp(0, 100));
 
     let mut tx = s.db.begin().await?;
-    if let Some(dest) = &destination {
-        sqlx::query(
-            "UPDATE tracked_links SET target_url=$1, target_hash=$2 WHERE id=$3 AND tenant_id=$4",
-        )
-        .bind(dest)
-        .bind(hash_url(dest))
-        .bind(id)
-        .bind(tenant_id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE tracked_links SET \
+            target_url = COALESCE($1, target_url), \
+            target_hash = COALESCE($2, target_hash), \
+            label = COALESCE($3, label), \
+            link_kind = COALESCE($4, link_kind), \
+            category = COALESCE($5, category), \
+            completion_after_clicks = COALESCE($6, completion_after_clicks), \
+            bot_filter = COALESCE($7, bot_filter) \
+          WHERE id = $8 AND tenant_id = $9",
+    )
+    .bind(&destination)
+    .bind(destination.as_deref().map(hash_url))
+    .bind(&label)
+    .bind(&kind)
+    .bind(&category)
+    .bind(completion_after)
+    .bind(r.bot_filter)
+    .bind(id)
+    .bind(tenant_id)
+    .execute(&mut *tx)
+    .await?;
+
+    match automation {
+        Choice::Leave => {}
+        Choice::Clear => {
+            sqlx::query(
+                "UPDATE tracked_links SET automation_rule_id = NULL WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Choice::Set(rid) => {
+            sqlx::query(
+                "UPDATE tracked_links SET automation_rule_id = $1 WHERE id = $2 AND tenant_id = $3",
+            )
+            .bind(rid)
+            .bind(id)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
-    sqlx::query("UPDATE tracked_links SET label=COALESCE($1,label), link_kind=COALESCE($2,link_kind) WHERE id=$3 AND tenant_id=$4")
-        .bind(&label)
-        .bind(&kind)
-        .bind(id)
-        .bind(tenant_id)
-        .execute(&mut *tx)
-        .await?;
+    match completion_choice {
+        Choice::Leave => {}
+        Choice::Clear => {
+            sqlx::query(
+                "UPDATE tracked_links SET completion_tag_id = NULL, completion_after_clicks = 0 \
+                  WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        Choice::Set(tag_id) => {
+            sqlx::query(
+                "UPDATE tracked_links SET completion_tag_id = $1 WHERE id = $2 AND tenant_id = $3",
+            )
+            .bind(tag_id)
+            .bind(id)
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
     if let Some(ids) = &tags {
         sqlx::query("DELETE FROM tracked_link_tags WHERE tracked_link_id = $1")
             .bind(id)
@@ -393,25 +875,262 @@ pub async fn redirect_tracked_link(
     Ok(axum::response::Redirect::to(uri.to_string().as_str()))
 }
 
-// ── GET /t/:token — the signed, per-recipient redirect ───────────────────────────────────────────
+// ── GET /t/:token — the signed, per-recipient redirect (fast path) ───────────────────────────────
 
-fn ua_hash(headers: &HeaderMap, tenant_id: Uuid) -> String {
-    let ua = headers
+fn ua_string(headers: &HeaderMap) -> String {
+    headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+        .unwrap_or("")
+        .chars()
+        .take(512)
+        .collect()
+}
+
+fn ua_hash_from(ua: &str, tenant_id: Uuid) -> String {
     let mut h = Sha256::new();
     h.update(tenant_id.as_bytes());
     h.update(ua.as_bytes());
     format!("{:x}", h.finalize())
 }
 
+/// Known bots, link-scanners, prefetchers and command-line clients. A click from one of these is
+/// LOGGED as a filtered click and never tags a contact, starts an automation or scores a lead
+/// (kanban t_30de16b1). An empty user agent (raw curl / headless probe) counts as a scanner.
+fn is_scanner_ua(ua: &str) -> bool {
+    let u = ua.trim().to_ascii_lowercase();
+    if u.is_empty() {
+        return true;
+    }
+    const NEEDLES: &[&str] = &[
+        "bot",
+        "crawler",
+        "spider",
+        "slurp",
+        "curl/",
+        "wget",
+        "python-requests",
+        "python-urllib",
+        "go-http-client",
+        "httpclient",
+        "headless",
+        "phantomjs",
+        "puppeteer",
+        "playwright",
+        "lighthouse",
+        "ahrefs",
+        "semrush",
+        "mj12",
+        "barracuda",
+        "proofpoint",
+        "mimecast",
+        "safelinks",
+        "urlscan",
+        "virustotal",
+        "google-inspectiontool",
+        "facebookexternalhit",
+        "slackbot",
+        "telegrambot",
+        "discordbot",
+        "skypeuripreview",
+        "whatsapp",
+        "bingpreview",
+        "googleimageproxy",
+    ];
+    NEEDLES.iter().any(|n| u.contains(n))
+}
+
+/// Apply the completion tag (idempotent) and fan out only when it was NEWLY assigned.
+async fn apply_completion_tag(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    tag_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let row: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id, assigned_by) \
+         SELECT gen_random_uuid(), t.id, 'contact', $1, $2, NULL \
+           FROM tags t WHERE t.id = $3 AND t.tenant_id = $2 \
+         ON CONFLICT DO NOTHING RETURNING tag_id",
+    )
+    .bind(contact_id)
+    .bind(tenant_id)
+    .bind(tag_id)
+    .fetch_optional(db)
+    .await?;
+    if let Some(tid) = row {
+        crate::automation::engine::fire_tag_trigger(
+            db, tenant_id, "contact", contact_id, tid, "TagAdded",
+        )
+        .await;
+    }
+    Ok(row)
+}
+
+/// Background click processing — runs AFTER the 302 has been sent, in the token's tenant scope.
+async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
+    // 1. Bot / scanner filter. Filtered clicks are recorded (so the guard is visible) and stop here.
+    let scanner = is_scanner_ua(&ua);
+    let mut is_bot = p.f && scanner;
+    let mut reason: Option<&'static str> = if is_bot {
+        Some(if ua.trim().is_empty() {
+            "missing_user_agent"
+        } else {
+            "scanner_user_agent"
+        })
+    } else {
+        None
+    };
+    if p.f && !is_bot {
+        // A scanner opens many links within seconds. Three distinct links in 15 seconds means the
+        // email was crawled — treat THIS click as a scanner click, not a decision.
+        let recent: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT tracked_link_id) FROM link_clicks \
+              WHERE tenant_id = $1 AND contact_id = $2 AND outbound_message_id = $3 \
+                AND is_bot = false AND clicked_at > now() - interval '15 seconds' \
+                AND tracked_link_id <> $4",
+        )
+        .bind(p.t)
+        .bind(p.c)
+        .bind(p.m)
+        .bind(p.l)
+        .fetch_one(&db)
+        .await
+        .unwrap_or(0);
+        if recent >= 2 {
+            is_bot = true;
+            reason = Some("link_burst");
+        }
+    }
+
+    let click_id = Uuid::new_v4();
+    let ins = sqlx::query(
+        "INSERT INTO link_clicks \
+            (id, tracked_link_id, contact_id, tenant_id, clicked_at, outbound_message_id, \
+             user_agent_hash, destination, token_id, is_bot, filtered_reason) \
+         VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(click_id)
+    .bind(p.l)
+    .bind(p.c)
+    .bind(p.t)
+    .bind(p.m)
+    .bind(&ua_h)
+    .bind(&p.d)
+    .bind(p.k)
+    .bind(is_bot)
+    .bind(reason)
+    .execute(&db)
+    .await;
+    if let Err(e) = ins {
+        tracing::warn!(error = %e, link = %p.l, "tracked click could not be recorded");
+        return;
+    }
+    if is_bot {
+        tracing::info!(tenant = %p.t, link = %p.l, reason = ?reason,
+            "tracked click filtered as a bot/scanner (no tag, no automation)");
+        return;
+    }
+
+    // 2. Apply the click tags; fan out TagAdded (automations, campaigns) for NEW assignments only.
+    let mut applied: Vec<Uuid> = Vec::new();
+    if !p.g.is_empty() {
+        match sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id, assigned_by) \
+             SELECT gen_random_uuid(), t.id, 'contact', $1, $2, NULL \
+               FROM tags t WHERE t.id = ANY($3) AND t.tenant_id = $2 \
+             ON CONFLICT DO NOTHING RETURNING tag_id",
+        )
+        .bind(p.c)
+        .bind(p.t)
+        .bind(&p.g)
+        .fetch_all(&db)
+        .await
+        {
+            Ok(rows) => applied = rows,
+            Err(e) => {
+                tracing::warn!(error = %e, link = %p.l, "click tags could not be applied")
+            }
+        }
+    }
+    for tag_id in &applied {
+        crate::automation::engine::fire_tag_trigger(&db, p.t, "contact", p.c, *tag_id, "TagAdded")
+            .await;
+    }
+
+    // 3. Clicked vs completed: the completion tag is NOT applied on an ordinary click. It lands on a
+    //    completion signal, or — when the link carries a threshold of 2+ — once this contact has
+    //    really clicked the survey link that many times.
+    if let Some(z) = p.z {
+        if p.q >= 2 {
+            let already: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM link_clicks \
+                  WHERE tenant_id = $1 AND tracked_link_id = $2 AND contact_id = $3 \
+                    AND completed_at IS NOT NULL)",
+            )
+            .bind(p.t)
+            .bind(p.l)
+            .bind(p.c)
+            .fetch_one(&db)
+            .await
+            .unwrap_or(false);
+            if !already {
+                let cnt: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM link_clicks \
+                      WHERE tenant_id = $1 AND tracked_link_id = $2 AND contact_id = $3 \
+                        AND is_bot = false",
+                )
+                .bind(p.t)
+                .bind(p.l)
+                .bind(p.c)
+                .fetch_one(&db)
+                .await
+                .unwrap_or(0);
+                if cnt >= p.q as i64 {
+                    let marked = sqlx::query(
+                        "UPDATE link_clicks SET completed_at = now(), completion_source = 'threshold' \
+                          WHERE id = $1 AND completed_at IS NULL",
+                    )
+                    .bind(click_id)
+                    .execute(&db)
+                    .await
+                    .map(|r| r.rows_affected())
+                    .unwrap_or(0);
+                    if marked > 0 {
+                        if let Err(e) = apply_completion_tag(&db, p.t, p.c, z).await {
+                            tracing::warn!(error = %e, "completion tag could not be applied at threshold");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. The link's own automation (optional), then any LinkClicked automation rules. Both go through
+    //    the automation_entries re-entry ledger, so a click cannot spin a loop.
+    if let Some(rule_id) = p.a {
+        if let Err(e) =
+            crate::automation::engine::start_automation(&db, p.t, rule_id, p.c, Some(p.l), "link")
+                .await
+        {
+            tracing::warn!(rule = %rule_id, error = %e, "a link's own automation failed to start");
+        }
+    }
+    crate::automation::engine::fire_link_clicked_trigger(&db, p.t, p.c, p.l, &p.cat).await;
+
+    // 5. Lead score and dynamic lists keep their existing consumers.
+    if let Err(e) = crate::scoring::engine::calculate_score(&db, p.t, p.c, "link_clicked").await {
+        tracing::warn!(error = %e, "a tracked-link click could not update the contact's score");
+    }
+    crate::lists::evaluator::refresh_dynamic_lists(&db, p.t).await;
+}
+
 /// A browser click on a link from a real message.
 ///
-/// ONE transaction writes the click AND applies the configured tag(s); the tag fan-out (automation
-/// rules, campaigns, lists, score) runs only for a tag that was NEWLY applied, so a second click on
-/// the same link records a click and changes nothing else. The visitor is then 302'd to the
-/// destination snapshotted in the token — tracking failures never trap them on an error page.
+/// The 302 is answered IMMEDIATELY from the verified signed payload; the click row, tag fan-out,
+/// completion threshold and automation triggers are queued on a background task in the token's own
+/// tenant scope (kanban t_30de16b1: open the page fast, tag in the background). A tracking failure
+/// never traps the visitor on an error page.
 pub async fn redirect_signed(
     State(s): State<AppState>,
     Path(raw_token): Path<String>,
@@ -421,96 +1140,100 @@ pub async fn redirect_signed(
     let Some(payload) = token::verify(&s.config.jwt_secret, &raw_token, now) else {
         return (StatusCode::NOT_FOUND, "This link is no longer valid.").into_response();
     };
+    let destination = payload.d.clone();
+    let ua = ua_string(&headers);
+    let ua_h = ua_hash_from(&ua, payload.t);
+    let db = s.db.clone();
+    let tenant = payload.t;
+    tokio::spawn(crate::tenant_context::scope(Some(tenant), async move {
+        process_click(db, payload, ua, ua_h).await;
+    }));
 
-    // Record and tag in one write. A failure here (the link or the contact was deleted since the
-    // message went out) must still send the visitor where the message promised.
-    let mut applied: Vec<Uuid> = Vec::new();
-    if let Ok(mut tx) = s.db.begin().await {
-        let inserted = sqlx::query(
-            r#"INSERT INTO link_clicks
-                   (id, tracked_link_id, contact_id, tenant_id, clicked_at,
-                    outbound_message_id, user_agent_hash, destination)
-               VALUES ($1,$2,$3,$4,now(),$5,$6,$7)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(payload.l)
-        .bind(payload.c)
-        .bind(payload.t)
-        .bind(payload.m)
-        .bind(ua_hash(&headers, payload.t))
-        .bind(&payload.d)
-        .execute(&mut *tx)
-        .await;
-
-        match inserted {
-            Ok(_) => {
-                if !payload.g.is_empty() {
-                    // One statement, tenant-scoped: a tag that is not this workspace's cannot be
-                    // applied (and a forged token cannot exist — the payload is signed).
-                    let rows: Vec<Uuid> = sqlx::query_scalar(
-                        r#"INSERT INTO tag_assignments
-                               (id, tag_id, entity_type, entity_id, tenant_id, assigned_by)
-                           SELECT gen_random_uuid(), t.id, 'contact', $1, $2, NULL
-                             FROM tags t
-                            WHERE t.id = ANY($3) AND t.tenant_id = $2
-                           ON CONFLICT DO NOTHING
-                           RETURNING tag_id"#,
-                    )
-                    .bind(payload.c)
-                    .bind(payload.t)
-                    .bind(&payload.g)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .unwrap_or_default();
-                    applied = rows;
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, link = %payload.l, "tracked click could not be recorded; redirecting anyway");
-            }
-        }
-        if let Err(e) = tx.commit().await {
-            tracing::warn!(error = %e, "tracked click transaction did not commit");
-            applied.clear();
-        }
-    }
-
-    // The fan-out, for tags that were NEWLY applied only.
-    for tag_id in &applied {
-        crate::automation::engine::fire_tag_trigger(
-            &s.db, payload.t, "contact", payload.c, *tag_id, "TagAdded",
-        )
-        .await;
-    }
-
-    if !applied.is_empty() {
-        // The same two consumers the hand-shared redirect feeds: dynamic lists and lead score.
-        let list_db = s.db.clone();
-        let list_tenant = payload.t;
-        crate::tenant_context::spawn_scoped(async move {
-            crate::lists::evaluator::refresh_dynamic_lists(&list_db, list_tenant).await;
-        });
-        let score_db = s.db.clone();
-        let score_tenant = payload.t;
-        let contact = payload.c;
-        crate::tenant_context::spawn_scoped(async move {
-            if let Err(e) = crate::scoring::engine::calculate_score(
-                &score_db,
-                score_tenant,
-                contact,
-                "link_clicked",
-            )
-            .await
-            {
-                tracing::warn!(error = %e, "a tracked-link click could not update the contact's score");
-            }
-        });
-    }
-
-    if let Ok(uri) = payload.d.parse::<Uri>() {
+    if let Ok(uri) = destination.parse::<Uri>() {
         // 302 Found: a real navigation, and the destination is never cached.
         (StatusCode::FOUND, [(header::LOCATION, uri.to_string())]).into_response()
     } else {
         (StatusCode::NOT_FOUND, "This link's destination is invalid.").into_response()
     }
+}
+
+// ── /t/:token/complete — the completion signal (clicked vs completed) ────────────────────────────
+
+async fn record_completion(db: &PgPool, p: &LinkPayload, tag_id: Uuid) -> bool {
+    let _ = sqlx::query(
+        "UPDATE link_clicks SET completed_at = now(), completion_source = 'submission' \
+          WHERE id = (SELECT id FROM link_clicks \
+                       WHERE tenant_id = $1 AND tracked_link_id = $2 AND contact_id = $3 \
+                         AND is_bot = false ORDER BY clicked_at DESC LIMIT 1) \
+            AND completed_at IS NULL",
+    )
+    .bind(p.t)
+    .bind(p.l)
+    .bind(p.c)
+    .execute(db)
+    .await;
+    let applied = match apply_completion_tag(db, p.t, p.c, tag_id).await {
+        Ok(v) => v.is_some(),
+        Err(e) => {
+            tracing::warn!(error = %e, link = %p.l, "completion tag could not be applied");
+            false
+        }
+    };
+    if applied {
+        crate::lists::evaluator::refresh_dynamic_lists(db, p.t).await;
+    }
+    applied
+}
+
+/// GET /t/:token/complete — a survey tool's thank-you redirect (or the customer's own completion
+/// URL). Records the completion for this recipient, then forwards to the destination.
+pub async fn redirect_signed_complete(
+    State(s): State<AppState>,
+    Path(raw_token): Path<String>,
+) -> Response {
+    let now = Utc::now().timestamp();
+    let Some(payload) = token::verify(&s.config.jwt_secret, &raw_token, now) else {
+        return (StatusCode::NOT_FOUND, "This link is no longer valid.").into_response();
+    };
+    if let Some(tag_id) = payload.z {
+        let db = s.db.clone();
+        let p = payload.clone();
+        let _ = crate::tenant_context::scope(Some(p.t), async move {
+            record_completion(&db, &p, tag_id).await;
+        })
+        .await;
+    }
+    match payload.d.parse::<Uri>() {
+        Ok(uri) => (StatusCode::FOUND, [(header::LOCATION, uri.to_string())]).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "This link's destination is invalid.").into_response(),
+    }
+}
+
+/// POST /t/:token/complete — the same signal for a survey platform that calls a webhook-style URL.
+pub async fn post_signed_complete(
+    State(s): State<AppState>,
+    Path(raw_token): Path<String>,
+) -> Response {
+    let now = Utc::now().timestamp();
+    let Some(payload) = token::verify(&s.config.jwt_secret, &raw_token, now) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "invalid token"})),
+        )
+            .into_response();
+    };
+    let Some(tag_id) = payload.z else {
+        return (
+            StatusCode::OK,
+            Json(json!({"recorded": false, "reason": "this link has no completion tag"})),
+        )
+            .into_response();
+    };
+    let db = s.db.clone();
+    let p = payload.clone();
+    let recorded = crate::tenant_context::scope(Some(p.t), async move {
+        record_completion(&db, &p, tag_id).await
+    })
+    .await;
+    (StatusCode::OK, Json(json!({"recorded": recorded}))).into_response()
 }

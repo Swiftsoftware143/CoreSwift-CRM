@@ -13,10 +13,19 @@ pub struct TrackedLink {
     pub target_url: String,
     /// What the operator calls this link ("MissedCall Respondr demo").
     pub label: Option<String>,
-    /// Which suggestion it came from: interest | visited | offer | custom.
+    /// Legacy suggestion kind: interest | visited | offer | custom (or a catalogue slug).
     pub link_kind: Option<String>,
     /// sha256 of the destination; the unique key send-time rendering reuses.
     pub target_hash: Option<String>,
+    /// The link type from the catalogue (link_categories.slug), e.g. survey | offer | booking.
+    pub category: String,
+    /// Automation started when this link is clicked (optional).
+    pub automation_rule_id: Option<Uuid>,
+    /// Tag applied only on a completion signal (or after completion_after_clicks clicks).
+    pub completion_tag_id: Option<Uuid>,
+    pub completion_after_clicks: i32,
+    /// Ignore bot/scanner clicks for tagging (migration 321).
+    pub bot_filter: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -46,6 +55,19 @@ pub struct CreateTrackedLinkRequest {
     pub label: Option<String>,
     #[serde(default)]
     pub link_kind: Option<String>,
+    /// Catalogue slug (survey | offer | booking | content | download | outgoing | preference | custom).
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Rule to start when this link is clicked. Empty string / "none" = none.
+    #[serde(default)]
+    pub automation_rule_id: Option<String>,
+    /// Completion tag (optional). Empty string / "none" = none.
+    #[serde(default)]
+    pub completion_tag_id: Option<String>,
+    #[serde(default)]
+    pub completion_after_clicks: Option<i32>,
+    #[serde(default)]
+    pub bot_filter: Option<bool>,
 }
 
 /// The per-link editor. Every field is optional: absent = leave it alone; `tag_ids: []` clears the set.
@@ -59,6 +81,18 @@ pub struct UpdateTrackedLinkRequest {
     pub link_kind: Option<String>,
     #[serde(default)]
     pub tag_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Absent = leave; "" or "none" = clear; uuid = set.
+    #[serde(default)]
+    pub automation_rule_id: Option<String>,
+    /// Absent = leave; "" or "none" = clear; uuid = set.
+    #[serde(default)]
+    pub completion_tag_id: Option<String>,
+    #[serde(default)]
+    pub completion_after_clicks: Option<i32>,
+    #[serde(default)]
+    pub bot_filter: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +102,11 @@ pub struct CreateTrackedLinkResponse {
     pub tag_ids: Vec<Uuid>,
     pub label: Option<String>,
     pub link_kind: String,
+    pub category: String,
+    pub automation_rule_id: Option<Uuid>,
+    pub completion_tag_id: Option<Uuid>,
+    pub completion_after_clicks: i32,
+    pub bot_filter: bool,
     pub slug: String,
     pub target_url: String,
     pub tracking_url: String,
@@ -83,4 +122,9 @@ pub struct LinkClick {
     pub outbound_message_id: Option<Uuid>,
     pub user_agent_hash: Option<String>,
     pub destination: Option<String>,
+    pub token_id: Option<Uuid>,
+    pub is_bot: bool,
+    pub filtered_reason: Option<String>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub completion_source: Option<String>,
 }

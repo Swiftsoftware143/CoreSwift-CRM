@@ -25,7 +25,9 @@ const RULE_TRIGGERS = [
   // contact). Accepted by src/automation/handlers.rs::create_rule since 2026-12-04.
   ['email.opened', 'Email opened'],
   ['date.renewal', 'A date is coming up (renewal)'],
-  ['contact.inactive', 'No activity for N days']
+  ['contact.inactive', 'No activity for N days'],
+  // kanban t_30de16b1: a real (non-bot) click on a tracked link. Bot/scanner clicks never fire it.
+  ['LinkClicked', 'Link clicked']
 ];
 const RULE_ACTIONS = [
   ['send_email', 'Send an email template'],
@@ -38,9 +40,12 @@ const RULE_ACTIONS = [
   ['Webhook', 'Call a webhook'],
   // 1. HAND THE WORK TO A PERSON (kanban t_95b5125d): a notification is read and forgotten; a task
   // has an owner and a due date.
-  ['CreateTask', 'Create a task for a person']
+  ['CreateTask', 'Create a task for a person'],
+  // kanban t_30de16b1: enter or stop another automation for the same contact (entered once).
+  ['StartAutomation', 'Start another automation'],
+  ['StopAutomation', 'Stop an automation']
 ];
-let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [] };
+let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [], links: [], rules: [] };
 
 function rulePickerOpts(kind, selected) {
   const rows = RULE_PICKERS[kind] || [];
@@ -51,13 +56,15 @@ function rulePickerOpts(kind, selected) {
 async function loadRulePickers(force) {
   if (RULE_PICKERS.loaded && !force) return RULE_PICKERS;
   const grab = async (path, key) => { try { return famList(await API.get(path), key); } catch (e) { return []; } };
-  const [tags, lists, templates, signatures] = await Promise.all([
+  const [tags, lists, templates, signatures, links, rules] = await Promise.all([
     grab('/tags', 'tags'), grab('/lists', 'lists'), grab('/comms/templates', 'templates'),
     // The signature LIBRARY (kanban t_f88afff0): each automation may carry its own signature, so it
     // is picked here and stored on the rule's action_config.
-    grab('/signatures', 'signatures')
+    grab('/signatures', 'signatures'),
+    // Link-clicked trigger + start/stop automation targets (kanban t_30de16b1).
+    grab('/tracked-links', 'links'), grab('/automation/rules', 'rules')
   ]);
-  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], loaded: true };
+  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], links: links || [], rules: rules || [], loaded: true };
   return RULE_PICKERS;
 }
 
@@ -78,6 +85,8 @@ function ruleConfigChanged() {
   show('ruleCfgNotify', a === 'NotifyUser');
   show('ruleCfgTask', a === 'CreateTask');
   show('ruleCfgWebhook', a === 'Webhook');
+  show('ruleCfgLink', t === 'LinkClicked');
+  show('ruleCfgAutomation', a === 'StartAutomation' || a === 'StopAutomation');
   const tpl = document.getElementById('ruleTplSubject');
   if (tpl) {
     const sel = document.getElementById('ruleTemplate');
@@ -105,6 +114,10 @@ function showAddRuleModal(){
       '<label style="margin-top:8px">Days before</label><input type="number" id="ruleRenewalDays" value="30" min="0"></div>' +
     '<div class="form-group" id="ruleCfgInactive" style="display:none"><label>Days without activity</label>' +
       '<input type="number" id="ruleInactiveDays" value="30" min="1"></div>' +
+    // kanban t_30de16b1: Link clicked trigger — any tracked link, or one specific link.
+    '<div class="form-group" id="ruleCfgLink" style="display:none"><label>Which link</label>' +
+      '<select id="ruleLinkId"><option value="">Any tracked link</option></select>' +
+      '<small style="color:var(--text-secondary)">Any = fires on every real click; pick one link to be specific. Bot and scanner clicks never fire it.</small></div>' +
     '<div class="form-group"><label>Then</label><select id="newRuleAction" onchange="ruleConfigChanged()">' +
       RULE_ACTIONS.map(a => '<option value="' + a[0] + '">' + a[1] + '</option>').join('') +
     '</select></div>' +
@@ -125,6 +138,10 @@ function showAddRuleModal(){
       '<input type="text" id="ruleNotifyMsg" placeholder="e.g. Call this new lead back today"></div>' +
     '<div class="form-group" id="ruleCfgWebhook" style="display:none"><label>Webhook URL</label>' +
       '<input type="text" id="ruleWebhookUrl" placeholder="https://..."></div>' +
+    // kanban t_30de16b1: Start/Stop another automation for this contact.
+    '<div class="form-group" id="ruleCfgAutomation" style="display:none"><label>Automation to start / stop</label>' +
+      '<select id="ruleAutomationId">' + rulePickerOpts('rules') + '</select>' +
+      '<small style="color:var(--text-secondary)">An automation is entered once per contact unless its own rule allows re-entry. Stopping cancels its waiting steps.</small></div>' +
     // The task the rule hands to a person (kanban t_95b5125d). Written by the same task writer the
     // Tasks screen uses, so the row looks identical however it was created.
     '<div class="form-group" id="ruleCfgTask" style="display:none"><label>Task title</label>' +
@@ -154,6 +171,10 @@ function showAddRuleModal(){
       const kind = id === 'ruleTagIds' || id === 'ruleActionTag' ? 'tags' : (id === 'ruleListId' || id === 'ruleActionList' ? 'lists' : 'templates');
       el.innerHTML = rulePickerOpts(kind);
     });
+    const linkSel = document.getElementById('ruleLinkId');
+    if (linkSel) linkSel.innerHTML = '<option value="">Any tracked link</option>' + rulePickerOpts('links');
+    const autoSel = document.getElementById('ruleAutomationId');
+    if (autoSel) autoSel.innerHTML = rulePickerOpts('rules');
     ruleConfigChanged();
   }).catch(() => ruleConfigChanged());
   // The people a rule may hand work to (kanban t_95b5125d). Same list the Tasks screen offers,
@@ -198,6 +219,9 @@ async function createAutomationRule(saveAsDraft){
     trigger_config.days_before = parseInt(((document.getElementById('ruleRenewalDays')||{}).value||'30'), 10) || 0;
   } else if (trigger_type === 'contact.inactive') {
     trigger_config.days = parseInt(((document.getElementById('ruleInactiveDays')||{}).value||'30'), 10) || 30;
+  } else if (trigger_type === 'LinkClicked') {
+    const lid = ((document.getElementById('ruleLinkId')||{}).value||'').trim();
+    if (lid) trigger_config.link_id = lid;
   }
 
   const dval = parseInt(((document.getElementById('ruleDelayValue')||{}).value||'0'), 10) || 0;
@@ -242,6 +266,10 @@ async function createAutomationRule(saveAsDraft){
     action_config.priority = (document.getElementById('ruleTaskPriority')||{}).value || 'normal';
     const assignee = ((document.getElementById('ruleTaskAssignee')||{}).value||'').trim();
     if (assignee) action_config.assignee_id = assignee;
+  } else if (action_type === 'StartAutomation' || action_type === 'StopAutomation') {
+    const rid = ((document.getElementById('ruleAutomationId')||{}).value||'').trim();
+    if (!rid) { toast('Pick the automation to ' + (action_type === 'StartAutomation' ? 'start' : 'stop'),'error'); return; }
+    action_config.rule_id = rid;
   }
 
   const btn=document.getElementById(saveAsDraft?'newRuleDraft':'newRuleActivate');
