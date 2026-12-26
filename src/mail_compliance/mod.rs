@@ -1802,6 +1802,24 @@ async fn resolves(host: &str) -> bool {
     }
 }
 
+/// Is the AUTOMATION lane ready? Pure decision, so both directions are pinned by unit tests.
+///
+/// Two proofs count, and the second is the one a Mailgun sending subdomain actually passes:
+///   * the host is itself a domain row the account claimed AND it resolves (unchanged); or
+///   * the host sits under a domain the account claimed AND Mailgun reports it ACTIVE — asked with
+///     the same credential the automation lane sends with. A Mailgun sending subdomain carries no
+///     address record (it never serves HTTP), so resolution can never prove one: send.zaarhub.com
+///     was ACTIVE and delivering while this screen read `waiting_on_records` (kanban t_d8b4bab4).
+///
+/// `provider_active == None` is UNDETERMINED (no credential, 401, 5xx, network) and is never ready.
+fn automation_lane_ready(
+    claimed_row_resolves: bool,
+    under_claimed: bool,
+    provider_active: Option<bool>,
+) -> bool {
+    claimed_row_resolves || (under_claimed && provider_active == Some(true))
+}
+
 /// `GET /api/mail-compliance/domains` — one domain, three lanes (David, 2026-11-18).
 ///
 /// The INBOX lane is the domain the account already verified for mail; the AUTOMATION lane is a
@@ -1854,13 +1872,42 @@ async fn get_domains(State(state): State<AppState>, Extension(c): Extension<Clai
     // Automation: a subdomain of the account's own domain. Never the root — that is the whole point.
     let automation_host =
         chosen("automation", "host").or_else(|| primary.as_ref().map(|d| format!("mg.{d}")));
-    let automation_verified = match automation_host.as_deref() {
-        Some(h) => {
-            let host_claimed = claimed.iter().any(|d| d.eq_ignore_ascii_case(h));
-            host_claimed && resolves(h).await
-        }
-        None => false,
-    };
+    // TWO ways a host can be proven for sending, and the second is the one a Mailgun sending
+    // subdomain actually passes:
+    //   1. the host is itself a domain row the account claimed AND it resolves (unchanged); or
+    //   2. the host sits under a domain the account claimed AND Mailgun reports it ACTIVE with the
+    //      credential the automation lane sends with — no address record required, because a
+    //      sending subdomain never serves HTTP (kanban t_d8b4bab4).
+    let (automation_verified, automation_proven_by): (bool, Vec<&'static str>) =
+        match automation_host.as_deref() {
+            Some(h) => {
+                let host_claimed = claimed.iter().any(|d| d.eq_ignore_ascii_case(h));
+                let claimed_row_resolves = host_claimed && resolves(h).await;
+                let under = under_claimed_domain(h, &claimed);
+                let provider_active = if !claimed_row_resolves && under {
+                    let base = crate::communications::providers::automation_base_domain(
+                        &state.db, tenant_id, h,
+                    )
+                    .await;
+                    crate::communications::providers::automation_host_is_mailgun_active(
+                        &state.db, tenant_id, &base, h,
+                    )
+                    .await
+                } else {
+                    None
+                };
+                let ready = automation_lane_ready(claimed_row_resolves, under, provider_active);
+                let labels = if claimed_row_resolves {
+                    vec!["address"]
+                } else if ready {
+                    vec!["mailgun"]
+                } else {
+                    Vec::new()
+                };
+                (ready, labels)
+            }
+            None => (false, Vec::new()),
+        };
     let automation = json!({
         "lane": "automation",
         "host": automation_host,
@@ -1871,12 +1918,14 @@ async fn get_domains(State(state): State<AppState>, Extension(c): Extension<Clai
         } else {
             "waiting_on_records"
         },
+        "proven_by": automation_proven_by,
         "why": "Campaigns and sequences send from here, so a bad blast cannot damage the name your \
                 replies come from.",
         "records_hint": automation_host.as_ref().map(|h| json!([
-            {"record": "CNAME", "name": format!("{h}"), "value": "mailgun.org (or the value your provider shows when you add this subdomain)"},
             {"record": "TXT", "name": format!("{h}"), "value": "v=spf1 include:mailgun.org ~all"},
-            {"record": "TXT", "name": format!("{}.domainkey.{}", "k1", h), "value": "the DKIM value your provider shows for this subdomain"}
+            {"record": "MX", "name": format!("{h}"), "value": "mxa.mailgun.org (priority 10) and mxb.mailgun.org (priority 10)"},
+            {"record": "CNAME", "name": format!("email.{h}"), "value": "mailgun.org"},
+            {"record": "TXT", "name": format!("k1._domainkey.{h}"), "value": "the DKIM value your provider shows for this subdomain"}
         ])),
     });
 
@@ -2133,5 +2182,43 @@ mod recipient_tests {
         assert!(cannot_receive(&db, "dispatch@someremotelogistics.com")
             .await
             .is_none());
+    }
+}
+#[cfg(test)]
+mod automation_lane_tests {
+    use super::automation_lane_ready;
+
+    /// send.zaarhub.com measured live 2026-12-26: NOT a claimed domain row, no A/AAAA record, and
+    /// Mailgun reports it ACTIVE. Under the domain row that claimed zaarhub.com it must be READY.
+    #[test]
+    fn a_mailgun_active_sending_subdomain_is_ready_without_an_address_record() {
+        assert!(automation_lane_ready(false, true, Some(true)));
+    }
+
+    /// The old path is untouched: a claimed domain row that resolves is still ready on its own.
+    #[test]
+    fn a_claimed_row_that_resolves_is_still_ready() {
+        assert!(automation_lane_ready(true, true, None));
+        assert!(automation_lane_ready(true, false, None));
+    }
+
+    /// Records genuinely absent / domain not on the sending account (mg.zaarhub.com and
+    /// mg.bvpremiereproducts.com both answer 404 from Mailgun) must stay waiting.
+    #[test]
+    fn mailgun_saying_not_active_is_not_ready() {
+        assert!(!automation_lane_ready(false, true, Some(false)));
+    }
+
+    /// Undetermined (no credential, 401, 5xx, network) is never ready.
+    #[test]
+    fn undetermined_is_not_ready() {
+        assert!(!automation_lane_ready(false, true, None));
+    }
+
+    /// A host that is not under any domain the account claimed cannot be ready, even if Mailgun
+    /// would call it active — the claim gate is what stops one account advertising another's name.
+    #[test]
+    fn a_host_outside_the_accounts_claims_is_never_ready() {
+        assert!(!automation_lane_ready(false, false, Some(true)));
     }
 }

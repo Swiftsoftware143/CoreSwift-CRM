@@ -2042,6 +2042,80 @@ async fn mailgun_key_for_domain(
     Some((key, region))
 }
 
+/// Does Mailgun call `host` an ACTIVE sending domain — asked with the SAME credential the automation
+/// lane sends with (the base domain's key, else the account's BYOK Mailgun key)?
+///
+/// `Some(true)` = Mailgun verified the domain's records on this account; `Some(false)` = Mailgun
+/// answered and the host is NOT active there (404 = no such domain on this account, or another
+/// state); `None` = the question could not be asked (no credential, 401, 5xx, network). `None` is
+/// UNDETERMINED and never "ready".
+///
+/// This is the readiness test for the AUTOMATION lane (kanban t_d8b4bab4): a Mailgun sending
+/// subdomain carries NO address record, so the old "does the host resolve" test could never pass
+/// one — send.zaarhub.com was ACTIVE and delivering while the screen read `waiting_on_records`.
+/// A DNS-only proof is too loose in the other direction: mg.bvpremiereproducts.com carries Mailgun
+/// SPF + MX records yet Mailgun answers 404 for it on the account that would send its mail, so
+/// Mailgun's own answer is what decides.
+pub async fn automation_host_is_mailgun_active(
+    db: &PgPool,
+    tenant_id: Uuid,
+    base_domain: &str,
+    host: &str,
+) -> Option<bool> {
+    let (api_key, region) = match mailgun_key_for_domain(db, tenant_id, base_domain).await {
+        Some(k) => k,
+        None => {
+            let byok = private_mailgun_byok(db, tenant_id).await?;
+            (
+                byok.api_key,
+                byok.region.unwrap_or_else(|| "us".to_string()),
+            )
+        }
+    };
+    let base_url = if region.eq_ignore_ascii_case("eu") {
+        "https://api.eu.mailgun.net"
+    } else {
+        "https://api.mailgun.net"
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .ok()?;
+    // v4 first (it answers the domain object on this account); a 404 there may only mean an older
+    // account without the v4 route, so v3 gets the same question before "not a domain here".
+    for path in [format!("/v4/domains/{host}"), format!("/v3/domains/{host}")] {
+        let resp = client
+            .get(format!("{base_url}{path}"))
+            .basic_auth("api", Some(&api_key))
+            .send()
+            .await
+            .inspect_err(
+                |e| tracing::warn!(error = %e, host = %host, "Mailgun domain-state lookup failed"),
+            )
+            .ok()?;
+        let status = resp.status();
+        if status.is_success() {
+            let body: serde_json::Value = resp.json().await.ok()?;
+            return Some(mailgun_domain_body_is_active(&body));
+        }
+        if status.as_u16() != 404 {
+            // 401/403 = this credential cannot answer; 5xx = Mailgun is unwell. Undetermined.
+            return None;
+        }
+    }
+    Some(false)
+}
+
+/// Read `domain.state` out of a Mailgun domain object (pure, unit-tested).
+pub fn mailgun_domain_body_is_active(body: &serde_json::Value) -> bool {
+    body.get("domain")
+        .and_then(|d| d.get("state"))
+        .or_else(|| body.get("state"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.eq_ignore_ascii_case("active"))
+        .unwrap_or(false)
+}
+
 /// The address replies to automation mail must land on: the account's private inbox on the main
 /// domain. `support@` first (the published help address), then the first active mailbox, so a reply
 /// to `noreply@mg.<domain>` is never answered by a mailbox that does not exist.
@@ -3349,5 +3423,30 @@ mod tests {
             err.contains("no SMTP host is set"),
             "the refusal must name the missing host, got: {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod mailgun_domain_state_tests {
+    use super::mailgun_domain_body_is_active;
+    use serde_json::json;
+
+    /// The bodies Mailgun actually answers (measured 2026-12-26): v4/v3 domain objects carry
+    /// `domain.state`; a missing domain answers a message only, never a state.
+    #[test]
+    fn only_an_active_domain_reads_ready() {
+        assert!(mailgun_domain_body_is_active(&json!({
+            "domain": {"name": "send.zaarhub.com", "state": "active"}
+        })));
+        assert!(mailgun_domain_body_is_active(&json!({
+            "domain": {"name": "mg.swiftsoftware.net", "state": "ACTIVE"}
+        })));
+        assert!(!mailgun_domain_body_is_active(&json!({
+            "domain": {"name": "mg.example.invalid", "state": "unverified"}
+        })));
+        assert!(!mailgun_domain_body_is_active(
+            &json!({"message": "Domain not found"})
+        ));
+        assert!(!mailgun_domain_body_is_active(&json!({})));
     }
 }
