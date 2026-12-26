@@ -145,7 +145,7 @@ pub struct PublicPlanRequest {
     pub email: String,
     #[serde(default)]
     pub name: Option<String>,
-    /// The plan the visitor asked for, by slug (`inbox`). Must be a REAL priced row; a plan that is
+    /// The plan the visitor asked for, by slug. Must be a REAL priced row; a plan that is
     /// not on sale yet is still requestable — selling and requesting are different questions.
     pub plan_slug: String,
     /// The visitor's words (the mailbox domain they want, monthly or yearly, anything else).

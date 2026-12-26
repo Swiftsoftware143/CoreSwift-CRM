@@ -2657,11 +2657,11 @@
                   },
                   "plan_slug": {
                     "type": "string",
-                    "description": "OPTIONAL: the tier the visitor picked on the price list, carried through the sign-up doors as `?plan=<slug>` (kanban t_71a3a39f). Before this, a buyer who clicked \"Get started\" on the Professional card created a Free workspace and the pick evaporated: no operator ever learned what they asked for. A slug that names no plan ON SALE is not an error \u2014 the account is real by then \u2014 it files nothing and the log line names the slug. `free` is where every account starts, so asking for it is not an ask."
+                    "description": "OPTIONAL: the plan the visitor asked for, carried through the sign-up doors as `?plan=<slug>` (kanban t_71a3a39f). Before this, a visitor who picked a paid plan and created an account got the free workspace and the pick evaporated: no operator ever learned what they asked for. A slug that names no plan ON SALE is not an error \u2014 the account is real by then \u2014 it files nothing and the log line names the slug. `free` is where every account starts, so asking for it is not an ask."
                   },
                   "billing_cycle": {
                     "type": "string",
-                    "description": "OPTIONAL: the billing interval the visitor picked beside that tier \u2014 the price list prints \"or $1,490 a year\" on every paid card, and until now nothing carried that word through sign-up, so the request the operator seats was ALWAYS monthly. The same defect the `plan_slug` field above closed, one field down: the buyer's pick evaporated and a yearly buyer would be seated on the monthly price. `monthly`/`yearly` are the only accepted words (the signed-in door refuses anything else); an unrecognised value is not folded to a guess \u2014 the request is filed with no interval rather than inventing one."
+                    "description": "OPTIONAL: the billing interval the visitor picked beside that plan \u2014 the in-app plans screen offers a monthly and a yearly interval, and until now nothing carried that word through sign-up, so the request the operator seats was ALWAYS monthly. The same defect the `plan_slug` field above closed, one field down: the buyer's pick evaporated and a yearly buyer would be seated on the monthly price. `monthly`/`yearly` are the only accepted words (the signed-in door refuses anything else); an unrecognised value is not folded to a guess \u2014 the request is filed with no interval rather than inventing one."
                   }
                 },
                 "required": [
@@ -3174,11 +3174,11 @@
                   },
                   "is_active": {
                     "type": "boolean",
-                    "description": "Draft a tier OFF SALE (2026-12-10). A plan used to be created ON SALE, so a tier saved from the console was already being offered to visitors on the public price list before anyone had reviewed it. Omitted = on sale, i.e. the previous behaviour."
+                    "description": "Draft a tier OFF SALE (2026-12-10). A plan used to be created ON SALE, so a tier saved from the console was already being offered to visitors on the public plans list before anyone had reviewed it. Omitted = on sale, i.e. the previous behaviour."
                   },
                   "sort_order": {
                     "type": "integer",
-                    "description": "The operator's PIN on the price list (cheapest-first is the tie-break). Neither write arm accepted it, so a plan could only be ordered by SQL (kanban t_85e3eab3's successor)."
+                    "description": "The operator's PIN on the plans list (cheapest-first is the tie-break). Neither write arm accepted it, so a plan could only be ordered by SQL (kanban t_85e3eab3's successor)."
                   }
                 },
                 "required": [
@@ -3374,7 +3374,7 @@
                   },
                   "sort_order": {
                     "type": "integer",
-                    "description": "The operator's PIN on the price list. Absent = leave it alone."
+                    "description": "The operator's PIN on the plans list. Absent = leave it alone."
                   }
                 }
               }
@@ -22642,7 +22642,7 @@
                   },
                   "plan_slug": {
                     "type": "string",
-                    "description": "The plan the visitor asked for, by slug (`inbox`). Must be a REAL priced row; a plan that is not on sale yet is still requestable \u2014 selling and requesting are different questions."
+                    "description": "The plan the visitor asked for, by slug. Must be a REAL priced row; a plan that is not on sale yet is still requestable \u2014 selling and requesting are different questions."
                   },
                   "note": {
                     "type": "string",
@@ -25403,6 +25403,27 @@
         ]
       }
     },
+    "/api/templates/catalogue/refresh": {
+      "post": {
+        "summary": "POST /api/templates/catalogue/refresh",
+        "tags": [
+          "Email"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/templates/categories": {
       "post": {
         "summary": "POST /api/templates/categories",
@@ -25456,6 +25477,35 @@
       }
     },
     "/api/templates/{id}": {
+      "get": {
+        "summary": "GET /api/templates/{id}",
+        "tags": [
+          "Email"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
       "patch": {
         "summary": "PATCH /api/templates/{id}",
         "tags": [
@@ -25509,6 +25559,37 @@
             }
           }
         },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/templates/{id}/clone": {
+      "post": {
+        "summary": "POST /api/templates/{id}/clone",
+        "tags": [
+          "Email"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -26059,6 +26140,24 @@
                   },
                   "link_kind": {
                     "type": "string"
+                  },
+                  "category": {
+                    "type": "string",
+                    "description": "Catalogue slug (survey | offer | booking | content | download | outgoing | preference | custom)."
+                  },
+                  "automation_rule_id": {
+                    "type": "string",
+                    "description": "Rule to start when this link is clicked. Empty string / \"none\" = none."
+                  },
+                  "completion_tag_id": {
+                    "type": "string",
+                    "description": "Completion tag (optional). Empty string / \"none\" = none."
+                  },
+                  "completion_after_clicks": {
+                    "type": "integer"
+                  },
+                  "bot_filter": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -26068,6 +26167,117 @@
             }
           }
         },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/tracked-links/catalog": {
+      "get": {
+        "summary": "GET /api/tracked-links/catalog",
+        "tags": [
+          "Campaigns & sequences"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "include_disabled",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/tracked-links/catalog/{slug}": {
+      "patch": {
+        "summary": "PATCH /api/tracked-links/catalog/{slug}",
+        "tags": [
+          "Campaigns & sequences"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "is_enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "is_enabled"
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/tracked-links/contact/{contact_id}/activity": {
+      "get": {
+        "summary": "GET /api/tracked-links/contact/{contact_id}/activity",
+        "tags": [
+          "Campaigns & sequences"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "contact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -26150,12 +26360,60 @@
                       "type": "string",
                       "format": "uuid"
                     }
+                  },
+                  "category": {
+                    "type": "string"
+                  },
+                  "automation_rule_id": {
+                    "type": "string",
+                    "description": "Absent = leave; \"\" or \"none\" = clear; uuid = set."
+                  },
+                  "completion_tag_id": {
+                    "type": "string",
+                    "description": "Absent = leave; \"\" or \"none\" = clear; uuid = set."
+                  },
+                  "completion_after_clicks": {
+                    "type": "integer"
+                  },
+                  "bot_filter": {
+                    "type": "boolean"
                   }
                 }
               }
             }
           }
         },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/tracked-links/{id}/clicks": {
+      "get": {
+        "summary": "GET /api/tracked-links/{id}/clicks",
+        "tags": [
+          "Campaigns & sequences"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -26936,11 +27194,11 @@
                   },
                   "plan_slug": {
                     "type": "string",
-                    "description": "OPTIONAL: the tier the visitor picked on the price list, carried through the sign-up doors as `?plan=<slug>` (kanban t_71a3a39f). Before this, a buyer who clicked \"Get started\" on the Professional card created a Free workspace and the pick evaporated: no operator ever learned what they asked for. A slug that names no plan ON SALE is not an error \u2014 the account is real by then \u2014 it files nothing and the log line names the slug. `free` is where every account starts, so asking for it is not an ask."
+                    "description": "OPTIONAL: the plan the visitor asked for, carried through the sign-up doors as `?plan=<slug>` (kanban t_71a3a39f). Before this, a visitor who picked a paid plan and created an account got the free workspace and the pick evaporated: no operator ever learned what they asked for. A slug that names no plan ON SALE is not an error \u2014 the account is real by then \u2014 it files nothing and the log line names the slug. `free` is where every account starts, so asking for it is not an ask."
                   },
                   "billing_cycle": {
                     "type": "string",
-                    "description": "OPTIONAL: the billing interval the visitor picked beside that tier \u2014 the price list prints \"or $1,490 a year\" on every paid card, and until now nothing carried that word through sign-up, so the request the operator seats was ALWAYS monthly. The same defect the `plan_slug` field above closed, one field down: the buyer's pick evaporated and a yearly buyer would be seated on the monthly price. `monthly`/`yearly` are the only accepted words (the signed-in door refuses anything else); an unrecognised value is not folded to a guess \u2014 the request is filed with no interval rather than inventing one."
+                    "description": "OPTIONAL: the billing interval the visitor picked beside that plan \u2014 the in-app plans screen offers a monthly and a yearly interval, and until now nothing carried that word through sign-up, so the request the operator seats was ALWAYS monthly. The same defect the `plan_slug` field above closed, one field down: the buyer's pick evaporated and a yearly buyer would be seated on the monthly price. `monthly`/`yearly` are the only accepted words (the signed-in door refuses anything else); an unrecognised value is not folded to a guess \u2014 the request is filed with no interval rather than inventing one."
                   }
                 },
                 "required": [
@@ -27302,7 +27560,7 @@
                   },
                   "billing_cycle": {
                     "type": "string",
-                    "description": "Which price the customer pressed: \"monthly\" (the plain button) or \"yearly\" (the \"Request yearly \u2014 $290/yr\" button). Optional so an older client keeps working; NULL and \"monthly\" mean the same thing to the seat step (`tenant_plans` defaults to monthly)."
+                    "description": "Which interval the customer pressed: \"monthly\" (the plain button) or \"yearly\" (the yearly button beside it). Optional so an older client keeps working; NULL and \"monthly\" mean the same thing to the seat step (`tenant_plans` defaults to monthly)."
                   }
                 },
                 "required": [
@@ -28181,6 +28439,27 @@
         ]
       }
     },
+    "/api/v1/templates/catalogue/refresh": {
+      "post": {
+        "summary": "POST /api/v1/templates/catalogue/refresh",
+        "tags": [
+          "Email"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/templates/categories": {
       "post": {
         "summary": "POST /api/v1/templates/categories",
@@ -28234,6 +28513,35 @@
       }
     },
     "/api/v1/templates/{id}": {
+      "get": {
+        "summary": "GET /api/v1/templates/{id}",
+        "tags": [
+          "Email"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
       "patch": {
         "summary": "PATCH /api/v1/templates/{id}",
         "tags": [
@@ -28287,6 +28595,37 @@
             }
           }
         },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/templates/{id}/clone": {
+      "post": {
+        "summary": "POST /api/v1/templates/{id}/clone",
+        "tags": [
+          "Email"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "security": [
           {
             "bearerAuth": []
@@ -30026,6 +30365,66 @@
     "/t/{token}": {
       "get": {
         "summary": "GET /t/{token}",
+        "tags": [
+          "Campaigns & sequences"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      }
+    },
+    "/t/{token}/complete": {
+      "get": {
+        "summary": "GET /t/{token}/complete",
+        "tags": [
+          "Campaigns & sequences"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Missing or invalid API key"
+          }
+        },
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "POST /t/{token}/complete",
         "tags": [
           "Campaigns & sequences"
         ],

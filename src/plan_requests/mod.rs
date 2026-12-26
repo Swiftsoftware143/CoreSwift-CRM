@@ -333,9 +333,9 @@ pub struct CreatePlanRequestBody {
     pub plan_slug: String,
     #[serde(default)]
     pub note: Option<String>,
-    /// Which price the customer pressed: "monthly" (the plain button) or "yearly" (the
-    /// "Request yearly — $290/yr" button). Optional so an older client keeps working; NULL and
-    /// "monthly" mean the same thing to the seat step (`tenant_plans` defaults to monthly).
+    /// Which interval the customer pressed: "monthly" (the plain button) or "yearly" (the yearly
+    /// button beside it). Optional so an older client keeps working; NULL and "monthly" mean the
+    /// same thing to the seat step (`tenant_plans` defaults to monthly).
     #[serde(default)]
     pub billing_cycle: Option<String>,
 }
