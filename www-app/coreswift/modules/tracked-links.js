@@ -410,10 +410,58 @@ function tlDeleteLink(id) {
   }).catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
 }
 
+
+// Link types: the launch eight are always in the picker; the rest switch on here and then appear
+// in the link-type dropdown with their own default click tag.
+async function tlRenderTypes() {
+  const el = document.getElementById('trackedLinksTypes');
+  if (!el) return;
+  let cats = [];
+  try {
+    const d = await API.get('/tracked-links/catalog?include_disabled=1');
+    cats = (d && Array.isArray(d.categories)) ? d.categories : [];
+  } catch (e) { el.innerHTML = ''; return; }
+  if (!cats.length) { el.innerHTML = ''; return; }
+  const on = cats.filter(function (c) { return c.is_enabled; });
+  const dash = '<span style="color:var(--text-muted)">\u2014</span>';
+  const rows = cats.map(function (c) {
+    const slug = escapeHtmlAttr(String(c.slug));
+    return [
+      '<strong>' + escapeHtml(String(c.label)) + '</strong>',
+      c.click_tag_name ? escapeHtml(String(c.click_tag_name)) : dash,
+      c.completion_tag_name ? escapeHtml(String(c.completion_tag_name)) : dash,
+      c.is_enabled
+        ? '<span class="badge badge-success">In the picker</span>'
+        : '<span class="badge badge-muted">Hidden</span>',
+      '<button class="btn btn-ghost btn-xs" data-ops="link-type-toggle" onclick="tlToggleType(\'' + slug + '\',' +
+        (c.is_enabled ? 'false' : 'true') + ')">' + (c.is_enabled ? 'Hide' : 'Switch on') + '</button>'
+    ];
+  });
+  el.innerHTML = card('Link types (' + on.length + ' in the picker of ' + cats.length + ')',
+    '<p style="color:var(--text-secondary);margin:0 0 10px">The link-type dropdown starts with ' +
+    'Survey, Offer, Booking, Content, Download, Outgoing, Preference choice and Custom. Switch on ' +
+    'any other type and it appears in the dropdown with its own default tag \u2014 for example Quiz ' +
+    'tags people \u201cClicked Quiz\u201d. Switching a type off hides it from the dropdown; links ' +
+    'already using it keep working.</p>' +
+    dataTable(['Type', 'On click tags', 'On completion tags', 'Picker', ''], rows, 'No link types.'), '');
+}
+
+async function tlToggleType(slug, enable) {
+  try {
+    await API.patch('/tracked-links/catalog/' + encodeURIComponent(slug), { is_enabled: !!enable });
+    toast(enable ? 'Link type switched on' : 'Link type hidden', 'success');
+    await tlLoadCatalogAndRules();
+    await tlRenderTypes();
+  } catch (e) {
+    toast('Could not change that link type: ' + e.message, 'error');
+  }
+}
+
 TAB_RENDERERS['tracked-links'] = () => {
     return pageHeader('Tracked Links', 'Track clicks, tag the people who make them, and start automations',
       '<button class="btn btn-primary btn-sm" onclick="showAddLinkModal()">+ New Tracked Link</button>') +
-    '<div id="trackedLinksTable"><div class="loading-wrap"><div class="spinner"></div> Loading tracked links...</div></div>';
+    '<div id="trackedLinksTable"><div class="loading-wrap"><div class="spinner"></div> Loading tracked links...</div></div>' +
+    '<div id="trackedLinksTypes" style="margin-top:16px"></div>';
   };
 
-TAB_LOADERS['tracked-links'] = async () => { await loadTrackedLinksTab(); };
+TAB_LOADERS['tracked-links'] = async () => { await loadTrackedLinksTab(); await tlRenderTypes(); };

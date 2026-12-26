@@ -107,14 +107,16 @@ struct CategoryRow {
     sort_order: i32,
 }
 
-/// Legacy kinds map onto a launch category; a catalogue slug stays itself.
+/// Legacy kinds map onto a launch category; any other slug is passed through lower-cased and
+/// validated against the catalogue (load_category refuses one that is missing or switched off, so
+/// this is no longer a hard-coded whitelist of the launch eight).
 fn normalize_category(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
         "interest" => "offer".to_string(),
         "visited" => "content".to_string(),
-        "survey" | "offer" | "booking" | "content" | "download" | "outgoing" | "preference"
-        | "custom" => raw.trim().to_ascii_lowercase(),
-        _ => "custom".to_string(),
+        "" => "custom".to_string(),
+        _ => s.chars().take(40).collect(),
     }
 }
 
@@ -263,25 +265,14 @@ pub async fn create_tracked_link(
         _ => None,
     };
 
-    let kind = match r.link_kind.as_deref().map(str::trim) {
-        Some(k)
-            if matches!(
-                k,
-                "interest"
-                    | "visited"
-                    | "offer"
-                    | "custom"
-                    | "survey"
-                    | "booking"
-                    | "content"
-                    | "download"
-                    | "outgoing"
-                    | "preference"
-            ) =>
-        {
-            k.to_string()
-        }
-        _ => category_slug.clone(),
+    let kind = match r
+        .link_kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    {
+        Some(k) => k.chars().take(40).collect::<String>(),
+        None => category_slug.clone(),
     };
     let label = r
         .label
@@ -375,13 +366,16 @@ pub async fn create_tracked_link(
 pub async fn link_catalog(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    Query(q): Query<CatalogQuery>,
 ) -> ApiResult<impl IntoResponse> {
     let _ = tenant_of(&c)?;
+    let include_disabled = q.include_disabled.unwrap_or(false);
     let rows: Vec<CategoryRow> = sqlx::query_as(
         "SELECT slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
                 is_enabled, sort_order \
-           FROM link_categories WHERE is_enabled = true ORDER BY sort_order, label",
+           FROM link_categories WHERE (is_enabled = true OR $1) ORDER BY sort_order, label",
     )
+    .bind(include_disabled)
     .fetch_all(&s.db)
     .await?;
     Ok(Json(json!({
@@ -394,6 +388,55 @@ pub async fn link_catalog(
             "is_enabled": c.is_enabled,
             "sort_order": c.sort_order,
         })).collect::<Vec<_>>()
+    })))
+}
+
+/// Query for the catalogue endpoint. `include_disabled=1` is what the Link types card reads;
+/// the link-type picker omits it and sees only the enabled rows.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct CatalogQuery {
+    #[serde(default)]
+    pub include_disabled: Option<bool>,
+}
+
+// ── PATCH /api/tracked-links/catalog/:slug — switch a link type on or off ────────────────────────
+
+#[derive(Debug, serde::Deserialize)]
+pub struct LinkCategoryToggle {
+    pub is_enabled: bool,
+}
+
+/// Switch a link type in the picker. The catalogue is the PRODUCT's vocabulary (shared by every
+/// workspace, like the launch eight), so switching a type ON makes it available in the link-type
+/// dropdown everywhere and OFF hides it again. Links already carrying that category keep working.
+pub async fn set_link_category(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(slug): Path<String>,
+    Json(r): Json<LinkCategoryToggle>,
+) -> ApiResult<impl IntoResponse> {
+    let _ = tenant_of(&c)?;
+    let slug = normalize_category(&slug);
+    let row: Option<CategoryRow> = sqlx::query_as(
+        "UPDATE link_categories SET is_enabled = $2 WHERE slug = $1 \
+         RETURNING slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
+                   is_enabled, sort_order",
+    )
+    .bind(&slug)
+    .bind(r.is_enabled)
+    .fetch_optional(&s.db)
+    .await?;
+    let row = row.ok_or_else(|| AppError::NotFound(format!("Unknown link type '{slug}'")))?;
+    Ok(Json(json!({
+        "category": {
+            "slug": row.slug,
+            "label": row.label,
+            "click_tag_name": row.click_tag_name,
+            "completion_tag_name": row.completion_tag_name,
+            "completion_after_clicks": row.completion_after_clicks,
+            "is_enabled": row.is_enabled,
+            "sort_order": row.sort_order,
+        }
     })))
 }
 

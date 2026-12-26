@@ -12,6 +12,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/", axum::routing::post(handlers::create_tracked_link))
         // The link-type catalogue the editor's picker reads (before /:id so the literal wins).
         .route("/catalog", axum::routing::get(handlers::link_catalog))
+        // Switch a link type on or off in the picker (the Link types settings card).
+        .route(
+            "/catalog/:slug",
+            axum::routing::patch(handlers::set_link_category),
+        )
         // A contact record's link panel: links clicked, and why an automation was entered.
         .route(
             "/contact/:contact_id/activity",
