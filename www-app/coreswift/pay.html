@@ -112,12 +112,12 @@
   if (!slug) {
     sub.textContent = 'No plan chosen';
     out.innerHTML = '<h2>Which plan?</h2><p class="muted">This address needs a plan in it, for example <code>/pay/agency</code>. ' +
-      'The full list with prices is on the <a href="https://coreswiftcrm.com/pricing">price list</a>.</p>';
+      'Plans and their prices are listed inside the app under <strong>Billing &amp; Plans</strong>.</p>';
     return;
   }
 
   fetch('/api/v1/public/plans', { headers: { 'Accept': 'application/json' } })
-    .then(function (r) { if (!r.ok) throw new Error('the price list answered ' + r.status); return r.json(); })
+    .then(function (r) { if (!r.ok) throw new Error('the plan list answered ' + r.status); return r.json(); })
     .then(function (d) {
       var plans = d.plans || [];
       var plan = null;
@@ -181,9 +181,9 @@
       }
     })
     .catch(function (e) {
-      sub.textContent = 'Could not read the price list';
+      sub.textContent = 'Could not load your plan';
       out.innerHTML = '<h2>This page could not load the plan</h2><p class="muted">' + esc(e.message) +
-        '. Nothing was charged. Please try again, or use the <a href="https://coreswiftcrm.com/pricing">price list</a>.</p>';
+        '. Nothing was charged. Please try again, or open <strong>Billing &amp; Plans</strong> inside the app.</p>';
     });
 })();
 </script>

@@ -134,29 +134,25 @@ button:disabled{opacity:.6;cursor:not-allowed}
   // creates their own login and joins it. POST /api/auth/register requires the token.
   var INVITE = '';
   try { INVITE = new URLSearchParams(window.location.search).get('invite_token') || ''; } catch (e) { INVITE = ''; }
-  // ── The tier the visitor picked on the price list (kanban t_71a3a39f) ──────────────────────────
-  // The pricing page's per-tier "Get started" buttons carry `?plan=<slug>`, and nginx carries it
-  // through all eight sign-up doors. Read it HERE or the pick dies at the form: the buyer would get a
-  // Free workspace and no operator would ever learn they had asked for Professional.
+  // ── The plan a signup link carried (kanban t_71a3a39f) ──────────────────────────────────────────
+  // A signup link may carry `?plan=<slug>`, and nginx carries it through all eight sign-up doors.
+  // Read it HERE or the pick dies at the form: the buyer would get a Free workspace and no operator
+  // would ever learn which plan they asked for. The public pages carry only the free start (David,
+  // 2026-12-26), so this is the surviving path for an old link.
   //
-  // Only a slug SHAPED like a plan is kept, and only the display name lives in this page: the SERVER
-  // validates the slug against the live catalogue (an unknown, inactive or free tier files nothing),
-  // and no price is printed — a price written into this page would drift from the catalogue the app
-  // actually enforces.
+  // Only a slug SHAPED like a plan is kept: the SERVER validates the slug against the live
+  // catalogue (an unknown, inactive or free plan files nothing), and NO PRICE and NO PLAN NAME is
+  // printed on this signed-out page — the plans and their prices are shown inside the app.
   var PLAN = '';
   try { PLAN = (new URLSearchParams(window.location.search).get('plan') || '').trim().toLowerCase(); } catch (e) { PLAN = ''; }
   if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(PLAN) || PLAN === 'free') PLAN = '';
-  // THE INTERVAL THE BUYER PRESSED (2026-12-06). The price list prints "or $1,490 a year" beside
-  // every paid tier, and its annual button carries `&cycle=yearly` alongside `?plan=<slug>`. Before
-  // this the word stopped at the form: the request the operator seats was always monthly, so a yearly
-  // buyer would be switched on at the monthly price. Anything else is dropped, never guessed.
+  // THE INTERVAL THE BUYER PRESSED (2026-12-06). A signup link can carry `&cycle=yearly` alongside
+  // `?plan=<slug>`. Before this the word stopped at the form: the request the operator seats was
+  // always monthly, so a yearly buyer would be switched on at the monthly interval. Anything else
+  // is dropped, never guessed.
   var CYCLE = '';
   try { CYCLE = (new URLSearchParams(window.location.search).get('cycle') || '').trim().toLowerCase(); } catch (e) { CYCLE = ''; }
   if (CYCLE !== 'yearly' && CYCLE !== 'monthly') CYCLE = '';
-  var PLAN_NAMES = { starter: 'Starter', professional: 'Professional', enterprise: 'Enterprise', agency: 'Agency' };
-  function planLabel() {
-    return PLAN_NAMES[PLAN] || (PLAN.charAt(0).toUpperCase() + PLAN.slice(1));
-  }
   var msg = document.getElementById('msg');
 
   function show(text, ok) {
@@ -182,7 +178,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
   })();
   function swap(isLogin) {
     hide();
-    // The tab and the subtitle follow the pane. Measured live 2026-11-17: the $1 Inbox page's
+    // The tab and the subtitle follow the pane. Measured live 2026-11-17: the Inbox page's
     // "Start free" CTA lands on /register/?plan=inbox, which opens the CREATE-ACCOUNT pane — and
     // the browser tab still read "Sign in" while the line under the heading said "Sign in to your
     // workspace". A buyer who pressed Start free was being told to sign in.
@@ -202,7 +198,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
   // sign-in form with a "Create account" toggle they have to find. Mirrors WorkflowSwift's login.
   try { if (new URLSearchParams(window.location.search).get('register')) swap(false); } catch (e) {}
 
-  // A pick on the price list also opens the create-account pane: the visitor asked to START, so the
+  // A plan pick in a signup link also opens the create-account pane: the visitor asked to START, so the
   // sign-in form with a "Create account" toggle is the wrong first screen. The note NAMES the tier so
   // the buyer can see their choice survived the click through two hosts.
   if (PLAN) {
@@ -212,44 +208,14 @@ button:disabled{opacity:.6;cursor:not-allowed}
     // filed, and it says so in the register answer (`plan_request`). Measured 2026-11-14: a tier
     // that is not on sale (`inbox`, is_active = false) files NOTHING, so a sentence promising a
     // handoff was untrue for exactly the buyer this note exists for.
-    planNote.textContent = 'You picked the ' + planLabel() + ' plan. Create your free account here — '
-      + 'nothing is charged today, and your workspace starts on the free tier.';
+    // NO PRICE ON A SIGNED-OUT PAGE (David's rule, restated 2026-12-26: a public page offers only
+    // the free start). The note confirms the pick was carried; the plans and their prices are shown
+    // inside the app once the visitor is signed in, so this page prints no amount and names no
+    // plan line.
+    planNote.textContent = 'Your plan pick is noted. Create your free account here — '
+      + 'nothing is charged today, and your workspace starts on the free plan. '
+      + 'Plans and their prices are shown inside the app.';
     planNote.style.display = 'block';
-    // The price the note names is read from the app's own plan record, so the sentence and the
-    // price list cannot disagree. A tier that is not on sale is absent from the list, so its note
-    // stays exactly as it was; a failed read leaves the tier named and no number invented.
-    (function () {
-      if (!window.fetch) return;
-      fetch('/api/v1/public/plans', { headers: { 'Accept': 'application/json' } })
-        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-        .then(function (d) {
-          var p = ((d && d.plans) || []).filter(function (x) { return x && x.slug === PLAN; })[0];
-          if (!p) return;
-          function money(v) {
-            var n = parseFloat(v);
-            if (!isFinite(n)) return null;
-            var whole = Math.round(n * 100) % 100 === 0;
-            var str = whole ? n.toFixed(0) : n.toFixed(2);
-            var parts = str.split('.');
-            parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-            return '$' + parts.join('.');
-          }
-          var m = money(p.price_monthly), y = money(p.price_yearly);
-          if (m === null || parseFloat(p.price_monthly) <= 0) return;
-          // The interval the buyer pressed leads the sentence, so a yearly pick is visibly carried
-          // through the form instead of being silently re-read as monthly.
-          var line;
-          if (CYCLE === 'yearly' && y !== null && parseFloat(p.price_yearly) > 0) {
-            line = ' You picked the yearly price: ' + y + ' a year';
-            if (m !== null) line += ' (or ' + m + ' a month)';
-          } else {
-            line = ' It costs ' + m + ' per month';
-            if (y !== null && parseFloat(p.price_yearly) > 0) line += ' (or ' + y + ' a year)';
-          }
-          planNote.textContent += line + ' once the workspace is on that plan.';
-        })
-        .catch(function () { /* the note still names the tier */ });
-    })();
   }
 
   if (INVITE) {
@@ -363,9 +329,9 @@ button:disabled{opacity:.6;cursor:not-allowed}
   // Did the account's plan request actually reach the team? The API answers `plan_request` only when
   // it FILED one (or found the same tier already open on the queue), so this sentence can never claim
   // an ask that was not made (kanban t_71a3a39f).
-  // A tier the price list prints but this app does not sell files NOTHING in the register POST, so
-  // the request has to be filed from here. It goes through the DEDICATED public plan door
-  // (POST /api/public/plan-request), the same one the served $1 Inbox page posts to, because that
+  // A plan this app does not sell files NOTHING in the register POST, so the request has to be
+  // filed from here. It goes through the DEDICATED public plan door
+  // (POST /api/public/plan-request), the same one the served Inbox page posts to, because that
   // door writes `source = 'plan_request'` AND `plan_slug` — the pair the operator's plan-request
   // queue reads. It used to post to /api/public/support-request, which writes `source = 'form'` with
   // the tier named only in prose (kanban t_42872c18): demand for that tier then never appeared as
@@ -378,7 +344,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
     // Say what is happening BEFORE the call, so a slow network leaves the visitor holding a true
     // sentence rather than an empty box.
     if (pill) {
-      pill.textContent = 'Sending your ' + planLabel() + ' plan request to the CoreSwift team…';
+      pill.textContent = 'Sending your plan request to the CoreSwift team…';
       pill.style.display = 'block';
     }
     fetch('/api/public/plan-request', {
@@ -388,8 +354,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
         name: (who && who.name) || '',
         email: (who && who.email) || '',
         plan_slug: PLAN,
-        note: 'I started a free account from the ' + planLabel() + ' page and would like the '
-          + planLabel() + ' plan switched on'
+        note: 'I started a free account and would like the plan I picked (' + PLAN + ') switched on'
           + (CYCLE === 'yearly' ? ' on the yearly price' : '')
           + '. My workspace is ' + ((who && who.ws) || 'the one I just created') + '.'
       })
@@ -404,7 +369,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
         // `notified:false` means the operator alert was withheld (a test identity); the ROW is the
         // record either way, so the sentence is the same for a real visitor.
         pill.appendChild(document.createTextNode(
-          'Your ' + planLabel() + ' plan request is with the CoreSwift team — they will switch it on '
+          'Your plan request is with the CoreSwift team — they will switch it on '
           + 'and email you. Nothing was charged.'));
       } else {
         pill.appendChild(document.createTextNode(
@@ -435,7 +400,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
 
   function notePlanRequest(data, who) {
     if (!data || !data.plan_request || !data.plan_request.plan_name) {
-      // The pick was NOT filed (a tier the price list does not sell: no request row, no alert).
+      // The pick was NOT filed (a plan this app does not sell: no request row, no alert).
       // Say what is true — the account starts free and the ask is being sent now — and file it.
       // (This branch used to tell the visitor to "send the request" via /contact.html and then file
       // it anyway, so a real buyer was invited to submit a second, duplicate ask.)
@@ -444,7 +409,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
         if (pill) {
           pill.textContent = '';
           pill.appendChild(document.createTextNode(
-            'Your ' + planLabel() + ' plan is not on self-serve checkout yet, so your account '
+            'Your plan is not on self-serve checkout yet, so your account '
             + 'starts free — we are sending your request to the team now.'));
           pill.style.display = 'block';
         }
@@ -510,7 +475,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
       // account_name/account_slug, so they are deliberately omitted on the invite path.
       body.invite_token = INVITE;
     }
-    // The tier the visitor picked on the price list travels WITH the signup, so the request is filed
+    // The plan the signup link carried travels WITH the signup, so the request is filed
     // by the same POST that mints the account (kanban t_71a3a39f) — no second call the page could
     // lose to a dropped connection.
     if (PLAN) body.plan_slug = PLAN;
