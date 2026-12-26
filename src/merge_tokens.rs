@@ -463,6 +463,44 @@ impl Default for Vars {
     }
 }
 
+/// Every `{{token}}`-shaped name in one piece of text, in order, without duplicates.
+///
+/// The same shape [`render`] treats as a token: a trimmed, non-empty, name-shaped key (letters,
+/// digits, `_` and `.`) inside a `{{ … }}` pair. Used by the activation gate to refuse a sequence
+/// whose stored steps still name a field this module cannot fill, before the first message leaves.
+pub fn tokens_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '{' && chars.get(i + 1) == Some(&'{') {
+            let start = i + 2;
+            let mut j = start;
+            while j < chars.len() && chars[j] != '{' && chars[j] != '}' && j - start < 96 {
+                j += 1;
+            }
+            let closes = chars.get(j) == Some(&'}') && chars.get(j + 1) == Some(&'}');
+            if closes {
+                let key: String = chars[start..j].iter().collect();
+                let key = key.trim().to_string();
+                let name_shaped = !key.is_empty()
+                    && key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+                if name_shaped {
+                    if !out.contains(&key) {
+                        out.push(key);
+                    }
+                    i = j + 2;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Render `text`, substituting `{{token}}`.
 ///
 /// Returns the rendered text and the tokens that could NOT be filled:

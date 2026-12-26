@@ -4,9 +4,12 @@
 //!   GET    /api/templates                 grouped by category row, with capacity
 //!   GET    /api/templates/capacity        "X of Y used" + the plan
 //!   POST   /api/templates/categories      add a category row
-//!   PATCH  /api/templates/categories/:id  rename a category row
-//!   PATCH  /api/templates/:id             rename / recategorise / edit steps
+//!   PATCH  /api/templates/categories/:id  rename a category row and/or set its plan rank
+//!   GET    /api/templates/:id             one template, its steps, the merge fields it uses
+//!   PATCH  /api/templates/:id             rename / recategorise / edit steps (channel included)
 //!   POST   /api/templates/:id/install     create a DRAFT campaign from the template
+//!   POST   /api/templates/:id/clone       duplicate the template as a fresh editable draft
+//!   POST   /api/templates/catalogue/refresh  add any seeded template this workspace is missing
 
 use super::gate;
 use super::seed;
@@ -28,10 +31,15 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", axum::routing::get(list))
         .route("/capacity", axum::routing::get(capacity))
+        .route("/catalogue/refresh", axum::routing::post(refresh_catalogue))
         .route("/categories", axum::routing::post(create_category))
         .route("/categories/:id", axum::routing::patch(rename_category))
-        .route("/:id", axum::routing::patch(update_template))
+        .route(
+            "/:id",
+            axum::routing::get(get_template).patch(update_template),
+        )
         .route("/:id/install", axum::routing::post(install))
+        .route("/:id/clone", axum::routing::post(clone_template))
 }
 
 pub fn router(state: AppState) -> Router<AppState> {
@@ -71,6 +79,7 @@ pub async fn list(
         id: Uuid,
         name: String,
         position: i32,
+        min_plan_rank: i32,
     }
     #[derive(sqlx::FromRow)]
     struct TemplateRow {
@@ -89,7 +98,7 @@ pub async fn list(
     }
 
     let cats: Vec<CategoryRow> = sqlx::query_as(
-        "SELECT id, name, position FROM template_categories
+        "SELECT id, name, position, min_plan_rank FROM template_categories
           WHERE tenant_id = $1 ORDER BY position, lower(name)",
     )
     .bind(t)
@@ -135,6 +144,8 @@ pub async fn list(
             .collect();
         grouped.push(
             json!({"id": cat.id, "name": cat.name, "position": cat.position,
+                            "min_plan_rank": cat.min_plan_rank,
+                            "plan_label": gate::plan_label(cat.min_plan_rank),
                             "templates": templates}),
         );
     }
@@ -189,6 +200,15 @@ pub struct CategoryRequest {
     pub name: String,
 }
 
+/// PATCH body for a category row: a rename, a plan assignment, or both.
+#[derive(Debug, Deserialize)]
+pub struct CategoryPatch {
+    pub name: Option<String>,
+    /// Lowest plan rank that may install anything in this pack: 0 Free, 1 Starter, 2 Professional,
+    /// 3 Enterprise. The install gate uses the higher of this and the template's own rank.
+    pub min_plan_rank: Option<i32>,
+}
+
 /// POST /api/templates/categories
 pub async fn create_category(
     State(s): State<AppState>,
@@ -217,28 +237,55 @@ pub async fn create_category(
     Ok(Json(json!({"id": id, "name": name})))
 }
 
-/// PATCH /api/templates/categories/:id
+/// PATCH /api/templates/categories/:id — rename the pack and/or say which plan may install it.
 pub async fn rename_category(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
     Path(id): Path<Uuid>,
-    Json(r): Json<CategoryRequest>,
+    Json(r): Json<CategoryPatch>,
 ) -> ApiResult<impl IntoResponse> {
     let t = tenant(&c)?;
-    let name = crate::security::free_text::single_line(&r.name, "Category name", 80)?;
+    if r.name.is_none() && r.min_plan_rank.is_none() {
+        return Err(AppError::Validation(
+            "Nothing to change: send a name and/or a min_plan_rank.".into(),
+        ));
+    }
+    let name = match r.name.as_deref() {
+        Some(raw) => Some(crate::security::free_text::single_line(
+            raw,
+            "Category name",
+            80,
+        )?),
+        None => None,
+    };
+    if let Some(rank) = r.min_plan_rank {
+        if !(0..=3).contains(&rank) {
+            return Err(AppError::Validation(
+                "min_plan_rank must be 0 (Free), 1 (Starter), 2 (Professional) or 3 (Enterprise)."
+                    .into(),
+            ));
+        }
+    }
     let changed = sqlx::query(
-        "UPDATE template_categories SET name = $3, updated_at = now()
+        "UPDATE template_categories
+            SET name = coalesce($3, name),
+                min_plan_rank = coalesce($4, min_plan_rank),
+                updated_at = now()
           WHERE id = $2 AND tenant_id = $1",
     )
     .bind(t)
     .bind(id)
-    .bind(&name)
+    .bind(name.as_deref())
+    .bind(r.min_plan_rank)
     .execute(&s.db)
     .await
     .map_err(|e| {
         if let sqlx::Error::Database(ref d) = e {
             if d.constraint() == Some("uq_template_categories_tenant_name") {
-                return AppError::Duplicate(format!("Category '{name}' already exists"));
+                return AppError::Duplicate(format!(
+                    "Category '{}' already exists",
+                    name.as_deref().unwrap_or("")
+                ));
             }
         }
         AppError::Database(e)
@@ -247,7 +294,19 @@ pub async fn rename_category(
     if changed == 0 {
         return Err(AppError::NotFound("Category not found".into()));
     }
-    Ok(Json(json!({"id": id, "name": name})))
+    let row: (String, i32) = sqlx::query_as(
+        "SELECT name, min_plan_rank FROM template_categories WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t)
+    .fetch_one(&s.db)
+    .await?;
+    Ok(Json(json!({
+        "id": id,
+        "name": row.0,
+        "min_plan_rank": row.1,
+        "plan_label": gate::plan_label(row.1),
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -301,10 +360,30 @@ fn clean_steps(steps: &Value) -> Result<Value, AppError> {
                 i + 1
             )));
         }
+        // Channel: email (default — every step written before the channel existed) or sms. The same
+        // vocabulary as the campaign step column, checked here so a template cannot store a channel
+        // the runner would refuse. An SMS step carries no subject and its body is the text.
+        let channel = match step.get("channel").and_then(|v| v.as_str()) {
+            None | Some("") | Some("email") => "email",
+            Some("sms") => "sms",
+            Some(_) => {
+                return Err(AppError::Validation(format!(
+                    "Step {} channel must be 'email' or 'sms'.",
+                    i + 1
+                )))
+            }
+        };
+        if channel == "sms" && body.chars().count() > 480 {
+            return Err(AppError::Validation(format!(
+                "Step {} is a text message and is longer than 480 characters — shorten it or make it an email.",
+                i + 1
+            )));
+        }
         out.push(json!({
-            "subject": subject,
+            "subject": if channel == "sms" { String::new() } else { subject },
             "body": body,
             "delay_days": delay,
+            "channel": channel,
             "purpose": step.get("purpose").and_then(|v| v.as_str()).unwrap_or(""),
         }));
     }
@@ -390,9 +469,14 @@ pub async fn install(
     let t = tenant(&c)?;
     let uid = Uuid::parse_str(&c.sub).ok();
 
+    // The pack (category row) can raise the floor for every template in it (Muse 9631: assign per plan).
     let row: Option<(String, i32, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT code, min_plan_rank, status, trigger_event, installed_campaign_id
-           FROM campaign_templates WHERE id = $1 AND tenant_id = $2",
+        "SELECT t.code,
+                GREATEST(t.min_plan_rank, coalesce(c.min_plan_rank, 0)) AS rank,
+                t.status, t.trigger_event, t.installed_campaign_id
+           FROM campaign_templates t
+           LEFT JOIN template_categories c ON c.id = t.category_id
+          WHERE t.id = $1 AND t.tenant_id = $2",
     )
     .bind(id)
     .bind(t)
@@ -452,5 +536,189 @@ pub async fn install(
         "campaign_id": campaign_id,
         "capacity": {"used": used + 1, "limit": limit},
         "message": "Installed as a draft. Nothing is sent until you activate it.",
+    })))
+}
+
+/// GET /api/templates/:id — one template with its steps, every merge field the steps use, and the
+/// ones this build cannot fill. The editor reads its merge-field list from here (Muse 9631: the
+/// placeholders are shown and editable, not fixed strings).
+pub async fn get_template(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        code: String,
+        name: String,
+        category_id: Option<Uuid>,
+        category: Option<String>,
+        description: String,
+        goal: String,
+        steps: Value,
+        min_plan_rank: i32,
+        status: String,
+        installed_campaign_id: Option<Uuid>,
+        trigger_event: Option<String>,
+    }
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT t.id, t.code, t.name, t.category_id, c.name AS category, t.description, t.goal,
+                t.steps, t.min_plan_rank, t.status, t.installed_campaign_id, t.trigger_event
+           FROM campaign_templates t
+           LEFT JOIN template_categories c ON c.id = t.category_id
+          WHERE t.id = $1 AND t.tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some(r) = row else {
+        return Err(AppError::NotFound("Template not found".into()));
+    };
+
+    let mut used: Vec<String> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
+    if let Some(list) = r.steps.as_array() {
+        for step in list {
+            for field in ["subject", "body"] {
+                let text = step.get(field).and_then(|v| v.as_str()).unwrap_or("");
+                for tok in crate::merge_tokens::tokens_in(text) {
+                    if !crate::merge_tokens::is_known(&tok) {
+                        if !unknown.contains(&tok) {
+                            unknown.push(tok.clone());
+                        }
+                    }
+                    if !used.contains(&tok) {
+                        used.push(tok);
+                    }
+                }
+            }
+        }
+    }
+    used.sort();
+    unknown.sort();
+
+    Ok(Json(json!({
+        "id": r.id,
+        "code": r.code,
+        "name": r.name,
+        "category_id": r.category_id,
+        "category": r.category,
+        "description": r.description,
+        "goal": r.goal,
+        "steps": r.steps,
+        "step_count": r.steps.as_array().map(|a| a.len()).unwrap_or(0),
+        "min_plan_rank": r.min_plan_rank,
+        "min_plan": gate::plan_label(r.min_plan_rank),
+        "status": r.status,
+        "installed_campaign_id": r.installed_campaign_id,
+        "trigger_event": r.trigger_event,
+        "merge_fields": used,
+        "unknown_fields": unknown,
+        "catalogue": crate::merge_tokens::CATALOG,
+    })))
+}
+
+/// POST /api/templates/:id/clone — duplicate a template as a NEW editable draft in the same
+/// workspace (new stable code `<code>-C<n>`, name `Copy of …`). Unlike install, a clone creates no
+/// campaign and sends nothing: it is the "start from our copy and rewrite it" door.
+pub async fn clone_template(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row: Option<(String, String, Value)> = sqlx::query_as(
+        "SELECT code, name, steps FROM campaign_templates WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some((code, name, steps)) = row else {
+        return Err(AppError::NotFound("Template not found".into()));
+    };
+    let steps = clean_steps(&steps)?;
+
+    let mut new_code = String::new();
+    for n in 1..=99 {
+        let candidate = format!("{code}-C{n}");
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM campaign_templates WHERE tenant_id = $1 AND code = $2)",
+        )
+        .bind(t)
+        .bind(&candidate)
+        .fetch_one(&s.db)
+        .await?;
+        if !taken {
+            new_code = candidate;
+            break;
+        }
+    }
+    if new_code.is_empty() {
+        return Err(AppError::Validation(
+            "This template has been cloned 99 times already — rename a copy or start a new one."
+                .into(),
+        ));
+    }
+    let new_name: String = format!("Copy of {name}").chars().take(200).collect();
+
+    let created: (Uuid, String, String) = sqlx::query_as(
+        "INSERT INTO campaign_templates
+             (tenant_id, code, name, category_id, description, goal, audience_rule, steps,
+              stop_conditions, variants, learnings, min_plan, min_plan_rank, trigger_event, status)
+         SELECT tenant_id, $3, $4, category_id, description, goal, audience_rule, $5,
+                stop_conditions, variants, learnings, min_plan, min_plan_rank, trigger_event,
+                'draft'
+           FROM campaign_templates WHERE id = $1 AND tenant_id = $2
+         RETURNING id, code, name",
+    )
+    .bind(id)
+    .bind(t)
+    .bind(&new_code)
+    .bind(&new_name)
+    .bind(&steps)
+    .fetch_one(&s.db)
+    .await?;
+
+    Ok(Json(json!({
+        "cloned": true,
+        "id": created.0,
+        "code": created.1,
+        "name": created.2,
+        "status": "draft",
+        "message": "Cloned as an editable draft. Edit the copy as much as you like; nothing is sent.",
+    })))
+}
+
+/// POST /api/templates/catalogue/refresh — add any seeded template (and pack category) this
+/// workspace does not have yet. Idempotent and additive: a template or category that already exists
+/// is never overwritten, so an operator's edit always wins. This is the only door that brings the
+/// vertical packs into an EXISTING workspace — nothing is added behind anyone's back.
+pub async fn refresh_catalogue(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let mut conn = s.db.acquire().await?;
+    let added = seed::seed_catalogue(&mut conn, t)
+        .await
+        .map_err(AppError::Database)?;
+    let total: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM campaign_templates WHERE tenant_id = $1")
+            .bind(t)
+            .fetch_one(&s.db)
+            .await
+            .unwrap_or(0);
+    Ok(Json(json!({
+        "added": added,
+        "total": total,
+        "message": if added == 0 {
+            "Every seeded template is already in this workspace."
+        } else {
+            "New templates were added as drafts. Nothing is installed, activated or sent."
+        },
     })))
 }

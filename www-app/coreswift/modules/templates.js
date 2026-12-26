@@ -7,6 +7,12 @@
  *     button for each, and the 50 most recent canonical events.
  *
  * Nothing on this screen activates a sequence: an install creates a DRAFT and says so.
+ *
+ * Vertical packs (Muse 9623/9631): each pack is a category row (HVAC, Plumbing, Dental …) holding
+ * eight lifecycle templates. A step says whether it goes by EMAIL or TEXT (SMS); an SMS step has no
+ * subject and 480 characters at most. Merge fields are shown beside the editor and any field the
+ * app cannot fill is called out — it blocks activation there. Clone makes an editable copy; the
+ * pack's plan rank decides which plan may install it.
  */
 
 var TPL = { data: null, events: null, doors: null, busy: false };
@@ -26,7 +32,8 @@ function tplPlanBadge(rank) {
 TAB_RENDERERS['templates'] = function () {
   return pageHeader('Templates',
     'Your lifecycle library from first touch to win-back — installed as drafts, never armed for you',
-    '<button class="btn btn-secondary btn-sm" onclick="tplLoad()">Refresh</button>') +
+    '<button class="btn btn-secondary btn-sm" onclick="tplLoad()">Refresh</button> ' +
+    '<button class="btn btn-ghost btn-sm" onclick="tplRefreshCatalogue(this)">Add new packs</button>') +
     '<div id="tplCapacity"></div>' +
     '<div id="tplLibrary"><div class="loading-wrap"><div class="spinner"></div> Loading templates...</div></div>' +
     '<br>' +
@@ -86,19 +93,21 @@ function tplRenderLibrary() {
         actions = '<button class="btn btn-primary btn-sm" onclick="tplInstall(\'' + t.id + '\',this)">Install</button>';
       }
       actions += ' <button class="btn btn-ghost btn-sm" onclick="tplEdit(\'' + t.id + '\')">Edit</button>';
+      actions += ' <button class="btn btn-ghost btn-sm" onclick="tplClone(\'' + t.id + '\',this)">Clone</button>';
       return [
         '<strong>' + escapeHtml(t.code) + '</strong>',
         '<div>' + escapeHtml(t.name) + '<br><small style="color:var(--text-secondary)">' +
           escapeHtml(t.goal || '') + '</small></div>',
         tplPlanBadge(t.min_plan_rank),
-        String(t.step_count || 0),
+        String(t.step_count || 0) + ' ' + tplChannelMix(t.steps),
         actions,
       ];
     });
     var head = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">' +
       '<strong>' + escapeHtml(cat.name) + '</strong>' +
-      (cat.id ? '<button class="btn btn-ghost btn-sm" onclick="tplRenameCategory(\'' + cat.id + '\',\'' +
-        escapeHtmlAttr(cat.name) + '\')">Rename category</button>' : '') +
+      (cat.id ? '<span><span class="badge badge-muted">Pack: ' + escapeHtml(cat.plan_label || 'Free') +
+        '</span> <button class="btn btn-ghost btn-sm" onclick="tplRenameCategory(\'' + cat.id + '\',\'' +
+        escapeHtmlAttr(cat.name) + '\',' + (cat.min_plan_rank || 0) + ')">Rename / plan</button></span>' : '') +
       '</div>';
     h += card(head, dataTable(['Code', 'Template', 'Plan', 'Steps', ''], rows,
       'No templates in this category.'), '', 'tplCat-' + (cat.id || 'none'));
@@ -119,6 +128,47 @@ async function tplInstall(id, btn) {
   }
 }
 
+function tplChannelMix(steps) {
+  var em = 0, sm = 0;
+  (steps || []).forEach(function (s) {
+    if (s && s.channel === 'sms') sm++; else em++;
+  });
+  var parts = [];
+  if (em) parts.push(em + ' email');
+  if (sm) parts.push(sm + ' text');
+  return parts.length ? '<br><small style="color:var(--text-secondary)">' + parts.join(' + ') + '</small>' : '';
+}
+
+function tplChannelBadge(ch) {
+  return ch === 'sms'
+    ? '<span class="badge badge-muted">Text (SMS)</span>'
+    : '<span class="badge badge-muted">Email</span>';
+}
+
+async function tplClone(id, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Cloning...'; }
+  try {
+    var res = await API.post('/templates/' + id + '/clone', {});
+    toast((res && res.message) || 'Cloned as an editable draft.', 'success');
+    tplLoad();
+  } catch (e) {
+    toast('Could not clone this template: ' + ((e && e.message) || e), 'error');
+    if (btn) { btn.disabled = false; btn.textContent = 'Clone'; }
+  }
+}
+
+async function tplRefreshCatalogue(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking...'; }
+  try {
+    var res = await API.post('/templates/catalogue/refresh', {});
+    toast((res && res.message) || 'Library is up to date.', 'success');
+    tplLoad();
+  } catch (e) {
+    toast('Could not refresh the library: ' + ((e && e.message) || e), 'error');
+  }
+  if (btn) { btn.disabled = false; btn.textContent = 'Add new packs'; }
+}
+
 function tplFind(id) {
   var cats = (TPL.data && TPL.data.categories) || [];
   for (var i = 0; i < cats.length; i++) {
@@ -129,12 +179,19 @@ function tplFind(id) {
 }
 
 function tplStepRow(step) {
-  step = step || { subject: '', body: '', delay_days: 0 };
+  step = step || { subject: '', body: '', delay_days: 0, channel: 'email' };
+  var ch = step.channel === 'sms' ? 'sms' : 'email';
   return '<div class="tpl-step" style="border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:10px">' +
-    '<div class="form-group" style="margin-bottom:6px"><label>Subject</label>' +
+    '<div class="form-group" style="margin-bottom:6px"><label>Channel</label>' +
+    '<select class="tpl-chan">' +
+    '<option value="email"' + (ch === 'email' ? ' selected' : '') + '>Email</option>' +
+    '<option value="sms"' + (ch === 'sms' ? ' selected' : '') + '>Text message (SMS)</option>' +
+    '</select></div>' +
+    '<div class="form-group" style="margin-bottom:6px"><label>Subject (email only)</label>' +
     '<input class="tpl-subj" type="text" value="' + escapeHtmlAttr(step.subject || '') + '"></div>' +
     '<div class="form-group" style="margin-bottom:6px"><label>Body</label>' +
-    '<textarea class="tpl-body" rows="4">' + escapeHtml(step.body || '') + '</textarea></div>' +
+    '<textarea class="tpl-body" rows="4">' + escapeHtml(step.body || '') + '</textarea>' +
+    '<small style="color:var(--text-secondary)">A text message uses the body as the text (480 characters max) and ignores the subject.</small></div>' +
     '<div style="display:flex;gap:10px;align-items:flex-end">' +
     '<div class="form-group" style="margin:0;flex:1"><label>Send after (days)</label>' +
     '<input class="tpl-delay" type="number" min="0" max="365" value="' + (step.delay_days || 0) + '"></div>' +
@@ -156,6 +213,15 @@ function tplEdit(id) {
       escapeHtml(c.name) + '</option>';
   }).join('');
   var steps = (t.steps || []).map(tplStepRow).join('');
+  var fields = [];
+  (t.steps || []).forEach(function (s) {
+    var text = (s.subject || '') + ' ' + (s.body || '');
+    var re = /\{\{([a-zA-Z0-9_.]+)\}\}/g, m;
+    while ((m = re.exec(text))) { if (fields.indexOf(m[1]) < 0) fields.push(m[1]); }
+  });
+  var fieldHint = fields.length
+    ? fields.map(function (f) { return '<code>{{' + escapeHtml(f) + '}}</code>'; }).join(' ')
+    : '<em>none yet — type a field like {{contact.first_name}}</em>';
   showModal('Edit ' + t.code,
     '<div class="form-group"><label>Name</label><input id="tplName" type="text" value="' +
       escapeHtmlAttr(t.name) + '"></div>' +
@@ -164,6 +230,9 @@ function tplEdit(id) {
       escapeHtmlAttr(t.goal || '') + '"></div>' +
     '<div class="form-group"><label>Steps</label><div id="tplSteps">' + steps + '</div>' +
     '<button class="btn btn-ghost btn-sm" onclick="tplAddStepRow()">+ Add step</button></div>' +
+    '<p style="color:var(--text-secondary);font-size:.85rem;margin:0 0 8px">Merge fields in this ' +
+      'template: ' + fieldHint + '. They are plain text you can edit anywhere in the body; a field ' +
+      'the app cannot fill blocks activation and is named there.</p>' +
     '<p style="color:var(--text-secondary);font-size:.85rem;margin:0">The code ' + escapeHtml(t.code) +
       ' never changes. A [AMBER: …] field stays unresolved until you replace it, and it blocks activation.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
@@ -176,6 +245,7 @@ async function tplSave(id) {
   var rows = document.querySelectorAll('#tplSteps .tpl-step');
   for (var i = 0; i < rows.length; i++) {
     steps.push({
+      channel: rows[i].querySelector('.tpl-chan').value,
       subject: rows[i].querySelector('.tpl-subj').value,
       body: rows[i].querySelector('.tpl-body').value,
       delay_days: parseInt(rows[i].querySelector('.tpl-delay').value, 10) || 0,
@@ -215,10 +285,18 @@ async function tplCreateCategory() {
   } catch (e) { toast('Could not add the category: ' + ((e && e.message) || e), 'error'); }
 }
 
-function tplRenameCategory(id, name) {
-  showModal('Rename category',
+function tplRenameCategory(id, name, rank) {
+  var plans = ['Free', 'Starter', 'Professional', 'Enterprise'];
+  var opts = plans.map(function (p, i) {
+    return '<option value="' + i + '"' + ((rank || 0) === i ? ' selected' : '') + '>' + p + '</option>';
+  }).join('');
+  showModal('Rename / plan for this pack',
     '<div class="form-group"><label>Name</label><input id="tplCatName" type="text" value="' +
-      escapeHtmlAttr(name) + '"></div>',
+      escapeHtmlAttr(name) + '"></div>' +
+    '<div class="form-group"><label>Lowest plan that may install this pack</label>' +
+    '<select id="tplCatRank">' + opts + '</select>' +
+    '<small style="color:var(--text-secondary)">A pack assigned to a higher plan cannot be installed ' +
+      'by a workspace on a lower plan — the refusal names the plan.</small></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="tplSaveCategory(\'' + id + '\')">Save</button>');
 }
@@ -226,12 +304,13 @@ function tplRenameCategory(id, name) {
 async function tplSaveCategory(id) {
   var name = ((document.getElementById('tplCatName') || {}).value || '').trim();
   if (!name) { toast('A category needs a name', 'error'); return; }
+  var rank = parseInt((document.getElementById('tplCatRank') || {}).value, 10) || 0;
   try {
-    await API.patch('/templates/categories/' + id, { name: name });
+    await API.patch('/templates/categories/' + id, { name: name, min_plan_rank: rank });
     closeModal();
-    toast('Category renamed', 'success');
+    toast('Pack saved', 'success');
     tplLoad();
-  } catch (e) { toast('Could not rename the category: ' + ((e && e.message) || e), 'error'); }
+  } catch (e) { toast('Could not save the category: ' + ((e && e.message) || e), 'error'); }
 }
 
 // ── EVENT INBOX ─────────────────────────────────────────────────────────────────────────────

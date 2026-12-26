@@ -200,6 +200,9 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     // ticket queue, who is waiting for a reply, and one instruction turned into a plan that runs
     // once. Every call is forwarded to the console's own handler; there is no send step anywhere.
     let registry = crate::ai::mcp::register(registry, state);
+    // The TEMPLATE LIBRARY as named tools (Muse 9625): browse, read one, install as a draft, clone,
+    // and add any missing seeded pack. Every call forwards to the console's own handler.
+    let registry = crate::templates::mcp::register(registry, state);
     let resolver = Arc::new(Resolver {
         state: state.clone(),
     });

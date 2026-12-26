@@ -143,6 +143,59 @@ pub fn amber_markers(text: &str) -> Vec<String> {
     out
 }
 
+/// Every `{{token}}` in one step text whose name this build cannot fill, in order, without
+/// duplicates. `is_known` covers the catalogue's dotted prefixes and the legacy bare names, so a
+/// seeded, installed or hand-edited step that names `{{booking_link}}` reads as a gap before it
+/// can be activated rather than an empty link at send time.
+pub fn unknown_tokens(text: &str) -> Vec<String> {
+    crate::merge_tokens::tokens_in(text)
+        .into_iter()
+        .filter(|t| !crate::merge_tokens::is_known(t))
+        .collect()
+}
+
+/// Refuse activation when any step names a merge field this build cannot fill, naming each field
+/// and the step it sits in (the same shape as [`ensure_no_amber`]). Reads the STORED steps, so a
+/// template edited after install cannot slip past. Nothing is sent and nothing is activated.
+pub async fn ensure_no_unknown_tokens(
+    db: &PgPool,
+    tenant_id: Uuid,
+    campaign_id: Uuid,
+) -> Result<(), AppError> {
+    let rows: Vec<(i32, Option<String>, String)> = sqlx::query_as(
+        "SELECT s.step_order, s.subject, s.body
+           FROM email_campaign_steps s
+           JOIN email_campaigns c ON c.id = s.campaign_id
+          WHERE s.campaign_id = $1 AND c.tenant_id = $2
+          ORDER BY s.step_order",
+    )
+    .bind(campaign_id)
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await?;
+
+    let mut named: Vec<String> = Vec::new();
+    for (order, subject, body) in rows {
+        for token in unknown_tokens(subject.as_deref().unwrap_or("")) {
+            named.push(format!("step {order} subject uses {{{{ {token} }}}}"));
+        }
+        for token in unknown_tokens(&body) {
+            named.push(format!("step {order} body uses {{{{ {token} }}}}"));
+        }
+    }
+    if named.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::Validation(format!(
+        "This sequence cannot be activated: {} merge field{} cannot be filled — {}. Edit the \
+         step{} and activate again (the field list is under Merge fields).",
+        named.len(),
+        if named.len() == 1 { "" } else { "s" },
+        named.join("; "),
+        if named.len() == 1 { "" } else { "s" },
+    )))
+}
+
 /// Refuse activation when any step still carries an unresolved AMBER field, naming each field and
 /// the step it sits in. Reads the steps the database holds, not the request body.
 pub async fn ensure_no_amber(
@@ -197,6 +250,20 @@ mod tests {
         assert_eq!(plan_name("free"), "Free");
         // A slug this build has never heard of must still read as a tier, never as a raw slug.
         assert_eq!(plan_name("some-new-plan"), "Free");
+    }
+
+    #[test]
+    fn an_unknown_merge_field_is_named_and_a_known_one_passes() {
+        assert_eq!(
+            unknown_tokens("Rebook here: {{booking_link}}"),
+            vec!["booking_link".to_string()]
+        );
+        assert!(unknown_tokens(
+            "Hi {{contact.first_name}} — book at {{business.calendar_link}} ({{sender.name}})"
+        )
+        .is_empty());
+        // A token this module promises to fill is known even when the value is empty today.
+        assert!(unknown_tokens("{{business.review_link}} {{app.url}}").is_empty());
     }
 
     #[test]

@@ -9,10 +9,15 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::packs::PACK_TEMPLATES;
+
 /// One editable step in a seed template. `wait_hours` is a decision point (the person's behaviour
 /// decides the next arm); `None` means the sequence simply continues after `delay_days`.
 pub struct SeedStep {
     pub purpose: &'static str,
+    /// How this step is sent: `email` (default, every step authored before the channel existed) or
+    /// `sms`. An `sms` step sends `body` as the text; `subject` is empty and ignored.
+    pub channel: &'static str,
     pub subject: &'static str,
     pub body: &'static str,
     pub delay_days: i32,
@@ -36,6 +41,26 @@ pub struct SeedTemplate {
 /// The five category rows every workspace starts with. Rows (not an enum) because a name is editable.
 pub const CATEGORIES: [&str; 5] = ["Generic", "Agency", "SaaS", "Local Directory", "E-Commerce"];
 
+/// The eight VERTICAL PACKS, in build order (Muse 9624: HVAC first, plumbing second in a
+/// family-owned voice, then the rest). Each is a category ROW — renamable, and assignable to a plan
+/// through `template_categories.min_plan_rank` — and each own pack of lifecycle templates
+/// (`packs.rs`). A workspace installs the pack it wants; a brand-new account does NOT get a vertical
+/// pack installed for it, because a restaurant has no use for a dental no-show sequence.
+pub const VERTICAL_PACKS: [&str; 8] = [
+    "HVAC",
+    "Plumbing",
+    "Dental",
+    "Salon",
+    "Real Estate",
+    "Restaurant",
+    "Legal",
+    "Courier",
+];
+
+/// The plan rank a vertical pack starts at (editable per workspace on the category row). Starter and
+/// above may install a vertical pack; the base 27-template library stays free.
+pub const PACK_DEFAULT_RANK: i32 = 1;
+
 const STOP: &[&str] = &[
     "stop when the person buys (purchase / order.completed)",
     "stop when the person replies",
@@ -58,7 +83,20 @@ const fn st(
 ) -> SeedStep {
     SeedStep {
         purpose,
+        channel: "email",
         subject,
+        body,
+        delay_days,
+    }
+}
+
+/// One SMS step: no subject, body is the text. Short by construction — a text that needs three
+/// screens is an email (see `handlers::clean_steps`, which refuses an SMS body over 480 characters).
+const fn sms(purpose: &'static str, body: &'static str, delay_days: i32) -> SeedStep {
+    SeedStep {
+        purpose,
+        channel: "sms",
+        subject: "",
         body,
         delay_days,
     }
@@ -90,6 +128,11 @@ pub const TEMPLATES: &[SeedTemplate] = &[
                 "Hi {{contact.first_name}},\n\nNo rush — if it helps, I can send a one-page summary of how we handle this. Want it?\n\n— {{sender.name}}",
                 2,
             ),
+            sms(
+                "short third touch",
+                "Hi {{contact.first_name}}, just checking my note reached you. One line back is enough. — {{sender.name}}",
+                3,
+            ),
         ],
         stop_conditions: STOP,
         variants: VARIANTS_BASE,
@@ -107,13 +150,13 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "ask for the review",
                 "Would you leave us a few words?",
-                "Hi {{contact.first_name}},\n\nIt was a pleasure working with you. If you have two minutes, a short review helps the next person decide: {{review_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nIt was a pleasure working with you. If you have two minutes, a short review helps the next person decide: {{business.review_link}}\n\n— {{sender.name}}",
                 1,
             ),
             st(
                 "one reminder",
                 "Quick nudge on the review",
-                "Hi {{contact.first_name}},\n\nJust bringing this back to the top of your inbox: {{review_link}}\n\nEither way, thank you.\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nJust bringing this back to the top of your inbox: {{business.review_link}}\n\nEither way, thank you.\n\n— {{sender.name}}",
                 5,
             ),
         ],
@@ -153,13 +196,13 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "claim invitation",
                 "Your listing is live — claim it",
-                "Hi {{contact.first_name}},\n\n{{business.name}} is already listed. Claiming it takes a minute and lets you answer reviews and update hours: {{listing_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nYour listing is live on {{business.name}}. Claiming it takes a minute and lets you answer reviews and update your hours: {{business.website}}\n\n— {{sender.name}}",
                 0,
             ),
             st(
                 "reminder",
                 "One minute to claim your listing",
-                "Hi {{contact.first_name}},\n\nYour listing is still unclaimed. Claiming is free: {{listing_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nYour listing is still unclaimed. Claiming is free: {{business.website}}\n\n— {{sender.name}}",
                 4,
             ),
         ],
@@ -185,7 +228,7 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "review ask",
                 "How did we do?",
-                "Hi {{contact.first_name}},\n\nNow that it has arrived: a short review genuinely helps us. {{review_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nNow that it has arrived: a short review genuinely helps us. {{business.review_link}}\n\n— {{sender.name}}",
                 7,
             ),
         ],
@@ -203,10 +246,9 @@ pub const TEMPLATES: &[SeedTemplate] = &[
         min_rank: 1,
         trigger_event: Some("call.missed"),
         steps: &[
-            st(
+            sms(
                 "text-back follow-up",
-                "Sorry we missed you",
-                "Hi {{contact.first_name}},\n\nSorry we missed your call. We cover [AMBER: your service area] — reply with a good time and we will call you back.\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}}, sorry we missed your call at {{business.name}}. We cover [AMBER: your service area]. Reply with a good time and we will call you back. — {{sender.name}}",
                 0,
             ),
         ],
@@ -261,10 +303,9 @@ pub const TEMPLATES: &[SeedTemplate] = &[
                 "Hi {{contact.first_name}},\n\nA reminder that we are booked for tomorrow. If anything changed, reply and we will move it.\n\n— {{sender.name}}",
                 0,
             ),
-            st(
+            sms(
                 "day-of confirmation",
-                "See you today",
-                "Hi {{contact.first_name}},\n\nSee you today. The details are in your confirmation email — reply here if you need directions.\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}}, see you today at {{business.name}}. Reply here if you need to move it. — {{sender.name}}",
                 1,
             ),
         ],
@@ -281,16 +322,15 @@ pub const TEMPLATES: &[SeedTemplate] = &[
         min_rank: 1,
         trigger_event: Some("appointment.no_show"),
         steps: &[
-            st(
+            sms(
                 "rebook ask",
-                "Sorry we missed you",
-                "Hi {{contact.first_name}},\n\nWe missed you today. Want to grab another slot? {{booking_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}}, sorry we missed you today. Want another slot? {{business.calendar_link}} — {{sender.name}}",
                 0,
             ),
             st(
                 "last try",
                 "Still want to keep this on the books?",
-                "Hi {{contact.first_name}},\n\nI will stop chasing after this one. If it is still useful, here is the calendar: {{booking_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nI will stop chasing after this one. If it is still useful, here is the calendar: {{business.calendar_link}}\n\n— {{sender.name}}",
                 3,
             ),
         ],
@@ -376,7 +416,7 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "last call",
                 "Trial ends tomorrow",
-                "Hi {{contact.first_name}},\n\nTomorrow your trial ends. If you want to keep the work, pick a plan today: {{billing_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nTomorrow your trial ends. If you want to keep the work, pick a plan today: {{app.url}}\n\n— {{sender.name}}",
                 2,
             ),
         ],
@@ -468,7 +508,7 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "cart reminder",
                 "You left something behind",
-                "Hi {{contact.first_name}},\n\nYour cart is still saved: {{cart_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nYour cart is still saved at {{business.name}}. Want me to send the checkout link? Reply yes and it is on its way.\n\n— {{sender.name}}",
                 1,
             ),
             st(
@@ -477,10 +517,15 @@ pub const TEMPLATES: &[SeedTemplate] = &[
                 "Hi {{contact.first_name}},\n\nIf something held you back — sizing, delivery, returns — reply and I will answer it straight.\n\n— {{sender.name}}",
                 2,
             ),
+            sms(
+                "cart text reminder",
+                "Hi {{contact.first_name}}, your cart is still saved at {{business.name}}. Reply and I will send the checkout link. — {{sender.name}}",
+                3,
+            ),
             st(
                 "last call",
                 "Last nudge on your cart",
-                "Hi {{contact.first_name}},\n\nI will stop here. If you still want it: {{cart_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nI will stop here. If you still want it, reply and I will send the link.\n\n— {{sender.name}}",
                 4,
             ),
         ],
@@ -500,7 +545,7 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "reason to return",
                 "Something new since your last order",
-                "Hi {{contact.first_name}},\n\nIt has been a while. We have added a few things since your last order — this is the one most people come back for: {{shop_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nIt has been a while. We have added a few things since your last order — this is the one most people come back for: {{business.website}}\n\n— {{sender.name}}",
                 0,
             ),
             st(
@@ -651,7 +696,7 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "product follow-up",
                 "Still looking at this one?",
-                "Hi {{contact.first_name}},\n\nYou looked at this a couple of times. If you have a question, reply — I would rather answer it than have you guess: {{product_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nYou looked at this a couple of times. If you have a question, reply — I would rather answer it than have you guess: {{business.website}}\n\n— {{sender.name}}",
                 1,
             ),
         ],
@@ -671,7 +716,7 @@ pub const TEMPLATES: &[SeedTemplate] = &[
             st(
                 "restock alert",
                 "It is back",
-                "Hi {{contact.first_name}},\n\nThe item you were waiting for is back in stock. It usually goes quickly: {{product_link}}\n\n— {{sender.name}}",
+                "Hi {{contact.first_name}},\n\nThe item you were waiting for is back in stock. It usually goes quickly: {{business.website}}\n\n— {{sender.name}}",
                 0,
             ),
         ],
@@ -734,17 +779,26 @@ pub const TEMPLATES: &[SeedTemplate] = &[
     },
 ];
 
-/// Insert the five category rows when the workspace has none. Idempotent.
+/// Insert the five base category rows and the eight vertical pack rows when the workspace has none.
+/// Idempotent: a row that already exists (same lower(name)) is left exactly as the operator left it,
+/// including a plan rank they changed. A vertical pack row is seeded at `PACK_DEFAULT_RANK`.
 pub async fn seed_categories(conn: &mut PgConnection, tenant_id: Uuid) -> Result<(), sqlx::Error> {
-    for (i, name) in CATEGORIES.iter().enumerate() {
+    let base = CATEGORIES.iter().map(|n| (*n, 0i32, 0i32)).chain(
+        VERTICAL_PACKS
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (*n, CATEGORIES.len() as i32 + i as i32, PACK_DEFAULT_RANK)),
+    );
+    for (name, position, rank) in base {
         sqlx::query(
-            "INSERT INTO template_categories (tenant_id, name, position)
-             VALUES ($1, $2, $3)
+            "INSERT INTO template_categories (tenant_id, name, position, min_plan_rank)
+             VALUES ($1, $2, $3, $4)
              ON CONFLICT DO NOTHING",
         )
         .bind(tenant_id)
         .bind(name)
-        .bind(i as i32)
+        .bind(position)
+        .bind(rank)
         .execute(&mut *conn)
         .await?;
     }
@@ -756,7 +810,7 @@ pub async fn seed_categories(conn: &mut PgConnection, tenant_id: Uuid) -> Result
 pub async fn seed_catalogue(conn: &mut PgConnection, tenant_id: Uuid) -> Result<u64, sqlx::Error> {
     seed_categories(&mut *conn, tenant_id).await?;
     let mut added = 0u64;
-    for t in TEMPLATES {
+    for t in TEMPLATES.iter().chain(PACK_TEMPLATES.iter()) {
         let category_id: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM template_categories WHERE tenant_id = $1 AND lower(name) = lower($2)",
         )
@@ -771,6 +825,7 @@ pub async fn seed_catalogue(conn: &mut PgConnection, tenant_id: Uuid) -> Result<
             .map(|s| {
                 serde_json::json!({
                     "purpose": s.purpose,
+                    "channel": s.channel,
                     "subject": s.subject,
                     "body": s.body,
                     "delay_days": s.delay_days,
@@ -850,10 +905,12 @@ pub async fn install_for_plan(
         return Ok(0);
     }
 
+    // The base library (MKT-*) is what a new account starts with as drafts. A VERTICAL PACK
+    // (HVAC-*, PLUMB-* …) is always chosen by the person, never installed for them.
     let codes: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT t.code, t.trigger_event
            FROM campaign_templates t
-          WHERE t.tenant_id = $1 AND t.min_plan_rank <= $2
+          WHERE t.tenant_id = $1 AND t.min_plan_rank <= $2 AND t.code LIKE 'MKT-%'
           ORDER BY t.code",
     )
     .bind(tenant_id)
@@ -943,15 +1000,21 @@ pub async fn install_one(
             let body = step.get("body").and_then(|v| v.as_str()).unwrap_or("");
             let delay = step.get("delay_days").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             let purpose = step.get("purpose").and_then(|v| v.as_str());
+            // Every step stored before the channel existed has none: it is an email.
+            let channel = match step.get("channel").and_then(|v| v.as_str()) {
+                Some("sms") => "sms",
+                _ => "email",
+            };
             sqlx::query(
                 "INSERT INTO email_campaign_steps
-                    (id, campaign_id, step_order, template_name, subject, body, delay_days, purpose)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                    (id, campaign_id, step_order, template_name, channel, subject, body, delay_days, purpose)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
             )
             .bind(Uuid::new_v4())
             .bind(campaign_id)
             .bind(i as i32 + 1)
             .bind(format!("{}-step{}", code, i + 1))
+            .bind(channel)
             .bind(subject)
             .bind(body)
             .bind(delay)
@@ -973,4 +1036,149 @@ pub async fn install_one(
     .await?;
 
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filed_tokens(s: &SeedStep) -> Vec<String> {
+        let mut v = crate::merge_tokens::tokens_in(s.subject);
+        v.extend(crate::merge_tokens::tokens_in(s.body));
+        v
+    }
+
+    /// Every token a seeded step may name must be one the campaign renderer actually fills:
+    /// a catalogue token in one of the four groups `build_vars` supplies at send time.
+    fn renderer_fills(token: &str) -> bool {
+        let in_catalogue = crate::merge_tokens::CATALOG
+            .iter()
+            .any(|d| d.token == token);
+        let bound = token.starts_with("contact.")
+            || token.starts_with("business.")
+            || token.starts_with("sender.")
+            || token.starts_with("app.");
+        in_catalogue && bound
+    }
+
+    #[test]
+    fn every_seeded_step_uses_only_fields_the_renderer_fills() {
+        let mut checked = 0usize;
+        for t in TEMPLATES.iter().chain(PACK_TEMPLATES.iter()) {
+            for (i, s) in t.steps.iter().enumerate() {
+                assert!(
+                    s.channel == "email" || s.channel == "sms",
+                    "{} step {} has channel {:?}",
+                    t.code,
+                    i + 1,
+                    s.channel
+                );
+                if s.channel == "sms" {
+                    assert!(
+                        s.subject.is_empty(),
+                        "{} step {} is an SMS step and must carry no subject",
+                        t.code,
+                        i + 1
+                    );
+                    assert!(
+                        s.body.chars().count() <= 480,
+                        "{} step {} is an SMS step over 480 characters",
+                        t.code,
+                        i + 1
+                    );
+                } else {
+                    assert!(
+                        !s.subject.trim().is_empty(),
+                        "{} step {} is an email step with no subject",
+                        t.code,
+                        i + 1
+                    );
+                }
+                for tok in filed_tokens(s) {
+                    assert!(
+                        renderer_fills(&tok),
+                        "{} step {} names {{{{{tok}}}}} — not a merge field the campaign renderer fills",
+                        t.code,
+                        i + 1
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100, "only {checked} merge fields were walked");
+    }
+
+    #[test]
+    fn the_phantom_link_tokens_are_gone_from_every_seed() {
+        for bad in [
+            "listing_link",
+            "booking_link",
+            "billing_link",
+            "cart_link",
+            "shop_link",
+            "product_link",
+            "review_link",
+        ] {
+            for t in TEMPLATES.iter().chain(PACK_TEMPLATES.iter()) {
+                for (i, s) in t.steps.iter().enumerate() {
+                    assert!(
+                        !filed_tokens(s).iter().any(|tok| tok == bad),
+                        "{} step {} still names {{{{{bad}}}}}",
+                        t.code,
+                        i + 1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_base_library_has_sms_steps_and_the_library_has_the_eight_vertical_packs() {
+        let base_sms: usize = TEMPLATES
+            .iter()
+            .flat_map(|t| t.steps.iter())
+            .filter(|s| s.channel == "sms")
+            .count();
+        assert!(
+            base_sms >= 4,
+            "only {base_sms} SMS steps in the base library"
+        );
+
+        assert_eq!(VERTICAL_PACKS.len(), 8);
+        assert_eq!(VERTICAL_PACKS[0], "HVAC");
+        assert_eq!(VERTICAL_PACKS[1], "Plumbing");
+        for pack in VERTICAL_PACKS {
+            let n = PACK_TEMPLATES.iter().filter(|t| t.category == pack).count();
+            assert_eq!(n, 8, "pack {pack} has {n} templates, expected 8");
+        }
+        assert_eq!(PACK_TEMPLATES.len(), 64);
+        // Every pack template is a draft at the pack's default rank and is event-triggered.
+        for t in PACK_TEMPLATES {
+            assert_eq!(t.min_rank, PACK_DEFAULT_RANK);
+            assert!(t.trigger_event.is_some(), "{} has no trigger event", t.code);
+        }
+        // Each pack carries at least one SMS step per vertical — the pack covers email and SMS.
+        for pack in VERTICAL_PACKS {
+            let sms: usize = PACK_TEMPLATES
+                .iter()
+                .filter(|t| t.category == pack)
+                .flat_map(|t| t.steps.iter())
+                .filter(|s| s.channel == "sms")
+                .count();
+            assert!(sms >= 8, "pack {pack} has only {sms} SMS steps");
+        }
+    }
+
+    #[test]
+    fn no_vertical_pack_is_auto_installed_for_a_new_account() {
+        // install_for_plan's query filters `t.code LIKE 'MKT-%'`; this is the code-level guard that
+        // the pack codes never start with MKT-.
+        for t in PACK_TEMPLATES {
+            assert!(
+                !t.code.starts_with("MKT-"),
+                "{} would be auto-installed at sign-up",
+                t.code
+            );
+        }
+    }
 }

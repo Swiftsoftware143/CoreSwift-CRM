@@ -6,4 +6,6 @@
 
 pub mod gate;
 pub mod handlers;
+pub mod mcp;
+pub mod packs;
 pub mod seed;

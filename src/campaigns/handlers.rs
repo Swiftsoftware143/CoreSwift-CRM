@@ -463,6 +463,9 @@ pub async fn activate(
     // Spec E: an unresolved [AMBER …] field BLOCKS activation and names itself. Checked against the
     // STORED steps, so a body edited after install cannot slip past.
     crate::templates::gate::ensure_no_amber(&s.db, tid, id).await?;
+    // The same gate for a merge field this build cannot fill: a step that still names
+    // `{{booking_link}}` is refused by name here, not sent with an empty link.
+    crate::templates::gate::ensure_no_unknown_tokens(&s.db, tid, id).await?;
 
     let campaign = sqlx::query_as::<_, EmailCampaign>(
         r#"UPDATE email_campaigns SET status = 'active', updated_at = NOW()
