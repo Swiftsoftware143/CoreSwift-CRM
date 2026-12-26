@@ -203,9 +203,8 @@ async fn execute_action(
                 // `mg.<domain>` subdomain, never the main domain (kanban t_044d5d62). The lane is
                 // derived at queue time, so the worker needs no second resolution.
                 let automation_domain =
-                    crate::communications::providers::account_main_domain(db, tenant_id)
-                        .await
-                        .map(|base| crate::communications::providers::automation_subdomain(&base));
+                    crate::communications::providers::account_automation_domain(db, tenant_id)
+                        .await;
                 let _ = sqlx::query(
                     r#"INSERT INTO outbound_messages (id, tenant_id, channel, to_address, subject, body, status, automation_domain)
                        VALUES ($1, $2, 'email', $3, $4, $5, 'queued', $6)"#,

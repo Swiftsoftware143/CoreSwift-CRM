@@ -572,9 +572,8 @@ pub async fn queue_mail(
     body: &str,
 ) -> Result<Uuid, AppError> {
     let id = Uuid::new_v4();
-    let automation_domain = crate::communications::providers::account_main_domain(db, tenant_id)
-        .await
-        .map(|base| crate::communications::providers::automation_subdomain(&base));
+    let automation_domain =
+        crate::communications::providers::account_automation_domain(db, tenant_id).await;
     sqlx::query(
         "INSERT INTO outbound_messages
             (id, tenant_id, channel, to_address, subject, body, status, automation_domain)

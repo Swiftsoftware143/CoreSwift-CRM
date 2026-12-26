@@ -702,7 +702,9 @@ pub async fn send_automation_reply(
     body_html: &str,
 ) -> Result<(), String> {
     let config = load_provider_config(db, domain_id, tenant_id).await?;
-    let automation_domain = crate::communications::providers::automation_subdomain(&config.domain);
+    let automation_domain =
+        crate::communications::providers::automation_domain_for(db, tenant_id, &config.domain)
+            .await;
 
     // The plain-text alternative is derived from the customer's HTML body, exactly as the ordinary
     // send does, and the message is recorded on the outbound queue marked as the automation lane so

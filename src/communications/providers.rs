@@ -1801,7 +1801,7 @@ async fn apply_named_sender(
 
     let sending = match lane {
         NamedLane::Domain => base.clone(),
-        NamedLane::AutomationSubdomain => automation_subdomain(&base),
+        NamedLane::AutomationSubdomain => automation_domain_for(db, tenant_id, &base).await,
     };
     // The identity is REPLACED WHOLE: the chosen address and the chosen name. A name that was not
     // chosen is deliberately not filled from the workspace, which would compose a third identity
@@ -1866,6 +1866,130 @@ pub fn automation_subdomain(base_domain: &str) -> String {
         .trim_start_matches('.')
         .trim_end_matches('.');
     format!("mg.{base}")
+}
+
+/// The automation sending domain for a base domain given the host the account CHOSE for its
+/// automation lane (`tenants.settings->'domains'->'automation'->'host'`, set through
+/// GET/PUT /api/mail-compliance/domains/lanes — kanban t_a2ab1697).
+///
+/// A chosen host WINS when it belongs to this base domain (the base itself or a name under it), so
+/// an account that picked `send.acme.com` for `acme.com` has every automation message leave from
+/// that host. No chosen host — or one outside this base, e.g. a campaign whose own From sits on
+/// another of the account's verified domains — keeps the derived `mg.<base>` default.
+pub fn automation_sending_domain(chosen_host: Option<&str>, base_domain: &str) -> String {
+    let base = base_domain
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if let Some(host) = chosen_host {
+        let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !h.is_empty() && h.contains('.') && (h == base || h.ends_with(&format!(".{base}"))) {
+            return h;
+        }
+    }
+    automation_subdomain(&base)
+}
+
+/// The account's CHOSEN automation lane host, if it set one. `None` = the derived `mg.<base>`
+/// default applies. Read on every automation send, so the lane screen's choice and the send path
+/// cannot disagree.
+pub async fn chosen_automation_host(db: &PgPool, tenant_id: Uuid) -> Option<String> {
+    let host: Option<String> = sqlx::query_scalar(
+        "SELECT settings->'domains'->'automation'->>'host' FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .inspect_err(
+        |e| tracing::warn!(tenant = %tenant_id, error = %e, "chosen automation host lookup failed"),
+    )
+    .ok()
+    .flatten();
+    host.map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+}
+
+/// The automation lane's sending domain for a base domain: the account's chosen host when it has
+/// one under this base, else `mg.<base>` (kanban t_a2ab1697).
+pub async fn automation_domain_for(db: &PgPool, tenant_id: Uuid, base_domain: &str) -> String {
+    let chosen = chosen_automation_host(db, tenant_id).await;
+    automation_sending_domain(chosen.as_deref(), base_domain)
+}
+
+/// The automation sending domain for an ACCOUNT: its chosen host when set, else `mg.<main domain>`.
+pub async fn account_automation_domain(db: &PgPool, tenant_id: Uuid) -> Option<String> {
+    let base = account_main_domain(db, tenant_id).await?;
+    Some(automation_domain_for(db, tenant_id, &base).await)
+}
+
+/// The longest of `claimed_domains` that `automation_domain` is or sits under. `None` = no match.
+pub fn automation_base_match(
+    automation_domain: &str,
+    claimed_domains: &[String],
+) -> Option<String> {
+    let dom = automation_domain
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let mut best: Option<String> = None;
+    for d in claimed_domains {
+        let d = d.trim().trim_end_matches('.').to_ascii_lowercase();
+        if d.is_empty() || !(dom == d || dom.ends_with(&format!(".{d}"))) {
+            continue;
+        }
+        match &best {
+            Some(b) if b.len() >= d.len() => {}
+            _ => best = Some(d),
+        }
+    }
+    best
+}
+
+/// The base domain an automation sending domain belongs to: the claimed domain it sits on (longest
+/// match), else the historical `mg.` prefix strip. A CHOSEN host (`send.acme.com`) has no `mg.`
+/// prefix, so the prefix strip alone would hand the credential and reply-to lookups a domain the
+/// account never claimed (kanban t_a2ab1697).
+pub fn automation_base_of(automation_domain: &str, claimed_domains: &[String]) -> String {
+    if let Some(b) = automation_base_match(automation_domain, claimed_domains) {
+        return b;
+    }
+    let dom = automation_domain
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    dom.strip_prefix("mg.").unwrap_or(&dom).to_string()
+}
+
+/// [`automation_base_of`] over the account's claimed domains (read from the DB).
+///
+/// VERIFIED rows decide first (kanban t_a2ab1697): an unverified or failed-check row that happens
+/// to suffix-match must never out-rank the account's real verified base for the longest-match
+/// tie-break, or the credential and reply-to lookups would read the wrong domain. Every row
+/// (verified or not, Mailgun or the account's own relay) is the fallback, so a domain that has not
+/// finished verifying yet still resolves its own `mg.` lane exactly as before.
+pub async fn automation_base_domain(
+    db: &PgPool,
+    tenant_id: Uuid,
+    automation_domain: &str,
+) -> String {
+    let verified: Vec<String> = sqlx::query_scalar(
+        "SELECT domain FROM private_email_domains WHERE tenant_id = $1 AND verified",
+    )
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    if let Some(b) = automation_base_match(automation_domain, &verified) {
+        return b;
+    }
+    let claimed: Vec<String> =
+        sqlx::query_scalar("SELECT domain FROM private_email_domains WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_all(db)
+            .await
+            .unwrap_or_default();
+    automation_base_of(automation_domain, &claimed)
 }
 
 /// The account's MAIN domain: its earliest verified Mailgun `private_email_domains` row. Automation
@@ -2040,10 +2164,9 @@ pub async fn load_automation_delivery_config(
         .flatten()
         .unwrap_or(false);
 
-    let base_domain = automation_domain
-        .strip_prefix("mg.")
-        .unwrap_or(automation_domain)
-        .to_string();
+    // A chosen automation host (`send.acme.com`) carries no `mg.` prefix, so the base is the
+    // claimed domain it sits on, not a prefix strip (kanban t_a2ab1697).
+    let base_domain = automation_base_domain(db, tenant_id, automation_domain).await;
 
     // The automation lane's credential is the account's own Mailgun key: the domain the account
     // already sends its main domain through (the key is account-wide in Mailgun). The BASE domain's
@@ -2620,6 +2743,73 @@ mod tests {
         // The base is a bare DNS name: no scheme, no trailing dot, no surrounding whitespace.
         assert_eq!(automation_subdomain("  acme.com  "), "mg.acme.com");
         assert_eq!(automation_subdomain("acme.com."), "mg.acme.com");
+    }
+
+    /// The account's CHOSEN automation host wins over the derived `mg.<base>`, and the fallback is
+    /// unchanged when nothing was chosen (kanban t_a2ab1697).
+    #[test]
+    fn a_chosen_automation_host_wins_and_unset_falls_back_to_mg() {
+        // David's choice for the ZaarHub workspace: send.zaarhub.com, never mg.zaarhub.com.
+        assert_eq!(
+            automation_sending_domain(Some("send.zaarhub.com"), "zaarhub.com"),
+            "send.zaarhub.com"
+        );
+        // Nothing chosen: the derived default the other live fleet domains send from.
+        assert_eq!(
+            automation_sending_domain(None, "zaarhub.com"),
+            "mg.zaarhub.com"
+        );
+        assert_eq!(
+            automation_sending_domain(None, "swiftsoftware.net"),
+            "mg.swiftsoftware.net"
+        );
+        // A chosen host belongs to ONE base: a campaign whose own From sits on another verified
+        // domain keeps that domain's mg.<base> lane.
+        assert_eq!(
+            automation_sending_domain(Some("send.zaarhub.com"), "xridedrivers.com"),
+            "mg.xridedrivers.com"
+        );
+        // Case, whitespace and trailing dot normalise; a host outside the base is ignored.
+        assert_eq!(
+            automation_sending_domain(Some(" Send.ZaarHub.com. "), "zaarhub.com"),
+            "send.zaarhub.com"
+        );
+        assert_eq!(
+            automation_sending_domain(Some("notzaarhub.com"), "zaarhub.com"),
+            "mg.zaarhub.com"
+        );
+    }
+
+    /// A chosen host's base is the claimed domain it sits on, so the credential and reply-to
+    /// lookups still resolve the account's own domain (kanban t_a2ab1697).
+    #[test]
+    fn the_automation_base_of_a_chosen_host_is_the_claimed_domain_it_sits_on() {
+        let claimed = vec!["zaarhub.com".to_string(), "palmbaypulse.com".to_string()];
+        assert_eq!(
+            automation_base_of("send.zaarhub.com", &claimed),
+            "zaarhub.com"
+        );
+        assert_eq!(
+            automation_base_of("mg.zaarhub.com", &claimed),
+            "zaarhub.com"
+        );
+        assert_eq!(
+            automation_base_of("mg.xridedrivers.com", &claimed),
+            "xridedrivers.com"
+        );
+        assert_eq!(automation_base_of("mg.acme.com", &[]), "acme.com");
+        // Longest claimed match wins: a lane under a claimed subdomain names that subdomain.
+        assert_eq!(
+            automation_base_of(
+                "send.sub.zaarhub.com",
+                &["zaarhub.com".to_string(), "sub.zaarhub.com".to_string()]
+            ),
+            "sub.zaarhub.com"
+        );
+        assert_eq!(
+            automation_base_match("mg.acme.com", &[]),
+            Option::<String>::None
+        );
     }
 
     #[test]

@@ -1860,11 +1860,9 @@ pub async fn preview(
     let campaign_named = camp_from_address.is_some() || camp_from_name.is_some();
     let effective_from = match &camp_from_address {
         Some(a) => a.clone(),
-        None => match crate::communications::providers::account_main_domain(&s.db, tid).await {
-            Some(base) => format!(
-                "noreply@{}",
-                crate::communications::providers::automation_subdomain(&base)
-            ),
+        None => match crate::communications::providers::account_automation_domain(&s.db, tid).await
+        {
+            Some(dom) => format!("noreply@{dom}"),
             None => String::new(),
         },
     };

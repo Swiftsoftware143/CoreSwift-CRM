@@ -496,12 +496,13 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             .as_deref()
             .and_then(crate::sender_identity::address_domain)
         {
-            Some(base) => Some(crate::communications::providers::automation_subdomain(
-                &base,
-            )),
-            None => crate::communications::providers::account_main_domain(db, d.tenant_id)
-                .await
-                .map(|base| crate::communications::providers::automation_subdomain(&base)),
+            Some(base) => Some(
+                crate::communications::providers::automation_domain_for(db, d.tenant_id, &base)
+                    .await,
+            ),
+            None => {
+                crate::communications::providers::account_automation_domain(db, d.tenant_id).await
+            }
         };
 
         let msg_id = Uuid::new_v4();

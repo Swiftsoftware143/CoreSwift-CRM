@@ -575,9 +575,10 @@ async fn exec_send_email(
     // the account's `mg.<domain>` subdomain, never the main domain a human's replies arrive on
     // (kanban t_044d5d62).
     let msg_id = Uuid::new_v4();
-    let automation_domain = crate::communications::providers::account_main_domain(db, tenant_id)
-        .await
-        .map(|base| crate::communications::providers::automation_subdomain(&base));
+    // The account's chosen automation host when it has one, else `mg.<its main domain>`
+    // (kanban t_a2ab1697).
+    let automation_domain =
+        crate::communications::providers::account_automation_domain(db, tenant_id).await;
     let contact_id = if entity_type == "contact" {
         Some(entity_id)
     } else {

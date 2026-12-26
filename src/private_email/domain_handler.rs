@@ -365,7 +365,14 @@ pub async fn readiness(
         .map(|r| r.domain.clone())
         .collect();
 
-    let automation_domain = main.as_ref().map(|d| format!("mg.{d}"));
+    // The lane the account actually sends automation mail from: its chosen host when set, else
+    // `mg.<main domain>` (kanban t_a2ab1697).
+    let automation_domain = match main.as_ref() {
+        Some(d) => Some(
+            crate::communications::providers::automation_domain_for(&state.db, account_id, d).await,
+        ),
+        None => None,
+    };
     // ONE decision, from the pure helper below and proved by its unit tests: each lane's `ready`, the
     // credential that carries inbound, and the lanes blocked right now cannot drift apart.
     let state = lane_state(main.is_some(), keyed_and_usable, platform_token);
