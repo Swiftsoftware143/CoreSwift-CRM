@@ -931,6 +931,11 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/templates/categories/:id",
     "/api/v1/templates/:id",
     "/api/v1/templates/:id/install",
+    // The library's newer doors (kanban t_bed661fe): one template read with its merge fields,
+    // clone an editable copy, and add the seeded packs a workspace is missing. Same credential
+    // layer and the same handlers the console calls; no route here activates or sends.
+    "/api/v1/templates/:id/clone",
+    "/api/v1/templates/catalogue/refresh",
     "/api/v1/playbooks",
     "/api/v1/playbooks/:id",
     "/api/v1/playbooks/:id/versions",
@@ -1004,6 +1009,7 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
+    ("GET", "/api/v1/templates/:id"),
     ("GET", "/api/v1/playbooks"),
     ("GET", "/api/v1/playbooks/:id"),
     ("GET", "/api/v1/sequence-events"),
@@ -2644,19 +2650,24 @@ mod tests {
     /// agency → CoreSwift client sync pushes a client's business to): `POST /api/external/companies`
     /// on the external router, on `API_KEY_ROUTES` (a write arm: `read_only` keys are refused by the
     /// role check). It creates no contact — that half stays on `POST /api/external/contacts`.
-    /// Re-measured from the router: 821 mounted `.route(..)` calls / 797 on `/api**`
-    /// (821 = 797 /api + the 24 root-level mounts).
+    /// +2 mounts on `/api**` (2026-12-26, kanban t_bed661fe — the template library's newer doors):
+    /// `POST /api/v1/templates/:id/clone` and `POST /api/v1/templates/catalogue/refresh`, both on
+    /// `API_KEY_ROUTES` as write arms (a `read_only` key is refused them). The single-template read
+    /// joined the EXISTING `GET /api/v1/templates/:id` route (no new mount) and is on
+    /// `READ_ONLY_KEY_ROUTES`. Neither activates a campaign nor sends.
+    /// Re-measured from the router: 823 mounted `.route(..)` calls / 799 on `/api**`
+    /// (823 = 799 /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            821,
+            823,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 797,
+            api, 799,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
