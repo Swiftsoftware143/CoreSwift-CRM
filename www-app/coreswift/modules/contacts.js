@@ -170,6 +170,11 @@ async function editContact(id) {
       '<p style="margin:0;color:var(--text-secondary)">Purchases could not be loaded: ' + escapeHtml(e.message || e) + '</p></div>';
   }
   showModal('Contact',
+    // The ledger goes FIRST on the card (kanban t_c3f1344f): opening a contact should show what they
+    // have bought, whether a subscription is active and how long they have been a customer before
+    // the editable fields below — a block at the very bottom of a long form is hidden until scrolled.
+    purchasesHtml +
+    '<div style="margin:14px 0 4px;border-top:1px solid rgba(128,128,128,.25)"></div>' +
     '<div class="form-group"><label>First name *</label><input type="text" id="ctEditFirst" value="' + escapeHtmlAttr(c.first_name || '') + '"></div>' +
     '<div class="form-group"><label>Last name *</label><input type="text" id="ctEditLast" value="' + escapeHtmlAttr(c.last_name || '') + '"></div>' +
     // Title sits directly under the name, before phone and email.
@@ -189,7 +194,7 @@ async function editContact(id) {
       '<div style="display:flex;gap:8px">' +
         '<input type="text" id="ctNewFieldLabel" placeholder="Field name, e.g. Sponsor tier" style="flex:1">' +
         '<button class="btn btn-secondary btn-sm" onclick="addContactField()">Add a field</button>' +
-      '</div></div>' + purchasesHtml,
+      '</div></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-danger btn-sm" data-ops="contact-delete-from-editor" onclick="deleteContactFromEditor()">Delete</button>' +
     '<button class="btn btn-primary btn-sm" data-ops="contact-update" onclick="saveContactEdit()">Save</button>');
