@@ -511,6 +511,35 @@ pub async fn fire_list_trigger(
         if let Some(lid_str) = rule.trigger_config.get("list_id").and_then(|v| v.as_str()) {
             if let Ok(conf_lid) = Uuid::parse_str(lid_str) {
                 if conf_lid == list_id {
+                    // PER-LIST NEWSLETTER OPT-OUT (kanban t_a332b4b2): an address that left THIS
+                    // newsletter list is not queued onto its automations again — a dynamic refresh
+                    // or a re-add must not re-mail them. Subscribing through the public door clears
+                    // the opt-out first, so a genuine re-subscribe still gets its welcome.
+                    if trigger_type == "ListAdded" {
+                        let address = sqlx::query_scalar::<_, Option<String>>(
+                            "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
+                        )
+                        .bind(contact_id)
+                        .bind(tenant_id)
+                        .fetch_optional(db)
+                        .await
+                        .ok()
+                        .flatten()
+                        .flatten();
+                        if let Some(address) = address {
+                            if crate::newsletter_public::list_opted_out(
+                                db, tenant_id, list_id, &address,
+                            )
+                            .await
+                            {
+                                tracing::info!(
+                                    rule = %rule.id, contact = %contact_id,
+                                    "list automation skipped: address opted out of this newsletter list"
+                                );
+                                continue;
+                            }
+                        }
+                    }
                     // A WELCOME TEXT'S TWO GATES, BEFORE ANYTHING IS QUEUED (David, 2026-12-11).
                     // A phone number alone is not consent (TCPA), and a 60-second welcome that
                     // lands at 23:40 must wait for the contact's morning — visible on the schedule,

@@ -331,6 +331,30 @@ async fn resolve(s: &AppState, t: Uuid, a: &Audience) -> Result<Resolved, AppErr
         }
     }
 
+    // PER-LIST NEWSLETTER OPT-OUTS (kanban t_a332b4b2): a reader who left ONE city newsletter is
+    // suppressed for THAT newsletter's audience only — the other cities and every other list still
+    // reach them. The opt-out rows are keyed on the list, so the audience has to name one: either
+    // the audience's own list, or the newsletter list its tag belongs to.
+    let mut newsletter_list_ids: Vec<Uuid> = Vec::new();
+    if let Some(lid) = a.list_id {
+        newsletter_list_ids.push(lid);
+    }
+    if let Some(tid) = tag_id {
+        let mapped: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT n.list_id FROM newsletter_public_lists n
+               JOIN tags t ON t.tenant_id = n.tenant_id AND lower(t.name) = lower(n.tag_name)
+              WHERE n.tenant_id = $1 AND t.id = $2",
+        )
+        .bind(t)
+        .bind(tid)
+        .fetch_all(&s.db)
+        .await
+        .unwrap_or_default();
+        newsletter_list_ids.extend(mapped);
+    }
+    let opted_out =
+        crate::newsletter_public::list_opt_out_addresses(&s.db, t, &newsletter_list_ids).await;
+
     // The suppression list, read through the ONE compliance module: the reason a person opted out is what
     // the operator needs to see, not a bare count.
     let mut recipients = Vec::with_capacity(unique.len());
@@ -345,6 +369,11 @@ async fn resolve(s: &AppState, t: Uuid, a: &Audience) -> Result<Resolved, AppErr
         }
     });
     for (id, email) in unique {
+        // Left THIS newsletter list: not mailed for this audience, with the reason named.
+        if opted_out.contains(&email.trim().to_ascii_lowercase()) {
+            suppressed.push((email, "unsubscribed from this newsletter list".to_string()));
+            continue;
+        }
         // THE CLASS MATTERS: a broadcast is a campaign, and only the stoppable classes are refused. A
         // transaction receipt is not blocked by a marketing opt-out, and this must not pretend otherwise.
         match crate::mail_compliance::suppression(&s.db, t, &email, "campaign").await {

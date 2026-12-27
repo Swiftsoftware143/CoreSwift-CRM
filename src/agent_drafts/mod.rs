@@ -625,6 +625,9 @@ async fn resolve_recipients(
              JOIN contacts c ON c.id = m.contact_id AND c.tenant_id = m.tenant_id
              WHERE m.list_id = $1 AND m.tenant_id = $2 AND c.email IS NOT NULL
                AND position('@' in c.email) > 0
+               AND NOT EXISTS (SELECT 1 FROM newsletter_list_opt_outs o
+                                WHERE o.tenant_id = m.tenant_id AND o.list_id = m.list_id
+                                  AND o.address = lower(btrim(c.email)))
              ORDER BY c.created_at LIMIT $3",
         )
         .bind(list)

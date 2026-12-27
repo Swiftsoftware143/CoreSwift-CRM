@@ -686,6 +686,11 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // 409 for a suppressed/unsubscribed address, 429 past its own per-IP bucket, and is idempotent.
     "/api/public/newsletter/:token",
     "/api/public/newsletter/:token/subscribe",
+    // The per-list opt-out lookup (kanban t_a332b4b2): carries the same public token as the
+    // subscribe door and answers which city newsletters ONE email address is on, so the page can
+    // show a checkbox per list. Anonymous for the same reason — the reader has no session — and
+    // rate-limited by `newsletter_rate_limit_middleware` like its sibling arms.
+    "/api/public/newsletter/:token/subscriptions",
     "/api/public/newsletter/:token/unsubscribe",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
     // provider has no session; the HMAC signature over timestamp+token is the credential, verified
@@ -1786,7 +1791,7 @@ mod tests {
             func: "public_router",
         },
         // The public newsletter subscribe door (kanban t_b6748c6a): one nested router with the
-        // three anonymous JSON arms; its hosted page is a root-level route in `main.rs`.
+        // four anonymous JSON arms; its hosted page is a root-level route in `main.rs`.
         Nest {
             prefix: "/api/public/newsletter",
             src: include_str!("../newsletter_public.rs"),
@@ -2663,17 +2668,22 @@ mod tests {
     /// +1 mount on `/api**` (2026-12-26, kanban t_e9ff3e4f — the Link types card): `PATCH /api/tracked-links/catalog/:slug`
     /// on the authenticated tracked-links router (no allowlist entry needed). Re-measured from the router:
     /// 827 mounted `.route(..)` calls / 803 on `/api**` (827 = 803 /api + the 24 root-level mounts).
+    /// +1 mount on `/api**` (2026-12-27, kanban t_a332b4b2 — per-list newsletter opt-out):
+    /// `POST /api/public/newsletter/:token/subscriptions` on the `newsletter_public::public_router`
+    /// nest, on the public allowlist like its three sibling arms (same public token, same rate
+    /// limiter). Re-measured from the router: 828 mounted `.route(..)` calls / 804 on `/api**`
+    /// (828 = 804 /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            827,
+            828,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 803,
+            api, 804,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

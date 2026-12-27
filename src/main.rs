@@ -1914,7 +1914,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // THE PUBLIC NEWSLETTER DOOR (kanban t_b6748c6a): one hosted page per list at
         // /s/subscribe/:token (root-level, like the support portal: anonymous by definition) and
-        // the JSON arms at /api/public/newsletter/:token[/subscribe|/unsubscribe], named in
+        // the JSON arms at /api/public/newsletter/:token[/subscribe|/subscriptions|/unsubscribe], named in
         // `auth::route_policy::PUBLIC_ROUTES`. The token resolves the workspace, its existing
         // "<City> - Subscribers" list and its existing city newsletter tag; the nest carries the
         // body deadline and its own tight per-IP bucket.
