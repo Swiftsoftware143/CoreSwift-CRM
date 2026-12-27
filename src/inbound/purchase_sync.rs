@@ -76,6 +76,16 @@ pub struct PurchaseRequest {
     pub metadata: Option<Value>,
     #[serde(default)]
     pub occurred_at: Option<String>,
+    /// The seller's own product code (a directory SKU). Presence — or a mapping for
+    /// (source_app, sku-or-product) — is what turns a delivery into a `purchases` ledger row.
+    #[serde(default)]
+    pub sku: Option<String>,
+    /// one_off|monthly|quarterly|yearly. Validated; a wrong value answers 400 naming the set.
+    #[serde(default)]
+    pub interval: Option<String>,
+    /// The paid amount in cents (>= 0). Absent → the mapped product's price (or 0 when unmapped).
+    #[serde(default)]
+    pub amount_cents: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +116,12 @@ pub struct PurchaseSync {
     pub duplicate: bool,
     pub tag: String,
     pub tag_applied: bool,
+    /// True when THIS delivery wrote a `purchases` ledger row (a replay's idempotent no-op is false).
+    pub purchase_recorded: bool,
+    /// The `purchases.id` this delivery inserted, when it did.
+    pub ledger_purchase_id: Option<Uuid>,
+    /// True when the ledger row was resolved through an admin-edited product mapping.
+    pub product_mapped: bool,
 }
 
 impl PurchaseSync {
@@ -119,6 +135,9 @@ impl PurchaseSync {
             "duplicate_delivery": self.duplicate,
             "tag": self.tag,
             "tag_applied": self.tag_applied,
+            "purchase_recorded": self.purchase_recorded,
+            "ledger_purchase_id": self.ledger_purchase_id.map(|id| id.to_string()),
+            "product_mapped": self.product_mapped,
         })
     }
 }
@@ -265,14 +284,42 @@ pub async fn sync_purchase(
             "purchase_id: is required — it is what makes a provider retry a no-op".into(),
         ));
     }
+    let source_app_raw = req.source_app.trim().to_string();
     let source_app = {
-        let s = req.source_app.trim().to_lowercase();
+        let s = source_app_raw.to_lowercase();
         if s.is_empty() {
             "unknown".to_string()
         } else {
             s
         }
     };
+
+    // The directory ledger fields (migration 323), validated up front so a bad value is a 400
+    // BEFORE any contact is touched.
+    let request_interval = match req
+        .interval
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(v) => {
+            let lower = v.to_ascii_lowercase();
+            if !["one_off", "monthly", "quarterly", "yearly"].contains(&lower.as_str()) {
+                return Err(AppError::BadRequest(format!(
+                    "interval: must be one of one_off, monthly, quarterly, yearly — got '{v}'"
+                )));
+            }
+            Some(lower)
+        }
+        None => None,
+    };
+    if let Some(amount) = req.amount_cents {
+        if amount < 0 {
+            return Err(AppError::BadRequest(
+                "amount_cents: cannot be negative".into(),
+            ));
+        }
+    }
 
     // 4 ── The buyer's name: split pair, else a single name, else the email's local part. The
     // contacts columns are NOT NULL, so the fallbacks are structural, not cosmetic.
@@ -389,15 +436,44 @@ pub async fn sync_purchase(
 
     if claimed.is_none() {
         // This purchase id is already on the card. A provider retry earns a 200 and writes nothing:
-        // no contact change, no tag, no audit line.
+        // no contact change, no tag, no audit line. The ledger write below is itself idempotent and
+        // runs on BOTH arms, so a replay cannot double-count and a first delivery whose ledger write
+        // raced is covered.
+        let ledger = write_directory_purchase(
+            db,
+            tenant_id,
+            contact_id,
+            &source_app_raw,
+            req,
+            &purchase_id,
+            request_interval.as_deref(),
+        )
+        .await;
         return Ok(PurchaseSync {
             contact_id,
             created_new,
             duplicate: true,
             tag,
             tag_applied: false,
+            purchase_recorded: ledger.recorded,
+            ledger_purchase_id: ledger.ledger_purchase_id,
+            product_mapped: ledger.product_mapped,
         });
     }
+
+    // 6.5 ── THE DIRECTORY LEDGER WRITE (migration 323). Idempotent on the partial unique index
+    // (tenant_id, source, external_ref); best-effort so a ledger failure cannot unseat the contact
+    // sync that already succeeded.
+    let ledger = write_directory_purchase(
+        db,
+        tenant_id,
+        contact_id,
+        &source_app_raw,
+        req,
+        &purchase_id,
+        request_interval.as_deref(),
+    )
+    .await;
 
     // 7 ── The tag. Get-or-create by NAME (the `<Product> Customer` vocabulary already exists in the
     // owner workspace, and a first-ever product name must still work), then assign idempotently.
@@ -523,6 +599,170 @@ pub async fn sync_purchase(
         duplicate: false,
         tag,
         tag_applied,
+        purchase_recorded: ledger.recorded,
+        ledger_purchase_id: ledger.ledger_purchase_id,
+        product_mapped: ledger.product_mapped,
+    })
+}
+
+/// The outcome of the directory-ledger write (migration 323), `Copy` so both the duplicate and the
+/// processed arm of `sync_purchase` can report it without moving fields out of the shared value.
+#[derive(Debug, Clone, Copy)]
+struct LedgerWrite {
+    recorded: bool,
+    ledger_purchase_id: Option<Uuid>,
+    product_mapped: bool,
+}
+
+/// Write ONE `purchases` ledger row for a directory delivery, resolved through the admin-edited
+/// product mapping when one exists. Idempotent on the partial unique index
+/// `(tenant_id, source, external_ref) WHERE external_ref IS NOT NULL` — a provider retry is a no-op.
+///
+/// BEST-EFFORT: a failure here must never turn the contact sync (which already succeeded) into a
+/// 500, so every error is logged and reported back as `recorded: false`.
+async fn write_directory_purchase(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    source_app_raw: &str,
+    req: &PurchaseRequest,
+    purchase_id: &str,
+    request_interval: Option<&str>,
+) -> LedgerWrite {
+    match write_directory_purchase_inner(
+        db,
+        tenant_id,
+        contact_id,
+        source_app_raw,
+        req,
+        purchase_id,
+        request_interval,
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                tenant = %tenant_id,
+                contact = %contact_id,
+                purchase_id = %purchase_id,
+                "directory purchase ledger write failed; contact sync still succeeded"
+            );
+            LedgerWrite {
+                recorded: false,
+                ledger_purchase_id: None,
+                product_mapped: false,
+            }
+        }
+    }
+}
+
+async fn write_directory_purchase_inner(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    source_app_raw: &str,
+    req: &PurchaseRequest,
+    purchase_id: &str,
+    request_interval: Option<&str>,
+) -> Result<LedgerWrite, AppError> {
+    // The lookup key: the SKU when present, else the seller's product label.
+    let sku = req.sku.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let key = sku
+        .map(str::to_string)
+        .unwrap_or_else(|| req.product.trim().to_string());
+
+    // Mapping lookup, tenant-scoped, joined to the SAME tenant's product.
+    let mapping: Option<(Uuid, String, String, i64, String)> = sqlx::query_as(
+        "SELECT pm.product_id, p.name, p.interval, p.price_cents, p.currency
+           FROM product_mappings pm
+           JOIN products p ON p.id = pm.product_id AND p.tenant_id = pm.tenant_id
+          WHERE pm.tenant_id = $1 AND lower(pm.source_app) = lower($2)
+            AND lower(pm.source_sku) = lower($3)",
+    )
+    .bind(tenant_id)
+    .bind(source_app_raw)
+    .bind(&key)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?;
+
+    // No SKU and no mapping = a caller that predates the ledger (tag-only sync); write nothing.
+    if sku.is_none() && mapping.is_none() {
+        return Ok(LedgerWrite {
+            recorded: false,
+            ledger_purchase_id: None,
+            product_mapped: false,
+        });
+    }
+
+    let product_mapped = mapping.is_some();
+    let (product_id, product_name, interval, amount_cents, currency) = match &mapping {
+        Some((pid, pname, pinterval, pprice, pcurrency)) => (
+            Some(*pid),
+            pname.clone(),
+            request_interval
+                .map(str::to_string)
+                .unwrap_or_else(|| pinterval.clone()),
+            req.amount_cents.unwrap_or(*pprice),
+            pcurrency.clone(),
+        ),
+        None => (
+            None,
+            req.product.trim().to_string(),
+            request_interval
+                .map(str::to_string)
+                .unwrap_or_else(|| "one_off".to_string()),
+            req.amount_cents.unwrap_or(0),
+            "USD".to_string(),
+        ),
+    };
+
+    let source = match source_app_raw.to_ascii_lowercase().as_str() {
+        "directory" | "multi-directory" | "multidirectory" | "zaarhub" => "directory",
+        _ => "integration",
+    };
+
+    let paid_at = req
+        .occurred_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .and_then(|s| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|d| d.with_timezone(&chrono::Utc))
+        });
+
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO purchases
+            (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
+             interval, source, source_app, sku, external_ref, paid_at)
+         VALUES ($1,$2,$3,$4,$5,$6,'paid',$7,$8,$9,$10,$11,$12,COALESCE($13, now()))
+         ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL DO NOTHING
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .bind(product_id)
+    .bind(&product_name)
+    .bind(amount_cents)
+    .bind(&currency)
+    .bind(&interval)
+    .bind(source)
+    .bind(source_app_raw)
+    .bind(req.sku.as_deref())
+    .bind(purchase_id)
+    .bind(paid_at)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?;
+
+    Ok(LedgerWrite {
+        recorded: inserted.is_some(),
+        ledger_purchase_id: inserted,
+        product_mapped,
     })
 }
 
@@ -587,6 +827,9 @@ pub async fn record_plan_purchase(
         },
         metadata: Some(json!({ "plan": plan_name })),
         occurred_at: Some(chrono::Utc::now().to_rfc3339()),
+        sku: None,
+        interval: None,
+        amount_cents: None,
     };
     sync_purchase(db, buyer_tenant, &req).await
 }

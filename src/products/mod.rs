@@ -16,7 +16,8 @@ use axum::{
     response::IntoResponse,
     Extension, Json,
 };
-use serde::Deserialize;
+use chrono::{Datelike, Months};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -48,6 +49,17 @@ pub fn router(state: crate::AppState) -> axum::Router<crate::AppState> {
         .route(
             "/:id",
             axum::routing::patch(update_product).delete(delete_product),
+        )
+        // The admin-editable SKU→product map (migration 323): a directory seller's (source_app,
+        // source_sku) resolves to this workspace's own product. Static `/mappings` wins over `/:id`
+        // in axum's matcher (verified live below).
+        .route(
+            "/mappings",
+            axum::routing::get(list_mappings).post(create_mapping),
+        )
+        .route(
+            "/mappings/:id",
+            axum::routing::patch(update_mapping).delete(delete_mapping),
         )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -218,6 +230,416 @@ async fn delete_product(
     Ok(Json(json!({ "ok": true, "retired": true })))
 }
 
+// ── PRODUCT MAPPINGS (migration 323) ────────────────────────────────────────────────────────
+// The admin-editable map from a directory seller's (source_app, source_sku) to this workspace's
+// own product. A directory purchase the webhook could not resolve to a product is recorded with
+// product_id NULL and reappears here under `unmapped`; POST/PATCH backfills those rows in place.
+
+#[derive(Debug, Deserialize)]
+pub struct MappingBody {
+    #[serde(default)]
+    pub source_app: Option<String>,
+    #[serde(default)]
+    pub source_sku: Option<String>,
+    #[serde(default)]
+    pub product_id: Option<Uuid>,
+}
+
+/// The JSON shape every mapping endpoint answers with (the mapping joined to its product).
+#[allow(clippy::too_many_arguments)]
+fn mapping_json(
+    id: Uuid,
+    source_app: &str,
+    source_sku: &str,
+    product_id: Uuid,
+    product_name: &str,
+    product_interval: &str,
+    product_price_cents: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    json!({
+        "id": id,
+        "source_app": source_app,
+        "source_sku": source_sku,
+        "product_id": product_id,
+        "product_name": product_name,
+        "product_interval": product_interval,
+        "product_price_cents": product_price_cents,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    })
+}
+
+/// A workspace's product, or a 404 sentence — the tenant-scoped lookup every mapping writer uses so
+/// a cross-tenant product id can never resolve to another tenant's row.
+async fn product_of_tenant(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    product_id: Uuid,
+) -> Result<(String, String, i64)> {
+    let row: Option<(String, String, i64)> = sqlx::query_as(
+        "SELECT name, interval, price_cents FROM products WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(product_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?;
+    row.ok_or_else(|| AppError::NotFound("no such product on this account".into()))
+}
+
+/// Re-point this tenant's still-unmapped purchases at `product` by matching the mapping's key.
+/// Never touches amount_cents; only sets interval when the product is recurring.
+async fn backfill_mapping(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    source_app: &str,
+    source_sku: &str,
+    product_id: Uuid,
+    product_name: &str,
+    product_interval: &str,
+) -> Result<i64> {
+    let updated = sqlx::query(
+        "UPDATE purchases SET
+            product_id = $1,
+            product_name = $2,
+            interval = CASE WHEN $3 <> 'one_off' THEN $3 ELSE interval END,
+            updated_at = now()
+          WHERE tenant_id = $4 AND product_id IS NULL
+            AND lower(source_app) = lower($5)
+            AND lower(sku) = lower($6)",
+    )
+    .bind(product_id)
+    .bind(product_name)
+    .bind(product_interval)
+    .bind(tenant_id)
+    .bind(source_app)
+    .bind(source_sku)
+    .execute(db)
+    .await
+    .map_err(AppError::Database)?;
+    Ok(updated.rows_affected() as i64)
+}
+
+async fn list_mappings(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        Uuid,
+        String,
+        String,
+        i64,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT pm.id, pm.source_app, pm.source_sku, p.id, p.name, p.interval, p.price_cents,
+                pm.created_at, pm.updated_at
+           FROM product_mappings pm
+           JOIN products p ON p.id = pm.product_id AND p.tenant_id = pm.tenant_id
+          WHERE pm.tenant_id = $1
+          ORDER BY pm.created_at DESC",
+    )
+    .bind(tenant_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let mappings: Vec<Value> = rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                source_app,
+                source_sku,
+                pid,
+                pname,
+                pinterval,
+                pprice,
+                created_at,
+                updated_at,
+            )| {
+                mapping_json(
+                    id,
+                    &source_app,
+                    &source_sku,
+                    pid,
+                    &pname,
+                    &pinterval,
+                    pprice,
+                    created_at,
+                    updated_at,
+                )
+            },
+        )
+        .collect();
+
+    // What a seller sent that no mapping resolves yet — the admin maps it and the rows backfill.
+    let unmapped: Vec<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT p.source_app, p.sku,
+                (SELECT p2.product_name FROM purchases p2
+                  WHERE p2.tenant_id = p.tenant_id AND p2.product_id IS NULL
+                    AND p2.source_app IS NOT DISTINCT FROM p.source_app
+                    AND p2.sku IS NOT DISTINCT FROM p.sku
+                  ORDER BY p2.created_at DESC LIMIT 1),
+                COUNT(*),
+                MIN(p.created_at), MAX(p.created_at)
+           FROM purchases p
+          WHERE p.tenant_id = $1 AND p.product_id IS NULL
+            AND (p.sku IS NOT NULL OR p.source_app IS NOT NULL)
+          GROUP BY p.source_app, p.sku
+          ORDER BY MAX(p.created_at) DESC",
+    )
+    .bind(tenant_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let unmapped: Vec<Value> = unmapped
+        .into_iter()
+        .map(
+            |(source_app, source_sku, product_label, purchases, first_at, last_at)| {
+                json!({
+                    "source_app": source_app,
+                    "source_sku": source_sku,
+                    "product_label": product_label,
+                    "purchases": purchases,
+                    "first_at": first_at,
+                    "last_at": last_at,
+                })
+            },
+        )
+        .collect();
+
+    Ok(Json(json!({ "mappings": mappings, "unmapped": unmapped })))
+}
+
+async fn create_mapping(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Json(b): Json<MappingBody>,
+) -> Result<impl IntoResponse> {
+    let tenant_id = tenant_of(&c)?;
+    let source_app = b
+        .source_app
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::BadRequest("source_app: is required".into()))?
+        .to_string();
+    let source_sku = b
+        .source_sku
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::BadRequest("source_sku: is required".into()))?
+        .to_string();
+    let product_id = b
+        .product_id
+        .ok_or_else(|| AppError::BadRequest("product_id: is required".into()))?;
+
+    let (product_name, product_interval, product_price_cents) =
+        product_of_tenant(&state.db, tenant_id, product_id).await?;
+
+    // 409 (not a silent overwrite): the same (source_app, source_sku) is already mapped here.
+    let existing: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM product_mappings
+          WHERE tenant_id = $1 AND lower(source_app) = lower($2) AND lower(source_sku) = lower($3)",
+    )
+    .bind(tenant_id)
+    .bind(&source_app)
+    .bind(&source_sku)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    if existing.is_some() {
+        return Err(AppError::Conflict(format!(
+            "a mapping for source_app '{source_app}' and source_sku '{source_sku}' already exists on this account"
+        )));
+    }
+
+    let (id, created_at, updated_at): (
+        Uuid,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+    ) = sqlx::query_as(
+        "INSERT INTO product_mappings (tenant_id, source_app, source_sku, product_id)
+         VALUES ($1, $2, $3, $4) RETURNING id, created_at, updated_at",
+    )
+    .bind(tenant_id)
+    .bind(&source_app)
+    .bind(&source_sku)
+    .bind(product_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    let backfilled = backfill_mapping(
+        &state.db,
+        tenant_id,
+        &source_app,
+        &source_sku,
+        product_id,
+        &product_name,
+        &product_interval,
+    )
+    .await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "mapping": mapping_json(
+                id,
+                &source_app,
+                &source_sku,
+                product_id,
+                &product_name,
+                &product_interval,
+                product_price_cents,
+                created_at,
+                updated_at,
+            ),
+            "backfilled": backfilled,
+        })),
+    ))
+}
+
+async fn update_mapping(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(b): Json<MappingBody>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    let existing: Option<(String, String, Uuid)> = sqlx::query_as(
+        "SELECT source_app, source_sku, product_id FROM product_mappings WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let Some((cur_app, cur_sku, cur_product)) = existing else {
+        return Err(AppError::NotFound("no such mapping on this account".into()));
+    };
+
+    let source_app = match b
+        .source_app
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(v) => v.to_string(),
+        None => cur_app,
+    };
+    let source_sku = match b
+        .source_sku
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(v) => v.to_string(),
+        None => cur_sku,
+    };
+    let product_id = b.product_id.unwrap_or(cur_product);
+
+    let (product_name, product_interval, product_price_cents) =
+        product_of_tenant(&state.db, tenant_id, product_id).await?;
+
+    // If the key changed, the new key must not collide with a DIFFERENT mapping.
+    let collided: Option<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM product_mappings
+          WHERE tenant_id = $1 AND lower(source_app) = lower($2) AND lower(source_sku) = lower($3)
+            AND id <> $4",
+    )
+    .bind(tenant_id)
+    .bind(&source_app)
+    .bind(&source_sku)
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    if collided.is_some() {
+        return Err(AppError::Conflict(format!(
+            "a mapping for source_app '{source_app}' and source_sku '{source_sku}' already exists on this account"
+        )));
+    }
+
+    let (created_at, updated_at): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
+        sqlx::query_as(
+            "UPDATE product_mappings
+                SET source_app = $3, source_sku = $4, product_id = $5, updated_at = now()
+              WHERE id = $1 AND tenant_id = $2
+              RETURNING created_at, updated_at",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .bind(&source_app)
+        .bind(&source_sku)
+        .bind(product_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(AppError::Database)?;
+
+    let backfilled = backfill_mapping(
+        &state.db,
+        tenant_id,
+        &source_app,
+        &source_sku,
+        product_id,
+        &product_name,
+        &product_interval,
+    )
+    .await?;
+
+    Ok(Json(json!({
+        "mapping": mapping_json(
+            id,
+            &source_app,
+            &source_sku,
+            product_id,
+            &product_name,
+            &product_interval,
+            product_price_cents,
+            created_at,
+            updated_at,
+        ),
+        "backfilled": backfilled,
+    })))
+}
+
+async fn delete_mapping(
+    State(state): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let tenant_id = tenant_of(&c)?;
+    // Deletes the mapping ONLY; existing purchases keep their product_id/name (a deletion must not
+    // rewrite history).
+    let row: Option<(Uuid,)> = sqlx::query_as(
+        "DELETE FROM product_mappings WHERE id = $1 AND tenant_id = $2 RETURNING id",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    if row.is_none() {
+        return Err(AppError::NotFound("no such mapping on this account".into()));
+    }
+    Ok(Json(json!({ "ok": true, "deleted": true })))
+}
+
 pub async fn list_purchases(
     State(state): State<crate::AppState>,
     Extension(c): Extension<Claims>,
@@ -232,8 +654,15 @@ pub async fn list_purchases(
         String,
         String,
         Option<chrono::DateTime<chrono::Utc>>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+        Option<String>,
     )> = sqlx::query_as(
-        "SELECT id, product_name, amount_cents, currency, status, interval, paid_at
+        "SELECT id, product_name, amount_cents, currency, status, interval, paid_at,
+                source, source_app, sku, external_ref, created_at, note
            FROM purchases WHERE tenant_id = $1 AND contact_id = $2
           ORDER BY created_at DESC",
     )
@@ -245,15 +674,169 @@ pub async fn list_purchases(
     let items: Vec<Value> = rows
         .into_iter()
         .map(
-            |(id, product_name, amount_cents, currency, status, interval, paid_at)| {
+            |(
+                id,
+                product_name,
+                amount_cents,
+                currency,
+                status,
+                interval,
+                paid_at,
+                source,
+                source_app,
+                sku,
+                external_ref,
+                created_at,
+                note,
+            )| {
                 json!({
                     "id": id, "product_name": product_name, "amount_cents": amount_cents,
-                    "currency": currency, "status": status, "interval": interval, "paid_at": paid_at
+                    "currency": currency, "status": status, "interval": interval, "paid_at": paid_at,
+                    "source": source, "source_app": source_app, "sku": sku,
+                    "external_ref": external_ref, "created_at": created_at, "note": note,
                 })
             },
         )
         .collect();
-    Ok(Json(json!({ "purchases": items })))
+    let summary = purchases_summary(&state.db, tenant_id, contact_id).await?;
+    Ok(Json(json!({ "purchases": items, "summary": summary })))
+}
+
+/// The active (not yet elapsed) subscription on a contact, or `None`.
+#[derive(Debug, Serialize)]
+pub struct ActiveSubscription {
+    pub product_name: String,
+    pub interval: String,
+    pub amount_cents: i64,
+    pub currency: String,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub renews_on: chrono::DateTime<chrono::Utc>,
+}
+
+/// What a contact's `purchases` rows add up to, computed — never stored. Reusable by phase 2 / MCP.
+#[derive(Debug, Serialize)]
+pub struct PurchasesSummary {
+    pub purchases_count: i64,
+    pub paid_count: i64,
+    pub lifetime_cents: i64,
+    pub refunded_cents: i64,
+    pub first_purchase_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_purchase_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub tenure_months: i64,
+    pub months_active: i64,
+    pub active_subscription: Option<ActiveSubscription>,
+}
+
+/// Sum a contact's purchases into the summary shape the read model answers with. Tenure is whole
+/// calendar months since the FIRST paid purchase; `months_active` counts distinct UTC YYYY-MM months
+/// with at least one paid purchase; `active_subscription` is the newest recurring paid row whose
+/// period has not yet elapsed (period end = COALESCE(paid_at, created_at) + interval).
+pub async fn purchases_summary(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+) -> Result<PurchasesSummary> {
+    let rows: Vec<(
+        String,
+        String,
+        i64,
+        String,
+        String,
+        Option<chrono::DateTime<chrono::Utc>>,
+        chrono::DateTime<chrono::Utc>,
+    )> = sqlx::query_as(
+        "SELECT product_name, interval, amount_cents, currency, status, paid_at, created_at
+           FROM purchases WHERE tenant_id = $1 AND contact_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(db)
+    .await
+    .map_err(AppError::Database)?;
+
+    let now = chrono::Utc::now();
+    let purchases_count = rows.len() as i64;
+    let mut paid_count = 0i64;
+    let mut lifetime_cents = 0i64;
+    let mut refunded_cents = 0i64;
+    let mut first_purchase_at: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut last_purchase_at: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut active_months: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut active_subscription: Option<ActiveSubscription> = None;
+
+    for (product_name, interval, amount_cents, currency, status, paid_at, created_at) in &rows {
+        let effective = (*paid_at).unwrap_or(*created_at);
+        match status.as_str() {
+            "paid" => {
+                paid_count += 1;
+                lifetime_cents += *amount_cents;
+                first_purchase_at = Some(match first_purchase_at {
+                    Some(prev) => prev.min(effective),
+                    None => effective,
+                });
+                last_purchase_at = Some(match last_purchase_at {
+                    Some(prev) => prev.max(effective),
+                    None => effective,
+                });
+                active_months.insert(effective.format("%Y-%m").to_string());
+
+                if interval.as_str() != "one_off" {
+                    let months: u32 = match interval.as_str() {
+                        "monthly" => 1,
+                        "quarterly" => 3,
+                        "yearly" => 12,
+                        _ => 0,
+                    };
+                    let renews_on = effective
+                        .checked_add_months(Months::new(months))
+                        .unwrap_or(effective);
+                    if renews_on > now {
+                        let is_newest = match &active_subscription {
+                            Some(prev) => effective > prev.started_at,
+                            None => true,
+                        };
+                        if is_newest {
+                            active_subscription = Some(ActiveSubscription {
+                                product_name: product_name.clone(),
+                                interval: interval.clone(),
+                                amount_cents: *amount_cents,
+                                currency: currency.clone(),
+                                started_at: effective,
+                                renews_on,
+                            });
+                        }
+                    }
+                }
+            }
+            "refunded" => refunded_cents += *amount_cents,
+            _ => {}
+        }
+    }
+
+    let tenure_months = first_purchase_at
+        .map(|first| {
+            let months =
+                (now.year() - first.year()) * 12 + (now.month() as i32 - first.month() as i32);
+            let months = if now.day() < first.day() {
+                months - 1
+            } else {
+                months
+            };
+            i64::from(months).max(0)
+        })
+        .unwrap_or(0);
+
+    Ok(PurchasesSummary {
+        purchases_count,
+        paid_count,
+        lifetime_cents,
+        refunded_cents,
+        first_purchase_at,
+        last_purchase_at,
+        tenure_months,
+        months_active: active_months.len() as i64,
+        active_subscription,
+    })
 }
 
 pub async fn create_purchase(
