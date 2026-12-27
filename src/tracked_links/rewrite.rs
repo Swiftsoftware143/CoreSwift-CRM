@@ -271,8 +271,140 @@ impl Ctx<'_> {
     }
 }
 
-/// Rewrite the `href` of every anchor in an HTML document. Anything that is not an http(s) link, or
-/// is an opt-out link, keeps its exact bytes.
+/// Decode the few HTML entities that can appear inside a URL written in an escaped text node
+/// (`&amp;` is the common one: the plain-text body was escaped with `&` → `&amp;`). `&amp;` goes
+/// LAST so an already-escaped `&amp;lt;` does not collapse into `<`.
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Re-escape a URL for an HTML attribute value.
+fn escape_html_attr(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Does this lowercased tag start with exactly `<name` (then a delimiter), so `<area>` is not `<a`?
+fn starts_tag(low: &str, name: &str) -> bool {
+    let Some(rest) = low.strip_prefix('<').and_then(|s| s.strip_prefix(name)) else {
+        return false;
+    };
+    rest.is_empty()
+        || matches!(
+            rest.as_bytes()[0],
+            b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/'
+        )
+}
+
+/// Wrap bare `http(s)://` URLs that sit in HTML TEXT (not in an attribute) into tracked anchors.
+///
+/// Why (kanban t_e7e0e030): a plain-text body that gets a signature appended becomes an HTML body
+/// (`<div …>{escaped}</div>{signature}`), and a URL the operator typed stays a bare string there —
+/// no `href` for the pass above to rewrite. Measured live on an automation email: the message went
+/// out with the raw destination and the click would have been untracked and untagged. Anchors the
+/// template already has are left alone, and text inside `<a>`, `<script>` and `<style>` is skipped
+/// so nothing is wrapped twice.
+async fn linkify_text_nodes(ctx: &mut Ctx<'_>, html: &str) -> Option<String> {
+    let tag_re = Regex::new(r"<[^>]*>").ok()?;
+    let url_re = Regex::new(r#"https?://[^\s<>"']+"#).ok()?;
+
+    // Tag / text segments in document order.
+    let mut segments: Vec<(bool, usize, usize)> = Vec::new();
+    let mut cursor = 0usize;
+    for m in tag_re.find_iter(html) {
+        if m.start() > cursor {
+            segments.push((false, cursor, m.start()));
+        }
+        segments.push((true, m.start(), m.end()));
+        cursor = m.end();
+    }
+    if cursor < html.len() {
+        segments.push((false, cursor, html.len()));
+    }
+
+    let mut out = String::with_capacity(html.len() + 512);
+    // The closing tag of the element whose text must be left alone (`<a>`, `<script>`, `<style>`).
+    let mut skip: Option<&'static str> = None;
+
+    for (is_tag, start, end) in segments {
+        let seg = &html[start..end];
+        if is_tag {
+            let low = seg.to_ascii_lowercase();
+            match skip {
+                Some(close) => {
+                    if low.starts_with(close) {
+                        skip = None;
+                    }
+                }
+                None => {
+                    for name in ["a", "script", "style"] {
+                        if starts_tag(&low, name) {
+                            skip = Some(match name {
+                                "a" => "</a>",
+                                "script" => "</script>",
+                                _ => "</style>",
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+            out.push_str(seg);
+            continue;
+        }
+        if skip.is_some() {
+            out.push_str(seg);
+            continue;
+        }
+        // A text node: wrap each bare URL (trailing sentence punctuation stays outside the link).
+        let mut last = 0usize;
+        for m in url_re.find_iter(seg) {
+            let raw = m.as_str();
+            let mut cut = raw.len();
+            while cut > 0 {
+                if matches!(
+                    raw.as_bytes()[cut - 1],
+                    b'.' | b',' | b';' | b':' | b'!' | b'?' | b')' | b']'
+                ) {
+                    cut -= 1;
+                } else {
+                    break;
+                }
+            }
+            let shown = &raw[..cut];
+            let trailing = &raw[cut..];
+            let url = decode_html_entities(shown);
+            out.push_str(&seg[last..m.start()]);
+            if trackable(&url, &ctx.base) {
+                match ctx.tracked(&url).await {
+                    Some(tracked) => {
+                        out.push_str("<a href=\"");
+                        out.push_str(&escape_html_attr(&tracked));
+                        out.push_str("\">");
+                        out.push_str(shown);
+                        out.push_str("</a>");
+                        out.push_str(trailing);
+                    }
+                    None => out.push_str(raw),
+                }
+            } else {
+                out.push_str(raw);
+            }
+            last = m.end();
+        }
+        out.push_str(&seg[last..]);
+    }
+    Some(out)
+}
+
+/// Rewrite the `href` of every anchor in an HTML document, then any bare URL left in the text.
+/// Anything that is not an http(s) link, or is an opt-out link, keeps its exact bytes.
 async fn rewrite_html(ctx: &mut Ctx<'_>, html: &str) -> Option<String> {
     let re = Regex::new(r#"(?i)(href\s*=\s*)("([^"]*)"|'([^']*)')"#).ok()?;
     let mut out = String::with_capacity(html.len() + 256);
@@ -302,7 +434,7 @@ async fn rewrite_html(ctx: &mut Ctx<'_>, html: &str) -> Option<String> {
         last = m.end();
     }
     out.push_str(&html[last..]);
-    Some(out)
+    linkify_text_nodes(ctx, &out).await
 }
 
 /// Rewrite bare URLs in a plain-text body. Trailing punctuation is left in place so the sentence
@@ -410,5 +542,33 @@ mod tests {
             label_for("https://www.instagram.com/acme/?hl=en"),
             "www.instagram.com/acme/"
         );
+    }
+
+    #[test]
+    fn escaped_url_entities_decode_for_the_destination() {
+        assert_eq!(
+            decode_html_entities("https://x.test/a?b=1&amp;c=2"),
+            "https://x.test/a?b=1&c=2"
+        );
+        // &amp; is decoded last, so an escaped literal entity survives.
+        assert_eq!(decode_html_entities("&amp;lt;"), "&lt;");
+        assert_eq!(
+            escape_html_attr("https://a.test/x?a=1"),
+            "https://a.test/x?a=1"
+        );
+        assert_eq!(
+            escape_html_attr("https://a.test/x?a=1&b=\"2\""),
+            "https://a.test/x?a=1&amp;b=&quot;2&quot;"
+        );
+    }
+
+    #[test]
+    fn tag_name_matching_is_exact() {
+        assert!(starts_tag("<a href=\"x\">", "a"));
+        assert!(starts_tag("<a>", "a"));
+        assert!(starts_tag("<script>", "script"));
+        assert!(!starts_tag("<area>", "a"));
+        assert!(!starts_tag("</a>", "a"));
+        assert!(!starts_tag("<div>", "a"));
     }
 }
