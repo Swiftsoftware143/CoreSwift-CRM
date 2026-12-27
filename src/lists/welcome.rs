@@ -58,6 +58,55 @@ pub fn is_welcome_rule(rule: &super::super::automation::models::AutomationRule) 
         .unwrap_or(false)
 }
 
+/// Has this contact ALREADY been welcomed in this workspace — on ANY list, in THIS channel?
+///
+/// David, 2026-12-26: "if someone goes from one automation to another there shouldn't be another
+/// welcoming email." The guard used to be per rule (and the rule IS the list+channel), so a
+/// contact who joined a second list — or the master list after a city list — entered the second
+/// welcome rule and got a SECOND welcome. Measured in the SwiftSoftware workspace: a new contact
+/// was put on the dynamic "All Prospects" list at creation and got THREE welcome emails for one
+/// sign-up (All Prospects, then list A, then list B). The queue row is the ledger: a
+/// `delayed_actions` row whose source rule carries `trigger_config.welcome = true` for THIS
+/// contact in THIS channel is proof the contact was already welcomed that way here.
+///
+/// WHY PER CHANNEL, NOT ONE ROW TOTAL (kanban t_b4dc54ed): a channel-agnostic guard makes the
+/// owner's welcome-TEXT switch a control that does nothing — every new contact is already
+/// welcome-mailed by the catch-all list seconds before they reach any list, so no text could ever
+/// queue (`list-welcome-acceptance.py` legs F/H proved the text channel dead). Email and text are
+/// two channels of one welcome, not two lists; each fires at most once per contact, whichever list
+/// they are first on. The same-rule arm stays, so the same-list re-entry block holds even if a
+/// rule's welcome flag were ever cleared.
+///
+/// A welcome rule is ALWAYS queued (see `engine::fire_rule`), so every welcome the engine fires
+/// leaves exactly one ledger row — a 0-second wait included.
+pub async fn welcome_already_queued(
+    db: &PgPool,
+    tenant_id: Uuid,
+    rule_id: Uuid,
+    action_type: &str,
+    contact_id: Uuid,
+) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM delayed_actions \
+                        WHERE source_rule_id = $1 AND entity_id = $2) \
+            OR EXISTS(SELECT 1 FROM delayed_actions da \
+                        JOIN automation_rules ar ON ar.id = da.source_rule_id \
+                       WHERE da.tenant_id = $4 \
+                         AND da.entity_id = $2 \
+                         AND da.action_type = $3 \
+                         AND ar.tenant_id = $4 \
+                         AND ar.action_type = $3 \
+                         AND ar.trigger_config->>'welcome' = 'true')",
+    )
+    .bind(rule_id)
+    .bind(contact_id)
+    .bind(action_type)
+    .bind(tenant_id)
+    .fetch_one(db)
+    .await
+    .unwrap_or(false)
+}
+
 /// The draft email body. Bracket-marked, so it can never be mistaken for the owner's words.
 pub fn draft_email_body(list_name: &str) -> String {
     format!(

@@ -414,7 +414,7 @@ function lsChannelPanel(key, label, channel, state, extra) {
     '</label>' +
     '<div class="form-group" style="margin-top:8px"><label>Wait</label>' +
       '<select id="lsDelay_' + key + '" onchange="lsWelcomeWaitChanged(\'' + key + '\')">' + waits + '</select>' +
-      '<span style="font-size:12px;color:var(--text-secondary)">Off is the tick above. A person who joins twice is welcomed once.</span>' +
+      '<span style="font-size:12px;color:var(--text-secondary)">Off is the tick above. A person is welcomed once by email and once by text — joining another list does not send a second one.</span>' +
     '</div>' +
     (extra || '') +
     '<div class="form-group"><label>Template</label><select id="lsTpl_' + key + '">' +
@@ -447,7 +447,7 @@ function lsPaintWelcome() {
     ' · quiet hours ' + (w.quiet_hours ? w.quiet_hours.start : 9) + ':00–' + (w.quiet_hours ? w.quiet_hours.end : 20) + ':00 in the contact\'s timezone (a text outside it waits for the morning).' +
     '</div>';
   body.innerHTML =
-    '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 8px">A welcome goes out after someone joins THIS list. Editing here never changes another list.</p>' +
+    '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 8px">A welcome goes out after someone joins this list — once per person per channel in this workspace, so a person already welcomed by email on another list is not welcome-mailed again here. Editing here never changes another list.</p>' +
     lsChannelPanel('email', 'Welcome email', 'email', w.email, '') +
     lsChannelPanel('sms', 'Welcome text', 'sms', w.sms, smsNote);
 }

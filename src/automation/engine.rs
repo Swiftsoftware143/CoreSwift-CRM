@@ -106,30 +106,33 @@ pub async fn fire_rule(
 ) -> Result<FireOutcome, AppError> {
     let delay = delay_seconds(&rule.trigger_config);
     let condition = condition_of(&rule.trigger_config);
+    let is_welcome = crate::lists::welcome::is_welcome_rule(rule);
 
-    if force_schedule || delay > 0 || condition.is_some() {
-        // A WELCOME AUTOMATION FIRES AT MOST ONCE PER CONTACT PER LIST (David, 2026-12-11: "joining
-        // twice does not send twice"). The rule IS the list+channel, so the ledger key is
-        // (rule, contact) and a contact who was removed and re-added does not get a second welcome.
-        // Every other rule keeps its existing semantics — the scan triggers deliberately re-queue
-        // after their recheck window.
-        if crate::lists::welcome::is_welcome_rule(rule) {
-            let seen: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM delayed_actions \
-                  WHERE source_rule_id = $1 AND entity_id = $2)",
+    // A WELCOME RULE IS ALWAYS QUEUED, even at a 0-second wait: its queue row is the ledger that
+    // proves the contact was welcomed (a 0s welcome used to run inline, leave no row, and so could
+    // not be blocked from firing again — not even on the SAME list).
+    if force_schedule || delay > 0 || condition.is_some() || is_welcome {
+        // A WELCOME AUTOMATION FIRES AT MOST ONCE PER CONTACT IN THIS WORKSPACE — per channel,
+        // across every list (David, 2026-12-26: "if someone goes from one automation to another
+        // there shouldn't be another welcoming email"; before this the guard was per rule, and the
+        // rule IS the list+channel, so joining a second list sent a second welcome). The same-list
+        // re-entry block is kept. Every other rule keeps its existing semantics — the scan triggers
+        // deliberately re-queue after their recheck window.
+        if is_welcome
+            && crate::lists::welcome::welcome_already_queued(
+                db,
+                tenant_id,
+                rule.id,
+                &rule.action_type,
+                entity_id,
             )
-            .bind(rule.id)
-            .bind(entity_id)
-            .fetch_one(db)
             .await
-            .unwrap_or(false);
-            if seen {
-                tracing::info!(
-                    rule = %rule.id, contact = %entity_id,
-                    "welcome automation already handled this contact on this list — not queued again"
-                );
-                return Ok(FireOutcome::Scheduled);
-            }
+        {
+            tracing::info!(
+                rule = %rule.id, contact = %entity_id,
+                "welcome automation already handled this contact in this workspace — not queued again"
+            );
+            return Ok(FireOutcome::Scheduled);
         }
         let (condition_type, mut condition_config) = match condition {
             Some((t, extra)) => (t, extra),
@@ -487,7 +490,12 @@ pub async fn fire_list_trigger(
     let Ok(rules) = sqlx::query_as::<_, AutomationRule>(concat!(
         "SELECT ",
         rule_columns!(),
-        " FROM automation_rules WHERE tenant_id=$1 AND trigger_type=$2 AND is_active IS NOT FALSE"
+        // EMAIL BEFORE TEXT ON THE SAME JOIN, so which channel carries a person's one welcome is
+        // the same answer every time: both channels of a list are welcome rules, only the first
+        // one evaluated can queue (see `fire_rule`), and without an order that pick was whatever
+        // the heap returned — a rule row that gets edited moves, so it could flip channel.
+        " FROM automation_rules WHERE tenant_id=$1 AND trigger_type=$2 AND is_active IS NOT FALSE \
+          ORDER BY (action_type = 'send_email') DESC, created_at ASC"
     ))
     .bind(tenant_id)
     .bind(trigger_type)

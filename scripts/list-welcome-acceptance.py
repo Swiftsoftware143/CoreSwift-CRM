@@ -5,9 +5,12 @@ Proves, in one run:
   A  every list in every workspace carries a welcome email + text automation (backfill census)
   B  a FRESH list is born with its automation: email ON at 60s, text OFF at 60s, marked draft
   C  editing one list (email off) leaves another list ON at 60s
-  D  email-only contact -> ONE email at ~60s from join to provider send, no text attempt, and the
+  D  email-only contact -> ONE welcome email at ~60s to the provider, no text attempt, and the
      queue row itself executed on its 60s timer (not the next :00 pass)  [D6]
-  E  the same contact joined twice -> no second welcome (one per list is expected and stated)
+     ONE welcome per contact per channel, ACROSS LISTS (kanban t_b4dc54ed): a new contact already
+     lands on the dynamic "All Prospects" list at creation, so ITS welcome is the one that goes and
+     the list the owner adds them to must not send a second                                        [D7]
+  E  the same contact joined twice, and then added to a SECOND list -> no second welcome
   F  consented phone, contact-local 20:xx -> the text is DEFERRED to 09:00 and the schedule says so
   G  phone but NO consent -> email only, member row says no consent, no text queued
   H  consented phone, contact-local 10:xx -> the text is attempted through the fleet gateway at ~60s
@@ -240,30 +243,51 @@ def main():
         # leaves a row queued at :18 executing at the next :00 — 88s measured — so this arm reads the
         # queue row itself: a welcome queued with a 60s wait must be executed within 80s of joining,
         # not merely "eventually". Without the service-scoped wake loop this reads ~88s+.
+        # WHICH LIST'S RULE CARRIED IT: the contact's one welcome email, whichever welcome rule
+        # queued it (kanban t_b4dc54ed — it is the catch-all list's rule that fires first now, so
+        # naming this list's rule would be asking the engine for the row it deliberately skipped).
         wake = q("SELECT coalesce(round(extract(epoch FROM (d.updated_at - d.created_at))), 0) "
                  "FROM delayed_actions d JOIN automation_rules r ON r.id = d.source_rule_id "
-                 "WHERE r.list_id = '%s' AND r.action_type = 'send_email' AND d.entity_id = '%s' "
-                 "AND d.executed = true ORDER BY d.created_at LIMIT 1" % (list_a, c_email))
+                 "WHERE r.trigger_config->>'welcome' = 'true' AND r.action_type = 'send_email' "
+                 "AND d.entity_id = '%s' AND d.executed = true ORDER BY d.created_at LIMIT 1" % c_email)
         wake_s = float(wake) if wake else None
         check("D6 the queue row executed on its 60s timer, not the next :00 pass (%.0fs)" % (wake_s or -1),
               wake_s is not None and 55 <= wake_s <= 80, wake)
+        n_welcome = q("SELECT count(*) FROM delayed_actions d JOIN automation_rules r "
+                      "ON r.id = d.source_rule_id WHERE d.entity_id = '%s' "
+                      "AND r.trigger_config->>'welcome' = 'true' AND r.action_type = 'send_email'" % c_email)
+        check("D7 exactly ONE welcome email was queued for the contact (list A queued no second)",
+              n_welcome == "1", n_welcome)
         time.sleep(3)
         sms_rows = q("SELECT count(*) FROM outbound_messages WHERE contact_id='%s' AND channel='sms'" % c_email)
         check("D5 no text attempt for a contact with no number", sms_rows == "0", sms_rows)
 
-        # ── E. joined twice -> no second welcome ────────────────────────────────────────────
-        # COUNT THE SEND, NOT THE LISTS. A welcome is per contact PER LIST, so a workspace whose
-        # catch-all list ("All Prospects") also holds the contact legitimately sends one message for
-        # that list as well; a raw email count therefore reads 2 and says nothing about a double
-        # join. The settlement count is taken first, and the second join must not move it.
+        # ── E. joined twice, then onto a second list -> no second welcome ───────────────────
+        # ONE welcome per contact per channel, across every list (kanban t_b4dc54ed). The
+        # settlement count is taken first, and neither a re-join nor a second list may move it.
         time.sleep(12)
         settled = q("SELECT count(*) FROM outbound_messages WHERE contact_id='%s' AND channel='email'" % c_email)
+        check("E0 the contact has exactly one welcome email settled before the second join",
+              settled == "1", settled)
         st2, b2, _ = join(list_a, c_email)
         check("E1 the second join is refused as already a member", st2 in (400, 409), f"{st2} {b2}")
         time.sleep(10)
         n_email = q("SELECT count(*) FROM outbound_messages WHERE contact_id='%s' AND channel='email'" % c_email)
-        check("E2 joining twice added no email (%s stayed %s; one per list is expected)" % (settled, n_email),
+        check("E2 joining twice added no email (%s stayed %s)" % (settled, n_email),
               n_email == settled, f"settled={settled} after={n_email}")
+        # A DIFFERENT LIST, email welcome ON (a fresh list is born that way): accepted, and silent.
+        list_c = new_list("Probe Welcome C " + stamp)
+        st3, b3, _ = join(list_c, c_email)
+        check("E3 joining a SECOND list (C) is accepted", st3 in (200, 201), f"{st3} {b3}")
+        time.sleep(10)
+        n_email2 = q("SELECT count(*) FROM outbound_messages WHERE contact_id='%s' AND channel='email'" % c_email)
+        check("E4 the second list sent no second welcome email (%s stayed %s)" % (settled, n_email2),
+              n_email2 == settled, f"settled={settled} after C={n_email2}")
+        w_rows = q("SELECT count(*) FROM delayed_actions d JOIN automation_rules r "
+                   "ON r.id = d.source_rule_id WHERE d.entity_id = '%s' "
+                   "AND r.trigger_config->>'welcome' = 'true'" % c_email)
+        check("E5 the contact has exactly ONE welcome queue row for all three lists",
+              w_rows == "1", w_rows)
 
 
         # ── F. consented phone at 20:xx local -> deferred to 09:00 ──────────────────────────
