@@ -2286,6 +2286,13 @@ pub async fn load_automation_delivery_config(
     // claimed domain it sits on, not a prefix strip (kanban t_a2ab1697).
     let base_domain = automation_base_domain(db, tenant_id, automation_domain).await;
 
+    // THE LANE HOST IS RESOLVED AT SEND TIME (kanban t_dc28487e): a row can carry the host that was
+    // current when it was created (or when it failed), and the workspace may since have chosen a
+    // different `domains.automation.host` for this base domain — sending on the stale, retired host
+    // is a 401 every time. Resolve the current lane host for the row's own base, exactly as a fresh
+    // row would, so the stored value can never pin a message to a dead host.
+    let automation_domain = automation_domain_for(db, tenant_id, &base_domain).await;
+
     // The automation lane's credential is the account's own Mailgun key: the domain the account
     // already sends its main domain through (the key is account-wide in Mailgun). The BASE domain's
     // row is the first source; any verified Mailgun row is the fallback, so an account whose main
@@ -2350,7 +2357,7 @@ pub async fn load_automation_delivery_config(
     let (transport, url, api_key, byok_source) = match key {
         Some((api_key, region)) => (
             TransportSource::Tenant,
-            Some(mailgun_endpoint(automation_domain, Some(&region))),
+            Some(mailgun_endpoint(&automation_domain, Some(&region))),
             Some(api_key),
             Some(ByokSource::Automation.as_str()),
         ),
@@ -2359,7 +2366,7 @@ pub async fn load_automation_delivery_config(
         // never silently fall back onto the platform's (or the main domain's) sending identity.
         None => (
             TransportSource::None,
-            Some(mailgun_endpoint(automation_domain, Some("us"))),
+            Some(mailgun_endpoint(&automation_domain, Some("us"))),
             None,
             None,
         ),

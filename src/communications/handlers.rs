@@ -716,7 +716,7 @@ pub async fn retry_message(
     }
 
     let row = sqlx::query(
-        "SELECT status, channel, COALESCE(to_address, recipient) AS to_addr
+        "SELECT status, channel, COALESCE(to_address, recipient) AS to_addr, automation_domain
            FROM outbound_messages
           WHERE id = $1 AND tenant_id = $2",
     )
@@ -730,6 +730,7 @@ pub async fn retry_message(
     let status: String = row.get("status");
     let channel: Option<String> = row.get("channel");
     let to: Option<String> = row.get("to_addr");
+    let stored_automation_domain: Option<String> = row.get("automation_domain");
 
     if channel.as_deref() != Some("email") {
         return Err(AppError::Validation(
@@ -812,14 +813,35 @@ pub async fn retry_message(
         }
     }
 
+    // RE-QUEUE PUTS THE MESSAGE ON THE CURRENT LANE HOST (kanban t_dc28487e). The stored
+    // `automation_domain` is the host the row was CREATED for; when the workspace later changes its
+    // automation lane host (`tenants.settings->'domains'->'automation'->'host'`) the old host can be
+    // a domain that no longer exists at the provider, so a re-queue would 401 again one second
+    // after the button said "queued again". Resolve the lane host the row's own base domain would
+    // get today — the same value a fresh row for that base receives — and store it. Rows with no
+    // automation domain (ordinary sends) are left untouched.
+    let refreshed_automation_domain: Option<String> = match stored_automation_domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        Some(stored) => {
+            let base = providers::automation_base_domain(&s.db, tid, stored).await;
+            Some(providers::automation_domain_for(&s.db, tid, &base).await)
+        }
+        None => None,
+    };
+
     let done = sqlx::query(
         "UPDATE outbound_messages
             SET status = 'queued', retry_count = 0, scheduled_at = now(),
-                sent_at = NULL, error_message = NULL
+                sent_at = NULL, error_message = NULL,
+                automation_domain = COALESCE($3, automation_domain)
           WHERE id = $1 AND tenant_id = $2 AND status = 'failed'",
     )
     .bind(id)
     .bind(tid)
+    .bind(refreshed_automation_domain.as_deref())
     .execute(&s.db)
     .await
     .map_err(AppError::Database)?;
