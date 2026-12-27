@@ -99,6 +99,22 @@ pub const LEAD_SOURCES: &[LeadSource] = &[
         url: "https://adaswift.com",
         cta: "Run a free ADA accessibility audit",
     },
+    LeadSource {
+        key: "newoaks",
+        name: "NewOaks",
+        description: "NewOaks chat assistants — every lead a bot captures on your website arrives as a contact.",
+        icon: "message-circle",
+        url: "https://www.newoaks.ai",
+        cta: "Capture leads with a NewOaks chat assistant",
+    },
+    LeadSource {
+        key: "xride-dispatch",
+        name: "Xride Dispatch",
+        description: "Xride Dispatch fleet quotes and account people synced into this CRM.",
+        icon: "truck",
+        url: "https://booking.xridedrivers.com",
+        cta: "Sync Xride Dispatch quotes and customers",
+    },
 ];
 
 /// Alias → canonical slug. Spokes in the wild send `missedcall_responder`,
@@ -571,6 +587,26 @@ mod tests {
         assert!(!ada.description.is_empty() && !ada.cta.is_empty() && !ada.url.is_empty());
         assert_eq!(normalize_source_app("adaswift"), "adaswift");
         assert_eq!(normalize_source_app("ADASwift"), "adaswift");
+    }
+
+    /// kanban t_506853a7: NewOaks (chat-assistant lead webhook) and XrideDispatch (fleet quotes and
+    /// account people) are real capture apps that were still rendering as "Unrecognized source"
+    /// because they had no `LEAD_SOURCES` row. Both slugs must resolve to a NAMED capture app.
+    #[test]
+    fn newoaks_and_xride_dispatch_are_canonical_capture_apps() {
+        for (key, name) in [("newoaks", "NewOaks"), ("xride-dispatch", "Xride Dispatch")] {
+            let src = LEAD_SOURCES
+                .iter()
+                .find(|ls| ls.key == key)
+                .unwrap_or_else(|| panic!("{key} must be in LEAD_SOURCES"));
+            assert_eq!(src.name, name);
+            assert!(!src.description.is_empty() && !src.cta.is_empty() && !src.url.is_empty());
+            assert_eq!(normalize_source_app(key), key);
+            assert_eq!(
+                classify_attribution(Some(key), None),
+                Attribution::App(key.into())
+            );
+        }
     }
 
     /// kanban t_6c5be527: a CoreSwift CHANNEL is not a capture app. A contact whose `source` holds
