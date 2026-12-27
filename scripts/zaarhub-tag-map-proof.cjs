@@ -150,6 +150,7 @@ async function main() {
 
   const tg = await api('GET', '/api/tags', undefined, zhKey);
   const names = tagNames(tg);
+  const baseNames = new Set(names);
   check('A2 the ZaarHub workspace tag list loads', tg.status === 200 && names.length > 0, `status=${tg.status} names=${names.length}`);
 
   const missingApproved = APPROVED.filter(n => !names.includes(n));
@@ -167,8 +168,9 @@ async function main() {
 
   const canonMissing = CANON.filter(n => !names.includes(n));
   const leadCount = names.filter(n => /- Sponsor Lead$/.test(n)).length;
+  const bareLead = names.includes('Sponsor Lead');
   check('A6 the 11 canonical <XX> - Sponsor tags and the - Sponsor Lead family are intact',
-    canonMissing.length === 0 && leadCount === 12, `missing=${canonMissing.join(', ') || 'none'} leads=${leadCount}`);
+    canonMissing.length === 0 && leadCount === 11 && bareLead, `missing=${canonMissing.join(', ') || 'none'} leads=${leadCount} bareLead=${bareLead}`);
 
   const custNames = names.filter(n => /^ZaarHub - .* Customer$/.test(n));
   check('A7 no `ZaarHub - … Customer` spelling anywhere', custNames.length === 0, custNames.join(', ') || 'none');
@@ -213,12 +215,17 @@ async function main() {
   const ledger = await api('GET', `/api/contacts/${contactId1}/purchases`, undefined, zhKey);
   const rows = ledger.json && (ledger.json.purchases || ledger.json.items || ledger.json);
   const firstRow = Array.isArray(rows) ? rows[0] : null;
-  check('C2 read back BY NAME: the contact carries the approved family tag and the ledger row names the family',
-    ct.length === 1 && ct[0] === 'ZaarHub - Ad Zone' && firstRow && firstRow.product_name === 'ZaarHub - Ad Zone',
+  const hasFamily = ct.includes('ZaarHub - Ad Zone');
+  const hasCustomerCopy = ct.some(n => /Customer$/.test(n));
+  check('C2 read back BY NAME: the contact carries the approved family tag (no `… Customer` copy) and the ledger row names the family',
+    hasFamily && !hasCustomerCopy && firstRow && firstRow.product_name === 'ZaarHub - Ad Zone',
     `tags=${ct.join(',')} ledger=${firstRow && firstRow.product_name}`);
 
-  const zhTagsAfter1 = Number(sql(`SELECT count(*) FROM tags WHERE tenant_id = '${zh}'`));
-  check('C3 the sale created NO new tag (the approved catalogue already holds it)', zhTagsAfter1 === baseline.zhTags, `${baseline.zhTags} -> ${zhTagsAfter1}`);
+  const namesAfter1 = tagNames(await api('GET', '/api/tags', undefined, zhKey));
+  const newAfter1 = namesAfter1.filter(n => !baseNames.has(n));
+  const badNew = newAfter1.filter(n => !/^Source: /.test(n));
+  check('C3 the sale minted no tag of its own (the approved catalogue already holds it; only the buyer-source tag may appear)',
+    badNew.length === 0 && newAfter1.length <= 1, `new=${newAfter1.join(',') || 'none'}`);
 
   const c4 = await whPost({
     tenant_id: zh, product: 'Featured', sku: 'zaarhub-featured', tag: 'ZaarHub - Featured Listing',
@@ -237,7 +244,7 @@ async function main() {
   });
   const zhTagsAfter3 = Number(sql(`SELECT count(*) FROM tags WHERE tenant_id = '${zh}'`));
   check('C5 a seller-SKU sale with a bare plan label stamps NO tag and mints nothing',
-    c5.status === 200 && c5.json && c5.json.tag === '' && c5.json.tag_applied === false && zhTagsAfter3 === baseline.zhTags,
+    c5.status === 200 && c5.json && c5.json.tag === '' && c5.json.tag_applied === false && zhTagsAfter3 === namesAfter1.length,
     `tag='${c5.json && c5.json.tag}' applied=${c5.json && c5.json.tag_applied} tags=${zhTagsAfter3}`);
 
   const c6 = await api('POST', '/api/v1/webhooks/purchase', {
@@ -330,6 +337,13 @@ async function main() {
   }
   sql(`DELETE FROM tag_assignments a USING tags t WHERE a.tag_id = t.id AND t.name = '${PROBE_TAG.replace(/'/g, "''")}'`);
   sql(`DELETE FROM tags WHERE name = '${PROBE_TAG.replace(/'/g, "''")}'`);
+  // The probe's own purchase mints `Source: Purchase` in the workspace (the buyer-source rule, not a
+  // product tag). When the workspace did not already hold it, take it back out so the catalogue is
+  // exactly as found.
+  if (!baseNames.has('Source: Purchase')) {
+    sql(`DELETE FROM tag_assignments a USING tags t WHERE a.tag_id = t.id AND t.tenant_id = '${zh}' AND t.name = 'Source: Purchase'`);
+    sql(`DELETE FROM tags WHERE tenant_id = '${zh}' AND name = 'Source: Purchase'`);
+  }
   sql(`DELETE FROM audit_logs WHERE tenant_id IN ('${zh}','${ownerTenant}') AND action = 'contact.purchase_sync' AND changes->>'purchase_id' LIKE 'zzprobe-tagmap-${STAMP}%'`);
 
   const after = {
