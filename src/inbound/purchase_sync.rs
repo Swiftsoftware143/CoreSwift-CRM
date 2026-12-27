@@ -800,16 +800,32 @@ async fn write_directory_purchase_inner(
         .unwrap_or_else(|| req.product.as_deref().unwrap_or("").trim().to_string());
 
     // Mapping lookup, tenant-scoped, joined to the SAME tenant's product.
+    //
+    // Interval-aware (migration 328): a seller SKU that is sold at two prices — the directory's plan
+    // slugs `zaarhub-featured` / `zaarhub-premium`, each Monthly AND Yearly — carries ONE mapping
+    // row per interval, and a row whose `interval` is NULL answers for any interval. The preferred
+    // row is therefore the one whose interval equals THIS request's interval (a yearly sale links
+    // the yearly product, a monthly sale the monthly one); the NULL row is the fallback. The app
+    // name is compared with separators stripped, the same expression the unique index uses, so
+    // `multi-directory` (typed in the console) and `multidirectory` (what the wire carries) are one
+    // seller app. An unmapped SKU still records a ledger row with product_id NULL (unchanged).
+    let lookup_interval = request_interval.unwrap_or("one_off");
     let mapping: Option<(Uuid, String, String, i64, String)> = sqlx::query_as(
         "SELECT pm.product_id, p.name, p.interval, p.price_cents, p.currency
            FROM product_mappings pm
            JOIN products p ON p.id = pm.product_id AND p.tenant_id = pm.tenant_id
-          WHERE pm.tenant_id = $1 AND lower(pm.source_app) = lower($2)
-            AND lower(pm.source_sku) = lower($3)",
+          WHERE pm.tenant_id = $1
+            AND regexp_replace(lower(pm.source_app), '[^a-z0-9]', '', 'g')
+                = regexp_replace(lower($2::text), '[^a-z0-9]', '', 'g')
+            AND lower(pm.source_sku) = lower($3)
+            AND (pm.interval IS NULL OR lower(pm.interval) = lower($4::text))
+          ORDER BY (pm.interval IS NULL) ASC, pm.updated_at DESC
+          LIMIT 1",
     )
     .bind(tenant_id)
     .bind(source_app_raw)
     .bind(&key)
+    .bind(lookup_interval)
     .fetch_optional(db)
     .await
     .map_err(AppError::Database)?;

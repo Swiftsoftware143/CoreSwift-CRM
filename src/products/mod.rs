@@ -243,6 +243,29 @@ pub struct MappingBody {
     pub source_sku: Option<String>,
     #[serde(default)]
     pub product_id: Option<Uuid>,
+    /// The billing interval this mapping answers for (migration 328). Absent or empty = any
+    /// interval. Present = only purchases whose payload `interval` equals it resolve through this
+    /// row — what lets ONE seller SKU (the directory's plan slug) map to its Monthly and Yearly
+    /// products separately. On a PATCH, absent leaves it unchanged and an EMPTY STRING goes back
+    /// to "any interval".
+    #[serde(default)]
+    pub interval: Option<String>,
+}
+
+/// The mapping's own interval: blank/absent → `None` ("any interval"), otherwise one of the four
+/// product intervals (lowercased). Refuses anything else with a 400 naming the set.
+fn mapping_interval(v: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = v.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = raw.to_ascii_lowercase();
+    if !INTERVALS.contains(&lower.as_str()) {
+        return Err(AppError::BadRequest(format!(
+            "interval must be one of {} (or empty for any interval)",
+            INTERVALS.join(", ")
+        )));
+    }
+    Ok(Some(lower))
 }
 
 /// The JSON shape every mapping endpoint answers with (the mapping joined to its product).
@@ -251,6 +274,7 @@ fn mapping_json(
     id: Uuid,
     source_app: &str,
     source_sku: &str,
+    source_interval: Option<&str>,
     product_id: Uuid,
     product_name: &str,
     product_interval: &str,
@@ -262,6 +286,7 @@ fn mapping_json(
         "id": id,
         "source_app": source_app,
         "source_sku": source_sku,
+        "interval": source_interval,
         "product_id": product_id,
         "product_name": product_name,
         "product_interval": product_interval,
@@ -291,11 +316,17 @@ async fn product_of_tenant(
 
 /// Re-point this tenant's still-unmapped purchases at `product` by matching the mapping's key.
 /// Never touches amount_cents; only sets interval when the product is recurring.
+///
+/// `source_interval` (migration 328): when the mapping names an interval, only purchases whose own
+/// interval equals it are linked — a Yearly-only mapping must never relabel a Monthly row. The app
+/// name is compared with separators stripped, the same way the webhook's lookup compares it.
+#[allow(clippy::too_many_arguments)]
 async fn backfill_mapping(
     db: &sqlx::PgPool,
     tenant_id: Uuid,
     source_app: &str,
     source_sku: &str,
+    source_interval: Option<&str>,
     product_id: Uuid,
     product_name: &str,
     product_interval: &str,
@@ -307,8 +338,10 @@ async fn backfill_mapping(
             interval = CASE WHEN $3 <> 'one_off' THEN $3 ELSE interval END,
             updated_at = now()
           WHERE tenant_id = $4 AND product_id IS NULL
-            AND lower(source_app) = lower($5)
-            AND lower(sku) = lower($6)",
+            AND regexp_replace(lower(source_app), '[^a-z0-9]', '', 'g')
+                = regexp_replace(lower($5::text), '[^a-z0-9]', '', 'g')
+            AND lower(sku) = lower($6)
+            AND ($7::text IS NULL OR lower(interval) = lower($7::text))",
     )
     .bind(product_id)
     .bind(product_name)
@@ -316,6 +349,7 @@ async fn backfill_mapping(
     .bind(tenant_id)
     .bind(source_app)
     .bind(source_sku)
+    .bind(source_interval)
     .execute(db)
     .await
     .map_err(AppError::Database)?;
@@ -331,6 +365,7 @@ async fn list_mappings(
         Uuid,
         String,
         String,
+        Option<String>,
         Uuid,
         String,
         String,
@@ -338,8 +373,8 @@ async fn list_mappings(
         chrono::DateTime<chrono::Utc>,
         chrono::DateTime<chrono::Utc>,
     )> = sqlx::query_as(
-        "SELECT pm.id, pm.source_app, pm.source_sku, p.id, p.name, p.interval, p.price_cents,
-                pm.created_at, pm.updated_at
+        "SELECT pm.id, pm.source_app, pm.source_sku, pm.interval, p.id, p.name, p.interval,
+                p.price_cents, pm.created_at, pm.updated_at
            FROM product_mappings pm
            JOIN products p ON p.id = pm.product_id AND p.tenant_id = pm.tenant_id
           WHERE pm.tenant_id = $1
@@ -356,6 +391,7 @@ async fn list_mappings(
                 id,
                 source_app,
                 source_sku,
+                source_interval,
                 pid,
                 pname,
                 pinterval,
@@ -367,6 +403,7 @@ async fn list_mappings(
                     id,
                     &source_app,
                     &source_sku,
+                    source_interval.as_deref(),
                     pid,
                     &pname,
                     &pinterval,
@@ -379,7 +416,10 @@ async fn list_mappings(
         .collect();
 
     // What a seller sent that no mapping resolves yet — the admin maps it and the rows backfill.
+    // Grouped by interval too (migration 328): one SKU can arrive as both monthly and yearly, and
+    // each is its own row to map.
     let unmapped: Vec<(
+        Option<String>,
         Option<String>,
         Option<String>,
         Option<String>,
@@ -387,18 +427,19 @@ async fn list_mappings(
         Option<chrono::DateTime<chrono::Utc>>,
         Option<chrono::DateTime<chrono::Utc>>,
     )> = sqlx::query_as(
-        "SELECT p.source_app, p.sku,
+        "SELECT p.source_app, p.sku, p.interval,
                 (SELECT p2.product_name FROM purchases p2
                   WHERE p2.tenant_id = $1 AND p2.product_id IS NULL
                     AND p2.source_app IS NOT DISTINCT FROM p.source_app
                     AND p2.sku IS NOT DISTINCT FROM p.sku
+                    AND p2.interval IS NOT DISTINCT FROM p.interval
                   ORDER BY p2.created_at DESC LIMIT 1),
                 COUNT(*),
                 MIN(p.created_at), MAX(p.created_at)
            FROM purchases p
           WHERE p.tenant_id = $1 AND p.product_id IS NULL
             AND (p.sku IS NOT NULL OR p.source_app IS NOT NULL)
-          GROUP BY p.source_app, p.sku
+          GROUP BY p.source_app, p.sku, p.interval
           ORDER BY MAX(p.created_at) DESC",
     )
     .bind(tenant_id)
@@ -408,10 +449,11 @@ async fn list_mappings(
     let unmapped: Vec<Value> = unmapped
         .into_iter()
         .map(
-            |(source_app, source_sku, product_label, purchases, first_at, last_at)| {
+            |(source_app, source_sku, interval, product_label, purchases, first_at, last_at)| {
                 json!({
                     "source_app": source_app,
                     "source_sku": source_sku,
+                    "interval": interval,
                     "product_label": product_label,
                     "purchases": purchases,
                     "first_at": first_at,
@@ -447,24 +489,36 @@ async fn create_mapping(
     let product_id = b
         .product_id
         .ok_or_else(|| AppError::BadRequest("product_id: is required".into()))?;
+    let interval = mapping_interval(b.interval.as_deref())?;
 
     let (product_name, product_interval, product_price_cents) =
         product_of_tenant(&state.db, tenant_id, product_id).await?;
 
-    // 409 (not a silent overwrite): the same (source_app, source_sku) is already mapped here.
+    // 409 (not a silent overwrite): the same (source_app, source_sku, interval) is already mapped
+    // here. The app name is compared with separators stripped and the interval with NULL folded to
+    // '' — the same expressions the unique index uses (migration 328).
     let existing: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM product_mappings
-          WHERE tenant_id = $1 AND lower(source_app) = lower($2) AND lower(source_sku) = lower($3)",
+          WHERE tenant_id = $1
+            AND regexp_replace(lower(source_app), '[^a-z0-9]', '', 'g')
+                = regexp_replace(lower($2::text), '[^a-z0-9]', '', 'g')
+            AND lower(source_sku) = lower($3)
+            AND coalesce(lower(interval), '') = coalesce(lower($4::text), '')",
     )
     .bind(tenant_id)
     .bind(&source_app)
     .bind(&source_sku)
+    .bind(interval.as_deref())
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::Database)?;
     if existing.is_some() {
         return Err(AppError::Conflict(format!(
-            "a mapping for source_app '{source_app}' and source_sku '{source_sku}' already exists on this account"
+            "a mapping for source_app '{source_app}', source_sku '{source_sku}'{} already exists on this account",
+            interval
+                .as_deref()
+                .map(|i| format!(" and interval '{i}'"))
+                .unwrap_or_default()
         )));
     }
 
@@ -473,12 +527,13 @@ async fn create_mapping(
         chrono::DateTime<chrono::Utc>,
         chrono::DateTime<chrono::Utc>,
     ) = sqlx::query_as(
-        "INSERT INTO product_mappings (tenant_id, source_app, source_sku, product_id)
-         VALUES ($1, $2, $3, $4) RETURNING id, created_at, updated_at",
+        "INSERT INTO product_mappings (tenant_id, source_app, source_sku, interval, product_id)
+         VALUES ($1, $2, $3, $4, $5) RETURNING id, created_at, updated_at",
     )
     .bind(tenant_id)
     .bind(&source_app)
     .bind(&source_sku)
+    .bind(interval.as_deref())
     .bind(product_id)
     .fetch_one(&state.db)
     .await
@@ -489,6 +544,7 @@ async fn create_mapping(
         tenant_id,
         &source_app,
         &source_sku,
+        interval.as_deref(),
         product_id,
         &product_name,
         &product_interval,
@@ -502,6 +558,7 @@ async fn create_mapping(
                 id,
                 &source_app,
                 &source_sku,
+                interval.as_deref(),
                 product_id,
                 &product_name,
                 &product_interval,
@@ -521,15 +578,15 @@ async fn update_mapping(
     Json(b): Json<MappingBody>,
 ) -> Result<Json<Value>> {
     let tenant_id = tenant_of(&c)?;
-    let existing: Option<(String, String, Uuid)> = sqlx::query_as(
-        "SELECT source_app, source_sku, product_id FROM product_mappings WHERE id = $1 AND tenant_id = $2",
+    let existing: Option<(String, String, Option<String>, Uuid)> = sqlx::query_as(
+        "SELECT source_app, source_sku, interval, product_id FROM product_mappings WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
     .bind(tenant_id)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::Database)?;
-    let Some((cur_app, cur_sku, cur_product)) = existing else {
+    let Some((cur_app, cur_sku, cur_interval, cur_product)) = existing else {
         return Err(AppError::NotFound("no such mapping on this account".into()));
     };
 
@@ -552,33 +609,49 @@ async fn update_mapping(
         None => cur_sku,
     };
     let product_id = b.product_id.unwrap_or(cur_product);
+    // Absent (or null) on a PATCH leaves the interval as it is; an EMPTY STRING goes back to
+    // "any interval" (NULL) — the console's select always sends its value, so clearing works.
+    let interval = match b.interval.as_deref() {
+        None => cur_interval,
+        Some(v) => mapping_interval(Some(v))?,
+    };
 
     let (product_name, product_interval, product_price_cents) =
         product_of_tenant(&state.db, tenant_id, product_id).await?;
 
-    // If the key changed, the new key must not collide with a DIFFERENT mapping.
+    // If the key changed, the new key must not collide with a DIFFERENT mapping. Same normalised
+    // expressions as the unique index (migration 328).
     let collided: Option<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM product_mappings
-          WHERE tenant_id = $1 AND lower(source_app) = lower($2) AND lower(source_sku) = lower($3)
-            AND id <> $4",
+          WHERE tenant_id = $1
+            AND regexp_replace(lower(source_app), '[^a-z0-9]', '', 'g')
+                = regexp_replace(lower($2::text), '[^a-z0-9]', '', 'g')
+            AND lower(source_sku) = lower($3)
+            AND coalesce(lower(interval), '') = coalesce(lower($4::text), '')
+            AND id <> $5",
     )
     .bind(tenant_id)
     .bind(&source_app)
     .bind(&source_sku)
+    .bind(interval.as_deref())
     .bind(id)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::Database)?;
     if collided.is_some() {
         return Err(AppError::Conflict(format!(
-            "a mapping for source_app '{source_app}' and source_sku '{source_sku}' already exists on this account"
+            "a mapping for source_app '{source_app}', source_sku '{source_sku}'{} already exists on this account",
+            interval
+                .as_deref()
+                .map(|i| format!(" and interval '{i}'"))
+                .unwrap_or_default()
         )));
     }
 
     let (created_at, updated_at): (chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>) =
         sqlx::query_as(
             "UPDATE product_mappings
-                SET source_app = $3, source_sku = $4, product_id = $5, updated_at = now()
+                SET source_app = $3, source_sku = $4, interval = $5, product_id = $6, updated_at = now()
               WHERE id = $1 AND tenant_id = $2
               RETURNING created_at, updated_at",
         )
@@ -586,6 +659,7 @@ async fn update_mapping(
         .bind(tenant_id)
         .bind(&source_app)
         .bind(&source_sku)
+        .bind(interval.as_deref())
         .bind(product_id)
         .fetch_one(&state.db)
         .await
@@ -596,6 +670,7 @@ async fn update_mapping(
         tenant_id,
         &source_app,
         &source_sku,
+        interval.as_deref(),
         product_id,
         &product_name,
         &product_interval,
@@ -607,6 +682,7 @@ async fn update_mapping(
             id,
             &source_app,
             &source_sku,
+            interval.as_deref(),
             product_id,
             &product_name,
             &product_interval,

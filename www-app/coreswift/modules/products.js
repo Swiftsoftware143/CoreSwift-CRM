@@ -258,6 +258,13 @@ function pvRenderMappingForm() {
     '<div class="bk-form">' +
       '<label>Source app<input id="pvMapApp" placeholder="directory" value="' + escapeHtmlAttr(cur.source_app || '') + '"></label>' +
       '<label>Seller code (SKU)<input id="pvMapSku" placeholder="the seller\'s product code" value="' + escapeHtmlAttr(cur.source_sku || '') + '"></label>' +
+      '<label>Billing period<select id="pvMapInterval">' +
+        '<option value=""' + (!cur.interval ? ' selected' : '') + '>Any period</option>' +
+        '<option value="monthly"' + (cur.interval === 'monthly' ? ' selected' : '') + '>Monthly</option>' +
+        '<option value="quarterly"' + (cur.interval === 'quarterly' ? ' selected' : '') + '>Quarterly</option>' +
+        '<option value="yearly"' + (cur.interval === 'yearly' ? ' selected' : '') + '>Yearly</option>' +
+        '<option value="one_off"' + (cur.interval === 'one_off' ? ' selected' : '') + '>Once</option>' +
+      '</select><span class="muted" style="font-weight:400">Pick a period only when the same code is sold at two prices (monthly and yearly) — otherwise leave it on Any period.</span></label>' +
       '<label>Your product<select id="pvMapProduct"' + (noCatalogue ? ' disabled' : '') + '>' + pvProductOptions(cur.product_id) + '</select></label>' +
       '<button class="btn btn-primary btn-sm" id="pvMapSaveBtn" onclick="pvSaveMapping()"' + (noCatalogue ? ' disabled' : '') + '>' + (editing ? 'Save changes' : 'Save mapping') + '</button>' +
       (editing ? '<button class="btn btn-secondary btn-sm" id="pvMapCancelBtn" onclick="pvCancelMappingEdit()">Cancel</button>' : '') +
@@ -270,9 +277,10 @@ function pvRenderMappings() {
   if (!el) return;
   let h = '';
   if (pvMappings.length) {
-    h += '<table class="table"><thead><tr><th>Source app</th><th>Seller code (SKU)</th><th>Your product</th><th></th></tr></thead><tbody>' +
+    h += '<table class="table"><thead><tr><th>Source app</th><th>Seller code (SKU)</th><th>Period</th><th>Your product</th><th></th></tr></thead><tbody>' +
       pvMappings.map(function (m) {
         return '<tr><td>' + escapeHtml(m.source_app || '—') + '</td><td><code>' + escapeHtml(m.source_sku || '—') + '</code></td>' +
+          '<td>' + (m.interval ? escapeHtml(pvIntervalLabel(m.interval)) : '<span class="muted">Any</span>') + '</td>' +
           '<td>' + escapeHtml(m.product_name || '—') + ' <span class="muted">(' + bkMoney(m.product_price_cents) + ' ' + escapeHtml(pvIntervalLabel(m.product_interval)) + ')</span></td>' +
           '<td style="text-align:right;white-space:nowrap">' +
             '<button class="btn btn-secondary btn-sm" onclick="pvChangeMapping(\'' + escapeHtmlAttr(m.id) + '\')">Change product</button> ' +
@@ -284,9 +292,10 @@ function pvRenderMappings() {
   }
   if (pvUnmapped.length) {
     h += '<h4 style="margin:14px 0 6px">Waiting to be mapped</h4>' +
-      '<table class="table"><thead><tr><th>Source app</th><th>Seller code</th><th>What the seller called it</th><th>Purchases</th><th>First seen</th><th>Last seen</th><th></th></tr></thead><tbody>' +
+      '<table class="table"><thead><tr><th>Source app</th><th>Seller code</th><th>Period</th><th>What the seller called it</th><th>Purchases</th><th>First seen</th><th>Last seen</th><th></th></tr></thead><tbody>' +
       pvUnmapped.map(function (u, i) {
         return '<tr><td>' + escapeHtml(u.source_app || '—') + '</td><td><code>' + escapeHtml(u.source_sku || '—') + '</code></td>' +
+          '<td>' + (u.interval ? escapeHtml(pvIntervalLabel(u.interval)) : '—') + '</td>' +
           '<td>' + escapeHtml(u.product_label || '—') + '</td>' +
           '<td>' + String(u.purchases || 0) + '</td>' +
           '<td>' + (u.first_at ? new Date(u.first_at).toLocaleDateString() : '—') + '</td>' +
@@ -317,9 +326,10 @@ function pvMapSku(idx) {
   const u = pvUnmapped[idx] || {};
   pvMappingEditing = null;
   pvRenderMappingForm();
-  const a = document.getElementById('pvMapApp'), s = document.getElementById('pvMapSku');
+  const a = document.getElementById('pvMapApp'), s = document.getElementById('pvMapSku'), iv = document.getElementById('pvMapInterval');
   if (a) a.value = u.source_app || '';
   if (s) s.value = u.source_sku || '';
+  if (iv) iv.value = u.interval || '';
   const p = document.getElementById('pvMapProduct');
   if (p) p.focus();
 }
@@ -340,13 +350,15 @@ function pvCancelMappingEdit() {
 async function pvSaveMapping() {
   const app = (document.getElementById('pvMapApp').value || '').trim();
   const sku = (document.getElementById('pvMapSku').value || '').trim();
+  const periodEl = document.getElementById('pvMapInterval');
+  const period = periodEl ? periodEl.value : '';
   const product = document.getElementById('pvMapProduct').value;
   const msg = document.getElementById('pvMappingMsg');
   const fail = function (m) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(m) + '</span>'; };
   if (!app) { fail('Name the source app (for example &ldquo;directory&rdquo;).'); return; }
   if (!sku) { fail('Name the seller&rsquo;s product code (SKU).'); return; }
   if (!product) { fail('Pick one of your products &mdash; add one above first if the catalogue is empty.'); return; }
-  const body = { source_app: app, source_sku: sku, product_id: product };
+  const body = { source_app: app, source_sku: sku, interval: period, product_id: product };
   try {
     let backfilled = 0;
     if (pvMappingEditing) {
