@@ -889,7 +889,51 @@ pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) 
         }
     }
 
+    // ── EVERY LINK BECOMES A SIGNED, PER-RECIPIENT REDIRECT (kanban t_8c8bdba2, t_e7e0e030) ─────
+    // This is the ONE gate every email passes — the delivery worker, an automation `send_email`, a
+    // campaign step, an inbox send — so the rewrite lives HERE, not in one caller. It used to sit
+    // in the worker only; measured live 2026-12-26, an automation email reached the recipient with
+    // the raw destination and its click was never counted or tagged, because that path delivers
+    // directly. The recipient comes from the outbound_messages row; a message with no contact still
+    // sends, it simply cannot be attributed. The opt-out footer is appended AFTER this, and
+    // unsubscribe/preference links are never wrapped.
     let mut outgoing = cfg.clone();
+    if outgoing.channel == "email" {
+        let contact_id: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT contact_id FROM outbound_messages WHERE id = $1",
+        )
+        .bind(outgoing.msg_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+        if let Some(contact_id) = contact_id {
+            match std::env::var("JWT_SECRET") {
+                Ok(secret) => {
+                    let (new_body, new_html) = crate::tracked_links::rewrite::wrap_for_recipient(
+                        db,
+                        &secret,
+                        outgoing.tenant_id,
+                        contact_id,
+                        outgoing.msg_id,
+                        &outgoing.body,
+                        outgoing.is_html,
+                        outgoing.html.as_deref(),
+                    )
+                    .await;
+                    outgoing.body = new_body;
+                    if new_html.is_some() {
+                        outgoing.html = new_html;
+                    }
+                }
+                Err(_) => tracing::warn!(
+                    msg = %outgoing.msg_id,
+                    "tracked-link rewrite skipped: JWT_SECRET is not in the environment"
+                ),
+            }
+        }
+    }
     if !gate.footer_text.is_empty() {
         if outgoing.is_html {
             match outgoing.html.as_mut() {

@@ -4,10 +4,11 @@
 //! (`<base>/t/<token>`). The token identifies the tenant, the contact, the exact `outbound_messages`
 //! row, the destination and the tag(s) a click must apply — and carries no raw contact id.
 //!
-//! IT RUNS IN THE DELIVERY WORKER, on the way out, for every queued email (broadcast, campaign step,
-//! automation message, one-off communication). That is deliberate: it is the ONE place every email
-//! passes through, so a new send path cannot forget to track, and the signature/PS block that the
-//! signature library appends at send time is wrapped like any other link.
+//! IT RUNS IN `providers::deliver`, THE ONE GATE EVERY EMAIL PASSES (the delivery worker, an
+//! automation `send_email`, a campaign step, an inbox send), keyed by the `outbound_messages` row's
+//! contact. That is deliberate: a send path cannot forget to track, and the signature/PS block that
+//! the signature library appends at send time is wrapped like any other link. (It used to sit in the
+//! worker only, which the automation, campaign and inbox paths never go through — kanban t_e7e0e030.)
 //!
 //! EXCLUSIONS ARE NON-NEGOTIABLE: unsubscribe, preference and opt-out links are never wrapped. They
 //! must resolve even when tracking is broken, and a tracked unsubscribe URL would be a compliance
