@@ -73,6 +73,7 @@ pub struct PurchaseRequest {
     pub event: Option<String>,
     /// The processor's own id for this payment. The idempotency key.
     pub purchase_id: String,
+    #[serde(default)]
     pub buyer: PurchaseBuyer,
     #[serde(default)]
     pub metadata: Option<Value>,
@@ -102,7 +103,7 @@ pub struct PurchaseRequest {
     pub replaces_subscription_id: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct PurchaseBuyer {
     /// Required by the handler (a 400 naming the field), not by serde: a missing field must read as
     /// the API's own refusal sentence, not as the framework's generic body error.
