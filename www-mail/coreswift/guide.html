@@ -1778,8 +1778,9 @@
     <ul>
       <li><strong>One address per list.</strong> The subscribe page accepts an email address and an optional name, creates or updates the contact in this workspace, adds them to the matching city list, and applies the <strong>Subscriber</strong> tag plus that city's newsletter tag.</li>
       <li><strong>Repeat submissions are safe.</strong> Sending the same email twice adds no duplicate contact, no second list membership and no second tag.</li>
-      <li><strong>Unsubscribing is honoured.</strong> The subscribe page carries an unsubscribe form: leaving removes the contact from that list, takes the city tag off, and records the opt-out so the same address is refused on every future subscribe and receives no more bulk mail.</li>
-      <li><strong>Refusals.</strong> An address that has unsubscribed is refused and nothing is written. Past the per-address burst limit the page answers &ldquo;Too many requests. Please slow down.&rdquo;</li>
+      <li><strong>Unsubscribing is per list.</strong> Under &ldquo;Your newsletter subscriptions&rdquo; the page looks an email up and shows one checkbox for every city newsletter it gets, plus <strong>Unsubscribe from all emails</strong>. Unticking a newsletter leaves that one list only: the membership and that city&rsquo;s tag come off (the <strong>Subscriber</strong> tag goes too when no newsletter list remains) and the opt-out is recorded against that list, so its audience stops mailing the address. Every other city&rsquo;s newsletter can still be subscribed to, and the reader can subscribe again to the one they left.</li>
+      <li><strong>All emails.</strong> Ticking <strong>Unsubscribe from all emails</strong> records the account-wide opt-out: every newsletter and notice stops and the address is refused by every subscribe page until the publication re-adds it, and the page says so.</li>
+      <li><strong>Refusals.</strong> Only the all-emails opt-out is refused (nothing is written). Past the per-address burst limit the page answers &ldquo;Too many requests. Please slow down.&rdquo;</li>
     </ul>
   </div>
 </section>
