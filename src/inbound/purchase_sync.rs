@@ -739,7 +739,7 @@ async fn write_directory_purchase_inner(
         "INSERT INTO purchases
             (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
              interval, source, source_app, sku, external_ref, paid_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'paid',$7,$8,$9,$10,$11,$12,COALESCE($13, now()))
+         VALUES ($1,$2,$3,$4,$5,$6,'paid',$7,$8,$9,$10,$11,COALESCE($12, now()))
          ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL DO NOTHING
          RETURNING id",
     )

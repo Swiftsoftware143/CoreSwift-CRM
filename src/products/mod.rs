@@ -389,7 +389,7 @@ async fn list_mappings(
     )> = sqlx::query_as(
         "SELECT p.source_app, p.sku,
                 (SELECT p2.product_name FROM purchases p2
-                  WHERE p2.tenant_id = p.tenant_id AND p2.product_id IS NULL
+                  WHERE p2.tenant_id = $1 AND p2.product_id IS NULL
                     AND p2.source_app IS NOT DISTINCT FROM p.source_app
                     AND p2.sku IS NOT DISTINCT FROM p.sku
                   ORDER BY p2.created_at DESC LIMIT 1),
