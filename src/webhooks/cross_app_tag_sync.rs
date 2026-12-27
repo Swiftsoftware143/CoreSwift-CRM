@@ -522,48 +522,53 @@ async fn get_tag_id_by_name(db: &sqlx::PgPool, tenant_id: Uuid, tag_name: &str) 
         .unwrap_or(None)
 }
 
-/// Create or get a list by name
+/// Create or get a list by name.
+///
+/// A LIST WITHOUT ITS WELCOME AUTOMATION IS AN INCOMPLETE LIST (David, 2026-12-11), so the one
+/// place that owns a list's welcome automation (`lists::welcome::ensure_for_list`) runs in the SAME
+/// transaction as the INSERT (kanban t_c4757846). Before this, the tag sync inserted a bare list
+/// row and the list ("Multidirectory Clients", "Multidirectory/game_save_streak Clients") went out
+/// with no welcome email and no welcome text.
+///
+/// A list that already existed is returned untouched: a tag sync re-running later must never
+/// re-mint a rule the owner switched off or deleted, so only the call that actually INSERTED the
+/// row mints the automation.
 async fn create_or_get_list(
     db: &sqlx::PgPool,
     tenant_id: Uuid,
     list_name: &str,
 ) -> Result<Uuid, AppError> {
-    let existing: Option<(Uuid,)> = sqlx::query_as(
-        "SELECT id FROM lists WHERE tenant_id = $1 AND name = $2 AND list_type = 'static'",
+    let mut tx = db.begin().await.map_err(AppError::Database)?;
+    let id = Uuid::new_v4();
+    // idx_lists_name_tenant (migration 086) makes (tenant_id, name) unique, so two concurrent
+    // provisions used to be able to raise 23505 here; DO NOTHING turns that race into a no-op
+    // and the re-select below returns whichever row won, keeping this a get-or-create.
+    let inserted = sqlx::query(
+        "INSERT INTO lists (id, tenant_id, name, list_type, description) VALUES ($1, $2, $3, 'static', $4) ON CONFLICT (tenant_id, name) DO NOTHING",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(list_name)
+    .bind("Auto-created by FunnelSwift tag sync")
+    .execute(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+    let (id,): (Uuid,) = sqlx::query_as(
+        "SELECT id FROM lists WHERE tenant_id = $1 AND name = $2 ORDER BY (list_type = 'static') DESC, created_at LIMIT 1",
     )
     .bind(tenant_id)
     .bind(list_name)
-    .fetch_optional(db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(AppError::Database)?;
-
-    if let Some((id,)) = existing {
-        Ok(id)
-    } else {
-        let id = Uuid::new_v4();
-        // idx_lists_name_tenant (migration 086) makes (tenant_id, name) unique, so two concurrent
-        // provisions used to be able to raise 23505 here; DO NOTHING turns that race into a no-op
-        // and the re-select below returns whichever row won, keeping this a get-or-create.
-        sqlx::query(
-            "INSERT INTO lists (id, tenant_id, name, list_type, description) VALUES ($1, $2, $3, 'static', $4) ON CONFLICT (tenant_id, name) DO NOTHING"
-        )
-        .bind(id)
-        .bind(tenant_id)
-        .bind(list_name)
-        .bind("Auto-created by FunnelSwift tag sync")
-        .execute(db)
-        .await
-        .map_err(AppError::Database)?;
-        let (id,): (Uuid,) = sqlx::query_as(
-            "SELECT id FROM lists WHERE tenant_id = $1 AND name = $2 ORDER BY (list_type = 'static') DESC, created_at LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(list_name)
-        .fetch_one(db)
-        .await
-        .map_err(AppError::Database)?;
-        Ok(id)
+    if inserted.rows_affected() > 0 {
+        // THE ONE PLACE a list gets its welcome email + welcome text (email ON, text OFF, 60s).
+        crate::lists::welcome::ensure_for_list(&mut tx, tenant_id, id, list_name)
+            .await
+            .map_err(AppError::Database)?;
     }
+    tx.commit().await.map_err(AppError::Database)?;
+    Ok(id)
 }
 
 /// Split a full name into first and last
