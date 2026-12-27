@@ -236,6 +236,78 @@ pub async fn deliver(
         body_html.push_str(&gate.footer_html);
     }
 
+    // ── EVERY LINK IN AN INBOX MESSAGE IS TRACKED, AND TAGS THE PERSON WHO CLICKS (t_b2e3fa20) ──
+    // This function posts straight to the mailbox provider, so it never passed the one-gate rewrite
+    // in `communications::providers::deliver`: a survey link typed in the Inbox composer arrived
+    // raw, its click was never counted and no tag was applied. The recipient is attributed to a
+    // contact in THIS workspace by address; a message to an address that is not a contact still
+    // sends, it simply cannot be attributed (no contact row is invented). The outbound_messages row
+    // is what carries the contact and gives the click history its message — written at its final
+    // status ('sent') so the delivery worker, which only claims 'queued' rows, can never send this
+    // message a second time; a failed send is marked failed below. Opt-out/unsubscribe links are
+    // never wrapped (the rewrite excludes them, and the gate footer is appended above it).
+    let mut tracked_msg_id: Option<Uuid> = None;
+    let inbox_contact_id: Option<Uuid> = match contact_by_address(db, tenant_id, to).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "inbox send: contact lookup failed; links stay untracked");
+            None
+        }
+    };
+    if let Some(contact_id) = inbox_contact_id {
+        let msg_id = Uuid::new_v4();
+        let inserted = sqlx::query(
+            "INSERT INTO outbound_messages \
+                (id, tenant_id, contact_id, channel, to_address, from_address, subject, body, \
+                 status, sent_at, is_html) \
+             VALUES ($1, $2, $3, 'email', $4, $5, $6, $7, 'sent', NOW(), true)",
+        )
+        .bind(msg_id)
+        .bind(tenant_id)
+        .bind(contact_id)
+        .bind(to)
+        .bind(from_address)
+        .bind(subject)
+        .bind(&body_text)
+        .execute(db)
+        .await;
+        match inserted {
+            Ok(_) => {
+                tracked_msg_id = Some(msg_id);
+                match std::env::var("JWT_SECRET") {
+                    Ok(secret) => {
+                        // One rewrite pass for BOTH halves, so a link present in the text and the
+                        // HTML shares ONE signed token (the ctx caches per destination).
+                        let (new_text, new_html) =
+                            crate::tracked_links::rewrite::wrap_for_recipient(
+                                db,
+                                &secret,
+                                tenant_id,
+                                contact_id,
+                                msg_id,
+                                &body_text,
+                                false,
+                                Some(&body_html),
+                            )
+                            .await;
+                        body_text = new_text;
+                        if let Some(h) = new_html {
+                            body_html = h;
+                        }
+                    }
+                    Err(_) => tracing::warn!(
+                        msg = %msg_id,
+                        "inbox send: tracked-link rewrite skipped — JWT_SECRET is not in the environment"
+                    ),
+                }
+            }
+            Err(e) => tracing::warn!(
+                error = %e,
+                "inbox send: outbound_messages row could not be written; links stay untracked"
+            ),
+        }
+    }
+
     let provider = providers::provider_for(&provider_config);
     let result = provider
         .send(
@@ -256,6 +328,17 @@ pub async fn deliver(
 
     if !result.success {
         let err = result.error.unwrap_or_else(|| "Unknown send error".into());
+        if let Some(msg_id) = tracked_msg_id {
+            let _ = sqlx::query(
+                "UPDATE outbound_messages SET status = 'failed', error_message = $2 \
+                  WHERE id = $1 AND tenant_id = $3",
+            )
+            .bind(msg_id)
+            .bind(crate::text_util::clip(&err, 500))
+            .bind(tenant_id)
+            .execute(db)
+            .await;
+        }
         // A provider that answered with a status REFUSED the message (the credential is not
         // authorized for this From domain, the domain is disabled, …). A status-less failure is a
         // transport/config gap. Either way the customer reads a sentence that names the provider
@@ -274,6 +357,17 @@ pub async fn deliver(
             None => format!("{} could not send this message: {}", provider.name(), err),
         };
         return Err(AppError::ProviderRefused(msg));
+    }
+
+    if let Some(msg_id) = tracked_msg_id {
+        let _ = sqlx::query(
+            "UPDATE outbound_messages SET message_id = $2 WHERE id = $1 AND tenant_id = $3",
+        )
+        .bind(msg_id)
+        .bind(result.provider_message_id.as_deref())
+        .bind(tenant_id)
+        .execute(db)
+        .await;
     }
 
     Ok(result.provider_message_id)
@@ -417,6 +511,27 @@ pub async fn send_email(
         "attachment_count": attachments.len(),
         "attachments": attachments,
     })))
+}
+
+/// The contact this workspace knows by this address, if any (kanban t_b2e3fa20).
+///
+/// Case-insensitive and TENANT-SCOPED: an address that exists in another workspace never matches,
+/// and an address the workspace does not know returns None — an inbox send to a stranger still
+/// goes out, it simply cannot be attributed. Oldest row wins when a workspace holds the same
+/// address twice.
+pub async fn contact_by_address(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    address: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) \
+         ORDER BY created_at ASC, id ASC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(address.trim())
+    .fetch_optional(db)
+    .await
 }
 
 /// Load provider configuration for a domain from the database.
@@ -708,15 +823,22 @@ pub async fn send_automation_reply(
 
     // The plain-text alternative is derived from the customer's HTML body, exactly as the ordinary
     // send does, and the message is recorded on the outbound queue marked as the automation lane so
-    // the communications log shows which lane it left on.
+    // the communications log shows which lane it left on. The recipient is attributed to a contact
+    // in this workspace when the address is known, so the gate's tracked-link rewrite covers an
+    // auto-reply too (kanban t_b2e3fa20).
     let body_text = html_to_text(body_html);
     let msg_id = Uuid::new_v4();
+    let contact_id: Option<Uuid> = super::send_handler::contact_by_address(db, tenant_id, to)
+        .await
+        .ok()
+        .flatten();
     sqlx::query(
-        "INSERT INTO outbound_messages (id, tenant_id, channel, to_address, subject, body, status, automation_domain)
-         VALUES ($1, $2, 'email', $3, $4, $5, 'queued', $6)",
+        "INSERT INTO outbound_messages (id, tenant_id, contact_id, channel, to_address, subject, body, status, automation_domain)
+         VALUES ($1, $2, $3, 'email', $4, $5, $6, 'queued', $7)",
     )
     .bind(msg_id)
     .bind(tenant_id)
+    .bind(contact_id)
     .bind(to)
     .bind(subject)
     .bind(&body_text)
