@@ -671,7 +671,7 @@ function icRenderLeadSources() {
     if (unattr > 0) bits.push('no source recorded ' + unattr);
     html += '<p style="color:var(--text-secondary);margin:10px 0 0" data-ops="ic-own-channels">' +
       'Captured directly in CoreSwift, not by a capture app: <strong>' + bits.join(' · ') + '</strong>' +
-      ' — these leads carry a channel, so they are not capture apps above.</p>';
+      ' — these leads carry a channel, so they are counted here instead of the capture-app table.</p>';
   }
   el.innerHTML = html;
 }
