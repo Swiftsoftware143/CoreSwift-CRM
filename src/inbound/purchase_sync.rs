@@ -3,9 +3,14 @@
 //! `POST /api/v1/webhooks/purchase` (kanban t_2e9c4d0e, David's design via Muse seq 3057).
 //!
 //! The card's ask, exactly: purchase webhook → match the contact by email WITHIN the tenant →
-//! create if absent, update if present → attach `<Product> Customer` → one audit line naming the
+//! create if absent, update if present → attach the product's tag → one audit line naming the
 //! source redirect. No duplicate contact on a repeat purchase; a second product adds a second tag
 //! to the same card.
+//!
+//! WHICH tag: [`purchase_tag`] — the approved directory family name verbatim (`ZaarHub - <family>`)
+//! when the sale names one, nothing at all for a seller-SKU sale with no approved label (the
+//! seller's tag sync owns that vocabulary), and the legacy `<Product> Customer` for everything
+//! else (kanban t_ae4495b2, David's approved SKU→tag map, bus seq 10217).
 //!
 //! What this module adds, and what it deliberately does NOT re-implement:
 //!   * The RECEIVING half already existed at three doors (`/api/external/contacts`,
@@ -64,10 +69,16 @@ pub struct PurchaseRequest {
     pub source_app: String,
     /// The workspace whose CRM holds the card.
     pub tenant_id: String,
-    /// The product as the customer sees it. The tag is `format!("{product} Customer")`. Optional
-    /// on a subscription-closing event (there is no purchase and no tag to name).
+    /// The product as the customer sees it. Optional on a subscription-closing event (there is no
+    /// purchase and no tag to name). What it does to the tag is [`purchase_tag`]: an approved
+    /// directory family label (`ZaarHub - …`) is stamped verbatim, a seller-SKU purchase with any
+    /// other label stamps no tag, and everything else keeps the `<Product> Customer` vocabulary.
     #[serde(default)]
     pub product: Option<String>,
+    /// The approved tag name to stamp, when the seller names it outright (a directory family tag
+    /// from the SKU→tag map). Absent → the tag is derived from `product` (see [`purchase_tag`]).
+    #[serde(default)]
+    pub tag: Option<String>,
     /// Optional provider vocabulary (`purchase.completed`).
     #[serde(default)]
     pub event: Option<String>,
@@ -161,6 +172,72 @@ impl PurchaseSync {
             "subscription_recorded": self.subscription_recorded,
         })
     }
+}
+
+/// The approved directory family-tag prefix (David's SKU→tag map, bus seq 10217): every family
+/// tag the directory sells is named `ZaarHub - <family>` — duration folded into the one family
+/// name, and the city sponsor tag is `<XX> - Sponsor` (stamped by the seller's tag sync, not here).
+pub const FAMILY_TAG_PREFIX: &str = "ZaarHub - ";
+
+/// What a purchase does to the card's tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PurchaseTag {
+    /// Stamp this exact name (an approved family tag from the map): NO ` Customer` suffix, and no
+    /// `<…> Prospect` counterpart exists to clear.
+    Verbatim(String),
+    /// The legacy `<Product> Customer` vocabulary (CoreSwift's own plans, FunnelSwift, …): the tag
+    /// plus the warm→hot rule that removes `<Product> Prospect`.
+    Customer { product: String, tag: String },
+    /// No tag at all: the sale named a seller SKU but no approved family label, so the seller's own
+    /// tag sync owns the vocabulary — a purchase must never mint a second naming scheme.
+    None,
+}
+
+impl PurchaseTag {
+    /// The tag name this delivery stamps, or `""` when it stamps none (the response and the audit
+    /// line print it).
+    pub fn name(&self) -> &str {
+        match self {
+            PurchaseTag::Verbatim(n) => n,
+            PurchaseTag::Customer { tag, .. } => tag,
+            PurchaseTag::None => "",
+        }
+    }
+}
+
+/// The ONE place a purchase decides its tag name (kanban t_ae4495b2, David's approved map).
+///
+///   1. `tag` in the payload — the seller names an approved tag outright; stamped verbatim.
+///   2. else a `product` that reads as an approved directory family label (`ZaarHub - …`) — stamped
+///      VERBATIM: one family tag per sale, never `<family> Customer` beside it.
+///   3. else a seller-catalogue sale (`sku` present) whose label is not a family label — e.g. the
+///      directory checkout pushing its bare plan name — stamps NO tag: the seller's tag sync owns
+///      that vocabulary, and inventing one here is how a second naming scheme starts.
+///   4. else — the legacy `<Product> Customer` vocabulary, unchanged for CoreSwift's own plans and
+///      the sibling apps that already publish a `<Product> Customer` list.
+pub fn purchase_tag(req: &PurchaseRequest, product: &str) -> Result<PurchaseTag, AppError> {
+    if let Some(explicit) = req.tag.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        return Ok(PurchaseTag::Verbatim(
+            crate::security::tag_name::normalize_or_validation(explicit)?,
+        ));
+    }
+    if product.starts_with(FAMILY_TAG_PREFIX) {
+        return Ok(PurchaseTag::Verbatim(
+            crate::security::tag_name::normalize_or_validation(product)?,
+        ));
+    }
+    if req
+        .sku
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|v| !v.is_empty())
+    {
+        return Ok(PurchaseTag::None);
+    }
+    Ok(PurchaseTag::Customer {
+        product: product.to_string(),
+        tag: crate::security::tag_name::normalize_or_validation(&format!("{product} Customer"))?,
+    })
 }
 
 /// Which credential authorised this delivery.
@@ -304,10 +381,11 @@ pub async fn sync_purchase(
     let product = req.product.as_deref().unwrap_or("").trim().to_string();
     if product.is_empty() {
         return Err(AppError::BadRequest(
-            "product: is required — it names the tag '<Product> Customer'".into(),
+            "product: is required — it names the product the sale is for".into(),
         ));
     }
-    let tag = crate::security::tag_name::normalize_or_validation(&format!("{product} Customer"))?;
+    let tag_rule = purchase_tag(req, &product)?;
+    let tag = tag_rule.name().to_string();
 
     let purchase_id = req.purchase_id.trim().to_string();
     if purchase_id.is_empty() {
@@ -508,53 +586,62 @@ pub async fn sync_purchase(
     )
     .await;
 
-    // 7 ── The tag. Get-or-create by NAME (the `<Product> Customer` vocabulary already exists in the
-    // owner workspace, and a first-ever product name must still work), then assign idempotently.
-    let tag_id = get_or_create_tag(db, tenant_id, &tag).await?;
-    let assigned = sqlx::query(
-        "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id)
-         VALUES ($1, $2, 'contact', $3, $4)
-         ON CONFLICT (tag_id, entity_type, entity_id, tenant_id) DO NOTHING",
-    )
-    .bind(Uuid::new_v4())
-    .bind(tag_id)
-    .bind(contact_id)
-    .bind(tenant_id)
-    .execute(db)
-    .await?;
-    let tag_applied = assigned.rows_affected() == 1;
-    if tag_applied {
-        // Only a REAL new assignment fans out: a repeat purchase must not re-run the customer's
-        // TagAdded automations (the fleet rule, kanban t_56dddec2).
-        crate::automation::engine::fire_tag_trigger(
-            db, tenant_id, "contact", contact_id, tag_id, "TagAdded",
+    // 7 ── The tag (approved map, kanban t_ae4495b2). ONE family tag per sale: the family name is
+    // stamped verbatim (get-or-create by NAME per workspace, so a first sale in a new workspace
+    // still lands), the legacy `<Product> Customer` keeps its own name, and a seller-SKU sale that
+    // named no approved label stamps nothing at all.
+    let mut tag_applied = false;
+    if !tag.is_empty() {
+        let tag_id = get_or_create_tag(db, tenant_id, &tag).await?;
+        let assigned = sqlx::query(
+            "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id)
+             VALUES ($1, $2, 'contact', $3, $4)
+             ON CONFLICT (tag_id, entity_type, entity_id, tenant_id) DO NOTHING",
         )
-        .await;
-        // A dynamic list whose rule is this very tag gains the member now, not when somebody
-        // presses Evaluate (`tags::apply_by_name` does the same for the booking path).
-        crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+        .bind(Uuid::new_v4())
+        .bind(tag_id)
+        .bind(contact_id)
+        .bind(tenant_id)
+        .execute(db)
+        .await?;
+        tag_applied = assigned.rows_affected() == 1;
+        if tag_applied {
+            // Only a REAL new assignment fans out: a repeat purchase must not re-run the
+            // customer's TagAdded automations (the fleet rule, kanban t_56dddec2).
+            crate::automation::engine::fire_tag_trigger(
+                db, tenant_id, "contact", contact_id, tag_id, "TagAdded",
+            )
+            .await;
+            // A dynamic list whose rule is this very tag gains the member now, not when somebody
+            // presses Evaluate (`tags::apply_by_name` does the same for the booking path).
+            crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+        }
     }
 
     // ── A BUYER STOPS BEING A PROSPECT OF WHAT THEY BOUGHT (kanban t_7da77ddf) ─────────────────
     // '<Product> Prospect' and '<Product> Customer' are two lists of the same product, so the SAME
-    // write that adds the customer tag removes the prospect tag — the warm→hot rule. Unconditional
-    // on `tag_applied`: a re-delivered purchase of a NEW product on an already-customer card must
-    // still clear that product's prospect marker.
-    let prospect_tag =
-        crate::security::tag_name::normalize_or_validation(&format!("{product} Prospect"))?;
-    let unprospected = sqlx::query(
-        "DELETE FROM tag_assignments ta USING tags t \
-          WHERE ta.tag_id = t.id AND ta.tenant_id = $1 AND t.tenant_id = $1 \
-            AND ta.entity_type = 'contact' AND ta.entity_id = $2 \
-            AND lower(t.name) = lower($3)",
-    )
-    .bind(tenant_id)
-    .bind(contact_id)
-    .bind(&prospect_tag)
-    .execute(db)
-    .await?;
-    if unprospected.rows_affected() > 0 {
-        crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+    // write that adds the customer tag removes the prospect tag — the warm→hot rule. Only the
+    // legacy `<Product> Customer` vocabulary has that pair: an approved family tag has no
+    // `<family> Prospect` counterpart, so the family-tag sale must not look one up.
+    // Unconditional on `tag_applied`: a re-delivered purchase of a NEW product on an
+    // already-customer card must still clear that product's prospect marker.
+    if matches!(tag_rule, PurchaseTag::Customer { .. }) {
+        let prospect_tag =
+            crate::security::tag_name::normalize_or_validation(&format!("{product} Prospect"))?;
+        let unprospected = sqlx::query(
+            "DELETE FROM tag_assignments ta USING tags t \
+              WHERE ta.tag_id = t.id AND ta.tenant_id = $1 AND t.tenant_id = $1 \
+                AND ta.entity_type = 'contact' AND ta.entity_id = $2 \
+                AND lower(t.name) = lower($3)",
+        )
+        .bind(tenant_id)
+        .bind(contact_id)
+        .bind(&prospect_tag)
+        .execute(db)
+        .await?;
+        if unprospected.rows_affected() > 0 {
+            crate::lists::evaluator::refresh_dynamic_lists(db, tenant_id).await;
+        }
     }
 
     // ── AND THE CARD LEAVES THE GENERAL PROSPECT LIST (kanban t_63ea8a37) ──────────────────────
@@ -1147,6 +1234,7 @@ pub async fn record_plan_purchase(
         source_app: "coreswift".to_string(),
         tenant_id: buyer_tenant.to_string(),
         product: Some("CoreSwift".to_string()),
+        tag: None,
         event: Some("purchase.completed".to_string()),
         purchase_id: session_id.to_string(),
         buyer: PurchaseBuyer {
@@ -1320,6 +1408,73 @@ mod tests {
         assert_eq!(
             crate::security::tag_name::normalize_or_validation("  CoreSwift Customer ").unwrap(),
             "CoreSwift Customer"
+        );
+    }
+
+    fn purchase_req(
+        product: Option<&str>,
+        tag: Option<&str>,
+        sku: Option<&str>,
+    ) -> PurchaseRequest {
+        PurchaseRequest {
+            source_app: "multidirectory".to_string(),
+            tenant_id: Uuid::nil().to_string(),
+            product: product.map(str::to_string),
+            tag: tag.map(str::to_string),
+            event: None,
+            purchase_id: "probe-purchase-1".to_string(),
+            buyer: PurchaseBuyer::default(),
+            metadata: None,
+            occurred_at: None,
+            sku: sku.map(str::to_string),
+            interval: None,
+            amount_cents: None,
+            subscription_id: None,
+            replaces_subscription_id: None,
+        }
+    }
+
+    #[test]
+    fn an_approved_family_label_is_stamped_verbatim_never_with_customer() {
+        // David's approved map (bus seq 10217): ONE family tag per sale. The old
+        // `<family> Customer` spelling was a second naming scheme and is retired (t_ae4495b2).
+        let r = purchase_req(Some("ZaarHub - Ad Zone"), None, Some("ad_zone"));
+        assert_eq!(
+            purchase_tag(&r, "ZaarHub - Ad Zone").unwrap(),
+            PurchaseTag::Verbatim("ZaarHub - Ad Zone".to_string())
+        );
+        // The seller names the approved tag outright: it wins over the product label.
+        let r = purchase_req(
+            Some("Featured"),
+            Some("ZaarHub - Featured Listing"),
+            Some("zaarhub-featured"),
+        );
+        assert_eq!(
+            purchase_tag(&r, "Featured").unwrap(),
+            PurchaseTag::Verbatim("ZaarHub - Featured Listing".to_string())
+        );
+    }
+
+    #[test]
+    fn a_seller_sku_sale_with_no_approved_label_stamps_no_tag() {
+        // The directory checkout pushes its bare plan name with a SKU: the seller's own tag sync
+        // owns that vocabulary, so a purchase must not mint `Featured Customer` nor `Featured`.
+        let r = purchase_req(Some("Featured"), None, Some("zaarhub-featured"));
+        assert_eq!(purchase_tag(&r, "Featured").unwrap(), PurchaseTag::None);
+        assert_eq!(purchase_tag(&r, "Featured").unwrap().name(), "");
+    }
+
+    #[test]
+    fn the_legacy_product_customer_vocabulary_is_unchanged_without_a_sku() {
+        // CoreSwift's own plan (sku None) and FunnelSwift keep `<Product> Customer`, and with it
+        // the `<Product> Prospect` warm→hot rule.
+        let r = purchase_req(Some("CoreSwift"), None, None);
+        assert_eq!(
+            purchase_tag(&r, "CoreSwift").unwrap(),
+            PurchaseTag::Customer {
+                product: "CoreSwift".to_string(),
+                tag: "CoreSwift Customer".to_string()
+            }
         );
     }
 
