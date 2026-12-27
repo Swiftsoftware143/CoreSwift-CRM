@@ -11,7 +11,11 @@
 //!   common aliases — `fb`, `facebook page`, `meta`, `google adwords`, `qr code`, `csv`, …) to one
 //!   canonical label. Anything unrecognised is `Other` (and the raw value is kept by the caller
 //!   where it has somewhere to put it) — never stored as free text in a second spelling.
-//! * **The tag is `Source: <Label>`.** Applied to the contact in the contact's OWN workspace, so a
+//! * **The tag is `Source: <Label>`; the column is the bare label.** `contacts.source` stores the
+//!   vocabulary value (`Inbound Email`), the tag stores the same value spelled as a tag
+//!   (`Source: Inbound Email`). Any reader that receives a stored column value accepts both
+//!   spellings via [`label`] / [`stored_channel`]. Applied to the contact in the contact's OWN
+//!   workspace, so a
 //!   lead SwiftSoftware captures on a client's behalf lands, tagged, in THAT tenant — it is never
 //!   written into the admin workspace and copied.
 //! * **The column is first-touch.** A later touch does not overwrite who found the person first,
@@ -50,29 +54,33 @@ pub const LABELS: [&str; 16] = [
     "Other",
 ];
 
+/// The comparison key for a spelling: lowercase, `Source: ` prefix dropped, punctuation collapsed
+/// to single spaces — so `"web-to-lead"`, `"web_to_lead"` and `"Source: Web-to-Lead"` all reach
+/// the same table as `"web to lead"`.
+fn key_of(raw: &str) -> String {
+    let lower = raw.trim().to_lowercase();
+    let stripped = lower
+        .strip_prefix("source:")
+        .unwrap_or(&lower)
+        .trim()
+        .to_lowercase();
+    let collapsed = stripped
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>();
+    collapsed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// One canonical label for a caller's spelling, or `None` for an empty value.
 ///
 /// Matching is case-insensitive and ignores punctuation/whitespace, so `"Facebook page"`,
 /// `"facebook_page"` and `" Facebook "` are the same source. Any value that already carries the
 /// `Source: ` prefix is read through the same table (so re-processing a tag name is idempotent).
 pub fn label(raw: &str) -> Option<&'static str> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if raw.trim().is_empty() {
         return None;
     }
-    let lower = trimmed.to_lowercase();
-    let key = lower
-        .strip_prefix("source:")
-        .unwrap_or(&lower)
-        .trim()
-        .to_lowercase();
-    // Collapse punctuation to single spaces: "web-to-lead", "web_to_lead" and "web to lead"
-    // all reach this arm as "web to lead".
-    let mut key = key
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>();
-    key = key.split_whitespace().collect::<Vec<_>>().join(" ");
+    let key = key_of(raw);
 
     // A value that starts with a fleet app's slug is a lead that app captured (`funnelswift`,
     // `incentiveswift:iqs_submission`, `xride-dispatch`, …). Which app stays in
@@ -137,6 +145,22 @@ pub fn label(raw: &str) -> Option<&'static str> {
 /// The tag name for a raw source: `Source: Facebook`.
 pub fn tag_name(raw: &str) -> Option<String> {
     label(raw).map(|l| format!("{TAG_PREFIX}{l}"))
+}
+
+/// The closed-vocabulary channel a STORED `contacts.source` value already is, or `None` when the
+/// value is not one of [`LABELS`] (a legacy capture-app slug, a spoke slug, free text).
+///
+/// Both spellings read as the channel: the bare label the writers store now (`Inbound Email`) and
+/// the tag spelling older rows carry (`Source: Inbound Email`, which migration 269 wrote). The
+/// Integration Center uses this to tell "this lead came in through one of CoreSwift's OWN channels"
+/// from "a capture app pushed it" — a channel is not a capture app, so it must never surface as an
+/// "Unrecognized source" (kanban t_6c5be527).
+pub fn stored_channel(raw: &str) -> Option<&'static str> {
+    let key = key_of(raw);
+    if key.is_empty() {
+        return None;
+    }
+    LABELS.iter().copied().find(|l| key_of(l) == key)
 }
 
 /// Get-or-create a tag category of this tenant, returning its id.
@@ -243,8 +267,14 @@ pub async fn apply_tag(
     Ok(applied)
 }
 
-/// Record where a contact came from: fill `contacts.source` (first touch wins) and apply the
-/// `Source: <Label>` tag. Returns the tag name written, or `None` when the caller sent nothing.
+/// Record where a contact came from: fill `contacts.source` with the bare channel label (first
+/// touch wins) and apply the `Source: <Label>` tag. Returns the tag name written, or `None` when
+/// the caller sent nothing.
+///
+/// The COLUMN carries the vocabulary value (`Inbound Email`), never the tag spelling: `Source: ` is
+/// only how a label is spelled as a TAG. The hub's lead-sources rollup reads this column for a row
+/// that has no `metadata.source_app`, so the prefixed form read there as an unknown capture app
+/// and painted an "Unrecognized source" row in the console (kanban t_6c5be527).
 ///
 /// The write is scoped by `(id, tenant_id)`, so it can only ever touch a row of the workspace that
 /// captured the lead — the portfolio rule: a lead captured for a client lands in the client's
@@ -255,16 +285,17 @@ pub async fn record(
     contact_id: Uuid,
     raw: &str,
 ) -> Result<Option<String>, AppError> {
-    let Some(tag) = tag_name(raw) else {
+    let Some(channel) = label(raw) else {
         return Ok(None);
     };
+    let tag = format!("{TAG_PREFIX}{channel}");
     sqlx::query(
         "UPDATE contacts SET source = COALESCE(NULLIF(btrim(source), ''), $3) \
           WHERE id = $1 AND tenant_id = $2",
     )
     .bind(contact_id)
     .bind(tenant_id)
-    .bind(&tag)
+    .bind(channel)
     .execute(db)
     .await?;
     let tag_id = ensure_tag(db, tenant_id, &tag, "Source", "#0891B2").await?;
@@ -273,23 +304,25 @@ pub async fn record(
 }
 
 /// Record one source for many contacts in ONE write (a CSV import of a thousand rows must not
-/// refresh every dynamic list a thousand times). The column is first-touch here too.
+/// refresh every dynamic list a thousand times). The column is first-touch here too, and it holds
+/// the bare channel label like [`record`].
 pub async fn record_bulk(
     db: &PgPool,
     tenant_id: Uuid,
     contact_ids: &[Uuid],
     raw: &str,
 ) -> Result<Option<String>, AppError> {
-    let Some(tag) = tag_name(raw) else {
+    let Some(channel) = label(raw) else {
         return Ok(None);
     };
+    let tag = format!("{TAG_PREFIX}{channel}");
     sqlx::query(
         "UPDATE contacts SET source = COALESCE(NULLIF(btrim(source), ''), $3) \
           WHERE tenant_id = $1 AND id = ANY($2)",
     )
     .bind(tenant_id)
     .bind(contact_ids)
-    .bind(&tag)
+    .bind(channel)
     .execute(db)
     .await?;
     let tag_id = ensure_tag(db, tenant_id, &tag, "Source", "#0891B2").await?;
@@ -393,5 +426,27 @@ mod tests {
     fn the_tag_is_the_one_spelling() {
         assert_eq!(tag_name("fb page").as_deref(), Some("Source: Facebook"));
         assert_eq!(tag_name("").as_deref(), None);
+    }
+
+    /// kanban t_6c5be527: the COLUMN holds the bare channel and the TAG holds `Source: <Label>`;
+    /// a stored value is a channel under BOTH spellings, and a capture-app slug never reads as one.
+    #[test]
+    fn a_stored_channel_is_the_vocabulary_value_not_the_tag_spelling() {
+        assert_eq!(label("Inbound Email"), Some("Inbound Email"));
+        assert_eq!(label("Source: Inbound Email"), Some("Inbound Email"));
+        assert_eq!(stored_channel("Inbound Email"), Some("Inbound Email"));
+        assert_eq!(
+            stored_channel("Source: Inbound Email"),
+            Some("Inbound Email")
+        );
+        assert_eq!(stored_channel("Source: Web-to-Lead"), Some("Web-to-Lead"));
+        assert_eq!(stored_channel("Source: Booking"), Some("Booking"));
+        assert_eq!(stored_channel("Other"), Some("Other"));
+        // A capture-app slug is NOT a channel: it stays a source_app for the hub rollup.
+        assert_eq!(stored_channel("funnelswift"), None);
+        assert_eq!(stored_channel("adaswift"), None);
+        assert_eq!(stored_channel("xride-dispatch"), None);
+        assert_eq!(stored_channel(""), None);
+        assert_eq!(stored_channel("   "), None);
     }
 }

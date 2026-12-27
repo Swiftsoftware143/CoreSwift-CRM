@@ -74,8 +74,9 @@ async function login() {
     if (!row) { bad('the form created the contact through POST /api/contacts'); }
     else {
       ok('the form created the contact through POST /api/contacts', row.id);
-      if (row.source === 'Source: Facebook') ok('the card stores the ONE spelling', row.source);
-      else bad('the card stores the ONE spelling', String(row.source));
+      // kanban t_6c5be527: the COLUMN is the vocabulary label, the TAG carries `Source: <Label>`.
+      if (row.source === 'Facebook') ok('the card stores the bare channel label', row.source);
+      else bad('the card stores the bare channel label', String(row.source));
       const tags = await (await fetch(`${BASE}/api/tags/entity/contact/${row.id}`, {
         headers: { Authorization: 'Bearer ' + token },
       })).json();

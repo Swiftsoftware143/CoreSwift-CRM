@@ -163,30 +163,143 @@ fn display_name_for(key: &str) -> Option<&'static str> {
 
 // ───────────────────────── handlers ─────────────────────────
 
-/// Lead sources for this tenant: the canonical 7 (always listed, so an idle app is
-/// visible as idle) plus any unrecognized source that actually delivered leads.
-async fn lead_source_rows(s: &AppState, tenant_id: Uuid) -> Result<Vec<Value>, AppError> {
+/// Where ONE contact's attribution belongs (kanban t_6c5be527).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Attribution {
+    /// A capture app pushed the lead: its `source_app` slug — or, for a legacy row that has no
+    /// `metadata.source_app`, the app slug its `source` column carried (migration 069).
+    App(String),
+    /// One of CoreSwift's OWN channels captured the lead (`Inbound Email`, `Web-to-Lead`,
+    /// `Booking`, …). A channel is not a capture app, so it is never an `Unrecognized source`.
+    Channel(&'static str),
+    /// Neither column names anything (a hand-typed or imported row from before the vocabulary).
+    Unattributed,
+}
+
+/// `source_app` value CoreSwift's own surfaces write when the CRM itself captured the lead (a
+/// booking through the tenant's own booking page, `src/booking/notify.rs`).
+const SELF_SOURCE_APP: &str = "coreswift";
+
+/// Decide the bucket from the two attribution columns. Pure, so the classification is unit-tested
+/// without a database.
+pub fn classify_attribution(app: Option<&str>, source: Option<&str>) -> Attribution {
+    let app_key = app
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(normalize_source_app);
+    if let Some(key) = app_key {
+        // `coreswift` is the CRM's own surface, not a capture app: fall through to the channel
+        // column so a booking reads as the `Booking` channel instead of an unknown app.
+        if key != SELF_SOURCE_APP {
+            return Attribution::App(key);
+        }
+    }
+    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(ch) = crate::contacts::source::stored_channel(src) {
+            return Attribution::Channel(ch);
+        }
+        // Free text (or a legacy slug) that names no channel: keep the pre-existing reading as a
+        // capture-app slug so a caller is never hidden.
+        let key = normalize_source_app(src);
+        if key == "unknown" {
+            return Attribution::Unattributed;
+        }
+        return Attribution::App(key);
+    }
+    Attribution::Unattributed
+}
+
+#[derive(Default, Clone, Copy)]
+struct Tally {
+    total: i64,
+    recent: i64,
+    last: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Tally {
+    fn add(&mut self, total: i64, recent: i64, last: Option<chrono::DateTime<chrono::Utc>>) {
+        self.total += total;
+        self.recent += recent;
+        if let Some(l) = last {
+            match self.last {
+                Some(cur) if cur >= l => {}
+                _ => self.last = Some(l),
+            }
+        }
+    }
+    fn status(&self) -> &'static str {
+        if self.recent > 0 {
+            "feeding"
+        } else if self.total > 0 {
+            "idle"
+        } else {
+            "never"
+        }
+    }
+    fn as_json(&self) -> Value {
+        json!({
+            "leads_total": self.total,
+            "leads_30d": self.recent,
+            "last_lead_at": self.last,
+        })
+    }
+}
+
+/// The Integration Center's lead-source rollup.
+pub struct LeadSourceTable {
+    /// The canonical capture apps (always all of them, so an idle app reads as idle) plus any
+    /// genuinely unknown capture-app slug that delivered leads. Channels are NOT here.
+    pub items: Vec<Value>,
+    /// Leads captured directly in CoreSwift through one of its own channels, per channel.
+    pub channels: Vec<Value>,
+    /// Leads whose row names no attribution at all.
+    pub unattributed: Value,
+}
+
+/// Lead sources for this tenant (kanban t_6c5be527).
+///
+/// A contact's attribution is `metadata.source_app` when a capture app pushed it; otherwise the
+/// `source` column is read through the ONE channel vocabulary (`contacts::source`). A channel —
+/// `Inbound Email`, `Web-to-Lead`, `Booking`, … — is CoreSwift's own capture, NOT a capture app, so
+/// it is reported in `channels` and can never surface as an `Unrecognized source`.
+async fn lead_source_rows(s: &AppState, tenant_id: Uuid) -> Result<LeadSourceTable, AppError> {
     let rows = sqlx::query(
-        "SELECT COALESCE(NULLIF(metadata->>'source_app',''), NULLIF(source,''), 'unknown') AS src,
+        "SELECT NULLIF(btrim(COALESCE(metadata->>'source_app', '')), '') AS app,
+                NULLIF(btrim(COALESCE(source, '')), '') AS src,
                 COUNT(*) AS total,
                 COUNT(*) FILTER (WHERE created_at > NOW() - INTERVAL '30 days') AS recent,
                 MAX(created_at) AS last_lead_at
          FROM contacts
          WHERE tenant_id = $1
-         GROUP BY 1",
+         GROUP BY 1, 2",
     )
     .bind(tenant_id)
     .fetch_all(&s.db)
     .await
     .map_err(AppError::Database)?;
 
+    let mut apps: std::collections::BTreeMap<String, Tally> = Default::default();
+    let mut channels: std::collections::BTreeMap<&'static str, Tally> = Default::default();
+    let mut unattributed = Tally::default();
+
+    for r in rows.iter() {
+        let app: Option<String> = r.get("app");
+        let src: Option<String> = r.get("src");
+        let total: i64 = r.get("total");
+        let recent: i64 = r.get("recent");
+        let last: Option<chrono::DateTime<chrono::Utc>> = r.get("last_lead_at");
+        match classify_attribution(app.as_deref(), src.as_deref()) {
+            Attribution::App(key) => apps.entry(key).or_default().add(total, recent, last),
+            Attribution::Channel(label) => {
+                channels.entry(label).or_default().add(total, recent, last)
+            }
+            Attribution::Unattributed => unattributed.add(total, recent, last),
+        }
+    }
+
     let mut out: Vec<Value> = vec![];
     for ls in LEAD_SOURCES {
-        let hit = rows.iter().find(|r| r.get::<String, _>("src") == ls.key);
-        let total: i64 = hit.map(|r| r.get::<i64, _>("total")).unwrap_or(0);
-        let recent: i64 = hit.map(|r| r.get::<i64, _>("recent")).unwrap_or(0);
-        let last: Option<chrono::DateTime<chrono::Utc>> =
-            hit.and_then(|r| r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_lead_at"));
+        let t = apps.remove(ls.key).unwrap_or_default();
         out.push(json!({
             "key": ls.key,
             "name": ls.name,
@@ -194,23 +307,17 @@ async fn lead_source_rows(s: &AppState, tenant_id: Uuid) -> Result<Vec<Value>, A
             "icon": ls.icon,
             "url": ls.url,
             "cta": ls.cta,
-            "leads_total": total,
-            "leads_30d": recent,
-            "last_lead_at": last,
-            "status": if recent > 0 { "feeding" } else if total > 0 { "idle" } else { "never" },
+            "leads_total": t.total,
+            "leads_30d": t.recent,
+            "last_lead_at": t.last,
+            "status": t.status(),
         }));
     }
 
-    // Unrecognized sources that really delivered leads — never hide a caller.
-    for r in rows.iter() {
-        let src: String = r.get("src");
-        if LEAD_SOURCES.iter().any(|ls| ls.key == src) {
-            continue;
-        }
-        let total: i64 = r.get("total");
-        let recent: i64 = r.get("recent");
-        let last: Option<chrono::DateTime<chrono::Utc>> =
-            r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_lead_at");
+    // Unrecognized CAPTURE-APP sources that really delivered leads — never hide a caller.
+    let mut unknown: Vec<(String, Tally)> = apps.into_iter().collect();
+    unknown.sort_by(|a, b| b.1.total.cmp(&a.1.total).then_with(|| a.0.cmp(&b.0)));
+    for (src, t) in unknown {
         out.push(json!({
             "key": src,
             "name": display_name_for(&src).unwrap_or("Unrecognized source"),
@@ -218,15 +325,33 @@ async fn lead_source_rows(s: &AppState, tenant_id: Uuid) -> Result<Vec<Value>, A
             "icon": "help-circle",
             "url": Value::Null,
             "cta": Value::Null,
-            "leads_total": total,
-            "leads_30d": recent,
-            "last_lead_at": last,
-            "status": if recent > 0 { "feeding" } else { "idle" },
+            "leads_total": t.total,
+            "leads_30d": t.recent,
+            "last_lead_at": t.last,
+            "status": if t.recent > 0 { "feeding" } else { "idle" },
             "unrecognized": true,
         }));
     }
 
-    Ok(out)
+    let mut chan: Vec<(&'static str, Tally)> = channels.into_iter().collect();
+    chan.sort_by(|a, b| b.1.total.cmp(&a.1.total).then_with(|| a.0.cmp(b.0)));
+    let channels: Vec<Value> = chan
+        .into_iter()
+        .map(|(label, t)| {
+            json!({
+                "label": label,
+                "leads_total": t.total,
+                "leads_30d": t.recent,
+                "last_lead_at": t.last,
+            })
+        })
+        .collect();
+
+    Ok(LeadSourceTable {
+        items: out,
+        channels,
+        unattributed: unattributed.as_json(),
+    })
 }
 
 /// GET /api/integration-center/lead-sources
@@ -235,13 +360,16 @@ pub async fn lead_sources(
     Extension(c): Extension<Claims>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
-    let items = lead_source_rows(&s, tenant_id).await?;
+    let table = lead_source_rows(&s, tenant_id).await?;
+    let items = table.items;
     let feeding = items
         .iter()
         .filter(|i| i.get("status").and_then(|v| v.as_str()) == Some("feeding"))
         .count();
     Ok(Json(json!({
         "items": items,
+        "channels": table.channels,
+        "unattributed": table.unattributed,
         "feeding": feeding,
         "auth": "Authorization: Bearer csk_… (create one below, then paste it into the capture app)",
         "push_endpoint": "/api/external/contacts",
@@ -304,7 +432,8 @@ pub async fn overview(
         .collect();
 
     // 2. Lead sources (live, from contacts).
-    let sources = lead_source_rows(&s, tenant_id).await?;
+    let sources_table = lead_source_rows(&s, tenant_id).await?;
+    let sources = sources_table.items;
     let feeding = sources
         .iter()
         .filter(|i| i.get("status").and_then(|v| v.as_str()) == Some("feeding"))
@@ -374,6 +503,8 @@ pub async fn overview(
         },
         "lead_sources": {
             "items": sources,
+            "channels": sources_table.channels,
+            "unattributed": sources_table.unattributed,
             "feeding": feeding,
             "auth": "Authorization: Bearer csk_…",
             "push_endpoint": "/api/external/contacts",
@@ -440,5 +571,45 @@ mod tests {
         assert!(!ada.description.is_empty() && !ada.cta.is_empty() && !ada.url.is_empty());
         assert_eq!(normalize_source_app("adaswift"), "adaswift");
         assert_eq!(normalize_source_app("ADASwift"), "adaswift");
+    }
+
+    /// kanban t_6c5be527: a CoreSwift CHANNEL is not a capture app. A contact whose `source` holds
+    /// `Inbound Email` (or the older `Source: Inbound Email`) is one of the CRM's own channels and
+    /// must never read as an "Unrecognized source"; a real unknown `source_app` still does.
+    #[test]
+    fn a_channel_is_not_an_unrecognized_capture_app() {
+        assert_eq!(
+            classify_attribution(None, Some("Inbound Email")),
+            Attribution::Channel("Inbound Email")
+        );
+        assert_eq!(
+            classify_attribution(None, Some("Source: Inbound Email")),
+            Attribution::Channel("Inbound Email")
+        );
+        assert_eq!(
+            classify_attribution(None, Some("Source: Web-to-Lead")),
+            Attribution::Channel("Web-to-Lead")
+        );
+        // A spoke's source_app wins over the channel column, and a legacy app slug still counts.
+        assert_eq!(
+            classify_attribution(Some("funnelswift"), Some("Web-to-Lead")),
+            Attribution::App("funnelswift".into())
+        );
+        assert_eq!(
+            classify_attribution(None, Some("adaswift")),
+            Attribution::App("adaswift".into())
+        );
+        // A genuinely unknown capture-app slug still surfaces for the hub contract.
+        assert_eq!(
+            classify_attribution(Some("some-new-app"), Some("Web-to-Lead")),
+            Attribution::App("some-new-app".into())
+        );
+        // CoreSwift's own surface is not an app: the booking page's channel wins.
+        assert_eq!(
+            classify_attribution(Some("coreswift"), Some("Booking")),
+            Attribution::Channel("Booking")
+        );
+        // No attribution at all is not a capture app either.
+        assert_eq!(classify_attribution(None, None), Attribution::Unattributed);
     }
 }

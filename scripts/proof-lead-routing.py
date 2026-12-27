@@ -190,7 +190,7 @@ def common_capture_checks():
         bad("the row's tenant_id is the workspace the key resolves", f"got {found.get('tenant_id')}")
 
     source = found.get("source")
-    if source in ("Source: Facebook", "probe"):
+    if source in ("Facebook", "probe"):
         ok("spoke door stamps its own label on a harness address, and still tags the channel", source)
     else:
         bad("spoke door stamps its own label on a harness address, and still tags the channel",
@@ -222,10 +222,10 @@ def common_capture_checks():
         bad("the MCP-created lead is readable")
         return found["id"]
     mcp_tags = tag_names(via_mcp["id"])
-    if via_mcp.get("source") == "Source: Facebook":
-        ok("MCP door: contacts.source is the ONE spelling", via_mcp.get("source"))
+    if via_mcp.get("source") == "Facebook":
+        ok("MCP door: contacts.source is the bare channel label", via_mcp.get("source"))
     else:
-        bad("MCP door: contacts.source is the ONE spelling", f"got {via_mcp.get('source')!r}")
+        bad("MCP door: contacts.source is the bare channel label", f"got {via_mcp.get('source')!r}")
     if "Source: Facebook" in mcp_tags and "Prospect" in mcp_tags:
         ok("MCP door: 'FB page' normalised to the Facebook tag, plus Prospect",
            f"tags={sorted(x for x in mcp_tags if x)}")

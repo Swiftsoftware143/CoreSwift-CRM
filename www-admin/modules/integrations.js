@@ -493,6 +493,18 @@ function icRenderLeadSources() {
     feeding + '</strong> of ' + items.length + ' capture apps delivered in the last 30 days.</p>');
   html += dataTable(['Capture app', 'Status', 'Leads 30d', 'Leads total', 'Last lead'], rows,
     'No capture app has delivered a lead yet — create a key below and paste it into the app.');
+  // Leads CoreSwift captured through its OWN channels (inbound email, its web form, a booking)
+  // are not capture apps (kanban t_6c5be527): the API reports them beside `items`, never as an
+  // "Unrecognized source" row. Shown here so no lead count disappears from the screen.
+  const chans = sec.channels || [];
+  const unattr = (sec.unattributed || {}).leads_total || 0;
+  if (chans.length || unattr > 0) {
+    const bits = chans.map(c => escapeHtml(c.label) + ' ' + String(c.leads_total || 0));
+    if (unattr > 0) bits.push('no source recorded ' + unattr);
+    html += '<p style="color:var(--text-secondary);margin:10px 0 0" data-ops="ic-own-channels">' +
+      'Captured directly in CoreSwift, not by a capture app: <strong>' + bits.join(' · ') + '</strong>' +
+      ' — these leads carry a channel, so they are not capture apps above.</p>';
+  }
   el.innerHTML = html;
 }
 
