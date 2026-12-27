@@ -228,19 +228,43 @@ function ctPurchaseSource(r) {
 function ctPurchasesHtml(d) {
   const s = (d && d.summary) || {};
   const rows = (d && Array.isArray(d.purchases)) ? d.purchases : [];
+  const subs = (s && Array.isArray(s.subscriptions)) ? s.subscriptions : [];
   const count = Number(s.purchases_count) || 0;
   const lifetime = bkMoney(s.lifetime_cents);
   const active = Number(s.months_active) || 0;
   let headline;
-  if (count === 0) {
+  if (count === 0 && !subs.length) {
     headline = '<strong>Lifetime: ' + lifetime + '</strong> &middot; No purchases yet';
   } else {
     headline = '<strong>Lifetime: ' + lifetime + '</strong> &middot; ' + count + ' purchase' + (count === 1 ? '' : 's') +
       ' &middot; ' + ctTenurePhrase(s.tenure_months) + ' &middot; active ' + active + ' month' + (active === 1 ? '' : 's');
+    if (Number(s.cancelled_cents) > 0) {
+      headline += ' &middot; cancelled ' + bkMoney(s.cancelled_cents);
+    }
   }
   let h = '<div style="margin-top:16px;border-top:1px solid rgba(128,128,128,.25);padding-top:12px">' +
     '<h4 style="margin:0 0 8px">Purchases</h4>' +
     '<p style="margin:0 0 8px;color:var(--text-secondary)">' + headline + '</p>';
+  // ── SUBSCRIPTIONS + TENURE (kanban t_64f09d1f) ─────────────────────────────────────────────
+  // One line per subscription on record: "Premium · 6 months" while active, and
+  // "Premium · 6 months, ended 2027-03-15" once it has ended — the history stays on the card.
+  if (subs.length) {
+    h += '<div id="ctSubscriptions" style="margin:0 0 10px">';
+    subs.forEach(function (sub) {
+      const isActive = String(sub.status) === 'active';
+      h += '<div style="margin:0 0 4px" data-subscription="' + escapeHtmlAttr(String(sub.id || '')) + '" data-sub-status="' + escapeHtmlAttr(String(sub.status || '')) + '">' +
+        '<strong>' + escapeHtml(sub.tenure || '') + '</strong>' +
+        ' &mdash; ' + escapeHtml(isActive ? 'Active' : 'Cancelled') +
+        (isActive
+          ? ', started ' + (sub.started_at ? new Date(sub.started_at).toLocaleDateString() : '—') +
+            ', renews ' + (sub.current_period_end ? new Date(sub.current_period_end).toLocaleDateString() : '—')
+          : (sub.ended_at ? ', ended ' + new Date(sub.ended_at).toLocaleDateString() : '')) +
+        ' &middot; ' + bkMoney(sub.amount_cents) + ' ' + escapeHtml(ctIntervalLabel(sub.interval)) +
+        ' &middot; ' + Number(sub.cycles || 0) + ' cycle' + (Number(sub.cycles) === 1 ? '' : 's') +
+        '</div>';
+    });
+    h += '</div>';
+  }
   const asub = s.active_subscription;
   if (asub) {
     h += '<p style="margin:0 0 8px"><strong>Active:</strong> ' + escapeHtml(asub.product_name) +
@@ -250,12 +274,14 @@ function ctPurchasesHtml(d) {
   }
   if (rows.length) {
     h += '<div class="table-wrap"><table class="table"><thead><tr>' +
-      '<th>Product</th><th>Amount</th><th>Type</th><th>Paid</th><th>Status</th><th>Source</th>' +
+      '<th>Product</th><th>Amount</th><th>Type</th><th>Covers</th><th>Paid</th><th>Status</th><th>Source</th>' +
       '</tr></thead><tbody>' +
       rows.map(function (r) {
         return '<tr><td>' + escapeHtml(r.product_name || '—') + '</td>' +
           '<td>' + bkMoney(r.amount_cents) + '</td>' +
           '<td>' + escapeHtml(ctIntervalLabel(r.interval)) + '</td>' +
+          '<td>' + (r.period_start ? new Date(r.period_start).toLocaleDateString() +
+            (r.period_end ? ' &rarr; ' + new Date(r.period_end).toLocaleDateString() : '') : '—') + '</td>' +
           '<td>' + (r.paid_at ? new Date(r.paid_at).toLocaleDateString() : '—') + '</td>' +
           '<td>' + escapeHtml(r.status || '—') + '</td>' +
           '<td>' + escapeHtml(ctPurchaseSource(r)) + '</td></tr>';

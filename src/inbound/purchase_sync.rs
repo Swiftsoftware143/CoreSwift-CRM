@@ -64,8 +64,10 @@ pub struct PurchaseRequest {
     pub source_app: String,
     /// The workspace whose CRM holds the card.
     pub tenant_id: String,
-    /// The product as the customer sees it. The tag is `format!("{product} Customer")`.
-    pub product: String,
+    /// The product as the customer sees it. The tag is `format!("{product} Customer")`. Optional
+    /// on a subscription-closing event (there is no purchase and no tag to name).
+    #[serde(default)]
+    pub product: Option<String>,
     /// Optional provider vocabulary (`purchase.completed`).
     #[serde(default)]
     pub event: Option<String>,
@@ -86,6 +88,18 @@ pub struct PurchaseRequest {
     /// The paid amount in cents (>= 0). Absent → the mapped product's price (or 0 when unmapped).
     #[serde(default)]
     pub amount_cents: Option<i64>,
+    /// The seller's own stable id for a recurring subscription (kanban t_64f09d1f). Present on
+    /// EVERY cycle of that subscription: the first cycle creates the `subscriptions` row, each
+    /// later cycle (a renewal) advances its period and links its own purchase row, and a closing
+    /// event (`event: subscription.cancelled | subscription.ended | subscription.downgraded |
+    /// subscription.upgraded`) ends it.
+    #[serde(default)]
+    pub subscription_id: Option<String>,
+    /// On a cycle that replaces an older subscription (an upgrade): the seller's id of the one
+    /// being replaced. It is closed in the same delivery, so a contact never reads two active
+    /// plans from one upgrade.
+    #[serde(default)]
+    pub replaces_subscription_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -122,6 +136,10 @@ pub struct PurchaseSync {
     pub ledger_purchase_id: Option<Uuid>,
     /// True when the ledger row was resolved through an admin-edited product mapping.
     pub product_mapped: bool,
+    /// The `subscriptions.id` this delivery recorded a cycle on (migration 324), when it did.
+    pub subscription_id: Option<Uuid>,
+    /// True when THIS delivery created or advanced a subscription row.
+    pub subscription_recorded: bool,
 }
 
 impl PurchaseSync {
@@ -138,6 +156,8 @@ impl PurchaseSync {
             "purchase_recorded": self.purchase_recorded,
             "ledger_purchase_id": self.ledger_purchase_id.map(|id| id.to_string()),
             "product_mapped": self.product_mapped,
+            "subscription_id": self.subscription_id.map(|id| id.to_string()),
+            "subscription_recorded": self.subscription_recorded,
         })
     }
 }
@@ -218,12 +238,22 @@ pub async fn handle_purchase(
         }
     }
 
+    // ── A SUBSCRIPTION THAT ENDS IS NOT A PURCHASE (kanban t_64f09d1f) ────────────────────────
+    // `subscription.cancelled` / `subscription.downgraded` / `subscription.upgraded` /
+    // `subscription.ended` closes the subscription the seller names in `subscription_id` and flips
+    // its paid cycles to `cancelled`. No purchase row, no tag, no contact created — a cancellation
+    // for somebody who was never a contact must not mint one.
+    if let Some(reason) = closing_event_reason(req.event.as_deref()) {
+        let out = close_subscription_on_event(&s.db, tenant_id, &req, reason).await?;
+        return Ok((StatusCode::OK, Json(out)));
+    }
+
     let outcome = sync_purchase(&s.db, tenant_id, &req).await?;
     tracing::info!(
         tenant = %tenant_id,
         contact = %outcome.contact_id,
         source_app = %req.source_app,
-        product = %req.product,
+        product = %req.product.as_deref().unwrap_or(""),
         purchase_id = %req.purchase_id,
         created_new = outcome.created_new,
         duplicate = outcome.duplicate,
@@ -270,7 +300,7 @@ pub async fn sync_purchase(
     }
 
     // 3 ── The product decides the tag name; blank would produce a tag called " Customer".
-    let product = req.product.trim().to_string();
+    let product = req.product.as_deref().unwrap_or("").trim().to_string();
     if product.is_empty() {
         return Err(AppError::BadRequest(
             "product: is required — it names the tag '<Product> Customer'".into(),
@@ -458,6 +488,8 @@ pub async fn sync_purchase(
             purchase_recorded: ledger.recorded,
             ledger_purchase_id: ledger.ledger_purchase_id,
             product_mapped: ledger.product_mapped,
+            subscription_id: ledger.subscription_id,
+            subscription_recorded: ledger.subscription_recorded,
         });
     }
 
@@ -602,6 +634,8 @@ pub async fn sync_purchase(
         purchase_recorded: ledger.recorded,
         ledger_purchase_id: ledger.ledger_purchase_id,
         product_mapped: ledger.product_mapped,
+        subscription_id: ledger.subscription_id,
+        subscription_recorded: ledger.subscription_recorded,
     })
 }
 
@@ -612,6 +646,8 @@ struct LedgerWrite {
     recorded: bool,
     ledger_purchase_id: Option<Uuid>,
     product_mapped: bool,
+    subscription_id: Option<Uuid>,
+    subscription_recorded: bool,
 }
 
 /// Write ONE `purchases` ledger row for a directory delivery, resolved through the admin-edited
@@ -653,6 +689,8 @@ async fn write_directory_purchase(
                 recorded: false,
                 ledger_purchase_id: None,
                 product_mapped: false,
+                subscription_id: None,
+                subscription_recorded: false,
             }
         }
     }
@@ -671,7 +709,7 @@ async fn write_directory_purchase_inner(
     let sku = req.sku.as_deref().map(str::trim).filter(|v| !v.is_empty());
     let key = sku
         .map(str::to_string)
-        .unwrap_or_else(|| req.product.trim().to_string());
+        .unwrap_or_else(|| req.product.as_deref().unwrap_or("").trim().to_string());
 
     // Mapping lookup, tenant-scoped, joined to the SAME tenant's product.
     let mapping: Option<(Uuid, String, String, i64, String)> = sqlx::query_as(
@@ -694,6 +732,8 @@ async fn write_directory_purchase_inner(
             recorded: false,
             ledger_purchase_id: None,
             product_mapped: false,
+            subscription_id: None,
+            subscription_recorded: false,
         });
     }
 
@@ -710,7 +750,7 @@ async fn write_directory_purchase_inner(
         ),
         None => (
             None,
-            req.product.trim().to_string(),
+            req.product.as_deref().unwrap_or("").trim().to_string(),
             request_interval
                 .map(str::to_string)
                 .unwrap_or_else(|| "one_off".to_string()),
@@ -735,11 +775,25 @@ async fn write_directory_purchase_inner(
                 .map(|d| d.with_timezone(&chrono::Utc))
         });
 
+    let cycle_at = paid_at.unwrap_or_else(chrono::Utc::now);
+    let months = interval_months(&interval);
+    let period_start: Option<chrono::DateTime<chrono::Utc>> =
+        if months > 0 { Some(cycle_at) } else { None };
+    let period_end: Option<chrono::DateTime<chrono::Utc>> = if months > 0 {
+        Some(
+            cycle_at
+                .checked_add_months(chrono::Months::new(months))
+                .unwrap_or(cycle_at),
+        )
+    } else {
+        None
+    };
+
     let inserted: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO purchases
             (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
-             interval, source, source_app, sku, external_ref, paid_at)
-         VALUES ($1,$2,$3,$4,$5,$6,'paid',$7,$8,$9,$10,$11,COALESCE($12, now()))
+             interval, source, source_app, sku, external_ref, paid_at, period_start, period_end)
+         VALUES ($1,$2,$3,$4,$5,$6,'paid',$7,$8,$9,$10,$11,$12,$13,$14)
          ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL DO NOTHING
          RETURNING id",
     )
@@ -754,16 +808,293 @@ async fn write_directory_purchase_inner(
     .bind(source_app_raw)
     .bind(req.sku.as_deref())
     .bind(purchase_id)
-    .bind(paid_at)
+    .bind(cycle_at)
+    .bind(period_start)
+    .bind(period_end)
     .fetch_optional(db)
     .await
     .map_err(AppError::Database)?;
+
+    // ── THE SUBSCRIPTION THIS CYCLE BELONGS TO (migration 324, kanban t_64f09d1f) ──────────────
+    // Only a cycle that was really inserted advances the subscription, so a replayed purchase_id
+    // can never move the period or re-open a subscription.
+    let mut subscription_id: Option<Uuid> = None;
+    let mut subscription_recorded = false;
+    if let Some(pid) = inserted {
+        let sub_ref = req
+            .subscription_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        if let (Some(sub_ref), Some(period_end_dt)) = (sub_ref, period_end) {
+            let row: Option<(Uuid,)> = sqlx::query_as(
+                "INSERT INTO subscriptions
+                    (tenant_id, contact_id, product_id, product_name, sku, source_app, external_ref,
+                     interval, amount_cents, currency, status, started_at, last_cycle_at,
+                     current_period_start, current_period_end)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'active',$11,$11,$11,$12)
+                 ON CONFLICT (tenant_id, lower(source_app), lower(external_ref)) DO UPDATE SET
+                    contact_id = EXCLUDED.contact_id,
+                    product_id = EXCLUDED.product_id,
+                    product_name = EXCLUDED.product_name,
+                    sku = EXCLUDED.sku,
+                    interval = EXCLUDED.interval,
+                    amount_cents = EXCLUDED.amount_cents,
+                    currency = EXCLUDED.currency,
+                    status = 'active',
+                    end_reason = NULL,
+                    ended_at = NULL,
+                    started_at = LEAST(subscriptions.started_at, EXCLUDED.started_at),
+                    last_cycle_at = GREATEST(subscriptions.last_cycle_at, EXCLUDED.last_cycle_at),
+                    current_period_start = CASE
+                        WHEN EXCLUDED.current_period_end >= subscriptions.current_period_end
+                        THEN EXCLUDED.current_period_start
+                        ELSE subscriptions.current_period_start END,
+                    current_period_end = CASE
+                        WHEN EXCLUDED.current_period_end >= subscriptions.current_period_end
+                        THEN EXCLUDED.current_period_end
+                        ELSE subscriptions.current_period_end END,
+                    updated_at = now()
+                 RETURNING id",
+            )
+            .bind(tenant_id)
+            .bind(contact_id)
+            .bind(product_id)
+            .bind(&product_name)
+            .bind(req.sku.as_deref())
+            .bind(source_app_raw)
+            .bind(sub_ref)
+            .bind(&interval)
+            .bind(amount_cents)
+            .bind(&currency)
+            .bind(cycle_at)
+            .bind(period_end_dt)
+            .fetch_optional(db)
+            .await
+            .map_err(AppError::Database)?;
+
+            if let Some((sid,)) = row {
+                subscription_id = Some(sid);
+                subscription_recorded = true;
+                sqlx::query(
+                    "UPDATE purchases SET subscription_id = $1, period_start = $2, period_end = $3
+                      WHERE id = $4 AND tenant_id = $5",
+                )
+                .bind(sid)
+                .bind(cycle_at)
+                .bind(period_end_dt)
+                .bind(pid)
+                .bind(tenant_id)
+                .execute(db)
+                .await
+                .map_err(AppError::Database)?;
+                // A renewal on a cancelled subscription re-activates it: its history rows come
+                // back to 'paid' so the subscription reads active again.
+                sqlx::query(
+                    "UPDATE purchases SET status = 'paid', updated_at = now()
+                      WHERE tenant_id = $1 AND subscription_id = $2 AND status = 'cancelled'",
+                )
+                .bind(tenant_id)
+                .bind(sid)
+                .execute(db)
+                .await
+                .map_err(AppError::Database)?;
+            }
+        }
+
+        // An upgrade/downgrade sent as a new subscription that REPLACES an older one: the older
+        // subscription is closed in the same delivery, so the contact never reads two active plans.
+        let prev_ref = req
+            .replaces_subscription_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        if let Some(prev) = prev_ref {
+            if Some(prev)
+                != req
+                    .subscription_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+            {
+                let closed: Option<(Uuid,)> = sqlx::query_as(
+                    "UPDATE subscriptions
+                        SET status = 'cancelled', ended_at = COALESCE(ended_at, $4),
+                            end_reason = COALESCE(end_reason, 'replaced'), updated_at = now()
+                      WHERE tenant_id = $1 AND lower(source_app) = lower($2)
+                        AND lower(external_ref) = lower($3) AND status = 'active'
+                      RETURNING id",
+                )
+                .bind(tenant_id)
+                .bind(source_app_raw)
+                .bind(prev)
+                .bind(cycle_at)
+                .fetch_optional(db)
+                .await
+                .map_err(AppError::Database)?;
+                if let Some((old_id,)) = closed {
+                    sqlx::query(
+                        "UPDATE purchases SET status = 'cancelled', updated_at = now()
+                          WHERE tenant_id = $1 AND subscription_id = $2 AND status = 'paid'",
+                    )
+                    .bind(tenant_id)
+                    .bind(old_id)
+                    .execute(db)
+                    .await
+                    .map_err(AppError::Database)?;
+                }
+            }
+        }
+    }
 
     Ok(LedgerWrite {
         recorded: inserted.is_some(),
         ledger_purchase_id: inserted,
         product_mapped,
+        subscription_id,
+        subscription_recorded,
     })
+}
+
+/// The lifecycle events that CLOSE a subscription (kanban t_64f09d1f). Each answers the
+/// `end_reason` stored on the subscription row. Every other event — and no event — is a paid cycle.
+fn closing_event_reason(event: Option<&str>) -> Option<&'static str> {
+    match event.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("subscription.cancelled") | Some("subscription.canceled") => Some("cancelled"),
+        Some("subscription.ended") => Some("ended"),
+        Some("subscription.downgraded") => Some("downgraded"),
+        Some("subscription.upgraded") => Some("upgraded"),
+        _ => None,
+    }
+}
+
+/// Months a billed cycle covers: 0 for a one-off (no subscription), 1/3/12 for monthly/quarterly/yearly.
+fn interval_months(interval: &str) -> u32 {
+    match interval {
+        "monthly" => 1,
+        "quarterly" => 3,
+        "yearly" => 12,
+        _ => 0,
+    }
+}
+
+/// `subscription.cancelled` / `subscription.downgraded` / `subscription.upgraded` /
+/// `subscription.ended` — close the subscription named in `subscription_id` and flip its paid
+/// cycles to `cancelled` (churn readable). There is NO purchase row, NO tag and NO contact created
+/// here: a cancellation for a stranger must not mint a card. Idempotent — a replayed close finds
+/// the subscription already cancelled and answers `duplicate`.
+async fn close_subscription_on_event(
+    db: &PgPool,
+    tenant_id: Uuid,
+    req: &PurchaseRequest,
+    reason: &str,
+) -> Result<Value, AppError> {
+    let sub_ref = req
+        .subscription_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let Some(sub_ref) = sub_ref else {
+        return Err(AppError::BadRequest(
+            "subscription_id: is required on a subscription event — it names the subscription to close"
+                .into(),
+        ));
+    };
+    let source_app_raw = req.source_app.trim().to_string();
+    let ended_at = req
+        .occurred_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .and_then(|s| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|d| d.with_timezone(&chrono::Utc))
+        })
+        .unwrap_or_else(chrono::Utc::now);
+
+    let existing: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT id, contact_id FROM subscriptions
+          WHERE tenant_id = $1 AND lower(source_app) = lower($2) AND lower(external_ref) = lower($3)",
+    )
+    .bind(tenant_id)
+    .bind(&source_app_raw)
+    .bind(sub_ref)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?;
+    let Some((sub_id, contact_id)) = existing else {
+        tracing::warn!(
+            tenant = %tenant_id,
+            subscription = %sub_ref,
+            "subscription closing event names a subscription this workspace never recorded — ignored"
+        );
+        return Ok(json!({
+            "status": "ignored",
+            "reason": format!("no subscription '{sub_ref}' for source_app '{source_app_raw}' on this workspace"),
+            "subscription_id": sub_ref,
+        }));
+    };
+
+    let closed: Option<(Uuid,)> = sqlx::query_as(
+        "UPDATE subscriptions
+            SET status = 'cancelled', ended_at = COALESCE(ended_at, $3),
+                end_reason = COALESCE(end_reason, $4), updated_at = now()
+          WHERE id = $1 AND tenant_id = $2 AND status = 'active'
+          RETURNING id",
+    )
+    .bind(sub_id)
+    .bind(tenant_id)
+    .bind(ended_at)
+    .bind(reason)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?;
+
+    let flipped = sqlx::query(
+        "UPDATE purchases SET status = 'cancelled', updated_at = now()
+          WHERE tenant_id = $1 AND subscription_id = $2 AND status = 'paid'",
+    )
+    .bind(tenant_id)
+    .bind(sub_id)
+    .execute(db)
+    .await
+    .map_err(AppError::Database)?
+    .rows_affected();
+
+    let duplicate = closed.is_none() && flipped == 0;
+    let _ = crate::audit::logger::log_event(
+        db,
+        tenant_id,
+        None,
+        "contact.subscription_end",
+        "contact",
+        Some(contact_id),
+        Some(json!({
+            "subscription_id": sub_ref,
+            "subscription_row": sub_id.to_string(),
+            "source_app": source_app_raw,
+            "end_reason": reason,
+            "ended_at": ended_at.to_rfc3339(),
+            "purchases_cancelled": flipped,
+            "duplicate_delivery": duplicate,
+            "event": req.event.as_deref().unwrap_or(""),
+        })),
+        None,
+    )
+    .await;
+
+    Ok(json!({
+        "status": if duplicate { "duplicate" } else { "processed" },
+        "duplicate_delivery": duplicate,
+        "subscription_id": sub_ref,
+        "subscription_row": sub_id.to_string(),
+        "contact_id": contact_id.to_string(),
+        "tenant_id": tenant_id.to_string(),
+        "end_reason": reason,
+        "ended_at": ended_at.to_rfc3339(),
+        "purchases_cancelled": flipped,
+    }))
 }
 
 /// CoreSwift's OWN plan purchase — the first caller, so the wiring is not "an endpoint nobody uses".
@@ -814,7 +1145,7 @@ pub async fn record_plan_purchase(
     let req = PurchaseRequest {
         source_app: "coreswift".to_string(),
         tenant_id: buyer_tenant.to_string(),
-        product: "CoreSwift".to_string(),
+        product: Some("CoreSwift".to_string()),
         event: Some("purchase.completed".to_string()),
         purchase_id: session_id.to_string(),
         buyer: PurchaseBuyer {
@@ -830,6 +1161,8 @@ pub async fn record_plan_purchase(
         sku: None,
         interval: None,
         amount_cents: None,
+        subscription_id: None,
+        replaces_subscription_id: None,
     };
     sync_purchase(db, buyer_tenant, &req).await
 }

@@ -671,7 +671,7 @@ pub async fn list_purchases(
     .fetch_all(&state.db)
     .await
     .map_err(AppError::Database)?;
-    let items: Vec<Value> = rows
+    let mut items: Vec<Value> = rows
         .into_iter()
         .map(
             |(
@@ -698,6 +698,46 @@ pub async fn list_purchases(
             },
         )
         .collect();
+    let link_rows: Vec<(
+        Uuid,
+        Option<Uuid>,
+        Option<chrono::DateTime<chrono::Utc>>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, subscription_id, period_start, period_end
+           FROM purchases WHERE tenant_id = $1 AND contact_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let link: std::collections::HashMap<
+        Uuid,
+        (
+            Option<Uuid>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        ),
+    > = link_rows
+        .into_iter()
+        .map(|(id, s, ps, pe)| (id, (s, ps, pe)))
+        .collect();
+    for it in items.iter_mut() {
+        if let Some(id) = it
+            .get("id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            if let Some((s, ps, pe)) = link.get(&id) {
+                if let Some(obj) = it.as_object_mut() {
+                    obj.insert("subscription_id".into(), json!(s));
+                    obj.insert("period_start".into(), json!(ps));
+                    obj.insert("period_end".into(), json!(pe));
+                }
+            }
+        }
+    }
     let summary = purchases_summary(&state.db, tenant_id, contact_id).await?;
     Ok(Json(json!({ "purchases": items, "summary": summary })))
 }
@@ -713,6 +753,35 @@ pub struct ActiveSubscription {
     pub renews_on: chrono::DateTime<chrono::Utc>,
 }
 
+/// One recurring subscription on a contact (migration 324, kanban t_64f09d1f): its tenure — how
+/// many months it has been on record, readable while ACTIVE and after it ENDS (start, end and
+/// total months stay). `tenure` is the sentence the console prints: `"Premium · 6 months"` while
+/// active, `"Premium · 6 months, ended 2027-03-15"` once it has ended.
+#[derive(Debug, Serialize)]
+pub struct SubscriptionSummary {
+    pub id: Uuid,
+    pub product_name: String,
+    pub sku: Option<String>,
+    pub source_app: String,
+    pub interval: String,
+    pub amount_cents: i64,
+    pub currency: String,
+    pub status: String,
+    pub end_reason: Option<String>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub last_cycle_at: chrono::DateTime<chrono::Utc>,
+    pub current_period_end: chrono::DateTime<chrono::Utc>,
+    pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Billed cycles on record (paid + cancelled) — 6 monthly renewals = 6.
+    pub cycles: i64,
+    /// Months on record: the cycles' periods added up (monthly 1, quarterly 3, yearly 12).
+    pub months: i64,
+    /// `"<Product> · <N> month(s)[, ended YYYY-MM-DD]"`.
+    pub tenure: String,
+    /// `"<Product> member for <N> month(s)[, ended YYYY-MM-DD]"`.
+    pub member_phrase: String,
+}
+
 /// What a contact's `purchases` rows add up to, computed — never stored. Reusable by phase 2 / MCP.
 #[derive(Debug, Serialize)]
 pub struct PurchasesSummary {
@@ -720,17 +789,37 @@ pub struct PurchasesSummary {
     pub paid_count: i64,
     pub lifetime_cents: i64,
     pub refunded_cents: i64,
+    /// Money collected on cycles whose subscription has since been cancelled (churn, readable).
+    pub cancelled_cents: i64,
+    pub cancelled_count: i64,
     pub first_purchase_at: Option<chrono::DateTime<chrono::Utc>>,
     pub last_purchase_at: Option<chrono::DateTime<chrono::Utc>>,
     pub tenure_months: i64,
     pub months_active: i64,
     pub active_subscription: Option<ActiveSubscription>,
+    /// Every recurring subscription on the contact, active first then newest started.
+    pub subscriptions: Vec<SubscriptionSummary>,
+}
+
+fn period_months(interval: &str) -> i64 {
+    match interval {
+        "monthly" => 1,
+        "quarterly" => 3,
+        "yearly" => 12,
+        _ => 0,
+    }
+}
+
+fn months_phrase(months: i64) -> String {
+    format!("{months} month{}", if months == 1 { "" } else { "s" })
 }
 
 /// Sum a contact's purchases into the summary shape the read model answers with. Tenure is whole
 /// calendar months since the FIRST paid purchase; `months_active` counts distinct UTC YYYY-MM months
-/// with at least one paid purchase; `active_subscription` is the newest recurring paid row whose
-/// period has not yet elapsed (period end = COALESCE(paid_at, created_at) + interval).
+/// with at least one paid purchase (a cancelled cycle still counts — the history stays);
+/// `active_subscription` is the newest recurring paid row whose period has not yet elapsed
+/// (period end = COALESCE(paid_at, created_at) + interval); `subscriptions` is the subscription
+/// ledger (migration 324) with each one's months on record and tenure sentence.
 pub async fn purchases_summary(
     db: &sqlx::PgPool,
     tenant_id: Uuid,
@@ -754,11 +843,32 @@ pub async fn purchases_summary(
     .await
     .map_err(AppError::Database)?;
 
+    // Cycles per subscription, from the same rows: each billed cycle is one purchases row.
+    let cycle_rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT subscription_id, interval FROM purchases
+          WHERE tenant_id = $1 AND contact_id = $2 AND subscription_id IS NOT NULL
+            AND status IN ('paid', 'cancelled')",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(db)
+    .await
+    .map_err(AppError::Database)?;
+    let mut cycles_by_sub: std::collections::HashMap<Uuid, (i64, i64)> =
+        std::collections::HashMap::new();
+    for (sid, interval) in &cycle_rows {
+        let e = cycles_by_sub.entry(*sid).or_insert((0, 0));
+        e.0 += 1;
+        e.1 += period_months(interval);
+    }
+
     let now = chrono::Utc::now();
     let purchases_count = rows.len() as i64;
     let mut paid_count = 0i64;
     let mut lifetime_cents = 0i64;
     let mut refunded_cents = 0i64;
+    let mut cancelled_cents = 0i64;
+    let mut cancelled_count = 0i64;
     let mut first_purchase_at: Option<chrono::DateTime<chrono::Utc>> = None;
     let mut last_purchase_at: Option<chrono::DateTime<chrono::Utc>> = None;
     let mut active_months: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -767,9 +877,13 @@ pub async fn purchases_summary(
     for (product_name, interval, amount_cents, currency, status, paid_at, created_at) in &rows {
         let effective = (*paid_at).unwrap_or(*created_at);
         match status.as_str() {
-            "paid" => {
+            "paid" | "cancelled" => {
                 paid_count += 1;
                 lifetime_cents += *amount_cents;
+                if status.as_str() == "cancelled" {
+                    cancelled_count += 1;
+                    cancelled_cents += *amount_cents;
+                }
                 first_purchase_at = Some(match first_purchase_at {
                     Some(prev) => prev.min(effective),
                     None => effective,
@@ -780,7 +894,9 @@ pub async fn purchases_summary(
                 });
                 active_months.insert(effective.format("%Y-%m").to_string());
 
-                if interval.as_str() != "one_off" {
+                // Only a PAID recurring row can be the active subscription: a cancelled cycle is
+                // history (its subscription ended), never a live plan.
+                if status.as_str() == "paid" && interval.as_str() != "one_off" {
                     let months: u32 = match interval.as_str() {
                         "monthly" => 1,
                         "quarterly" => 3,
@@ -826,16 +942,107 @@ pub async fn purchases_summary(
         })
         .unwrap_or(0);
 
+    // ── SUBSCRIPTIONS ON RECORD (migration 324) ────────────────────────────────────────────────
+    let sub_rows: Vec<(
+        Uuid,
+        String,
+        Option<String>,
+        String,
+        String,
+        i64,
+        String,
+        String,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    )> = sqlx::query_as(
+        "SELECT id, product_name, sku, source_app, interval, amount_cents, currency, status,
+                end_reason, started_at, last_cycle_at, current_period_end, ended_at
+           FROM subscriptions WHERE tenant_id = $1 AND contact_id = $2
+          ORDER BY (status = 'active') DESC, started_at DESC",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(db)
+    .await
+    .map_err(AppError::Database)?;
+    let subscriptions: Vec<SubscriptionSummary> = sub_rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                product_name,
+                sku,
+                source_app,
+                interval,
+                amount_cents,
+                currency,
+                status,
+                end_reason,
+                started_at,
+                last_cycle_at,
+                current_period_end,
+                ended_at,
+            )| {
+                let (mut cycles, mut months) = cycles_by_sub.get(&id).copied().unwrap_or((0, 0));
+                if cycles == 0 {
+                    // A subscription recorded with no cycle row yet still reads one period.
+                    months = period_months(&interval);
+                }
+                let mut tenure = format!("{} · {}", product_name, months_phrase(months));
+                let mut member_phrase =
+                    format!("{} member for {}", product_name, months_phrase(months));
+                if status == "cancelled" {
+                    if let Some(end) = ended_at {
+                        let d = end.format("%Y-%m-%d").to_string();
+                        tenure = format!("{tenure}, ended {d}");
+                        member_phrase = format!("{member_phrase}, ended {d}");
+                    } else {
+                        tenure.push_str(", ended");
+                        member_phrase.push_str(", ended");
+                    }
+                }
+                if cycles == 0 {
+                    cycles = 0;
+                }
+                SubscriptionSummary {
+                    id,
+                    product_name,
+                    sku,
+                    source_app,
+                    interval,
+                    amount_cents,
+                    currency,
+                    status,
+                    end_reason,
+                    started_at,
+                    last_cycle_at,
+                    current_period_end,
+                    ended_at,
+                    cycles,
+                    months,
+                    tenure,
+                    member_phrase,
+                }
+            },
+        )
+        .collect();
+
     Ok(PurchasesSummary {
         purchases_count,
         paid_count,
         lifetime_cents,
         refunded_cents,
+        cancelled_cents,
+        cancelled_count,
         first_purchase_at,
         last_purchase_at,
         tenure_months,
         months_active: active_months.len() as i64,
         active_subscription,
+        subscriptions,
     })
 }
 
@@ -1259,8 +1466,9 @@ pub async fn lifetime_value(
         String,
         String,
         Option<chrono::DateTime<chrono::Utc>>,
+        Option<Uuid>,
     )> = sqlx::query_as(
-        "SELECT interval, amount_cents, currency, status, paid_at
+        "SELECT interval, amount_cents, currency, status, paid_at, subscription_id
                FROM purchases WHERE tenant_id = $1 AND contact_id = $2",
     )
     .bind(tenant_id)
@@ -1276,9 +1484,11 @@ pub async fn lifetime_value(
     let mut recurring_accrued = 0i64;
     let mut unpaid = 0i64;
     let mut refunded = 0i64;
+    let mut cancelled_cents = 0i64;
+    let mut cancelled_purchases = 0i64;
     let mut paid_count = 0i64;
 
-    for (interval, amount, currency, status, paid_at) in &rows {
+    for (interval, amount, currency, status, paid_at, subscription_id) in &rows {
         currencies.insert(currency.clone());
         match status.as_str() {
             "unpaid" => {
@@ -1289,9 +1499,31 @@ pub async fn lifetime_value(
                 refunded += *amount;
                 continue;
             }
+            "cancelled" => {
+                // A cycle whose subscription was cancelled/downgraded: the money for that period
+                // was collected (it stays in the lifetime figure, counted ONCE, never accruing),
+                // and the amount is reported separately as churn (kanban t_64f09d1f).
+                paid_count += 1;
+                cancelled_cents += *amount;
+                cancelled_purchases += 1;
+                if interval.as_str() == "one_off" || subscription_id.is_some() {
+                    one_off_paid += *amount;
+                } else {
+                    recurring_accrued += *amount;
+                }
+                continue;
+            }
             _ => {}
         }
         paid_count += 1;
+        // A subscription cycle row IS the billing history (one row per billed period): count the
+        // money actually collected once — accruing it by elapsed months would multiply every
+        // earlier cycle all over again. Legacy single-row recurring purchases (no subscription
+        // link) keep the original elapsed-period accrual.
+        if subscription_id.is_some() {
+            one_off_paid += *amount;
+            continue;
+        }
         match interval.as_str() {
             "one_off" => one_off_paid += *amount,
             other => {
@@ -1331,6 +1563,8 @@ pub async fn lifetime_value(
         "recurring_cents": recurring_accrued,
         "unpaid_cents": unpaid,
         "refunded_cents": refunded,
+        "cancelled_cents": cancelled_cents,
+        "cancelled_purchases": cancelled_purchases,
         "paid_purchases": paid_count,
         "purchase_rows": rows.len(),
         "currencies": currencies.into_iter().collect::<Vec<_>>(),
