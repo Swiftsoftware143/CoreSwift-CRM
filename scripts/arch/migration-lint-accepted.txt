@@ -1,0 +1,11 @@
+# Migration-lint accepted findings (ARCHITECTURE.md rule 15).
+#
+# FOR AN ALREADY-APPLIED MIGRATION ONLY. The normal remedy (`-- expand-of: <reason>` in the file)
+# is illegal once a migration has run: sqlx::migrate! compares the file's sha384 with its
+# _sqlx_migrations row and MIGRATIONS_FATAL makes the app refuse to boot on a mismatch. An entry
+# here accepts the finding for the EXACT bytes that were applied — the sha384 must equal the file
+# on disk (and the ledger row), so editing the file or copying the line to another migration puts
+# the finding back in the red. NEVER add a NEW migration here: tag it.
+#
+# format: <sha384>  <filename>  <why the destroy is safe>
+94c83fb0d45b582e6d8ccf4cda373b25c0a81436fc9d27ce132cbea0321014417e0d5f990c991176c461b7e32419e0d0  325_approved_zaarhub_tag_map.sql  applied 2026-12-26 (success=t) before the tag could be added; the file header documents the cleanup — 48 retired sponsor tag variants deleted only after their contact count is checked, the 2 real contacts on 'Palm Bay - Sponsor' merged onto 'PB - Sponsor' first, and the 11 canonical '<XX> - Sponsor' tags untouched.

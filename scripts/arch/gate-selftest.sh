@@ -38,7 +38,7 @@ run_case() {
   rm -rf "$d"; mkdir -p "$d/migrations"
   printf '%s\n' "$sql" > "$d/migrations/900_case.sql"
   local out rc verdict
-  out="$(python3 "$LINT" --migrations-dir "$d/migrations" --baseline "$W/baseline.txt" 2>&1)"
+  out="$(python3 "$LINT" --migrations-dir "$d/migrations" --baseline "$W/baseline.txt" --accepted "$W/no-accepted.txt" 2>&1)"
   rc=$?
   case $rc in 0) verdict=pass ;; 1) verdict=fail ;; *) verdict=error ;; esac
   if [ "$verdict" = "$expect" ]; then
@@ -176,6 +176,47 @@ DELETE FROM public.contacts WHERE id = 1;"
 run_case "comment mentioning DROP TABLE, no statement" pass \
 '-- was: DROP TABLE public.old_thing  (kept for the readers of 812)
 SELECT 1;'
+
+echo "== rule 15: an APPLIED migration is accepted only by the sha384 of its exact bytes"
+# run_acc <label> <expect> <sql> <accepted-line template or "-"> [case filename]
+# `__SHA__` in the template becomes the sha384 of the synthetic file written for this case.
+run_acc() {
+  local label="$1" expect="$2" sql="$3" tpl="$4" fname="${5:-900_case.sql}"
+  local d="$W/case_acc"
+  rm -rf "$d"; mkdir -p "$d/migrations"
+  printf '%s\n' "$sql" > "$d/migrations/$fname"
+  local sha; sha="$(sha384sum "$d/migrations/$fname" | cut -d' ' -f1)"
+  if [ "$tpl" = "-" ]; then : > "$W/accepted.txt"; else printf '%s\n' "${tpl//__SHA__/$sha}" > "$W/accepted.txt"; fi
+  local out rc verdict
+  out="$(python3 "$LINT" --migrations-dir "$d/migrations" --baseline "$W/baseline.txt" --accepted "$W/accepted.txt" 2>&1)"
+  rc=$?
+  case $rc in 0) verdict=pass ;; 1) verdict=fail ;; *) verdict=error ;; esac
+  if [ "$verdict" = "$expect" ]; then
+    printf '  ok    %-56s expected=%-5s got=%s\n' "$label" "$expect" "$verdict"
+    pass=$((pass + 1))
+  else
+    printf '  FAIL  %-56s expected=%-5s got=%s\n' "$label" "$expect" "$verdict"
+    printf '%s\n' "$out" | sed 's/^/          /'
+    bad=$((bad + 1))
+  fi
+}
+
+run_acc "applied DELETE accepted by exact sha384 + reason" pass \
+'DELETE FROM public.contacts WHERE id = 1;' \
+'# applied before the rule could tag it
+__SHA__  900_case.sql  applied 2026-12-26; retired rows have no reader'
+
+run_acc "accepted record with a stale sha384 still fails" fail \
+'DELETE FROM public.contacts WHERE id = 1;' \
+'000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000  900_case.sql  stale hash'
+
+run_acc "accepted record for a different filename still fails" fail \
+'DELETE FROM public.contacts WHERE id = 1;' \
+'__SHA__  901_other.sql  wrong file'
+
+run_acc "accepted record with no reason is an error (fail closed)" error \
+'DELETE FROM public.contacts WHERE id = 1;' \
+'__SHA__  900_case.sql'
 
 echo "== the real tree: the gate the push actually runs (arm 3f)"
 if [ -d "$REPO/migrations" ]; then

@@ -7,6 +7,7 @@ Everything here is read-only against the database and runnable by hand, by CI, a
 | `fleet_audit.sql` | the data-housing/security rules, one row per finding |
 | `ledger_check.py` | `_sqlx_migrations` == `migrations/*.sql`, sha384 per file, nothing failed |
 | `migration-lint.py` | a NEW migration that can destroy data carries `-- expand-of: <reason>` (rule 15) |
+| `migration-lint-accepted.txt` | findings accepted for an ALREADY-APPLIED migration, pinned to its sha384 + reason; a new migration is never accepted there |
 | `arch-gate.sh` | runs the above; **ratchet** — no NEW findings vs `audit-baseline.tsv`, ledger must match |
 | `audit-baseline.tsv` | the frozen count per check id. The only way it moves is `--update-baseline` in a commit that explains the movement |
 

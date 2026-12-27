@@ -31,11 +31,20 @@ The 260-file history predates the rule and is grandfathered READ-ONLY in
 `scripts/arch/migration-lint-baseline.txt` (filenames only, no content hash) — editing one of
 those files is caught by the ledger's checksum instead, which is the stricter answer.
 
+ACCEPTED FINDINGS — a migration that is ALREADY APPLIED cannot be given the tag either (same
+sha384 boot check), so the rule would demand an illegal edit forever. Those are recorded in
+`scripts/arch/migration-lint-accepted.txt` as `<sha384>  <filename>  <reason>`: the entry accepts
+the finding only for the exact bytes that were applied. Editing the file, or reusing the entry
+for another migration, puts the finding back in the red. A NEW migration is never accepted there
+— tag it.
+
 Usage:
   migration-lint.py [--migrations-dir migrations] [--baseline scripts/arch/migration-lint-baseline.txt]
+                    [--accepted scripts/arch/migration-lint-accepted.txt]
 Exit 0 = every NEW file is clean, 1 = at least one untagged destructive statement, 2 = cannot run.
 """
 import argparse
+import hashlib
 import os
 import re
 import sys
@@ -48,6 +57,7 @@ DESTRUCTIVE = [
     ("TRUNCATE", re.compile(r"^\s*truncate\b", re.I | re.M)),
 ]
 TAG = re.compile(r"--\s*expand-of:\s*\S+")
+SHA384 = re.compile(r"^[0-9a-f]{96}$")
 
 # A stored routine definition: from `CREATE [OR REPLACE] FUNCTION|PROCEDURE` through the
 # dollar-quoted body it declares. The backreference makes the closing tag the SAME tag as the
@@ -101,10 +111,38 @@ def do_block_statements(sql: str) -> list:
     return bodies
 
 
+def load_accepted(path: str) -> dict:
+    """Accepted findings for APPLIED migrations: `<sha384>  <filename>  <reason>`.
+
+    The sha384 must be the hash of the file's current bytes (the same value sqlx stores in
+    `_sqlx_migrations.checksum`), so an entry cannot cover a later edit or another file. A
+    malformed line raises ValueError — the lint fails closed rather than silently accepting.
+    """
+    accepted = {}
+    with open(path, encoding="utf-8") as fh:
+        for n, raw in enumerate(fh, 1):
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(None, 2)
+            if len(parts) < 3:
+                raise ValueError(f"line {n}: expected `<sha384> <filename> <reason>`")
+            sha, name, reason = parts
+            if not SHA384.match(sha):
+                raise ValueError(f"line {n}: `{name}` sha384 is not 96 lowercase hex chars")
+            if not name.endswith(".sql"):
+                raise ValueError(f"line {n}: `{name}` is not a migration filename")
+            if not reason.strip():
+                raise ValueError(f"line {n}: `{name}` has no reason recorded")
+            accepted[name] = (sha, reason.strip())
+    return accepted
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--migrations-dir", default="migrations")
     ap.add_argument("--baseline", default="scripts/arch/migration-lint-baseline.txt")
+    ap.add_argument("--accepted", default="scripts/arch/migration-lint-accepted.txt")
     a = ap.parse_args()
 
     if not os.path.isdir(a.migrations_dir):
@@ -122,7 +160,16 @@ def main() -> int:
         print(f"lint: no baseline at {a.baseline} — every file would be judged as NEW")
         return 2
 
+    accepted = {}
+    if os.path.exists(a.accepted):
+        try:
+            accepted = load_accepted(a.accepted)
+        except ValueError as e:
+            print(f"lint: {a.accepted}: {e}")
+            return 2
+
     problems = []
+    accepted_hits = []
     checked = 0
     for name in sorted(os.listdir(a.migrations_dir)):
         if not name.endswith(".sql") or name in grandfathered:
@@ -140,9 +187,17 @@ def main() -> int:
             if rx.search(body) or any(rx.search(b) for b in do_bodies)
         ]
         if hits and not TAG.search(sql):
+            rec = accepted.get(name)
+            if rec is not None:
+                with open(path, "rb") as fh:
+                    digest = hashlib.sha384(fh.read()).hexdigest()
+                if rec[0] == digest:
+                    accepted_hits.append(name)
+                    continue
             problems.append(f"{name}: {', '.join(hits)} with no `-- expand-of: <reason>`")
 
-    print(f"lint: new_files={checked} grandfathered={len(grandfathered)} problems={len(problems)}")
+    tail = f" accepted={len(accepted_hits)}" if accepted_hits else ""
+    print(f"lint: new_files={checked} grandfathered={len(grandfathered)}{tail} problems={len(problems)}")
     for p in problems[:20]:
         print("  " + p)
     return 1 if problems else 0

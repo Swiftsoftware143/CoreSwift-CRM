@@ -69,7 +69,7 @@ PY
 # Only files that did not exist when the lint landed are judged; the 260-file history is
 # grandfathered read-only in scripts/arch/migration-lint-baseline.txt. See M1 on the card.
 if [ -x "$HERE/migration-lint.py" ]; then
-  lint_out="$(python3 "$HERE/migration-lint.py" --migrations-dir "$REPO/migrations" --baseline "$HERE/migration-lint-baseline.txt" 2>&1)"
+  lint_out="$(python3 "$HERE/migration-lint.py" --migrations-dir "$REPO/migrations" --baseline "$HERE/migration-lint-baseline.txt" --accepted "$HERE/migration-lint-accepted.txt" 2>&1)"
   lint_rc=$?
   echo "$lint_out"
   [ $lint_rc -ne 0 ] && fail=1
