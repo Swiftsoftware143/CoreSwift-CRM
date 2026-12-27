@@ -91,6 +91,14 @@ pub const LEAD_SOURCES: &[LeadSource] = &[
         url: "https://funnelswift.net",
         cta: "Capture leads from your phone",
     },
+    LeadSource {
+        key: "adaswift",
+        name: "ADASwift",
+        description: "Free ADA accessibility audits — every audit request is a prospect.",
+        icon: "shield",
+        url: "https://adaswift.com",
+        cta: "Run a free ADA accessibility audit",
+    },
 ];
 
 /// Alias → canonical slug. Spokes in the wild send `missedcall_responder`,
@@ -416,5 +424,21 @@ mod tests {
         assert_eq!(normalize_source_app("funnelswift"), "funnelswift");
         assert_eq!(normalize_source_app(""), "unknown");
         assert_eq!(normalize_source_app("Some New App"), "some-new-app");
+    }
+
+    /// ADASwift pushes the free ADA-audit prospects through `/api/external/contacts`
+    /// (`source_app: "adaswift"`). It must resolve to a NAMED capture app — before this, every
+    /// synced ADA-audit prospect rendered in the Integration Center as "Unrecognized source —
+    /// add it to the hub contract if it is a real capture app" (kanban t_4370f18c).
+    #[test]
+    fn adaswift_is_a_canonical_capture_app() {
+        let ada = LEAD_SOURCES
+            .iter()
+            .find(|ls| ls.key == "adaswift")
+            .expect("adaswift must be in LEAD_SOURCES");
+        assert_eq!(ada.name, "ADASwift");
+        assert!(!ada.description.is_empty() && !ada.cta.is_empty() && !ada.url.is_empty());
+        assert_eq!(normalize_source_app("adaswift"), "adaswift");
+        assert_eq!(normalize_source_app("ADASwift"), "adaswift");
     }
 }
