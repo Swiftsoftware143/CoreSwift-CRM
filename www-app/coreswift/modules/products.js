@@ -20,6 +20,19 @@
 let pvLastRows = [];
 let pvEditing = null;
 
+// ── PURCHASES BOUGHT THROUGH ANOTHER APP (kanban t_c3f1344f) ────────────────────────────────
+// A connected app (the directory) sends purchases into this account's ledger keyed by the seller's
+// (source_app, source_sku). This workspace's own product is resolved by the admin-editable map below;
+// a row the map cannot resolve stays in the "waiting to be mapped" list until someone maps it, and the
+// write then backfills those rows in place. Nothing is hard-wired: the product for each code is a choice.
+let pvMappings = [];
+let pvUnmapped = [];
+let pvMappingEditing = null;
+
+function pvIntervalLabel(iv) {
+  return { one_off: 'Once', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[iv] || (iv || '—');
+}
+
 function productsShell() {
   return '<h2>Products &amp; Lifetime Value</h2>' +
     '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">What you sell</h3>' +
@@ -39,6 +52,12 @@ function productsShell() {
         '<button class="btn btn-secondary btn-sm" onclick="pvLoadContact()">Look up</button>' +
       '</div>' +
       '<div id="pvContactOut" style="margin-top:12px"></div>' +
+    '</div>' +
+    '<div class="card" style="margin-top:18px"><h3 style="margin-top:0">Purchases bought through another app</h3>' +
+      '<p class="muted" style="margin-top:0">Purchases that arrive from a connected app (for example the directory) are matched to one of your own products by the seller&rsquo;s product code (SKU). You choose which product each code maps to here &mdash; nothing is hard-wired.</p>' +
+      '<div id="pvMappings"></div>' +
+      '<div id="pvMappingForm" style="margin-top:12px"></div>' +
+      '<div id="pvMappingMsg" style="margin-top:6px"></div>' +
     '</div>';
 }
 
@@ -212,5 +231,149 @@ async function pvDeletePurchase(contactId, purchaseId) {
   } catch (e) { window.alert('Could not remove it: ' + (e.message || e)); }
 }
 
+// ── PURCHASES BOUGHT THROUGH ANOTHER APP: the admin-editable SKU→product map ──────────────────
+// GET /api/products/mappings answers { mappings: [...], unmapped: [...] }. mappings rows are joined
+// to the workspace's product (product_name, product_interval, product_price_cents); unmapped rows are
+// ledger rows that matched no map, with the seller's own label and a purchase count. The ONE add/edit
+// form below is reused for "Map to…" (pre-filled) and "Change product" (edit mode) — nothing duplicated.
+
+function pvProductOptions(selectedId) {
+  const products = (pvLastRows || []).filter(function (p) { return p.is_active !== false; });
+  if (!products.length) return '<option value="">Add a product above first</option>';
+  return products.map(function (p) {
+    const sel = String(p.id) === String(selectedId) ? ' selected' : '';
+    return '<option value="' + escapeHtmlAttr(p.id) + '"' + sel + '>' +
+      escapeHtml(p.name + ' — ' + bkMoney(p.price_cents) + ' ' + pvIntervalLabel(p.interval)) + '</option>';
+  }).join('');
+}
+
+function pvRenderMappingForm() {
+  const el = document.getElementById('pvMappingForm');
+  if (!el) return;
+  const editing = pvMappingEditing;
+  const cur = editing ? (pvMappings.filter(function (m) { return String(m.id) === String(editing); })[0] || {}) : {};
+  const products = (pvLastRows || []).filter(function (p) { return p.is_active !== false; });
+  const noCatalogue = !products.length;
+  el.innerHTML =
+    '<div class="bk-form">' +
+      '<label>Source app<input id="pvMapApp" placeholder="directory" value="' + escapeHtmlAttr(cur.source_app || '') + '"></label>' +
+      '<label>Seller code (SKU)<input id="pvMapSku" placeholder="the seller\'s product code" value="' + escapeHtmlAttr(cur.source_sku || '') + '"></label>' +
+      '<label>Your product<select id="pvMapProduct"' + (noCatalogue ? ' disabled' : '') + '>' + pvProductOptions(cur.product_id) + '</select></label>' +
+      '<button class="btn btn-primary btn-sm" id="pvMapSaveBtn" onclick="pvSaveMapping()"' + (noCatalogue ? ' disabled' : '') + '>' + (editing ? 'Save changes' : 'Save mapping') + '</button>' +
+      (editing ? '<button class="btn btn-secondary btn-sm" id="pvMapCancelBtn" onclick="pvCancelMappingEdit()">Cancel</button>' : '') +
+    '</div>' +
+    (noCatalogue ? '<p class="muted" style="margin:6px 0 0">Add a product above first, then map its codes here.</p>' : '');
+}
+
+function pvRenderMappings() {
+  const el = document.getElementById('pvMappings');
+  if (!el) return;
+  let h = '';
+  if (pvMappings.length) {
+    h += '<table class="table"><thead><tr><th>Source app</th><th>Seller code (SKU)</th><th>Your product</th><th></th></tr></thead><tbody>' +
+      pvMappings.map(function (m) {
+        return '<tr><td>' + escapeHtml(m.source_app || '—') + '</td><td><code>' + escapeHtml(m.source_sku || '—') + '</code></td>' +
+          '<td>' + escapeHtml(m.product_name || '—') + ' <span class="muted">(' + bkMoney(m.product_price_cents) + ' ' + escapeHtml(pvIntervalLabel(m.product_interval)) + ')</span></td>' +
+          '<td style="text-align:right;white-space:nowrap">' +
+            '<button class="btn btn-secondary btn-sm" onclick="pvChangeMapping(\'' + escapeHtmlAttr(m.id) + '\')">Change product</button> ' +
+            '<button class="btn btn-secondary btn-sm" onclick="pvRemoveMapping(\'' + escapeHtmlAttr(m.id) + '\')">Remove</button>' +
+          '</td></tr>';
+      }).join('') + '</tbody></table>';
+  } else {
+    h += '<p class="muted" style="margin:0 0 12px">No mappings yet. Map a seller&rsquo;s code below so its purchases land on the right product.</p>';
+  }
+  if (pvUnmapped.length) {
+    h += '<h4 style="margin:14px 0 6px">Waiting to be mapped</h4>' +
+      '<table class="table"><thead><tr><th>Source app</th><th>Seller code</th><th>What the seller called it</th><th>Purchases</th><th>First seen</th><th>Last seen</th><th></th></tr></thead><tbody>' +
+      pvUnmapped.map(function (u, i) {
+        return '<tr><td>' + escapeHtml(u.source_app || '—') + '</td><td><code>' + escapeHtml(u.source_sku || '—') + '</code></td>' +
+          '<td>' + escapeHtml(u.product_label || '—') + '</td>' +
+          '<td>' + String(u.purchases || 0) + '</td>' +
+          '<td>' + (u.first_at ? new Date(u.first_at).toLocaleDateString() : '—') + '</td>' +
+          '<td>' + (u.last_at ? new Date(u.last_at).toLocaleDateString() : '—') + '</td>' +
+          '<td style="text-align:right;white-space:nowrap"><button class="btn btn-primary btn-sm" onclick="pvMapSku(' + i + ')">Map to&hellip;</button></td></tr>';
+      }).join('') + '</tbody></table>';
+  }
+  el.innerHTML = h;
+}
+
+async function pvLoadMappings() {
+  const el = document.getElementById('pvMappings');
+  if (!el) return;
+  try {
+    const d = await API.get('/products/mappings');
+    pvMappings = (d && Array.isArray(d.mappings)) ? d.mappings : [];
+    pvUnmapped = (d && Array.isArray(d.unmapped)) ? d.unmapped : [];
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  pvRenderMappings();
+  pvRenderMappingForm();
+}
+
+// "Map to…" from the waiting list: switch the ONE form to add mode and pre-fill the seller's key.
+function pvMapSku(idx) {
+  const u = pvUnmapped[idx] || {};
+  pvMappingEditing = null;
+  pvRenderMappingForm();
+  const a = document.getElementById('pvMapApp'), s = document.getElementById('pvMapSku');
+  if (a) a.value = u.source_app || '';
+  if (s) s.value = u.source_sku || '';
+  const p = document.getElementById('pvMapProduct');
+  if (p) p.focus();
+}
+
+// "Change product" on an existing mapping: the same form in edit mode, pre-filled with the row.
+function pvChangeMapping(id) {
+  pvMappingEditing = id;
+  pvRenderMappingForm();
+  const p = document.getElementById('pvMapProduct');
+  if (p) p.focus();
+}
+
+function pvCancelMappingEdit() {
+  pvMappingEditing = null;
+  pvRenderMappingForm();
+}
+
+async function pvSaveMapping() {
+  const app = (document.getElementById('pvMapApp').value || '').trim();
+  const sku = (document.getElementById('pvMapSku').value || '').trim();
+  const product = document.getElementById('pvMapProduct').value;
+  const msg = document.getElementById('pvMappingMsg');
+  const fail = function (m) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(m) + '</span>'; };
+  if (!app) { fail('Name the source app (for example &ldquo;directory&rdquo;).'); return; }
+  if (!sku) { fail('Name the seller&rsquo;s product code (SKU).'); return; }
+  if (!product) { fail('Pick one of your products &mdash; add one above first if the catalogue is empty.'); return; }
+  const body = { source_app: app, source_sku: sku, product_id: product };
+  try {
+    let backfilled = 0;
+    if (pvMappingEditing) {
+      const d = await API.patch('/products/mappings/' + encodeURIComponent(pvMappingEditing), body);
+      backfilled = d && d.backfilled;
+    } else {
+      const d = await API.post('/products/mappings', body);
+      backfilled = d && d.backfilled;
+    }
+    pvMappingEditing = null;
+    if (msg) msg.innerHTML = '<span style="color:var(--success)">Saved' + (backfilled > 0 ? ' &mdash; now linked ' + backfilled + ' existing purchase' + (backfilled === 1 ? '' : 's') : '') + '.</span>';
+    pvLoadMappings();
+  } catch (e) { fail(e.message || String(e)); }
+}
+
+async function pvRemoveMapping(id) {
+  const m = pvMappings.filter(function (x) { return String(x.id) === String(id); })[0] || {};
+  if (!confirmThen('Remove the mapping from ' + (m.source_app || 'this app') + ' code ' + (m.source_sku || '') + '? Purchases that arrive under that code go back to &ldquo;waiting to be mapped&rdquo;.')) return;
+  try {
+    await API.del('/products/mappings/' + encodeURIComponent(id));
+    if (pvMappingEditing === id) pvMappingEditing = null;
+    pvLoadMappings();
+  } catch (e) {
+    const msg = document.getElementById('pvMappingMsg');
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
 TAB_RENDERERS['products'] = productsShell;
-TAB_LOADERS['products'] = function () { pvLoadProducts(); };
+TAB_LOADERS['products'] = async function () { await pvLoadProducts(); pvLoadMappings(); };

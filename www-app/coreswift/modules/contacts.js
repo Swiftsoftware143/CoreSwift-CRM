@@ -158,6 +158,17 @@ async function editContact(id) {
       '<input type="text" data-cfkey="' + escapeHtmlAttr(f.key) + '" value="' + escapeHtmlAttr(f.value || '') + '">' +
       '</div>';
   }).join('');
+  // Purchases ledger (read-only, kanban t_c3f1344f): the same rows the directory purchase webhook
+  // writes. A failure here must not stop the card opening — the editable fields are why it opened.
+  let purchasesHtml = '';
+  try {
+    const pd = await API.get('/contacts/' + encodeURIComponent(id) + '/purchases');
+    purchasesHtml = ctPurchasesHtml(pd);
+  } catch (e) {
+    purchasesHtml = '<div style="margin-top:16px;border-top:1px solid rgba(128,128,128,.25);padding-top:12px">' +
+      '<h4 style="margin:0 0 6px">Purchases</h4>' +
+      '<p style="margin:0;color:var(--text-secondary)">Purchases could not be loaded: ' + escapeHtml(e.message || e) + '</p></div>';
+  }
   showModal('Contact',
     '<div class="form-group"><label>First name *</label><input type="text" id="ctEditFirst" value="' + escapeHtmlAttr(c.first_name || '') + '"></div>' +
     '<div class="form-group"><label>Last name *</label><input type="text" id="ctEditLast" value="' + escapeHtmlAttr(c.last_name || '') + '"></div>' +
@@ -178,10 +189,77 @@ async function editContact(id) {
       '<div style="display:flex;gap:8px">' +
         '<input type="text" id="ctNewFieldLabel" placeholder="Field name, e.g. Sponsor tier" style="flex:1">' +
         '<button class="btn btn-secondary btn-sm" onclick="addContactField()">Add a field</button>' +
-      '</div></div>',
+      '</div></div>' + purchasesHtml,
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-danger btn-sm" data-ops="contact-delete-from-editor" onclick="deleteContactFromEditor()">Delete</button>' +
     '<button class="btn btn-primary btn-sm" data-ops="contact-update" onclick="saveContactEdit()">Save</button>');
+}
+
+// ── PURCHASES BLOCK on the contact card (kanban t_c3f1344f) ──────────────────────────────
+// Read-only: the same ledger rows the directory purchase webhook and this console's Products tab
+// write. The card renders lifetime / tenure / active months and the active subscription (when one is
+// still within its period), then the rows newest-first. No new inputs — the ledger is edited on the
+// Products tab.
+
+function ctTenurePhrase(months) {
+  const m = Number(months) || 0;
+  if (m <= 0) return 'Customer for less than a month';
+  return 'Customer for ' + m + ' month' + (m === 1 ? '' : 's');
+}
+
+function ctIntervalLabel(iv) {
+  return { one_off: 'Once', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[iv] || (iv || '—');
+}
+
+// directory/integration rows carry the seller's app name (source_app); the other writers use a fixed
+// word. "subscription" is covered here for completeness — today a plan purchase arrives as an
+// integration row whose source_app is the app that billed it.
+function ctPurchaseSource(r) {
+  const src = String(r.source || '').toLowerCase();
+  if (src === 'directory' || src === 'integration') return r.source_app || (src === 'directory' ? 'Directory' : 'Integration');
+  return { manual: 'Manual', booking: 'Booking', deal: 'Deal', subscription: 'Subscription' }[src] || (r.source || '—');
+}
+
+function ctPurchasesHtml(d) {
+  const s = (d && d.summary) || {};
+  const rows = (d && Array.isArray(d.purchases)) ? d.purchases : [];
+  const count = Number(s.purchases_count) || 0;
+  const lifetime = bkMoney(s.lifetime_cents);
+  const active = Number(s.months_active) || 0;
+  let headline;
+  if (count === 0) {
+    headline = '<strong>Lifetime: ' + lifetime + '</strong> &middot; No purchases yet';
+  } else {
+    headline = '<strong>Lifetime: ' + lifetime + '</strong> &middot; ' + count + ' purchase' + (count === 1 ? '' : 's') +
+      ' &middot; ' + ctTenurePhrase(s.tenure_months) + ' &middot; active ' + active + ' month' + (active === 1 ? '' : 's');
+  }
+  let h = '<div style="margin-top:16px;border-top:1px solid rgba(128,128,128,.25);padding-top:12px">' +
+    '<h4 style="margin:0 0 8px">Purchases</h4>' +
+    '<p style="margin:0 0 8px;color:var(--text-secondary)">' + headline + '</p>';
+  const asub = s.active_subscription;
+  if (asub) {
+    h += '<p style="margin:0 0 8px"><strong>Active:</strong> ' + escapeHtml(asub.product_name) +
+      ' &mdash; ' + bkMoney(asub.amount_cents) + ' ' + escapeHtml(ctIntervalLabel(asub.interval)) +
+      ' &mdash; started ' + (asub.started_at ? new Date(asub.started_at).toLocaleDateString() : '—') +
+      ', renews ' + (asub.renews_on ? new Date(asub.renews_on).toLocaleDateString() : '—') + '</p>';
+  }
+  if (rows.length) {
+    h += '<div class="table-wrap"><table class="table"><thead><tr>' +
+      '<th>Product</th><th>Amount</th><th>Type</th><th>Paid</th><th>Status</th><th>Source</th>' +
+      '</tr></thead><tbody>' +
+      rows.map(function (r) {
+        return '<tr><td>' + escapeHtml(r.product_name || '—') + '</td>' +
+          '<td>' + bkMoney(r.amount_cents) + '</td>' +
+          '<td>' + escapeHtml(ctIntervalLabel(r.interval)) + '</td>' +
+          '<td>' + (r.paid_at ? new Date(r.paid_at).toLocaleDateString() : '—') + '</td>' +
+          '<td>' + escapeHtml(r.status || '—') + '</td>' +
+          '<td>' + escapeHtml(ctPurchaseSource(r)) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  } else {
+    h += '<p style="margin:0;color:var(--text-secondary)">No purchases recorded for this contact yet.</p>';
+  }
+  h += '</div>';
+  return h;
 }
 
 // Create a field on the fly from the card, then re-open the card so it can be filled immediately. The field
