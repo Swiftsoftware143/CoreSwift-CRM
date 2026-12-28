@@ -38,6 +38,8 @@ pub fn router(state: AppState) -> Router<AppState> {
     let guarded = Router::new()
         .nest("/tags", crate::tags::routes())
         .nest("/analytics", crate::analytics::routes())
+        // THE DAILY CALL LIST (kanban t_60fb3c21): today's call list and the results after a call.
+        .nest("/call-list", crate::call_list::routes())
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
         .nest("/sequence-events", crate::sequence_events::routes())

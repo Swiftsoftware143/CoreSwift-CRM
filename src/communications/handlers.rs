@@ -662,7 +662,7 @@ pub async fn contact_timeline(
     .fetch_all(&s.db)
     .await?;
 
-    let items: Vec<serde_json::Value> = rows
+    let mut items: Vec<serde_json::Value> = rows
         .into_iter()
         .map(|(id, channel, to, subject, status, sent_at, created_at)| {
             json!({
@@ -672,6 +672,51 @@ pub async fn contact_timeline(
             })
         })
         .collect();
+
+    // THE DAILY CALL LIST (kanban t_60fb3c21): every call result is on the same timeline as the
+    // messages — one list, newest first, so "each result appears on the contact timeline" is a
+    // read of ONE endpoint. `kind: "call"` is what tells the two apart.
+    let calls = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            Option<chrono::NaiveDate>,
+            Option<String>,
+            String,
+            chrono::DateTime<chrono::Utc>,
+        ),
+    >(
+        "SELECT id, outcome, callback_on, note, channel, created_at
+           FROM call_results
+          WHERE tenant_id = $1 AND contact_id = $2
+          ORDER BY created_at DESC LIMIT 100",
+    )
+    .bind(tid)
+    .bind(contact_id)
+    .fetch_all(&s.db)
+    .await?;
+    for (id, outcome, callback_on, note, channel, created_at) in calls {
+        items.push(json!({
+            "id": id,
+            "kind": "call",
+            "channel": channel,
+            "outcome": outcome,
+            "outcome_label": crate::call_list::service::outcome_label(&outcome),
+            "callback_on": callback_on,
+            "note": note,
+            "created_at": created_at,
+        }));
+    }
+    items.sort_by(|a, b| {
+        let at = |v: &serde_json::Value| {
+            v.get("created_at")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        at(b).cmp(&at(a))
+    });
 
     Ok(Json(
         json!({ "contact_id": contact_id, "count": items.len(), "items": items }),

@@ -943,6 +943,12 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/analytics/sales",
     "/api/v1/analytics/sales/window",
     "/api/v1/analytics/sales/deal/:id",
+    // THE DAILY CALL LIST (kanban t_60fb3c21): today's list (a read), one contact's call history (a
+    // read) and the result after a call (a write — a read_only key is refused it by the one role
+    // check in `refused_for_role`). Same handlers the console's "Call today" screen calls.
+    "/api/v1/call-list/today",
+    "/api/v1/call-list/results",
+    "/api/v1/call-list/contact/:id",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1032,6 +1038,10 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/analytics/sales"),
     ("GET", "/api/v1/analytics/sales/window"),
     ("GET", "/api/v1/analytics/sales/deal/:id"),
+    // THE DAILY CALL LIST (kanban t_60fb3c21): the list and a contact's call history are reads. The
+    // POST that saves a result after a call is NOT here — a read_only key is refused it.
+    ("GET", "/api/v1/call-list/today"),
+    ("GET", "/api/v1/call-list/contact/:id"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1480,6 +1490,18 @@ mod tests {
         Nest {
             prefix: "/api/v1/analytics",
             src: include_str!("../analytics/mod.rs"),
+            func: "routes",
+        },
+        // THE DAILY CALL LIST (kanban t_60fb3c21): the console's "Call today" router and the
+        // issued-key `/api/v1/call-list` nest, both over ONE handler set.
+        Nest {
+            prefix: "/api/call-list",
+            src: include_str!("../call_list/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/call-list",
+            src: include_str!("../call_list/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -2706,17 +2728,23 @@ mod tests {
     /// unchanged. Re-measured from the router: 837 mounted `.route(..)` calls / 813 on `/api**`
     /// (837 = 813 /api + the 24 root-level mounts) — +8 for the IncentiveSwift campaign picker
     /// (kanban t_e85434ec: 6 on `/api/incentiveswift` + 2 on `/api/campaigns`).
+    /// +6 mounts on `/api**` (2026-12-28, kanban t_60fb3c21 — the daily call list): the SAME three
+    /// arms on two mounts, the console's `/api/call-list` router and the issued-key
+    /// `/api/v1/call-list` nest (`GET today`, `POST results`, `GET contact/:id` each). The walk
+    /// reported 849 BEFORE these six (the 837 pin below had already fallen 12 behind the tree), so
+    /// the number pinned is the one the walk reports now: 855 mounted `.route(..)` calls / 831 on
+    /// `/api**` (855 = 831 + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            837,
+            855,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 813,
+            api, 831,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

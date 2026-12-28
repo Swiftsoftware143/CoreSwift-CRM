@@ -783,6 +783,9 @@ const MENU = [
   { id:'industries', icon:'🏭', label:'Industries' },
   { type:'group', icon:'💰', label:'Sales', children:[
     { id:'pipelines', icon:'📈', label:'Pipelines & Deals' },
+    // THE DAILY CALL LIST (kanban t_60fb3c21): sits beside the pipeline because that is the work
+    // it feeds — up to 25 people to call today, ranked by why each one matters.
+    { id:'call-list', icon:'📞', label:'Call today' },
     { id:'companies', icon:'🏢', label:'Companies' }
   ]},
   { type:'group', icon:'📣', label:'Marketing', children:[

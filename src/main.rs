@@ -41,6 +41,8 @@ pub mod business_profile;
 pub mod cadence;
 pub mod calendar_host;
 pub mod calendar_sync;
+/// The daily call list (kanban t_60fb3c21): "Call today", up to 25 people ranked by reason.
+pub mod call_list;
 pub mod campaigns;
 pub mod checklists;
 pub mod client_portal;
@@ -1552,6 +1554,9 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/objects", custom_objects::router(state.clone()))
         .nest("/api/mcp", custom_objects::mcp::router(state.clone()))
         .nest("/api/analytics", analytics::router(state.clone()))
+        // THE DAILY CALL LIST (kanban t_60fb3c21): the console's "Call today" screen. Same three
+        // handlers the `/api/v1/call-list` door serves with an issued key.
+        .nest("/api/call-list", call_list::router(state.clone()))
         // THE v1 PRODUCT SURFACE (kanban t_21b29b36, David 2026-12-08): the tag vocabulary,
         // assignment to a contact and the two analytics views, reachable with a workspace's ISSUED
         // KEY as well as a console session — so a CEO builds and runs an account over the API/MCP

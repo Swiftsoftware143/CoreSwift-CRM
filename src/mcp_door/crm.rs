@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 10] = [
+pub const OBJECT_READ_NAMES: [&str; 11] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -50,10 +50,12 @@ pub const OBJECT_READ_NAMES: [&str; 10] = [
     // one sale's credit ("Credited to" + the earlier touches that helped).
     "coreswift_sales_attribution",
     "coreswift_sale_credit",
+    // The daily call list (kanban t_60fb3c21): today's up-to-25 people, ranked by reason.
+    "coreswift_call_list",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 15] = [
+pub const OBJECT_WRITE_NAMES: [&str; 16] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -74,6 +76,8 @@ pub const OBJECT_WRITE_NAMES: [&str; 15] = [
     "coreswift_update_campaign_step",
     // Sale tracking (kanban t_5595cd40): the editable credit window (default 90 days).
     "coreswift_set_sales_credit_window",
+    // The daily call list (kanban t_60fb3c21): save the result the person picked after a call.
+    "coreswift_record_call_result",
 ];
 
 macro_rules! add_tool {
@@ -100,6 +104,8 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     let reg = add_tool!(reg, state, sales_attribution_spec(), sales_attribution);
     let reg = add_tool!(reg, state, sale_credit_spec(), sale_credit);
     let reg = add_tool!(reg, state, set_credit_window_spec(), set_credit_window);
+    let reg = add_tool!(reg, state, call_list_spec(), call_list);
+    let reg = add_tool!(reg, state, record_call_result_spec(), record_call_result);
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -1100,6 +1106,66 @@ async fn set_credit_window(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Val
         json!({ "days": days }),
     )
     .await
+}
+
+// ── THE DAILY CALL LIST (kanban t_60fb3c21) ───────────────────────────────────────────────────
+
+fn call_list_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_call_list",
+        "Today's call list: up to 25 people, one row each, ranked by the FIRST reason that fits — \
+         1 a callback due today or overdue, 2 a reply waiting for an answer, 3 ready now (booked, \
+         asked for a quote or called in during the last 72 hours), 4 quote viewed not accepted, \
+         5 invoice overdue, 6 hot score. Each row carries the phone, the reason, the last activity \
+         and the Call link (the phone's dialer, or MissedCall Respondr when this account has it \
+         connected). Opted-out people, contacts without a dialable phone, and anyone called in the \
+         last 24 hours (unless a callback is due) are left out. Read-only: CoreSwift never places \
+         a call.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn call_list(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/call-list/today").await
+}
+
+fn record_call_result_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_record_call_result",
+        "WRITE. Save the result after a call, on the contact's own timeline: 'reached', \
+         'voicemail', 'no_answer', 'not_interested', or 'callback' (which needs callback_on, the \
+         date to call back — they come back to the top of the list on that day). 'not_interested' \
+         also stops the contact's Sales follow-up and keeps them off every future list; 'reached' \
+         closes their waiting reply task. Send the same client_ref twice and it is ONE result.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string", "description": "The contact the call was made to (the id the API returns)." },
+            "outcome": { "type": "string", "enum": ["reached", "voicemail", "no_answer", "not_interested", "callback"] },
+            "callback_on": { "type": "string", "description": "YYYY-MM-DD. Required when outcome is 'callback'." },
+            "note": { "type": "string", "description": "Optional short note about the call." },
+            "client_ref": { "type": "string", "description": "Optional idempotency key: the same value twice saves ONE result." }
+        },
+        "required": ["contact_id", "outcome"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn record_call_result(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let contact_id = id_arg(args, "contact_id")?;
+    let outcome = required(args, "outcome")?;
+    let payload = body(args, &["callback_on", "note", "client_ref"]);
+    let mut obj = payload;
+    obj.insert("contact_id".to_string(), json!(contact_id));
+    obj.insert("outcome".to_string(), json!(outcome));
+    forward(st, ctx, "POST", "v1/call-list/results", Value::Object(obj)).await
 }
 
 fn create_campaign_spec() -> ToolSpec {

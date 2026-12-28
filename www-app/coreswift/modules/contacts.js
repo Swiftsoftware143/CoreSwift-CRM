@@ -175,11 +175,15 @@ async function editContact(id) {
       '<h4 style="margin:0 0 6px">Purchases</h4>' +
       '<p style="margin:0;color:var(--text-secondary)">Purchases could not be loaded: ' + escapeHtml(e.message || e) + '</p></div>';
   }
+  // Call history (kanban t_60fb3c21): every result logged from the Call today screen, newest first —
+  // the same rows the contact's timeline endpoint returns.
+  let callHistoryHtml = '';
+  try { callHistoryHtml = await ctCallHistoryHtml(id); } catch (e) { callHistoryHtml = ''; }
   showModal('Contact',
     // The ledger goes FIRST on the card (kanban t_c3f1344f): opening a contact should show what they
     // have bought, whether a subscription is active and how long they have been a customer before
     // the editable fields below — a block at the very bottom of a long form is hidden until scrolled.
-    scoreHtml + purchasesHtml +
+    scoreHtml + purchasesHtml + callHistoryHtml +
     '<div style="margin:14px 0 4px;border-top:1px solid rgba(128,128,128,.25)"></div>' +
     '<div class="form-group"><label>First name *</label><input type="text" id="ctEditFirst" value="' + escapeHtmlAttr(c.first_name || '') + '"></div>' +
     '<div class="form-group"><label>Last name *</label><input type="text" id="ctEditLast" value="' + escapeHtmlAttr(c.last_name || '') + '"></div>' +
@@ -1287,3 +1291,35 @@ async function viewCompany(id) {
     true);
 }
 window.viewCompany = viewCompany;
+
+// ── CALL HISTORY ON THE CONTACT CARD (kanban t_60fb3c21) ──────────────────────────────────────────
+// Every result logged from the "Call today" screen, newest first. The same rows the contact's
+// timeline endpoint (/api/contacts/:id/timeline, kind:"call") returns. Read-only: this block never
+// writes; the result is saved on the Call today screen.
+async function ctCallHistoryHtml(id) {
+  let d;
+  try { d = await API.get('/v1/call-list/contact/' + encodeURIComponent(id)); }
+  catch (e) { return ''; }
+  const rows = Array.isArray(d && d.results) ? d.results : [];
+  let h = '<div style="margin-top:16px;border-top:1px solid rgba(128,128,128,.25);padding-top:12px">' +
+    '<h4 style="margin:0 0 6px">Call history</h4>';
+  if (!rows.length) {
+    h += '<p style="margin:0;color:var(--text-secondary)">No calls logged on this contact yet. ' +
+      'Results come here from the Call today screen.</p>';
+  } else {
+    h += dataTable(['Result', 'When', 'Call back on', 'Note'], rows.map(function (r) {
+      return [
+        escapeHtml(r.outcome_label || r.outcome || '—'),
+        escapeHtml(r.created_at ? new Date(r.created_at).toLocaleString() : '—'),
+        escapeHtml(r.callback_on || '—'),
+        escapeHtml(r.note || '—')
+      ];
+    }), '');
+  }
+  if (d && d.not_interested) {
+    h += '<p style="margin:8px 0 0;color:var(--text-secondary)">Marked not interested: Sales follow-up ' +
+      'stopped and they stay off the call list until a later result says otherwise.</p>';
+  }
+  h += '</div>';
+  return h;
+}
