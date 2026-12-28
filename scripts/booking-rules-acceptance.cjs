@@ -22,14 +22,20 @@ const DB_CONTAINER = 'swift-postgres';
 const PASS = [], FAIL = [];
 const check = (n, ok, d) => { (ok ? PASS : FAIL).push(n); console.log(`${ok ? 'PASS' : 'FAIL'}  ${n}${d ? `  [${d}]` : ''}`); };
 let DB, TENANT, USER, SECRET;
+/* The live database is the one in /etc/swift/env/<app>.env (MIGRATION_DATABASE_URL). Reading it from
+ * that file — the same URL the app's own probes use — keeps this script honest about WHICH database
+ * it is proving: `docker exec swift-postgres` answered an empty database on this box. */
 function dbInit() {
-  const url = execFileSync('docker', ['exec', APP, 'printenv', 'DATABASE_URL'], { encoding: 'utf8' }).trim();
-  const m = /^postgres:\/\/([^:]+):([^@]*)@[^/]+\/(\w+)/.exec(url);
-  DB = { user: m[1], pass: m[2], name: m[3] };
+  const env = {};
+  require('fs').readFileSync('/etc/swift/env/coreswift.env', 'utf8').split('\n').forEach(line => {
+    const m = /^([A-Z_]+)=(.*)$/.exec(line.trim());
+    if (m) env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  });
+  DB = { url: env.MIGRATION_DATABASE_URL };
   SECRET = execFileSync('docker', ['exec', APP, 'printenv', 'JWT_SECRET'], { encoding: 'utf8' }).trim();
 }
 function sql(q) {
-  return execFileSync('docker', ['exec', '-e', `PGPASSWORD=${DB.pass}`, DB_CONTAINER, 'psql', '-U', DB.user, '-d', DB.name, '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-c', q], { encoding: 'utf8' }).trim();
+  return execFileSync('psql', [DB.url, '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-c', q], { encoding: 'utf8' }).trim();
 }
 function httpReq(host, method, path, body, token, extra = {}) {
   return new Promise((resolve, reject) => {
@@ -80,7 +86,9 @@ const iso = d => d.toISOString().slice(0, 10);
   USER = sql(`SELECT id FROM users WHERE tenant_id='${TENANT}' AND (is_active IS NULL OR is_active) ORDER BY (role='account_owner') DESC, created_at LIMIT 1`);
   const S = Date.now().toString(36);
   const SLUG = `probe-rules-${S}`, CAL = uuid(), RES = uuid(), KEYID = uuid();
-  const key = 'probe-rules-key-' + S;
+  // The door only accepts `csk_` prefixed keys (src/mcp_door key lookup) — a probe key without the
+  // prefix answers 401 and every MCP check fails for the wrong reason.
+  const key = 'csk_' + crypto.randomBytes(32).toString('hex');
   const digest = crypto.createHash('sha256').update(key).digest('hex');
   sql(`INSERT INTO booking_calendars (id, tenant_id, name, slug, kind, timezone, currency, hold_minutes, settings, is_active) VALUES ('${CAL}','${TENANT}','Probe rules ${S}','${SLUG}','appointment','America/New_York','USD',10,'{"embed_domains":["xridedrivers.com"]}'::jsonb,true)`);
   sql(`INSERT INTO booking_resources (id, calendar_id, tenant_id, name, capacity, price_cents, duration_min, slot_interval_min, buffer_min, min_notice_min, active) VALUES ('${RES}','${CAL}','${TENANT}','Probe appt',1,12000,60,60,0,0,true)`);
