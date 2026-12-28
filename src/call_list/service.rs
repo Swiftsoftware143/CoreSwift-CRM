@@ -259,6 +259,7 @@ pub async fn build(db: &PgPool, tenant_id: Uuid) -> Result<Value, AppError> {
         ),
         ranked AS (
             SELECT cand.*,
+                   (SELECT today FROM acct) AS today,
                    CASE
                      WHEN cand.last_outcome = 'callback'
                           AND cand.last_callback_on <= (SELECT today FROM acct) THEN 1
