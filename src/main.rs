@@ -104,6 +104,8 @@ pub mod native_apps;
 /// Public newsletter subscribe door (kanban t_b6748c6a) — the per-list anonymous page and JSON
 /// arms Letterman's contact-sync posts a city subscriber to.
 pub mod newsletter_public;
+/// AI next step on the contact record (kanban t_b1f2de71).
+pub mod next_step;
 pub mod notifications;
 pub mod observability;
 pub mod outbox;
@@ -1808,6 +1810,9 @@ pub fn build_router(state: AppState) -> Router {
             "/api/industry-packs",
             industry_packs::router(state.clone()).merge(industry_packs::public_router()),
         )
+        // AI NEXT STEP (kanban t_b1f2de71): the "Next step" box on the contact record. The drafted
+        // message is an agent_drafts row approved at the one send door; nothing sends here.
+        .nest("/api/next-steps", next_step::router(state.clone()))
         // Email Templates CRUD (admin only)
         .nest(
             "/api/email-templates",

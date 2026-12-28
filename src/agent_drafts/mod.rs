@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 /// Every agent slug the store accepts — the same list as the CHECK constraints in migration 298 and
 /// the `operator_agents` seed. Named here so a refusal can list the vocabulary instead of saying no.
-const AGENT_SLUGS: [&str; 4] = ["content", "outreach", "podcast", "ads"];
+const AGENT_SLUGS: [&str; 5] = ["content", "outreach", "podcast", "ads", "next_step"];
 
 /// Every channel a draft may carry. `email` and `newsletter` are the two that send (through the one
 /// mail path); the rest are copy-out by design.
@@ -68,6 +68,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/summary", get(summary))
         .route("/:id/approve", post(approve))
         .route("/:id/decline", post(decline))
+        // Editing the copy while it is still a draft (kanban t_b1f2de71 — the contact next-step box's
+        // Edit button, and the same door the queue can use).
+        .route("/:id", axum::routing::patch(edit))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             key_or_session,
@@ -132,7 +135,7 @@ fn tenant_of(claims: &Claims) -> Result<Uuid, AppError> {
 /// (`delivery_status`, `delivered_at`, `delivery_error`) so the console shows the whole story on one
 /// screen instead of asking the mail tables a second question.
 #[derive(Debug, sqlx::FromRow)]
-struct DraftRow {
+pub(crate) struct DraftRow {
     id: Uuid,
     agent: String,
     channel: String,
@@ -155,7 +158,7 @@ struct DraftRow {
 }
 
 impl DraftRow {
-    fn as_json(&self) -> Value {
+    pub(crate) fn as_json(&self) -> Value {
         json!({
             "id": self.id,
             "agent": self.agent,
@@ -209,14 +212,18 @@ pub struct DeclineBody {
 }
 
 /// The agent's definition: the prompt, the schedule and the two caps.
+///
+/// `pub(crate)` for the contact next-step box (`src/next_step`): it writes its suggestion as a draft
+/// through THIS module's caps and THIS module's approval, so it reads the same definition and never
+/// a second copy of the limits.
 #[derive(Debug, sqlx::FromRow)]
-struct AgentDef {
-    slug: String,
-    display_name: String,
-    job_description: String,
-    daily_cap: i32,
-    monthly_token_cap: i32,
-    enabled: bool,
+pub(crate) struct AgentDef {
+    pub(crate) slug: String,
+    pub(crate) display_name: String,
+    pub(crate) job_description: String,
+    pub(crate) daily_cap: i32,
+    pub(crate) monthly_token_cap: i32,
+    pub(crate) enabled: bool,
 }
 
 fn normalise_agent(raw: &str) -> Result<String, AppError> {
@@ -243,7 +250,11 @@ fn normalise_channel(raw: &str) -> Result<String, AppError> {
     }
 }
 
-async fn agent_def(db: &sqlx::PgPool, tenant: Uuid, slug: &str) -> Result<AgentDef, AppError> {
+pub(crate) async fn agent_def(
+    db: &sqlx::PgPool,
+    tenant: Uuid,
+    slug: &str,
+) -> Result<AgentDef, AppError> {
     let def: Option<AgentDef> = sqlx::query_as(
         "SELECT slug, display_name, job_description, daily_cap, monthly_token_cap, enabled
          FROM operator_agents WHERE tenant_id = $1 AND slug = $2",
@@ -263,7 +274,11 @@ async fn agent_def(db: &sqlx::PgPool, tenant: Uuid, slug: &str) -> Result<AgentD
 /// THE CAP GATE. Two dimensions, both answered with a sentence naming the cap — never a silent skip:
 /// drafts in the last 24 hours against `daily_cap`, and THIS month's tokens against
 /// `monthly_token_cap` (the spend dimension, recorded on every `ai_usage` row tagged `agent:<slug>`).
-async fn enforce_caps(db: &sqlx::PgPool, tenant: Uuid, def: &AgentDef) -> Result<(), AppError> {
+pub(crate) async fn enforce_caps(
+    db: &sqlx::PgPool,
+    tenant: Uuid,
+    def: &AgentDef,
+) -> Result<(), AppError> {
     if !def.enabled {
         return Err(AppError::ServiceUnavailable(format!(
             "The {} is switched off for this workspace, so nothing was drafted.",
@@ -305,7 +320,8 @@ async fn enforce_caps(db: &sqlx::PgPool, tenant: Uuid, def: &AgentDef) -> Result
     Ok(())
 }
 
-async fn insert_row(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_row(
     db: &sqlx::PgPool,
     tenant: Uuid,
     agent: &str,
@@ -547,7 +563,11 @@ pub async fn list_drafts(
     })))
 }
 
-async fn fetch_one(state: &AppState, tenant: Uuid, id: Uuid) -> Result<DraftRow, AppError> {
+pub(crate) async fn fetch_one(
+    state: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+) -> Result<DraftRow, AppError> {
     let row: Option<DraftRow> = sqlx::query_as(
         "SELECT d.id, d.agent, d.channel, d.title, d.subject, d.body, d.audience,
                 d.status, d.declined_reason, d.approved_at, d.sent_message_id,
@@ -654,18 +674,21 @@ async fn resolve_recipients(
     ))
 }
 
-/// `POST /api/agent-drafts/:id/approve` — THE ONLY SEND DOOR.
+/// THE ONE SEND DOOR, callable in-process. `POST /api/agent-drafts/:id/approve` (the approval queue)
+/// and the contact next-step box (`POST /api/next-steps/:id/approve`) both end HERE, so there is
+/// exactly one place that decides what an approval means, one sender, and no second implementation
+/// to drift.
 ///
 /// Email and newsletter queue through the one existing mail path and the row becomes `sent` with its
-/// `outbound_messages` id; every other channel becomes `approved` (copy-out) and the response says so
+/// `outbound_messages` id; every other channel becomes `approved` (copy-out) and the answer says so
 /// in words, so nobody is left believing a LinkedIn post went out.
-pub async fn approve(
-    State(state): State<AppState>,
-    Extension(claims): Extension<Claims>,
-    Path(id): Path<Uuid>,
-) -> ApiResult<impl IntoResponse> {
-    let tenant = tenant_of(&claims)?;
-    let row = fetch_one(&state, tenant, id).await?;
+pub async fn approve_draft(
+    state: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+    approver_sub: Option<Uuid>,
+) -> Result<Value, AppError> {
+    let row = fetch_one(state, tenant, id).await?;
     if row.status != "draft" {
         return Err(AppError::Conflict(format!(
             "This draft is already {}; only a draft can be approved.",
@@ -673,7 +696,7 @@ pub async fn approve(
         )));
     }
     // A key has no user row; `approved_by` is a person when a person pressed it.
-    let approver: Option<Uuid> = Uuid::parse_str(&claims.sub).ok();
+    let approver: Option<Uuid> = approver_sub;
     let approver = match approver {
         Some(candidate) => {
             sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE id = $1 AND tenant_id = $2")
@@ -723,7 +746,7 @@ pub async fn approve(
                 recipients.len()
             )
         };
-        return Ok(Json(json!({
+        return Ok(json!({
             "id": id,
             "status": "sent",
             "channel": row.channel,
@@ -732,7 +755,7 @@ pub async fn approve(
             "message_ids": message_ids,
             "sentence": sentence,
             "draft": after.as_json(),
-        })));
+        }));
     }
 
     sqlx::query(
@@ -745,8 +768,8 @@ pub async fn approve(
     .bind(tenant)
     .execute(&state.db)
     .await?;
-    let after = fetch_one(&state, tenant, id).await?;
-    Ok(Json(json!({
+    let after = fetch_one(state, tenant, id).await?;
+    Ok(json!({
         "id": id,
         "status": "approved",
         "channel": row.channel,
@@ -756,20 +779,29 @@ pub async fn approve(
             row.channel
         ),
         "draft": after.as_json(),
-    })))
+    }))
 }
 
-/// `POST /api/agent-drafts/:id/decline` — the other half of the decision, with the reason kept so
-/// the agent's own review (and the operator's) can see why a draft was refused.
-pub async fn decline(
+/// `POST /api/agent-drafts/:id/approve` — the queue's arm of THE ONE SEND DOOR.
+pub async fn approve(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
-    body: Option<Json<DeclineBody>>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant = tenant_of(&claims)?;
-    let reason = body
-        .and_then(|Json(b)| b.reason)
+    let approver = Uuid::parse_str(&claims.sub).ok();
+    Ok(Json(approve_draft(&state, tenant, id, approver).await?))
+}
+
+/// Decline ONE draft with a reason kept — the other half of the decision. Called by the queue's own
+/// arm and by the contact next-step box (Dismiss), so a dismissal and a decline are one record.
+pub async fn decline_draft(
+    state: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+    reason: Option<&str>,
+) -> Result<Value, AppError> {
+    let reason = reason
         .map(|r| r.trim().to_string())
         .filter(|r| !r.is_empty());
     let r = sqlx::query(
@@ -787,13 +819,93 @@ pub async fn decline(
             "Draft not found (or it is no longer a draft)".to_string(),
         ));
     }
-    let after = fetch_one(&state, tenant, id).await?;
-    Ok(Json(json!({
+    let after = fetch_one(state, tenant, id).await?;
+    Ok(json!({
         "id": id,
         "status": "declined",
         "reason": reason,
         "draft": after.as_json(),
-    })))
+    }))
+}
+
+/// `POST /api/agent-drafts/:id/decline` — the queue's arm of the decline.
+pub async fn decline(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    body: Option<Json<DeclineBody>>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant = tenant_of(&claims)?;
+    let reason = body.and_then(|Json(b)| b.reason);
+    Ok(Json(
+        decline_draft(&state, tenant, id, reason.as_deref()).await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EditDraftBody {
+    pub subject: Option<String>,
+    pub body: Option<String>,
+}
+
+/// Edit the COPY of ONE draft while it is still unapproved. A row that has been approved or declined
+/// is closed: what was approved is what was sent, so it cannot be rewritten afterwards. Returns the
+/// draft as the queue paints it.
+pub async fn update_draft(
+    state: &AppState,
+    tenant: Uuid,
+    id: Uuid,
+    subject: Option<&str>,
+    body: Option<&str>,
+) -> Result<Value, AppError> {
+    let row = fetch_one(state, tenant, id).await?;
+    if row.status != "draft" {
+        return Err(AppError::Conflict(format!(
+            "This draft is already {}; only a draft that has not been approved can be edited.",
+            row.status
+        )));
+    }
+    let new_body = body.map(|b| b.trim().to_string());
+    if let Some(b) = &new_body {
+        if b.is_empty() {
+            return Err(AppError::Validation(
+                "A draft needs a body — the edit was not saved.".into(),
+            ));
+        }
+    }
+    let new_subject = subject.map(|s| s.trim().to_string());
+    sqlx::query(
+        "UPDATE agent_drafts
+            SET subject = COALESCE($1, subject), body = COALESCE($2, body), updated_at = NOW()
+          WHERE id = $3 AND tenant_id = $4 AND status = 'draft'",
+    )
+    .bind(new_subject.as_deref())
+    .bind(new_body.as_deref())
+    .bind(id)
+    .bind(tenant)
+    .execute(&state.db)
+    .await?;
+    let after = fetch_one(state, tenant, id).await?;
+    Ok(json!({"id": id, "status": after.status, "draft": after.as_json()}))
+}
+
+/// `PATCH /api/agent-drafts/:id` — edit the subject or the body of a draft nobody has approved yet.
+pub async fn edit(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<EditDraftBody>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant = tenant_of(&claims)?;
+    let out = update_draft(
+        &state,
+        tenant,
+        id,
+        req.subject.as_deref(),
+        req.body.as_deref(),
+    )
+    .await?;
+    Ok(Json(out))
 }
 
 #[derive(Debug, sqlx::FromRow)]

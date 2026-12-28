@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 14] = [
+pub const OBJECT_READ_NAMES: [&str; 15] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -57,10 +57,12 @@ pub const OBJECT_READ_NAMES: [&str; 14] = [
     // Industry packs (kanban t_57952d51): the catalogue + loaded state, and a preview of a pack.
     "coreswift_list_industry_packs",
     "coreswift_preview_industry_pack",
+    // AI next step (kanban t_b1f2de71): the ONE suggestion this contact's records support.
+    "coreswift_contact_next_step",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 19] = [
+pub const OBJECT_WRITE_NAMES: [&str; 23] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -88,6 +90,12 @@ pub const OBJECT_WRITE_NAMES: [&str; 19] = [
     "coreswift_set_referral_settings",
     // Industry packs (kanban t_57952d51): load one pack once (nothing is sent).
     "coreswift_load_industry_pack",
+    // AI next step (kanban t_b1f2de71): generate the suggestion, edit its draft, approve and send
+    // (the one send door), dismiss until new activity.
+    "coreswift_generate_contact_next_step",
+    "coreswift_edit_contact_next_step",
+    "coreswift_approve_contact_next_step",
+    "coreswift_dismiss_contact_next_step",
 ];
 
 macro_rules! add_tool {
@@ -134,6 +142,32 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         preview_industry_pack
     );
     let reg = add_tool!(reg, state, load_industry_pack_spec(), load_industry_pack);
+    // AI next step (kanban t_b1f2de71).
+    let reg = add_tool!(reg, state, contact_next_step_spec(), contact_next_step);
+    let reg = add_tool!(
+        reg,
+        state,
+        generate_contact_next_step_spec(),
+        generate_contact_next_step
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        edit_contact_next_step_spec(),
+        edit_contact_next_step
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        approve_contact_next_step_spec(),
+        approve_contact_next_step
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        dismiss_contact_next_step_spec(),
+        dismiss_contact_next_step
+    );
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -1385,6 +1419,186 @@ async fn load_industry_pack(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Va
         "POST",
         &format!("v1/industry-packs/{code}/load"),
         json!({}),
+    )
+    .await
+}
+
+// ── AI NEXT STEP (kanban t_b1f2de71) — the contact record's "Next step" box on the MCP door ────
+// The same handlers the console screen calls: the suggestion and its reason point at real records,
+// the drafted message is an agent_drafts draft, and approving is the ONE send door. Nothing is sent
+// by a read, and nothing is sent until an approve call.
+
+fn contact_next_step_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_contact_next_step",
+        "READ. The saved 'Next step' suggestion for ONE contact in this workspace: ONE suggestion, \
+         the short reason (pointing at real records — an open quote/proposal, a reply nobody has \
+         answered, a call back due), the facts it cites, and the drafted message with its approval \
+         status. Sends nothing; generates nothing.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "contact_id": { "type": "string", "description": "The contact's id." } },
+        "required": ["contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn contact_next_step(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "contact_id")?;
+    forward_get(st, ctx, &format!("v1/next-steps/contact/{id}")).await
+}
+
+fn generate_contact_next_step_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_generate_contact_next_step",
+        "WRITE. Make (or reuse) the ONE next-step suggestion for a contact: it reads ONLY that \
+         contact's records in this workspace, saves ONE suggestion with its reason, and drafts a \
+         message as a DRAFT in the approval queue. Sends nothing — a person approves it with \
+         coreswift_approve_contact_next_step. Opening the box again with no new activity costs no \
+         AI call; a contact who asked not to be contacted gets no suggestion.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "contact_id": { "type": "string", "description": "The contact's id." } },
+        "required": ["contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn generate_contact_next_step(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "contact_id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/next-steps/contact/{id}/generate"),
+        json!({}),
+    )
+    .await
+}
+
+fn edit_contact_next_step_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_edit_contact_next_step",
+        "WRITE. Edit the drafted message of a next-step suggestion (subject and/or body) while \
+         nobody has approved it yet. An approved or dismissed suggestion cannot be rewritten. \
+         Sends nothing.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "next_step_id": { "type": "string", "description": "The suggestion's id (from the box or coreswift_contact_next_step)." },
+            "subject": { "type": "string", "description": "New subject line." },
+            "body": { "type": "string", "description": "New message body." }
+        },
+        "required": ["next_step_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn edit_contact_next_step(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "next_step_id")?;
+    let mut body = serde_json::Map::new();
+    if let Some(s) = args.get("subject").and_then(Value::as_str) {
+        body.insert("subject".to_string(), json!(s));
+    }
+    if let Some(b) = args.get("body").and_then(Value::as_str) {
+        body.insert("body".to_string(), json!(b));
+    }
+    if body.is_empty() {
+        return Err(ToolError::Invalid(
+            "send subject and/or body — nothing to edit".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("v1/next-steps/{id}"),
+        Value::Object(body),
+    )
+    .await
+}
+
+fn approve_contact_next_step_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_approve_contact_next_step",
+        "WRITE — SENDS. Approve the drafted message of a next-step suggestion and queue it to the \
+         contact's email address through the workspace's one mail path (the same send door the \
+         approval queue uses). The person holding the key IS the approver: nothing sends without \
+         this call. Fails with a sentence when the suggestion has no email address to send to.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "next_step_id": { "type": "string", "description": "The suggestion's id." } },
+        "required": ["next_step_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn approve_contact_next_step(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "next_step_id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/next-steps/{id}/approve"),
+        json!({}),
+    )
+    .await
+}
+
+fn dismiss_contact_next_step_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_dismiss_contact_next_step",
+        "WRITE. Dismiss a next-step suggestion: its drafted message is declined in the approval \
+         queue and the suggestion stays hidden until this contact has new activity.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "next_step_id": { "type": "string", "description": "The suggestion's id." },
+            "reason": { "type": "string", "description": "Why it was dismissed (kept on the record)." }
+        },
+        "required": ["next_step_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn dismiss_contact_next_step(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "next_step_id")?;
+    let body = match args.get("reason").and_then(Value::as_str) {
+        Some(r) => json!({ "reason": r }),
+        None => json!({}),
+    };
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/next-steps/{id}/dismiss"),
+        body,
     )
     .await
 }

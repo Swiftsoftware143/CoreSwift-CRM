@@ -179,11 +179,18 @@ async function editContact(id) {
   // the same rows the contact's timeline endpoint returns.
   let callHistoryHtml = '';
   try { callHistoryHtml = await ctCallHistoryHtml(id); } catch (e) { callHistoryHtml = ''; }
+  // AI NEXT STEP (kanban t_b1f2de71): the box goes FIRST on the record — one suggestion, the reason
+  // it makes, and a drafted message. Opening the card asks the server for it (the server hands back
+  // the saved one while the contact has no new activity). A failure here must not stop the card
+  // opening: the editable fields are the reason somebody clicked.
+  let nextStepHtml = '';
+  try { nextStepHtml = await nsLoadForContact(id); }
+  catch (e) { nextStepHtml = nsBoxError(e); }
   showModal('Contact',
     // The ledger goes FIRST on the card (kanban t_c3f1344f): opening a contact should show what they
     // have bought, whether a subscription is active and how long they have been a customer before
     // the editable fields below — a block at the very bottom of a long form is hidden until scrolled.
-    scoreHtml + purchasesHtml + callHistoryHtml +
+    nextStepHtml + scoreHtml + purchasesHtml + callHistoryHtml +
     '<div style="margin:14px 0 4px;border-top:1px solid rgba(128,128,128,.25)"></div>' +
     '<div class="form-group"><label>First name *</label><input type="text" id="ctEditFirst" value="' + escapeHtmlAttr(c.first_name || '') + '"></div>' +
     '<div class="form-group"><label>Last name *</label><input type="text" id="ctEditLast" value="' + escapeHtmlAttr(c.last_name || '') + '"></div>' +

@@ -976,6 +976,14 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/industry-packs",
     "/api/v1/industry-packs/:code/preview",
     "/api/v1/industry-packs/:code/load",
+    // AI NEXT STEP (kanban t_b1f2de71): the contact record's "Next step" box over a workspace key.
+    // The box read is a read; generate, approve, dismiss and edit are writes (a read_only key is
+    // refused them by `refused_for_role`).
+    "/api/v1/next-steps/contact/:contact_id",
+    "/api/v1/next-steps/contact/:contact_id/generate",
+    "/api/v1/next-steps/:id",
+    "/api/v1/next-steps/:id/approve",
+    "/api/v1/next-steps/:id/dismiss",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1006,6 +1014,7 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/agent-drafts",
     "/api/agent-drafts/generate",
     "/api/agent-drafts/summary",
+    "/api/agent-drafts/:id",
     "/api/agent-drafts/:id/approve",
     "/api/agent-drafts/:id/decline",
     // THE LEGAL LIBRARY (fleet standard, 2026-12-15): the console's read/update of the account
@@ -1079,6 +1088,9 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     // same prefix is refused a read_only key.
     ("GET", "/api/v1/industry-packs"),
     ("GET", "/api/v1/industry-packs/:code/preview"),
+    // AI NEXT STEP (kanban t_b1f2de71): the saved suggestion for one contact is a read; generating,
+    // approving, dismissing and editing on the same prefix are refused a read_only key.
+    ("GET", "/api/v1/next-steps/contact/:contact_id"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1578,6 +1590,18 @@ mod tests {
         Nest {
             prefix: "/api/v1/industry-packs",
             src: include_str!("../industry_packs/mod.rs"),
+            func: "routes",
+        },
+        // AI NEXT STEP (kanban t_b1f2de71): the console mount (session) and the issued-key
+        // `/api/v1` nest — ONE handler set, two rows.
+        Nest {
+            prefix: "/api/next-steps",
+            src: include_str!("../next_step/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/next-steps",
+            src: include_str!("../next_step/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -2818,17 +2842,23 @@ mod tests {
     /// +7 mounts (2026-12-28, kanban t_57952d51 — industry packs): the console mount (3 arms) + its
     /// anonymous `/catalog` (1) + the issued-key `/api/v1` nest (3). Re-measured: 878 mounted
     /// `.route(..)` calls / 853 on `/api**` (878 = 853 + 25 root-level).
+    /// +6 mounts (2026-12-28, kanban t_b1f2de71 — AI next step on the contact record): the console
+    /// mount (5 arms: box read, generate, approve, dismiss, edit) + the issued-key `/api/v1` nest
+    /// (the same 5) would be 10, but the census counts `.route(..)` CALLS, not resolved paths: 5 in
+    /// `next_step::routes` (shared by both mounts) + 1 for `PATCH /api/agent-drafts/:id` (the Edit
+    /// arm on the existing approval queue) = +6. Re-measured from the router: 884 mounted
+    /// `.route(..)` calls / 859 on `/api**` (884 = 859 + 25 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            878,
+            884,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 853,
+            api, 859,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

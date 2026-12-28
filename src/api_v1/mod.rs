@@ -46,6 +46,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/referrals", crate::referrals::routes())
         // INDUSTRY PACKS (kanban t_57952d51): the same preview/load handlers the console screen calls.
         .nest("/industry-packs", crate::industry_packs::routes())
+        // AI NEXT STEP (kanban t_b1f2de71): the contact record's "Next step" box, over a key.
+        .nest("/next-steps", crate::next_step::routes())
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
         .nest("/sequence-events", crate::sequence_events::routes())
