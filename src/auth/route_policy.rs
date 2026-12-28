@@ -562,11 +562,11 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/sequence-events/snippet",
     "/api/public/sequence-events/snippet.js",
     "/api/public/sequence-events/native",
-    // THE PERSONAL REFERRAL LINK (kanban t_7b2f3629): `/r/<code>` is the page a friend opens and
-    // `/api/public/referral/<code>` is the read (who sent you) + the write (leave your details). The
-    // code in the link IS the credential; it can only ever write a referral for the workspace that
-    // owns it, and a self-referral earns nothing.
-    "/r/:code",
+    // THE PERSONAL REFERRAL LINK (kanban t_7b2f3629): `/api/public/referral/<code>` is the read
+    // (who sent you) + the write (leave your details). The code in the link IS the credential; it
+    // can only ever write a referral for the workspace that owns it, and a self-referral earns
+    // nothing. Its page `/r/<code>` is a ROOT-level mount outside the /api boundary (the same shape
+    // as `/legal/:doc_key`), so it is served without the boundary middleware and is not listed here.
     "/api/public/referral/:code",
     // The per-tenant email-branding logo (kanban t_feab8aff). A MAIL CLIENT fetches this <img src>
     // with NO credential at all — a token-gated logo would simply never render. It returns one
