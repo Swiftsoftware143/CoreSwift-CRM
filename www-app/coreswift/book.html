@@ -968,7 +968,16 @@
       loadAvailability();
     },
     toggle: function (key) {
-      if (STATE.picked[key]) delete STATE.picked[key]; else STATE.picked[key] = true;
+      if (STATE.picked[key]) {
+        delete STATE.picked[key];
+      } else {
+        // ONE SLOT AT A TIME when the owner says so (`settings.limits.max_per_order`, David
+        // 2026-12-28: "I shouldn't have the ability to book more than one slot"): picking a new
+        // time replaces the previous one instead of growing a cart.
+        var lim = (STATE.cal && STATE.cal.settings && STATE.cal.settings.limits) || {};
+        if (Number(lim.max_per_order) === 1) STATE.picked = {};
+        STATE.picked[key] = true;
+      }
       render();
       refreshQuote().then(render);
     },

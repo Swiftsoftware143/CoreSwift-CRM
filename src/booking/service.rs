@@ -898,6 +898,9 @@ pub struct AvailabilityLimits {
     pub max_options: Option<u32>,
     pub max_per_day: Option<u32>,
     pub max_advance_days: Option<i64>,
+    /// Most slots ONE booking may carry (David, 2026-12-28: "I shouldn't have the ability to book
+    /// more than one slot") — `settings.limits.max_per_order`; 1 = one slot per booking.
+    pub max_per_order: Option<u32>,
     /// The first day a visitor may book, as a local date in the calendar's own zone (`not_before`).
     /// Card 19: "Don't open before". Days earlier than this are not offered at all.
     pub not_before: Option<NaiveDate>,
@@ -914,6 +917,7 @@ impl AvailabilityLimits {
             max_options: num("max_options").map(|v| v as u32).filter(|v| *v > 0),
             max_per_day: num("max_per_day").map(|v| v as u32).filter(|v| *v > 0),
             max_advance_days: num("max_advance_days").map(|v| v as i64).filter(|v| *v > 0),
+            max_per_order: num("max_per_order").map(|v| v as u32).filter(|v| *v > 0),
             not_before: l
                 .and_then(|v| v.get("not_before"))
                 .and_then(|v| v.as_str())
@@ -946,10 +950,35 @@ fn apply_limits(
     // Counting one tile per DATE hid three of the four — a "1 per day" cap silently made three
     // products unsellable. The cap now counts each position separately, which is what an owner means
     // by "one option a day": one of each thing they sell.
-    let mut per_position_day: std::collections::HashMap<(uuid::Uuid, chrono::NaiveDate), u32> =
-        std::collections::HashMap::new();
+    // A RANDOM THREE A DAY, NOT THE FIRST THREE (David, 2026-12-28: "they should only be three per
+    // day and random"). The cap used to walk the day in time order and keep the earliest N, so every
+    // date offered the same 9:00 / 9:15 / 9:30. When a (position, day) carries more bookable
+    // openings than the cap allows, the survivors are picked by a stable hash of the slot itself:
+    // spread through the day, and the same three on every reload.
+    let per_day_keep: Option<std::collections::HashSet<usize>> = limits.max_per_day.map(|cap| {
+        let cap = cap as usize;
+        let mut groups: std::collections::HashMap<(uuid::Uuid, chrono::NaiveDate), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (i, o) in out.iter().enumerate() {
+            if o.remaining > 0 {
+                let day = o.starts_at.with_timezone(&tz).date_naive();
+                groups.entry((o.resource_id, day)).or_default().push(i);
+            }
+        }
+        let mut keep = std::collections::HashSet::new();
+        for idxs in groups.values() {
+            if idxs.len() <= cap {
+                keep.extend(idxs.iter().copied());
+            } else {
+                let mut scored: Vec<(u64, usize)> =
+                    idxs.iter().map(|&i| (opening_score(&out[i]), i)).collect();
+                scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+                keep.extend(scored.into_iter().take(cap).map(|(_, i)| i));
+            }
+        }
+        keep
+    });
     let mut kept = Vec::with_capacity(out.len());
-    // `out` arrives ordered by start time, so the nearest positions are the ones that survive a cap.
     //
     // ONLY BOOKABLE OPENINGS COUNT AGAINST THE CAP (measured 2026-11-23). A taken position stays on an
     // ad grid on purpose — it reads as "Booked" and advertises the demand — but it must not consume a
@@ -957,7 +986,7 @@ fn apply_limits(
     // could buy, and the sixth date never appeared. Sold openings are still returned, they simply do
     // not count, so every sale lets one more date into view.
     let mut kept_open = 0u32;
-    for o in out {
+    for (i, o) in out.into_iter().enumerate() {
         let bookable = o.remaining > 0;
         if bookable {
             if let Some(cap) = limits.max_options {
@@ -967,19 +996,28 @@ fn apply_limits(
                     continue;
                 }
             }
-            let day = o.starts_at.with_timezone(&tz).date_naive();
-            let used = per_position_day.entry((o.resource_id, day)).or_insert(0);
-            if let Some(cap) = limits.max_per_day {
-                if *used >= cap {
+            if let Some(keep) = per_day_keep.as_ref() {
+                if !keep.contains(&i) {
                     continue;
                 }
             }
-            *used += 1;
             kept_open += 1;
         }
         kept.push(o);
     }
     kept
+}
+
+/// A stable pseudo-random score for one opening — the per-day cap's own picker. Deterministic for
+/// the same start time (a reload shows the same three), different for every slot (the survivors
+/// spread through the day instead of being the earliest three).
+fn opening_score(o: &Opening) -> u64 {
+    let stamp = o.starts_at.timestamp().unsigned_abs();
+    let mut x = stamp.wrapping_mul(2_654_435_761).rotate_left(13)
+        ^ (stamp / 86_400).wrapping_mul(40_503);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    x ^ (x >> 33)
 }
 
 /// "LOOK BUSY" (Card 19): hide some OPEN times from the public page.
@@ -1474,6 +1512,15 @@ pub async fn quote(
     items: &[OrderItemInput],
 ) -> Result<Quote> {
     validate_items(items)?;
+    if let Some(cap) = AvailabilityLimits::of(cal).max_per_order {
+        if items.len() as u32 > cap {
+            return Err(BookingError::invalid(if cap == 1 {
+                "This booking takes one time only — remove the extra slots and try again.".to_string()
+            } else {
+                format!("This booking takes up to {cap} slots at a time.")
+            }));
+        }
+    }
     let tz = tz_of(cal)?;
     let mut resolved = Vec::with_capacity(items.len());
     for i in items {
@@ -1606,6 +1653,18 @@ pub async fn create_order(
     input: NewOrder,
 ) -> Result<OrderWithBookings> {
     validate_items(&input.items)?;
+    // ONE SLOT PER BOOKING when the owner says so (David, 2026-12-28: "I shouldn't have the ability
+    // to book more than one slot") — `settings.limits.max_per_order`. Enforced HERE, not only in
+    // the page: the cart is a form, this is the rule.
+    if let Some(cap) = AvailabilityLimits::of(cal).max_per_order {
+        if input.items.len() as u32 > cap {
+            return Err(BookingError::invalid(if cap == 1 {
+                "This booking takes one time only — remove the extra slots and try again.".to_string()
+            } else {
+                format!("This booking takes up to {cap} slots at a time.")
+            }));
+        }
+    }
     // ── THE FLEET LEAD-CAPTURE CONTRACT (David, 2026-12-07) ─────────────────────────────────────
     // `/opt/swift/docs/lead-capture-contract.md`: the public booking page is a lead door, so it
     // enforces the SAME email/phone/name/business rules and the SAME sentences as every other app.

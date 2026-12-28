@@ -1784,6 +1784,8 @@ function bkRulesPanel(cal) {
       '<label>Options in total<input id="bkLimTotal" type="number" min="1" placeholder="e.g. 5" value="' + escapeHtml(l.max_options || '') + '"></label>' +
       // ONE PER POSITION, not one per calendar: four positions in the same issue are four products.
       '<label>Options per day, per position<input id="bkLimDay" type="number" min="1" placeholder="e.g. 1" value="' + escapeHtml(l.max_per_day || '') + '"><span class="muted" style="font-weight:400">One of EACH thing you sell per date — four positions can still show four tiles on the same day.</span></label>' +
+      // ONE SLOT PER BOOKING (David, 2026-12-28: "I shouldn't have the ability to book more than one slot").
+      '<label>Slots per booking<input id="bkLimOrder" type="number" min="1" placeholder="e.g. 1" value="' + escapeHtml(l.max_per_order || '') + '"><span class="muted" style="font-weight:400">1 = a visitor can book one time per booking.</span></label>' +
       '<label>How far ahead (days)<input id="bkLimAhead" type="number" min="1" placeholder="e.g. 60" value="' + escapeHtml(l.max_advance_days || '') + '"></label>' +
       // CARD 19: "Don't open before" — earlier days are not offered at all, judged in the calendar's zone.
       '<label>Don\'t open before (optional)<input id="bkLimOpens" type="date" value="' + escapeHtml(l.not_before || '') + '"></label>' +
@@ -1853,6 +1855,7 @@ async function bkSaveRules() {
     max_options: num('bkLimTotal'),
     max_per_day: num('bkLimDay'),
     max_advance_days: num('bkLimAhead'),
+    max_per_order: num('bkLimOrder'),
     not_before: ((document.getElementById('bkLimOpens') || {}).value || '').trim() || null,
     look_busy: parseInt(((document.getElementById('bkLimBusy') || {}).value || '0'), 10) || 0
   };
