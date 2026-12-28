@@ -195,6 +195,8 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
         ),
         state,
     );
+    // Card 19: the calendar's owner-set rules ride the same door as the branding pair.
+    let registry = register_rules_tools(registry, state);
     let registry = crate::communications::mcp::register(registry, state);
     // The MAIL ASSISTANT as named tools (David 2026-12-13): ask across the whole mailbox or the
     // ticket queue, who is waiting for a reply, and one instruction turned into a plan that runs
@@ -960,6 +962,282 @@ fn branding_specs() -> Vec<ToolSpec> {
             min_role: Role::Workspace,
         },
     ]
+}
+
+// ── CARD 19 — THE CALENDAR'S OWNER-SET RULES, ON THE MCP DOOR ────────────────────────────────
+// The console screen and `PATCH /api/booking/calendars/:id` shipped the four rules ("Don't open
+// before", "Look busy", who sees the price, which websites may embed). An agent could not READ or
+// SET them: the four doors must agree, and a setting only the console can change is a setting half
+// the account's tools cannot see. Same service call the HTTP door uses, so validation is one place.
+pub const RULES_TOOL_NAMES: [&str; 2] = [
+    "coreswift_booking_get_calendar_rules",
+    "coreswift_booking_set_calendar_rules",
+];
+
+fn rules_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "coreswift_booking_get_calendar_rules".to_string(),
+            description: "READ. The rules this calendar's booking page follows: the first day it \
+                          opens (not_before), how much of the open diary is hidden (look_busy \
+                          percent), the caps on what a buyer is shown (max_options, max_per_day, \
+                          max_advance_days), who sees the price (price_display: shown, private or \
+                          hidden) and the websites allowed to embed it (embed_domains). An empty \
+                          list means any website may embed it."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::read("Read a calendar's booking rules".to_string()),
+            min_role: Role::ReadOnly,
+        },
+        ToolSpec {
+            name: "coreswift_booking_set_calendar_rules".to_string(),
+            description: "WRITE. Set the rules the calendar's public booking page follows, exactly \
+                          as the console's 'What buyers are shown' panel does. Omit a field to \
+                          leave it alone; send null (or an empty string for not_before) to clear \
+                          it. not_before is a date YYYY-MM-DD — earlier days are not offered. \
+                          look_busy 0-75 hides that share of the OPEN times: nothing is ever \
+                          reported as taken and staff still see everything. price_display: shown \
+                          (default), private (no price on the page — sent after booking) or hidden. \
+                          embed_domains lists the hostnames allowed to show the calendar; empty \
+                          allows any website. Scoped to your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."},
+                    "not_before": {"type": "string", "description": "YYYY-MM-DD, or empty to clear."},
+                    "look_busy": {"type": "integer", "minimum": 0, "maximum": 75, "description": "Share of open times hidden from the public page."},
+                    "max_options": {"type": "integer", "minimum": 1, "description": "Most options a buyer is shown in total."},
+                    "max_per_day": {"type": "integer", "minimum": 1, "description": "Most options a buyer is shown per day, per position."},
+                    "max_advance_days": {"type": "integer", "minimum": 1, "description": "How far ahead a buyer may book."},
+                    "price_display": {"type": "string", "enum": ["shown", "private", "hidden"], "description": "Who sees the price."},
+                    "embed_domains": {"type": "array", "items": {"type": "string"}, "description": "Hostnames allowed to embed this calendar. Empty = any website."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write("Set a calendar's booking rules".to_string()),
+            min_role: Role::Workspace,
+        },
+    ]
+}
+
+fn register_rules_tools(mut reg: Registry, state: &AppState) -> Registry {
+    for spec in rules_specs() {
+        let name = spec.name.clone();
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            let name = name.clone();
+            Box::pin(async move {
+                match name.as_str() {
+                    "coreswift_booking_get_calendar_rules" => {
+                        get_calendar_rules(&st, &ctx, args).await
+                    }
+                    "coreswift_booking_set_calendar_rules" => {
+                        set_calendar_rules(&st, &ctx, args).await
+                    }
+                    other => Err(ToolError::Internal(format!(
+                        "rules tool {other} has no handler"
+                    ))),
+                }
+            })
+        });
+    }
+    reg
+}
+
+fn rules_of(cal: &crate::booking::models::Calendar) -> Value {
+    let limits = cal
+        .settings
+        .get("limits")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    json!({
+        "calendar_id": cal.id,
+        "calendar": { "name": cal.name, "slug": cal.slug },
+        "not_before": limits.get("not_before").cloned().unwrap_or(Value::Null),
+        "look_busy": limits.get("look_busy").cloned().unwrap_or(json!(0)),
+        "max_options": limits.get("max_options").cloned().unwrap_or(Value::Null),
+        "max_per_day": limits.get("max_per_day").cloned().unwrap_or(Value::Null),
+        "max_advance_days": limits.get("max_advance_days").cloned().unwrap_or(Value::Null),
+        "price_display": crate::booking::handlers::price_display_of(cal),
+        "embed_domains": cal
+            .settings
+            .get("embed_domains")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    })
+}
+
+async fn get_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let calendar_id = uuid_arg(&args, "calendar_id")?;
+    let mut conn = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
+    let cal = crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err_to_tool)?;
+    Ok(rules_of(&cal))
+}
+
+async fn set_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let calendar_id = uuid_arg(&args, "calendar_id")?;
+    let mut conn = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
+    let cal = crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err_to_tool)?;
+    drop(conn);
+
+    // FIELD-BY-FIELD over the stored limits, so setting the date cannot wipe the caps.
+    let mut limits = cal
+        .settings
+        .get("limits")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
+    let mut touched_limits = false;
+    for key in ["max_options", "max_per_day", "max_advance_days"] {
+        if let Some(v) = args.get(key) {
+            touched_limits = true;
+            match v.as_u64() {
+                Some(n) if n > 0 => {
+                    limits.insert(key.to_string(), json!(n));
+                }
+                Some(_) => return Err(ToolError::Invalid(format!("{key} must be 1 or more"))),
+                None => {
+                    limits.remove(key);
+                }
+            }
+        }
+    }
+    if let Some(v) = args.get("not_before") {
+        touched_limits = true;
+        match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(day) => {
+                if chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() {
+                    return Err(ToolError::Invalid(
+                        "not_before must be a date like 2027-01-02".to_string(),
+                    ));
+                }
+                limits.insert("not_before".to_string(), json!(day));
+            }
+            None => {
+                limits.remove("not_before");
+            }
+        }
+    }
+    if let Some(v) = args.get("look_busy") {
+        touched_limits = true;
+        match v.as_u64() {
+            Some(n) if n <= 75 => {
+                if n == 0 {
+                    limits.remove("look_busy");
+                } else {
+                    limits.insert("look_busy".to_string(), json!(n));
+                }
+            }
+            Some(_) => {
+                return Err(ToolError::Invalid(
+                    "look_busy must be between 0 and 75".to_string(),
+                ))
+            }
+            None => {
+                limits.remove("look_busy");
+            }
+        }
+    }
+
+    let mut incoming = serde_json::Map::new();
+    if touched_limits {
+        incoming.insert("limits".to_string(), Value::Object(limits));
+    }
+    if let Some(v) = args.get("price_display") {
+        let mode = v.as_str().unwrap_or("").trim().to_ascii_lowercase();
+        match mode.as_str() {
+            "shown" | "" => {
+                incoming.insert("price_display".to_string(), json!("shown"));
+            }
+            "private" | "hidden" => {
+                incoming.insert("price_display".to_string(), json!(mode));
+            }
+            other => {
+                return Err(ToolError::Invalid(format!(
+                    "'{other}' is not a price display choice (shown, private or hidden)"
+                )))
+            }
+        }
+    }
+    if let Some(v) = args.get("embed_domains") {
+        let list = v
+            .as_array()
+            .ok_or_else(|| ToolError::Invalid("embed_domains must be a list".to_string()))?;
+        let mut cleaned: Vec<String> = Vec::new();
+        for item in list {
+            let raw = item
+                .as_str()
+                .ok_or_else(|| ToolError::Invalid("embed_domains must hold hostnames".to_string()))?
+                .trim()
+                .to_ascii_lowercase();
+            if raw.is_empty() {
+                continue;
+            }
+            let host = raw
+                .split("//")
+                .last()
+                .unwrap_or(&raw)
+                .split('/')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            if host.contains(' ') || !host.contains('.') {
+                return Err(ToolError::Invalid(format!(
+                    "'{raw}' is not a website address (example: xridedrivers.com)"
+                )));
+            }
+            if !cleaned.contains(&host) {
+                cleaned.push(host);
+            }
+        }
+        incoming.insert("embed_domains".to_string(), json!(cleaned));
+    }
+    if incoming.is_empty() {
+        return Err(ToolError::Invalid(
+            "nothing to change: send at least one rule".to_string(),
+        ));
+    }
+
+    let updated = crate::booking::service::update_calendar(
+        &state.db,
+        tenant,
+        calendar_id,
+        None,
+        None,
+        Some(Value::Object(incoming)),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .map_err(booking_err_to_tool)?;
+    Ok(rules_of(&updated))
 }
 
 fn register_branding_tools(mut reg: Registry, state: &AppState) -> Registry {
