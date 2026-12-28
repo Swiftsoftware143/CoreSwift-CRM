@@ -112,7 +112,7 @@ function salesAttrViewHtml(d) {
   if (!cur.length) return '<p style="color:var(--text-secondary);margin:8px 0 0">No won deals yet — this report fills in when a deal is marked won.</p>';
   let h = '';
   cur.forEach(function (c) {
-    h += '<div style="margin-top:10px"><strong>' + fh(c.currency) + '</strong> total: ' + String(c.sale_count) + ' sale(s), ' + salesAttrMoney(c.currency, c.revenue) + '</div>';
+    h += '<div style="margin-top:10px"><strong>' + fh(c.currency) + '</strong> total: ' + String(c.sale_count) + (c.sale_count === 1 ? ' sale' : ' sales') + ', ' + salesAttrMoney(c.currency, c.revenue) + '</div>';
     h += dataTable(['Group', 'Sales', 'Revenue'], (c.groups || []).map(function (g) {
       let lab = '<strong>' + fh(g.label) + '</strong>';
       if (g.kind === 'utm_only') lab += ' <span class="badge badge-muted">UTM only</span>';
