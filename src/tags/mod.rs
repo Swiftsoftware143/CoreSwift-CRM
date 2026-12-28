@@ -73,6 +73,46 @@ pub fn canonical_name(name: &str) -> String {
     }
 }
 
+/// The workspace's tag whose name matches `name` up to the shared normalisation key
+/// (`Takes Surveys` == `takes_surveys` == `takes-surveys`), or `None` when the account has no such
+/// tag.
+///
+/// ONE lookup for every door that resolves a tag BY NAME (the hub lead intake, the capture
+/// sources, the booking / template apply-by-name path): a bare `lower(btrim(name))` lookup left
+/// `Takes Surveys` and `takes-surveys` as TWO rows on the same account, so a campaign trigger
+/// wired to the tag the operator already had never saw a push that spelled it the other way (and
+/// the contact collected a duplicate near-identical tag every round). An EXACT case-insensitive
+/// match still wins first, so the spelling already on record is the one that answers.
+pub async fn find_by_name_key(
+    db: &sqlx::PgPool,
+    tenant_id: uuid::Uuid,
+    name: &str,
+) -> Result<Option<uuid::Uuid>, sqlx::Error> {
+    if let Some(id) = sqlx::query_scalar::<_, uuid::Uuid>(
+        "SELECT id FROM tags WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2)) LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(name)
+    .fetch_optional(db)
+    .await?
+    {
+        return Ok(Some(id));
+    }
+    let key = crate::security::tag_name::key(name);
+    if key.is_empty() {
+        return Ok(None);
+    }
+    let pairs: Vec<(uuid::Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM tags WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_all(db)
+            .await?;
+    Ok(pairs
+        .into_iter()
+        .find(|(_, n)| crate::security::tag_name::key(n) == key)
+        .map(|(id, _)| id))
+}
+
 /// Apply a tag to one record BY NAME, idempotently, with the module's own fan-out.
 ///
 /// Written for the booking path (ZaarHub CEO, 2026-11-25): a booking creates a CRM contact and must land on
@@ -95,13 +135,9 @@ pub async fn apply_by_name(
     if tag_name.is_empty() {
         return Ok(None);
     }
-    let tag_id: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(&tag_name)
-    .fetch_optional(db)
-    .await?;
+    let tag_id: Option<uuid::Uuid> = find_by_name_key(db, tenant_id, &tag_name)
+        .await
+        .map_err(crate::errors::AppError::Database)?;
     let Some(tag_id) = tag_id else {
         tracing::warn!(tenant = %tenant_id, tag = %tag_name,
             "booking named a tag this account does not have; no tag applied");
@@ -170,13 +206,9 @@ pub async fn apply_or_create_by_name(
     if tag_name.is_empty() {
         return Ok(None);
     }
-    let mut existing: Option<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(&tag_name)
-    .fetch_optional(db)
-    .await?;
+    let mut existing: Option<uuid::Uuid> = find_by_name_key(db, tenant_id, &tag_name)
+        .await
+        .map_err(crate::errors::AppError::Database)?;
     // A temperature tag the account does not have yet is a DEFAULT tag: seed the canonical set
     // (name, colour, exclusive group) instead of minting a bare uncategorised row.
     if existing.is_none() && temperature::is_temperature(&tag_name) {
@@ -184,13 +216,9 @@ pub async fn apply_or_create_by_name(
             tracing::warn!(tenant = %tenant_id, error = %e,
                 "default temperature tags could not be seeded on demand");
         }
-        existing = sqlx::query_scalar(
-            "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(&tag_name)
-        .fetch_optional(db)
-        .await?;
+        existing = find_by_name_key(db, tenant_id, &tag_name)
+            .await
+            .map_err(crate::errors::AppError::Database)?;
     }
     if existing.is_none() {
         sqlx::query(
@@ -225,16 +253,9 @@ pub async fn remove_by_name(
             continue;
         }
         let name = crate::security::tag_name::normalize_or_validation(raw)?;
-        let tag_id: Option<uuid::Uuid> = sqlx::query_scalar(
-            "SELECT id FROM tags
-              WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2))
-              LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(&name)
-        .fetch_optional(db)
-        .await
-        .map_err(crate::errors::AppError::Database)?;
+        let tag_id: Option<uuid::Uuid> = find_by_name_key(db, tenant_id, &name)
+            .await
+            .map_err(crate::errors::AppError::Database)?;
         let Some(tag_id) = tag_id else {
             continue;
         };

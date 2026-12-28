@@ -665,16 +665,15 @@ pub(crate) async fn apply_tags(
         // duplicate-tag failure mode a directory-driven flow invites, because the spelling comes
         // from whatever form sent it. Matching case-insensitively keeps the FIRST spelling on
         // record and never mints a second row for the same word.
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM tags
-              WHERE tenant_id = $1 AND lower(btrim(name)) = lower(btrim($2))
-              LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(&name)
-        .fetch_optional(&s.db)
-        .await
-        .map_err(AppError::Database)?;
+        //
+        // AND THE SAME WORD SPLIT DIFFERENTLY (`Takes Surveys` vs `takes-surveys`, kanban
+        // t_90910371): the spoke's campaign name is typed with spaces while the operator's own tag
+        // is a slug, so the case-only lookup minted a SECOND tag and the campaign trigger wired to
+        // the operator's tag never fired on the pushed completion. `find_by_name_key` resolves both
+        // spellings to the ONE tag the account already has.
+        let existing: Option<Uuid> = crate::tags::find_by_name_key(&s.db, tenant_id, &name)
+            .await
+            .map_err(AppError::Database)?;
 
         let tag_id: Uuid = match existing {
             Some(id) => id,

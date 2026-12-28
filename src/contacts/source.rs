@@ -207,13 +207,12 @@ pub async fn ensure_tag(
     color: &str,
 ) -> Result<Uuid, AppError> {
     let name = crate::security::tag_name::normalize_or_validation(name)?;
-    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
-    )
-    .bind(tenant_id)
-    .bind(&name)
-    .fetch_optional(db)
-    .await?
+    // The same normalisation-key lookup every other by-name door uses (`takes-surveys` ==
+    // `Takes Surveys`): a link-type default tag and a pushed campaign-name tag spelling the same
+    // word differently must land on ONE row (kanban t_90910371).
+    if let Some(id) = crate::tags::find_by_name_key(db, tenant_id, &name)
+        .await
+        .map_err(AppError::from)?
     {
         return Ok(id);
     }
