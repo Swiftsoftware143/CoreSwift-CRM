@@ -4,7 +4,7 @@ use super::availability::{appointment_windows, day_start, seats_used};
 use super::error::{BookingError, Result};
 use super::models::*;
 use super::pricing::{self, LineItem};
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
@@ -1055,6 +1055,32 @@ fn hide_some_open(out: Vec<Opening>, pct: u32, tz: chrono_tz::Tz) -> Vec<Opening
     restored
 }
 
+/// CARD 19 — A SLOT THAT RUNS ON SOME DAYS ONLY.
+///
+/// `metadata.runs_on` is the list of weekdays a position is offered on, 0 = Sunday .. 6 = Saturday
+/// (the same numbering the console's "Runs on" picker writes). Absent or empty means every day,
+/// which is what every position did before this existed. A "Monday deal" must never be offered on a
+/// Tuesday, and the check lives HERE so neither the public page nor an agent's read can offer it.
+fn runs_on_of(meta: &Value) -> Option<Vec<u32>> {
+    let list = meta.get("runs_on")?.as_array()?;
+    let days: Vec<u32> = list
+        .iter()
+        .filter_map(|v| v.as_u64())
+        .map(|n| (n as u32).min(6))
+        .collect();
+    if days.is_empty() {
+        None
+    } else {
+        Some(days)
+    }
+}
+
+/// The weekday of an instant in the calendar's own zone, numbered 0 = Sunday .. 6 = Saturday.
+fn sun0_weekday(at: DateTime<Utc>, tz: chrono_tz::Tz) -> u32 {
+    let mon0 = at.with_timezone(&tz).weekday().num_days_from_monday();
+    (mon0 + 1) % 7
+}
+
 /// The widest window the availability builder accepts, as a date range from today. Callers that want
 /// "everything" must use this: asking for 365 days is refused, and a refused range answers an error
 /// object that reads like an empty calendar.
@@ -1189,7 +1215,7 @@ pub async fn availability(
                 .bind(cal.id)
                 .bind(range_start)
                 .bind(range_end)
-                .fetch_all(conn)
+                .fetch_all(&mut *conn)
                 .await?;
             for (
                 slot_id,
@@ -1305,6 +1331,24 @@ pub async fn availability(
                 }
             }
             out.sort_by_key(|o| o.starts_at);
+        }
+    }
+    // A position that runs on chosen days only: drop what falls on any other weekday.
+    if matches!(cal.kind, CalendarKind::Inventory) {
+        let rows: Vec<(Uuid, Value)> =
+            sqlx::query_as("SELECT id, metadata FROM booking_resources WHERE calendar_id = $1")
+                .bind(cal.id)
+                .fetch_all(&mut *conn)
+                .await?;
+        let allowed: std::collections::HashMap<Uuid, Vec<u32>> = rows
+            .into_iter()
+            .filter_map(|(id, meta)| runs_on_of(&meta).map(|days| (id, days)))
+            .collect();
+        if !allowed.is_empty() {
+            out.retain(|o| match allowed.get(&o.resource_id) {
+                Some(days) => days.contains(&sun0_weekday(o.starts_at, tz)),
+                None => true,
+            });
         }
     }
     if enforce_limits {

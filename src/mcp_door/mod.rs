@@ -197,6 +197,7 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     );
     // Card 19: the calendar's owner-set rules ride the same door as the branding pair.
     let registry = register_rules_tools(registry, state);
+    let registry = register_slot_tools(registry, state);
     let registry = crate::communications::mcp::register(registry, state);
     // The MAIL ASSISTANT as named tools (David 2026-12-13): ask across the whole mailbox or the
     // ticket queue, who is waiting for a reply, and one instruction turned into a plan that runs
@@ -1238,6 +1239,226 @@ async fn set_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<
     .await
     .map_err(booking_err_to_tool)?;
     Ok(rules_of(&updated))
+}
+
+// ── CARD 19 — THE POSITIONS (SLOTS) A CALENDAR SELLS, ON THE MCP DOOR ─────────────────────────
+// A newsletter sells several named positions per issue: 1 Lead sponsor, 2 Spotlights, 4 Classified
+// lines, each with its own price and the weekdays it runs on. The console's product form writes
+// them; an agent needs the same pair, or the four doors disagree.
+pub const SLOT_TOOL_NAMES: [&str; 2] = [
+    "coreswift_booking_list_positions",
+    "coreswift_booking_save_position",
+];
+
+fn slot_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "coreswift_booking_list_positions".to_string(),
+            description: "READ. Every position (slot) a calendar sells: its id, name, price in \
+                          cents, how many places it has, the weekdays it runs on (0 = Sunday .. \
+                          6 = Saturday; empty means every day) and whether it is active."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::read("List a calendar's positions".to_string()),
+            min_role: Role::ReadOnly,
+        },
+        ToolSpec {
+            name: "coreswift_booking_save_position".to_string(),
+            description: "WRITE. Add a position to a calendar, or change one that exists (send \
+                          position_id). name, price_cents, places (how many are available) and \
+                          runs_on (weekdays 0 = Sunday .. 6 = Saturday, empty = every day) are the \
+                          fields a sponsor buyer sees. Changing a position never cancels a booking \
+                          already taken on it. Scoped to your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."},
+                    "position_id": {"type": "string", "description": "Existing position to change. Omit to add a new one."},
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "price_cents": {"type": "integer", "minimum": 0},
+                    "places": {"type": "integer", "minimum": 1, "description": "How many of this position are available per date."},
+                    "runs_on": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "description": "Weekdays it runs on, 0 = Sunday. Empty = every day."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write("Add or change a calendar position".to_string()),
+            min_role: Role::Workspace,
+        },
+    ]
+}
+
+fn register_slot_tools(mut reg: Registry, state: &AppState) -> Registry {
+    for spec in slot_specs() {
+        let name = spec.name.clone();
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            let name = name.clone();
+            Box::pin(async move {
+                match name.as_str() {
+                    "coreswift_booking_list_positions" => list_positions(&st, &ctx, args).await,
+                    "coreswift_booking_save_position" => save_position(&st, &ctx, args).await,
+                    other => Err(ToolError::Internal(format!(
+                        "slot tool {other} has no handler"
+                    ))),
+                }
+            })
+        });
+    }
+    reg
+}
+
+fn position_json(r: &crate::booking::models::Resource) -> Value {
+    let runs_on = r
+        .metadata
+        .get("runs_on")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    json!({
+        "position_id": r.id,
+        "name": r.name,
+        "description": r.description,
+        "price_cents": r.price_cents,
+        "places": r.capacity,
+        "runs_on": runs_on,
+        "active": r.active,
+    })
+}
+
+async fn list_positions(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let calendar_id = uuid_arg(&args, "calendar_id")?;
+    let mut conn = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
+    let cal = crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err_to_tool)?;
+    let rows = crate::booking::service::list_resources(&mut conn, cal.id, false)
+        .await
+        .map_err(booking_err_to_tool)?;
+    Ok(json!({
+        "calendar_id": cal.id,
+        "calendar": { "name": cal.name, "slug": cal.slug },
+        "positions": rows.iter().map(position_json).collect::<Vec<_>>(),
+    }))
+}
+
+async fn save_position(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let calendar_id = uuid_arg(&args, "calendar_id")?;
+    let mut conn = state
+        .db
+        .acquire()
+        .await
+        .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
+    let cal = crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err_to_tool)?;
+
+    let position_id = match args.get("position_id").and_then(|v| v.as_str()) {
+        Some(s) if !s.trim().is_empty() => Some(uuid_arg(&args, "position_id")?),
+        _ => None,
+    };
+    let existing = match position_id {
+        Some(id) => Some(
+            sqlx::query_as::<_, crate::booking::models::Resource>(
+                "SELECT * FROM booking_resources WHERE id = $1 AND calendar_id = $2",
+            )
+            .bind(id)
+            .bind(cal.id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?
+            .ok_or(ToolError::NotFound)?,
+        ),
+        None => None,
+    };
+
+    let pick_str = |key: &str, dflt: Option<String>| -> Option<String> {
+        match args.get(key) {
+            Some(v) => v.as_str().map(|s| s.to_string()),
+            None => dflt,
+        }
+    };
+    let name = pick_str("name", existing.as_ref().map(|r| r.name.clone()))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::Invalid("a position needs a name".to_string()))?;
+
+    let mut metadata = existing
+        .as_ref()
+        .map(|r| r.metadata.clone())
+        .unwrap_or_else(|| json!({}));
+    if args.get("runs_on").is_some() {
+        let days: Vec<u32> = args
+            .get("runs_on")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|d| d.as_u64())
+                    .map(|n| (n as u32).min(6))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(obj) = metadata.as_object_mut() {
+            if days.is_empty() {
+                obj.remove("runs_on");
+            } else {
+                obj.insert("runs_on".to_string(), json!(days));
+            }
+        }
+    }
+
+    let input = crate::booking::models::NewResource {
+        name,
+        description: pick_str(
+            "description",
+            existing.as_ref().map(|r| r.description.clone()),
+        ),
+        capacity: args
+            .get("places")
+            .and_then(|v| v.as_i64())
+            .map(|n| n as i32)
+            .or_else(|| existing.as_ref().map(|r| r.capacity)),
+        price_cents: args
+            .get("price_cents")
+            .and_then(|v| v.as_i64())
+            .or_else(|| existing.as_ref().map(|r| r.price_cents)),
+        compare_at_price_cents: existing.as_ref().and_then(|r| r.compare_at_price_cents),
+        exclusive: Some(existing.as_ref().map(|r| r.exclusive).unwrap_or(false)),
+        size: existing.as_ref().and_then(|r| r.size.clone()),
+        checkout_embed: existing.as_ref().and_then(|r| r.checkout_embed.clone()),
+        payment_mode: existing.as_ref().and_then(|r| r.payment_mode.clone()),
+        duration_min: Some(existing.as_ref().map(|r| r.duration_min).unwrap_or(60)),
+        slot_interval_min: Some(existing.as_ref().map(|r| r.slot_interval_min).unwrap_or(60)),
+        buffer_min: Some(existing.as_ref().map(|r| r.buffer_min).unwrap_or(0)),
+        min_notice_min: Some(existing.as_ref().map(|r| r.min_notice_min).unwrap_or(0)),
+        sort_order: Some(existing.as_ref().map(|r| r.sort_order).unwrap_or(0)),
+        metadata: Some(metadata),
+    };
+
+    let saved = match position_id {
+        Some(id) => crate::booking::service::update_resource(&mut conn, tenant, id, input).await,
+        None => crate::booking::service::create_resource(&mut conn, cal.id, input).await,
+    }
+    .map_err(booking_err_to_tool)?;
+    Ok(json!({
+        "calendar_id": cal.id,
+        "position": position_json(&saved),
+    }))
 }
 
 fn register_branding_tools(mut reg: Registry, state: &AppState) -> Registry {

@@ -2186,6 +2186,12 @@ function bkResourcePanel(res, kind) {
       '<label>Artwork size<input id="bkResSize" placeholder="600x150">' +
         '<span class="muted" style="font-weight:400">Stated in the confirmation email. Leave empty if a sponsor can send any size.</span></label>' +
       '<label>Places<input id="bkResCap" type="number" value="1" min="1"></label>' +
+      // CARD 19 — WHICH DAYS THIS SLOT RUNS. A "Monday deal" must never be offered on a Tuesday;
+      // the server drops every date whose weekday is not ticked here.
+      '<label>Runs on<select id="bkResRunsOn"><option value="all">Every open day</option>' +
+        ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+          .map(function (d, i) { return '<option value="' + i + '">' + d + ' only</option>'; }).join('') +
+      '</select><span class="muted" style="font-weight:400">Pick one day for a Monday deal or a Friday feature.</span></label>' +
       '<label>Padding after (min)<input id="bkResBuf" type="number" value="0" min="0"></label>' +
       '<label>Spacing (min)<input id="bkResInterval" type="number" value="' + (kind === 'appointment' ? 30 : 60) + '"></label>' +
       // EXCLUSIVE (2026-11-23): a Full Takeover sells all four positions in one issue. Without this, the
@@ -2261,6 +2267,13 @@ function bkEditResource(id) {
     holder.innerHTML = 'Editing <b>' + escapeHtml(r.name) + '</b> — change what you need and press Save changes. ' +
       '<a href="#" onclick="event.preventDefault();bkCancelResourceEdit()">Cancel</a>';
   }
+  (function () {
+    var sel = document.getElementById('bkResRunsOn');
+    if (sel) {
+      var days = (r.metadata && r.metadata.runs_on) || [];
+      sel.value = days.length ? String(days[0]) : 'all';
+    }
+  })();
   bkFlash('Editing “' + r.name + '”. Change the values and press Save changes.');
 }
 
@@ -2278,6 +2291,13 @@ async function bkSaveResource() {
   } catch (e) { bkFlash(e.message, false); }
 }
 
+function bkRunsOnMeta(existing) {
+  var el = document.getElementById('bkResRunsOn');
+  var v = el ? String(el.value || 'all') : 'all';
+  var out = Object.assign({}, (existing && typeof existing === 'object' && !Array.isArray(existing)) ? existing : {});
+  if (v === 'all' || v === '') { delete out.runs_on; } else { out.runs_on = [Number(v)]; }
+  return out;
+}
 function bkResourceBody(name) {
   var num = function (id, dflt) {
     var el = document.getElementById(id);
@@ -2301,8 +2321,10 @@ function bkResourceBody(name) {
     return isNaN(n) ? null : Math.round(n * 100);
   };
   var priceCents = money('bkResPrice');
+  var editing = (BK.detail && BK.detail.resources || []).find(function (r) { return r.id === BK.editing; });
   return {
     name: name,
+    metadata: bkRunsOnMeta(editing && editing.metadata),
     price_cents: priceCents === null ? 0 : priceCents,
     compare_at_price_cents: money('bkResCompare'),
     duration_min: num('bkResDur', 30),
@@ -2355,6 +2377,7 @@ async function bkAddResource() {
       })(),
       duration_min: parseInt(document.getElementById('bkResDur').value, 10) || 30,
       capacity: parseInt(document.getElementById('bkResCap').value, 10) || 1,
+      metadata: bkRunsOnMeta({}),
       buffer_min: parseInt(document.getElementById('bkResBuf').value, 10) || 0,
       slot_interval_min: parseInt(document.getElementById('bkResInterval').value, 10) || 30,
       exclusive: !!(document.getElementById('bkResExclusive') || {}).checked,
