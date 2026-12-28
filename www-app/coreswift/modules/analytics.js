@@ -64,8 +64,111 @@ async function loadAnalyticsTab() {
         return [ '<strong>' + fh(a.sequence) + '</strong>', fh(a.currency || '—'), String(a.deals || 0),
           String(a.won_deals || 0), money(a.value_total), money(a.value_won) ];
       }), 'No deals carry a value yet, so there is no revenue to attribute.'), '');
+    // SALE TRACKING (Card 3): the revenue report in three views — by campaign, by tracked link and
+    // by automation — each with the sales and the list of sales behind the number.
+    try { const sc = await salesAttributionCard(); if (sc) h += '<br>' + sc; } catch (_) {}
     el.innerHTML = h;
   } catch (e) { famErr(el, 'Analytics', e); }
 }
 TAB_RENDERERS['analytics'] = analyticsShell;
 TAB_LOADERS['analytics'] = loadAnalyticsTab;
+
+// ---------------------------------------------------------------- SALE TRACKING (Card 3)
+// Which campaign, tracked link and automation each WON DEAL is credited to, with the earlier
+// touches that helped. Nothing is sent from this screen.
+function salesAttrMoney(cur, v) {
+  const n = Number(v || 0);
+  return String(cur || '') + ' ' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+function salesAttrTouchLine(t) {
+  const bits = [];
+  if (t.campaign_name) bits.push('campaign "' + fh(t.campaign_name) + '"');
+  if (t.link_label) bits.push('link "' + fh(t.link_label) + '"');
+  if (t.automation_name) bits.push('automation "' + fh(t.automation_name) + '"');
+  if (t.step_label) bits.push(fh(t.step_label));
+  const what = bits.length ? bits.join(' · ') : 'tracked link click';
+  return (t.credited ? '<strong>Credited</strong> — ' : '') + what +
+    ' <span style="color:var(--text-muted)">' + new Date(t.clicked_at).toLocaleString() + '</span>';
+}
+function salesAttrSaleHtml(s) {
+  const c = s.credited_to || {};
+  let h = '<li style="margin-bottom:8px"><strong>' + fh(s.name || 'Won deal') + '</strong> — ' + salesAttrMoney(s.currency, s.revenue);
+  if (s.refunded) h += ' <span class="badge badge-muted">refunded</span>';
+  h += ' <span style="color:var(--text-muted)">' + fh(s.contact_name || s.contact_email || 'no contact') + ' · won ' + new Date(s.occurred_at).toLocaleDateString() + '</span>';
+  h += '<div>Credited to: <strong>' + fh(c.label || 'Unknown') + '</strong>';
+  if (s.basis === 'utm_only') h += ' <span class="badge badge-muted">UTM only</span>';
+  if (s.basis === 'unknown') h += ' <span class="badge badge-muted">Unknown</span>';
+  if (c.clicked_at) h += ' <span style="color:var(--text-muted)">clicked ' + new Date(c.clicked_at).toLocaleString() + '</span>';
+  h += '</div>';
+  const touches = s.touches || [];
+  if (touches.length) {
+    h += '<div style="color:var(--text-muted)">Touches in the ' + (s.window_days || 90) + '-day window (newest first):</div><ul style="margin:2px 0 0 16px;padding:0">' +
+      touches.map(function (t) { return '<li>' + salesAttrTouchLine(t) + '</li>'; }).join('') + '</ul>';
+  }
+  return h + '</li>';
+}
+function salesAttrViewHtml(d) {
+  const cur = (d && Array.isArray(d.currencies)) ? d.currencies : [];
+  if (!cur.length) return '<p style="color:var(--text-secondary);margin:8px 0 0">No won deals yet — this report fills in when a deal is marked won.</p>';
+  let h = '';
+  cur.forEach(function (c) {
+    h += '<div style="margin-top:10px"><strong>' + fh(c.currency) + '</strong> total: ' + String(c.sale_count) + ' sale(s), ' + salesAttrMoney(c.currency, c.revenue) + '</div>';
+    h += dataTable(['Group', 'Sales', 'Revenue'], (c.groups || []).map(function (g) {
+      let lab = '<strong>' + fh(g.label) + '</strong>';
+      if (g.kind === 'utm_only') lab += ' <span class="badge badge-muted">UTM only</span>';
+      if (g.kind === 'unknown') lab += ' <span class="badge badge-muted">Unknown</span>';
+      if (g.kind === 'none') lab += ' <span class="badge badge-muted">the click named no campaign, link or automation</span>';
+      return [lab, String(g.sale_count), salesAttrMoney(c.currency, g.revenue)];
+    }), 'No sales in this currency yet.');
+    (c.groups || []).forEach(function (g) {
+      if (!g.sale_count) return;
+      h += '<div style="margin:6px 0 2px;color:var(--text-muted)">Sales behind <strong>' + fh(g.label) + '</strong>:</div><ul style="margin:0 0 6px 16px;padding:0">' +
+        (g.sales || []).map(salesAttrSaleHtml).join('') + '</ul>';
+    });
+  });
+  const outside = (d && Array.isArray(d.paid_without_a_deal)) ? d.paid_without_a_deal : [];
+  if (outside.length) {
+    h += '<p style="color:var(--text-muted);margin:6px 0 0">Not counted here: ' + outside.map(function (o) {
+      return String(o.purchases) + ' paid sale(s) recorded on a contact with no deal (' + salesAttrMoney(o.currency, o.revenue) + ')';
+    }).join('; ') + '.</p>';
+  }
+  return h;
+}
+async function salesAttributionCard() {
+  const view = window._salesAttrView || 'campaign';
+  let d;
+  try { d = await API.get('/v1/analytics/sales?view=' + view); } catch (_) { return ''; }
+  const days = d.window_days || 90;
+  function vbtn(v, label) {
+    return '<button class="btn btn-sm ' + (v === view ? 'btn-primary' : 'btn-ghost') + '" onclick="salesAttrSetView(\'' + v + '\')">' + label + '</button>';
+  }
+  let h = '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' +
+    vbtn('campaign', 'By campaign') + vbtn('link', 'By tracked link') + vbtn('automation', 'By automation') +
+    '<span style="color:var(--text-muted);margin-left:8px">Credit window</span>' +
+    '<input id="salesAttrDays" type="number" min="1" max="3650" value="' + days + '" style="width:76px" aria-label="Credit window in days">' +
+    '<span style="color:var(--text-muted)">days</span>' +
+    '<button class="btn btn-sm btn-ghost" onclick="salesAttrSaveWindow()">Save</button>' +
+    '<span id="salesAttrMsg" style="color:var(--text-muted)"></span></div>';
+  h += '<p style="color:var(--text-muted);margin:6px 0 0">Credit goes to the last tracked-link click in the ' + days + ' days before a deal is won (the first touch is saved too); with no click it says UTM only, and with neither, Unknown. A click inside an email from an automation or a campaign names that automation, step, link and campaign.</p>';
+  h += '<div id="salesAttrBox">' + salesAttrViewHtml(d) + '</div>';
+  return card('Sales — credited to campaign, tracked link or automation', h, '');
+}
+function salesAttrSetView(v) {
+  window._salesAttrView = v;
+  const el = document.getElementById('anContent');
+  if (el) loadAnalyticsTab();
+}
+async function salesAttrSaveWindow() {
+  const el = document.getElementById('salesAttrDays');
+  const msg = document.getElementById('salesAttrMsg');
+  const days = el ? parseInt(el.value, 10) : NaN;
+  if (!(days >= 1 && days <= 3650)) { if (msg) msg.textContent = 'Enter 1 to 3650 days.'; return; }
+  if (msg) msg.textContent = 'Saving…';
+  try {
+    const r = await API.call('PATCH', '/v1/analytics/sales/window', { days: days });
+    if (msg) msg.textContent = 'Saved — credit window is ' + ((r && r.window_days) || days) + ' days.';
+    loadAnalyticsTab();
+  } catch (e) {
+    if (msg) msg.textContent = (e && e.message) ? e.message : 'The window could not be saved.';
+  }
+}

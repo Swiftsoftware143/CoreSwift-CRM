@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 8] = [
+pub const OBJECT_READ_NAMES: [&str; 10] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -46,10 +46,14 @@ pub const OBJECT_READ_NAMES: [&str; 8] = [
     // is used for, and what the automations it wired up actually did.
     "coreswift_tag_usage",
     "coreswift_automation_performance",
+    // Sale tracking (kanban t_5595cd40): what each campaign / tracked link / automation sold, and
+    // one sale's credit ("Credited to" + the earlier touches that helped).
+    "coreswift_sales_attribution",
+    "coreswift_sale_credit",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 14] = [
+pub const OBJECT_WRITE_NAMES: [&str; 15] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -68,6 +72,8 @@ pub const OBJECT_WRITE_NAMES: [&str; 14] = [
     // Editing a campaign and its steps after creation (Giraudy CEO report, 2026-12-27).
     "coreswift_update_campaign",
     "coreswift_update_campaign_step",
+    // Sale tracking (kanban t_5595cd40): the editable credit window (default 90 days).
+    "coreswift_set_sales_credit_window",
 ];
 
 macro_rules! add_tool {
@@ -91,6 +97,9 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         automation_performance_spec(),
         automation_performance
     );
+    let reg = add_tool!(reg, state, sales_attribution_spec(), sales_attribution);
+    let reg = add_tool!(reg, state, sale_credit_spec(), sale_credit);
+    let reg = add_tool!(reg, state, set_credit_window_spec(), set_credit_window);
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -1001,6 +1010,96 @@ async fn automation_performance(
     _args: &Value,
 ) -> Result<Value, ToolError> {
     forward_get(st, ctx, "v1/analytics/automations").await
+}
+
+fn sales_attribution_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_sales_attribution",
+        "What each campaign, tracked link and automation SOLD, from won deals. Choose a view: \
+         'campaign' (default), 'link' or 'automation'. Every group carries the number of sales, \
+         the revenue and the list of sales behind the number; an 'Unknown' row and a 'UTM only' row \
+         are always present. Revenue is per currency (currencies are never added together) and is \
+         the money paid on a deal's own purchase records, or the deal's value when it has none; a \
+         refund lowers the sale it belongs to.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "view": { "type": "string", "enum": ["campaign", "link", "automation"] }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn sales_attribution(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let view = args
+        .get("view")
+        .and_then(|v| v.as_str())
+        .unwrap_or("campaign");
+    if !matches!(view, "campaign" | "link" | "automation") {
+        return Err(ToolError::Invalid(
+            "view must be campaign, link or automation".into(),
+        ));
+    }
+    forward_get(st, ctx, &format!("v1/analytics/sales?view={view}")).await
+}
+
+fn sale_credit_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_sale_credit",
+        "One won deal's sale credit: who it was CREDITED TO (the last tracked-link click inside the \
+         credit window, or 'UTM only' / 'Unknown' when there was none), the earlier touches that \
+         helped, and the money behind it (the deal's own purchase records, refunds removed).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "opportunity_id": { "type": "string", "description": "The won deal's id (a uuid)." }
+        },
+        "required": ["opportunity_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn sale_credit(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "opportunity_id")?;
+    forward_get(st, ctx, &format!("v1/analytics/sales/deal/{id}")).await
+}
+
+fn set_credit_window_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_sales_credit_window",
+        "WRITE. Change how many days back a sale looks for the tracked-link click that gets credit \
+         (default 90). A sale is credited to the LAST link click inside this window before the sale. \
+         The change applies to sales credited from now on; sales already credited keep the window \
+         they were credited with.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "days": { "type": "integer", "minimum": 1, "maximum": 3650 }
+        },
+        "required": ["days"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_credit_window(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let days = args
+        .get("days")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| ToolError::Invalid("days".into()))?;
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        "v1/analytics/sales/window",
+        json!({ "days": days }),
+    )
+    .await
 }
 
 fn create_campaign_spec() -> ToolSpec {

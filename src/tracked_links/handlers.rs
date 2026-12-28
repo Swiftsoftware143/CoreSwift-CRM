@@ -1395,6 +1395,91 @@ async fn apply_completion_tag(
     Ok(row)
 }
 
+/// The click as a TOUCH (kanban t_5595cd40): which campaign, automation and step the message
+/// belonged to, and the UTM values the destination itself carried. Read once, at the click, and
+/// stored ON the row, so a sale credited to it can name all three without re-deriving anything.
+struct TouchCtx {
+    campaign_id: Option<Uuid>,
+    campaign_name: Option<String>,
+    automation_rule_id: Option<Uuid>,
+    automation_name: Option<String>,
+    step_index: Option<i32>,
+    step_label: Option<String>,
+    utm_source: Option<String>,
+    utm_medium: Option<String>,
+    utm_campaign: Option<String>,
+    utm_term: Option<String>,
+    utm_content: Option<String>,
+}
+
+async fn touch_context(db: &PgPool, tenant_id: Uuid, msg_id: Uuid, destination: &str) -> TouchCtx {
+    let mut ctx = TouchCtx {
+        campaign_id: None,
+        campaign_name: None,
+        automation_rule_id: None,
+        automation_name: None,
+        step_index: None,
+        step_label: None,
+        utm_source: None,
+        utm_medium: None,
+        utm_campaign: None,
+        utm_term: None,
+        utm_content: None,
+    };
+    // The UTM values the destination itself carries (a campaign URL written with utm_* parameters).
+    if let Ok(u) = url::Url::parse(destination) {
+        for (k, v) in u.query_pairs() {
+            let v = v.trim().to_string();
+            if v.is_empty() {
+                continue;
+            }
+            match k.to_ascii_lowercase().as_str() {
+                "utm_source" => ctx.utm_source = Some(v),
+                "utm_medium" => ctx.utm_medium = Some(v),
+                "utm_campaign" => ctx.utm_campaign = Some(v),
+                "utm_term" => ctx.utm_term = Some(v),
+                "utm_content" => ctx.utm_content = Some(v),
+                _ => {}
+            }
+        }
+    }
+    // Which campaign / automation the message belonged to. Campaign steps are 1-based
+    // (email_campaign_steps.step_order); automation preset steps are 0-based (step_index) and are
+    // stored 1-based here so one "Step N" means the same thing on every touch.
+    let row: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT template_data->>'campaign_id', template_data->>'campaign_name', template_data->>'step_order',
+                template_data->>'automation_rule_id', template_data->>'automation_name', template_data->>'step_index'
+           FROM outbound_messages WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(msg_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    if let Some((camp_id, camp_name, step_order, auto_id, auto_name, step_index)) = row {
+        ctx.campaign_id = camp_id.and_then(|s| Uuid::parse_str(&s).ok());
+        ctx.campaign_name = camp_name.filter(|s| !s.trim().is_empty());
+        ctx.automation_rule_id = auto_id.and_then(|s| Uuid::parse_str(&s).ok());
+        ctx.automation_name = auto_name.filter(|s| !s.trim().is_empty());
+        if let Some(n) = step_order.and_then(|s| s.trim().parse::<i32>().ok()) {
+            ctx.step_index = Some(n);
+            ctx.step_label = Some(format!("Step {n}"));
+        } else if let Some(n) = step_index.and_then(|s| s.trim().parse::<i32>().ok()) {
+            ctx.step_index = Some(n + 1);
+            ctx.step_label = Some(format!("Step {}", n + 1));
+        }
+    }
+    ctx
+}
+
 /// Background click processing — runs AFTER the 302 has been sent, in the token's tenant scope.
 async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
     // 1. Bot / scanner filter. Filtered clicks are recorded (so the guard is visible) and stop here.
@@ -1432,11 +1517,15 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
     }
 
     let click_id = Uuid::new_v4();
+    let touch = touch_context(&db, p.t, p.m, &p.d).await;
     let ins = sqlx::query(
         "INSERT INTO link_clicks \
             (id, tracked_link_id, contact_id, tenant_id, clicked_at, outbound_message_id, \
-             user_agent_hash, destination, token_id, is_bot, filtered_reason) \
-         VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10)",
+             user_agent_hash, destination, token_id, is_bot, filtered_reason, \
+             campaign_id, campaign_name, automation_rule_id, automation_name, step_index, step_label, \
+             utm_source, utm_medium, utm_campaign, utm_term, utm_content) \
+         VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, \
+                 $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)",
     )
     .bind(click_id)
     .bind(p.l)
@@ -1448,6 +1537,17 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
     .bind(p.k)
     .bind(is_bot)
     .bind(reason)
+    .bind(touch.campaign_id)
+    .bind(touch.campaign_name.as_deref())
+    .bind(touch.automation_rule_id)
+    .bind(touch.automation_name.as_deref())
+    .bind(touch.step_index)
+    .bind(touch.step_label.as_deref())
+    .bind(touch.utm_source.as_deref())
+    .bind(touch.utm_medium.as_deref())
+    .bind(touch.utm_campaign.as_deref())
+    .bind(touch.utm_term.as_deref())
+    .bind(touch.utm_content.as_deref())
     .execute(&db)
     .await;
     if let Err(e) = ins {

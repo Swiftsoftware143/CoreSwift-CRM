@@ -937,6 +937,12 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/analytics/pipelines",
     "/api/v1/analytics/scores",
     "/api/v1/analytics/contacts",
+    // SALE TRACKING (kanban t_5595cd40): the revenue report in three views, one sale in full, and
+    // the editable credit window. Reads by key, and a write key may change the window (a read_only
+    // key is refused the PATCH by the one role check in `refused_for_role`).
+    "/api/v1/analytics/sales",
+    "/api/v1/analytics/sales/window",
+    "/api/v1/analytics/sales/deal/:id",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1022,6 +1028,10 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/analytics/pipelines"),
     ("GET", "/api/v1/analytics/scores"),
     ("GET", "/api/v1/analytics/contacts"),
+    // SALE TRACKING (kanban t_5595cd40): the revenue report and one sale's credit are reads.
+    ("GET", "/api/v1/analytics/sales"),
+    ("GET", "/api/v1/analytics/sales/window"),
+    ("GET", "/api/v1/analytics/sales/deal/:id"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),

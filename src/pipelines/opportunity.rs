@@ -514,6 +514,12 @@ pub async fn update(
         .ok_or(AppError::NotFound(format!("Opportunity {} not found", id)))?;
 
     // Log audit event
+    // A deal can also be closed WON from this edit door (is_won flipped by a plain update). Save
+    // which touch gets credit for the sale here too, so no won-deal door leaves the credit unset
+    // (kanban t_5595cd40). Idempotent: a second call for the same deal writes nothing.
+    if opp.is_won {
+        crate::analytics::sales::attribute_deal(&state.db, tenant_id, id).await;
+    }
     audit::logger::log_event(
         &state.db,
         tenant_id,

@@ -1499,6 +1499,10 @@ pub async fn record_deal_purchase(
 /// and nothing anywhere said so. Every won-deal door now calls THIS, so the three doors cannot drift
 /// into one that reports and one that swallows.
 pub async fn record_deal_purchase_logged(db: &sqlx::PgPool, tenant_id: Uuid, opportunity_id: Uuid) {
+    // SALE TRACKING (kanban t_5595cd40): save WHICH touch gets credit for this sale, at the moment it
+    // happens. Every won-deal door already calls this, so the credit has one writer like the ledger
+    // row does; it is idempotent and never fails the win.
+    crate::analytics::sales::attribute_deal(db, tenant_id, opportunity_id).await;
     match record_deal_purchase(db, tenant_id, opportunity_id).await {
         Ok(true) => {}
         Ok(false) => tracing::warn!(

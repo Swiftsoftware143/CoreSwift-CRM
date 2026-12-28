@@ -648,8 +648,8 @@ async fn exec_send_email(
         None
     };
     let _ = sqlx::query(
-        "INSERT INTO outbound_messages(id, tenant_id, contact_id, channel, to_address, subject, body, status, is_html, automation_domain)
-         VALUES($1, $2, $3, 'email', $4, $5, $6, 'queued', $7, $8)",
+        "INSERT INTO outbound_messages(id, tenant_id, contact_id, channel, to_address, subject, body, status, is_html, automation_domain, template_data)
+         VALUES($1, $2, $3, 'email', $4, $5, $6, 'queued', $7, $8, $9)",
     )
     .bind(msg_id)
     .bind(tenant_id)
@@ -659,6 +659,14 @@ async fn exec_send_email(
     .bind(&final_body)
     .bind(is_html)
     .bind(automation_domain.as_deref())
+    // Which automation sent it (kanban t_5595cd40): a click on a link in this message becomes a
+    // TOUCH that names the automation and the step, so a sale can be credited to both.
+    .bind(serde_json::json!({
+        "automation_rule_id": rule.id,
+        "automation_name": rule.name,
+        "step_index": rule.action_config.get("step_index").and_then(|v| v.as_i64()),
+        "channel": "email",
+    }))
     .execute(db)
     .await;
 
@@ -862,8 +870,8 @@ async fn exec_send_sms(
     // visible row with the gateway's own sentence — not a message that vanished.
     let msg_id = Uuid::new_v4();
     let _ = sqlx::query(
-        "INSERT INTO outbound_messages(id, tenant_id, contact_id, channel, to_address, body, status) \
-         VALUES($1, $2, $3, 'sms', $4, $5, 'queued')",
+        "INSERT INTO outbound_messages(id, tenant_id, contact_id, channel, to_address, body, status, template_data) \
+         VALUES($1, $2, $3, 'sms', $4, $5, 'queued', $6)",
     )
     .bind(msg_id)
     .bind(tenant_id)
@@ -874,6 +882,12 @@ async fn exec_send_sms(
     })
     .bind(&to)
     .bind(&body_text)
+    .bind(serde_json::json!({
+        "automation_rule_id": rule.id,
+        "automation_name": rule.name,
+        "step_index": rule.action_config.get("step_index").and_then(|v| v.as_i64()),
+        "channel": "sms",
+    }))
     .execute(db)
     .await;
 
