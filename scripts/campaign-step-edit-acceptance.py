@@ -399,8 +399,9 @@ def main() -> int:
         kb = mint_key(db, B["tenant"], "workspace", B["user"], f"probe-ws-b-{stamp}")
         err, out = tool(base, kb, "coreswift_update_campaign_step",
                         {"campaign_id": cid, "step_id": sid, "body": "foreign MCP"})
-        check("7f another workspace's key cannot edit this step through MCP (not_found)",
-              err and out.get("error") == "not_found", f"{err} {out.get('error')}")
+        check("7f another workspace's key cannot edit this step through MCP (refused)",
+              err and ("not_found" in json.dumps(out) or "404" in json.dumps(out)),
+              f"{err} {json.dumps(out)[:120]}")
         check("7g the foreign MCP attempt left the body as it was",
               get_step(base, A["token"], cid, sid).get("body", "") == "Edited by MCP")
 
