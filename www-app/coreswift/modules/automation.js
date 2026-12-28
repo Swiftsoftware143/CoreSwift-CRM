@@ -27,7 +27,12 @@ const RULE_TRIGGERS = [
   ['date.renewal', 'A date is coming up (renewal)'],
   ['contact.inactive', 'No activity for N days'],
   // kanban t_30de16b1: a real (non-bot) click on a tracked link. Bot/scanner clicks never fire it.
-  ['LinkClicked', 'Link clicked']
+  ['LinkClicked', 'Link clicked'],
+  // kanban t_1f2acf89: the two reply triggers, plus the two the preset engine/booking door emits.
+  ['EmailReplied', 'Email replied'],
+  ['TextReplied', 'Text replied'],
+  ['AppointmentBooked', 'Appointment booked'],
+  ['PurchaseMade', 'Purchase made']
 ];
 const RULE_ACTIONS = [
   ['send_email', 'Send an email template'],
@@ -108,6 +113,34 @@ function showAddRuleModal(){
   const preset = window.AUTO_RULE_PRESET;
   window.AUTO_RULE_PRESET = null;
   showModal('New Rule',
+    // kanban t_1f2acf89: the required automation TYPE picker (12 presets + the account's own).
+    '<div class="form-group"><label>What kind of automation?</label>' +
+      '<select id="newRuleType" onchange="presetTypeChanged()"><option value="">Choose a type…</option></select>' +
+      '<small id="presetSummary" style="color:var(--text-secondary)"></small>' +
+      '<div id="presetChangedNote" style="color:#1F4FBF;font-size:13px;font-weight:600"></div>' +
+      '<small style="color:var(--text-secondary);display:block;margin-top:4px">Always on: opt-outs, do-not-contact and consent checks. These can never be turned off.</small>' +
+      '<div style="display:flex;gap:8px;margin-top:8px">' +
+        '<button type="button" class="btn btn-ghost btn-sm" onclick="presetReset()">Reset to preset</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" onclick="presetSaveOwn()">Save as my preset</button>' +
+      '</div></div>' +
+    '<div id="presetFields" style="display:none;border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:12px">' +
+      '<div class="form-group"><label>Starts when <span class="preset-mark" id="markStarts" style="color:#1F4FBF;font-weight:600"></span></label>' +
+        '<input type="text" id="presetStarts" readonly style="opacity:.75"></div>' +
+      '<div class="form-group"><label>Sends <span class="preset-mark" id="markSends" style="color:#1F4FBF;font-weight:600"></span></label>' +
+        '<input type="text" id="presetSends" oninput="presetCheckChanged()"></div>' +
+      '<div class="form-group"><label>Stops when <span class="preset-mark" id="markStops" style="color:#1F4FBF;font-weight:600"></span></label>' +
+        '<input type="text" id="presetStops" oninput="presetCheckChanged()"></div>' +
+      '<div class="form-group"><label>Sending hours in the contact&#39;s time zone <span class="preset-mark" id="markHours" style="color:#1F4FBF;font-weight:600"></span></label>' +
+        '<div style="display:flex;gap:8px"><input type="time" id="presetHoursStart" oninput="presetCheckChanged()" style="flex:1">' +
+        '<input type="time" id="presetHoursEnd" oninput="presetCheckChanged()" style="flex:1"></div></div>' +
+      '<div class="form-group"><label>Message cap <span class="preset-mark" id="markCap" style="color:#1F4FBF;font-weight:600"></span></label>' +
+        '<select id="presetCap" onchange="presetCheckChanged()"><option value="counts">Counts toward the message cap</option><option value="no">Does not count</option></select></div>' +
+      '<div class="form-group"><label>First message — subject <span class="preset-mark" id="markMsg" style="color:#1F4FBF;font-weight:600"></span></label>' +
+        '<input type="text" id="presetSubject" oninput="presetCheckChanged()">' +
+        '<label style="margin-top:6px">Message</label>' +
+        '<textarea id="presetBody" rows="4" oninput="presetCheckChanged()"></textarea>' +
+        '<small id="presetStepNote" style="color:var(--text-secondary)"></small></div>' +
+    '</div>' +
     '<div class="form-group"><label>Rule name</label><input type="text" id="newRuleName" placeholder="e.g. New lead: first follow-up"></div>' +
     '<div class="form-group"><label>When</label><select id="newRuleTrigger" onchange="ruleConfigChanged()">' +
       RULE_TRIGGERS.map(t => '<option value="' + t[0] + '">' + t[1] + '</option>').join('') +
@@ -200,6 +233,7 @@ function showAddRuleModal(){
     } else {
       ruleConfigChanged();
     }
+    if (typeof presetInit === 'function') presetInit();
   }).catch(() => ruleConfigChanged());
   // The people a rule may hand work to (kanban t_95b5125d). Same list the Tasks screen offers,
   // so a task raised by a rule can be assigned the moment the rule is saved.
@@ -223,6 +257,8 @@ async function createAutomationRule(saveAsDraft){
   const trigger_type=((document.getElementById('newRuleTrigger')||{}).value||'').trim();
   const action_type=((document.getElementById('newRuleAction')||{}).value||'').trim();
   if(!name){ toast('Rule name is required','error'); return; }
+  const automation_type=((document.getElementById('newRuleType')||{}).value||'').trim();
+  if(!automation_type){ toast('Choose what kind of automation this is','error'); return; }
   if(!trigger_type||!action_type){ toast('A trigger and an action are required','error'); return; }
 
   const trigger_config = {};
@@ -258,8 +294,9 @@ async function createAutomationRule(saveAsDraft){
   const action_config = {};
   if (action_type === 'send_email' || action_type === 'send_sms') {
     const tpl = ((document.getElementById('ruleTemplate')||{}).value||'').trim();
-    if (!tpl) { toast('Pick a template — an email step needs one','error'); return; }
-    action_config.template_id = tpl;
+    const hasPresetMessages = automation_type && typeof presetPayload === 'function' && (presetPayload() || {}).steps && presetPayload().steps.length;
+    if (!tpl && !hasPresetMessages) { toast('Pick a template — an email step needs one','error'); return; }
+    if (tpl) action_config.template_id = tpl;
     if (action_type === 'send_email') {
       const sig = ((document.getElementById('ruleSignature')||{}).value||'').trim();
       if (sig) action_config.signature_id = sig;
@@ -296,13 +333,36 @@ async function createAutomationRule(saveAsDraft){
     action_config.rule_id = rid;
   }
 
+  const pp = (typeof presetPayload === 'function') ? presetPayload() : null;
+  if (pp && !pp.counts_toward_cap && AUTO_PRESET_CUR && AUTO_PRESET_CUR.group !== 'sales') {
+    const txt = ((pp.steps || []).map(s => (s.subject || '') + ' ' + (s.body || '')).join(' ') || '').toLowerCase();
+    const offerSig = ['% off','discount','special offer','offer ends','buy now','order now','sale price','coupon','limited time','deal'];
+    if (offerSig.some(x => txt.includes(x))) {
+      if (confirm('This type does not count toward the message cap, and these messages look like a sales offer. Use a Sales type instead? (Cancel keeps this type.)')) {
+        const sel = document.getElementById('newRuleType');
+        const sales = presetByType('new-lead-follow-up');
+        if (sel && sales) { sel.value = sales.type; AUTO_PRESET_CUR = sales; presetFill(); }
+        return;
+      }
+    }
+  }
   const btn=document.getElementById(saveAsDraft?'newRuleDraft':'newRuleActivate');
   if(btn){ btn.disabled=true; btn.textContent = saveAsDraft ? 'Saving draft...' : 'Saving...'; }
   try {
-    await API.post('/automation/rules', {
+    const body = {
       name: name, trigger_type: trigger_type, trigger_config: trigger_config,
       action_type: action_type, action_config: action_config, is_active: !saveAsDraft
-    });
+    };
+    if (pp) {
+      body.automation_type = pp.automation_type;
+      body.steps = pp.steps;
+      body.sending_hours = pp.sending_hours;
+      body.counts_toward_cap = pp.counts_toward_cap;
+      body.stop_rules = pp.stop_rules;
+      body.trigger_type = pp.trigger_type || trigger_type;
+    }
+    const res = await API.post('/automation/rules', body);
+    if (res && res.warnings && res.warnings.length) alert(res.warnings.join('\n'));
     closeModal();
     toast(saveAsDraft ? 'Rule saved as draft — it will not run until you activate it' : 'Rule created and active','success');
     if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['rules']) TAB_LOADERS['rules']();
@@ -318,7 +378,16 @@ async function createAutomationRule(saveAsDraft){
 // not fire" the queue disagreed with.
 async function toggleAutomationRule(id, currentlyActive){
   try {
-    const res = await API.patch('/automation/rules/' + id, { is_active: !currentlyActive });
+    let res;
+    try {
+      res = await API.patch('/automation/rules/' + id, { is_active: !currentlyActive });
+    } catch (e1) {
+      const msg = ((e1 && e1.message) || '');
+      if (currentlyActive && /renewal/i.test(msg)) {
+        if (!confirm(msg + ' Turn it off anyway?')) return;
+        res = await API.patch('/automation/rules/' + id, { is_active: false, confirm_renewal_off: true });
+      } else { throw e1; }
+    }
     const cancelled = (res && typeof res.cancelled_pending === 'number') ? res.cancelled_pending : 0;
     toast(currentlyActive
       ? ('Rule paused — it will not fire again' + (cancelled
@@ -625,3 +694,157 @@ TAB_RENDERERS['rules'] = () => {
 
 /* tab registry entry moved out of the base literal */
 TAB_LOADERS['rules'] = async () => { await loadCadencePanel(); await loadRulesTab(); await ruleLoadScheduled(); };
+
+
+// ── automation presets (kanban t_1f2acf89) ─────────────────────────────────────────────────────
+let AUTO_PRESET_LIST = null;
+let AUTO_PRESET_CUR = null;
+let AUTO_PRESET_DIRTY = false;
+
+async function presetInit() {
+  try {
+    if (!AUTO_PRESET_LIST) AUTO_PRESET_LIST = (await API.get('/automation/presets')) || { presets: [], own: [] };
+  } catch (e) { AUTO_PRESET_LIST = { presets: [], own: [] }; }
+  const sel = document.getElementById('newRuleType');
+  if (!sel) return;
+  const all = (AUTO_PRESET_LIST.presets || []).concat(AUTO_PRESET_LIST.own || []);
+  sel.innerHTML = '<option value="">Choose a type…</option>' +
+    all.map(p => '<option value="' + escapeHtmlAttr(p.type) + '">' + escapeHtml(p.name) + (p.is_own ? ' (my preset)' : '') + '</option>').join('');
+  const trig = document.getElementById('newRuleTrigger');
+  if (trig && !trig._presetBound) { trig.addEventListener('change', presetCheckChanged); trig._presetBound = true; }
+}
+function presetByType(t) {
+  const L = AUTO_PRESET_LIST || { presets: [], own: [] };
+  return (L.presets || []).concat(L.own || []).find(p => p.type === t) || null;
+}
+function presetDefaults(p) {
+  const steps = (p.steps || []);
+  const first = steps[0] || { subject: '', body: '' };
+  const h = p.sending_hours || { start: '09:00', end: '20:00' };
+  return {
+    sends: p.send_schedule_text || '',
+    stops: (p.stop_rules || []).join(', '),
+    start: h.start || '09:00',
+    end: h.end || '20:00',
+    cap: p.counts_toward_cap ? 'counts' : 'no',
+    subject: first.subject || '',
+    body: first.body || '',
+    starts: (p.starts_when && p.starts_when.label) || '',
+    trigger_type: (p.starts_when && p.starts_when.trigger_type) || ''
+  };
+}
+function presetFill() {
+  if (!AUTO_PRESET_CUR) return;
+  const d = presetDefaults(AUTO_PRESET_CUR);
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  set('presetStarts', d.starts); set('presetSends', d.sends); set('presetStops', d.stops);
+  set('presetHoursStart', d.start); set('presetHoursEnd', d.end); set('presetCap', d.cap);
+  set('presetSubject', d.subject); set('presetBody', d.body);
+  const fields = document.getElementById('presetFields');
+  if (fields) fields.style.display = '';
+  const trig = document.getElementById('newRuleTrigger');
+  if (trig && d.trigger_type) { trig.value = d.trigger_type; if (typeof ruleConfigChanged === 'function') ruleConfigChanged(); }
+  const act = document.getElementById('newRuleAction');
+  if (act) act.value = 'send_email';
+  const steps = AUTO_PRESET_CUR.steps || [];
+  const note = document.getElementById('presetStepNote');
+  if (note) note.textContent = steps.length > 1 ? ('This type sends ' + steps.length + ' messages in all. The first one is above; the rest load with the preset.') : '';
+  const sum = document.getElementById('presetSummary');
+  if (sum) sum.textContent = 'Starts when ' + d.starts + ' · ' + d.sends + ' · Stops when ' + d.stops;
+  AUTO_PRESET_DIRTY = false;
+  presetCheckChanged();
+}
+function presetCheckChanged() {
+  if (!AUTO_PRESET_CUR) return;
+  const d = presetDefaults(AUTO_PRESET_CUR);
+  const val = id => ((document.getElementById(id) || {}).value || '');
+  const marks = [
+    ['markSends', val('presetSends') !== d.sends],
+    ['markStops', val('presetStops') !== d.stops],
+    ['markHours', val('presetHoursStart') !== d.start || val('presetHoursEnd') !== d.end],
+    ['markCap', val('presetCap') !== d.cap],
+    ['markMsg', val('presetSubject') !== d.subject || val('presetBody') !== d.body]
+  ];
+  const trig = val('newRuleTrigger');
+  marks.push(['markStarts', !!(trig && d.trigger_type && trig !== d.trigger_type)]);
+  let changed = 0;
+  marks.forEach(function (m) { const el = document.getElementById(m[0]); if (el) el.textContent = m[1] ? 'Changed' : ''; if (m[1]) changed++; });
+  const note = document.getElementById('presetChangedNote');
+  if (note) note.textContent = changed ? (changed + (changed === 1 ? ' setting' : ' settings') + ' changed from the preset') : 'Using the preset';
+  AUTO_PRESET_DIRTY = changed > 0;
+}
+function presetTypeChanged() {
+  const t = ((document.getElementById('newRuleType') || {}).value || '');
+  const next = presetByType(t);
+  if (!next) {
+    AUTO_PRESET_CUR = null;
+    const f = document.getElementById('presetFields'); if (f) f.style.display = 'none';
+    const n = document.getElementById('presetChangedNote'); if (n) n.textContent = '';
+    const sm = document.getElementById('presetSummary'); if (sm) sm.textContent = '';
+    return;
+  }
+  if (AUTO_PRESET_DIRTY && AUTO_PRESET_CUR && !confirm('Replace your changes with the ' + next.name + ' preset?')) {
+    const sel = document.getElementById('newRuleType'); if (sel) sel.value = AUTO_PRESET_CUR.type;
+    return;
+  }
+  AUTO_PRESET_CUR = next;
+  presetFill();
+}
+function presetReset() { if (AUTO_PRESET_CUR) presetFill(); }
+function presetPayload() {
+  if (!AUTO_PRESET_CUR) return null;
+  const p = AUTO_PRESET_CUR;
+  const d = presetDefaults(p);
+  const val = id => ((document.getElementById(id) || {}).value || '');
+  const steps = (p.steps || []).map(s => Object.assign({}, s));
+  if (steps.length) { steps[0].subject = val('presetSubject') || steps[0].subject; steps[0].body = val('presetBody') || steps[0].body; }
+  const sendsText = val('presetSends').trim();
+  if (sendsText && sendsText !== d.sends) {
+    const days = [];
+    const re = /day\s*(\d+(?:\s*(?:,|and)\s*\d+)*)/gi; let m;
+    while ((m = re.exec(sendsText))) { m[1].split(/[^0-9]+/).filter(Boolean).forEach(n => days.push(parseInt(n, 10))); }
+    const rightAway = /right away|immediately|as soon/i.test(sendsText);
+    if (days.length && steps.every(s => (s.anchor || 'trigger') === 'trigger')) {
+      if (rightAway) days.unshift(0);
+      const rebuilt = days.map(function (day, i) {
+        const base = steps[Math.min(i, steps.length - 1)] || {};
+        return { anchor: 'trigger', offset_minutes: day * 1440, subject: base.subject || '', body: base.body || '' };
+      });
+      steps.length = 0; steps.push.apply(steps, rebuilt);
+    }
+  }
+  const stops = val('presetStops').split(',').map(s => s.trim()).filter(Boolean);
+  return {
+    automation_type: p.type,
+    steps: steps,
+    sending_hours: { start: val('presetHoursStart') || d.start, end: val('presetHoursEnd') || d.end, tz: 'contact' },
+    counts_toward_cap: val('presetCap') !== 'no',
+    stop_rules: stops,
+    trigger_type: val('newRuleTrigger') || d.trigger_type
+  };
+}
+async function presetSaveOwn() {
+  if (!AUTO_PRESET_CUR) { toast('Choose a type first', 'error'); return; }
+  const name = (prompt('Name this preset (only your account can see it)') || '').trim();
+  if (!name) return;
+  const pl = presetPayload();
+  try {
+    const settings = {
+      group: AUTO_PRESET_CUR.group,
+      starts_when: AUTO_PRESET_CUR.starts_when,
+      send_schedule_text: ((document.getElementById('presetSends') || {}).value || ''),
+      steps: pl.steps,
+      stop_rules: pl.stop_rules,
+      counts_toward_cap: pl.counts_toward_cap,
+      sending_hours: pl.sending_hours,
+      starter_messages: (AUTO_PRESET_CUR.starter_messages || []),
+      legal_required: !!AUTO_PRESET_CUR.legal_required
+    };
+    const res = await API.post('/automation/presets', { name: name, based_on: AUTO_PRESET_CUR.type, settings: settings });
+    AUTO_PRESET_LIST = null;
+    await presetInit();
+    const sel = document.getElementById('newRuleType');
+    if (sel && res && res.type) { sel.value = res.type; AUTO_PRESET_CUR = presetByType(res.type) || AUTO_PRESET_CUR; }
+    toast('Saved your preset "' + name + '" — only this account can see it', 'success');
+  } catch (e) { toast('Could not save preset: ' + ((e && e.message) || e), 'error'); }
+}

@@ -564,44 +564,64 @@ pub async fn evaluate_delayed_action(db: &PgPool, action_id: Uuid) {
                             .entity_type
                             .clone()
                             .unwrap_or_else(|| "contact".to_string());
-                        match crate::automation::actions::execute_action(
+                        // STOP RE-CHECK IMMEDIATELY BEFORE THE SEND (kanban t_1f2acf89): a reply,
+                        // booking, purchase, opt-out or stage stop that landed after this row was
+                        // queued blocks it here, not only at scheduling time.
+                        let block = crate::automation::stop_rules::pre_send_block_reason(
                             db,
-                            &rule,
                             action.tenant_id,
+                            &rule,
                             &entity_type,
                             entity_id,
+                            &action.condition_config,
                         )
-                        .await
-                        {
-                            Ok(()) => {
-                                executed = true;
-                                let _ = sqlx::query(
-                                    "UPDATE automation_rules \
+                        .await;
+                        if let Some(stop_reason) = block {
+                            reason = stop_reason;
+                            tracing::info!(
+                                rule = %rule_id, action = %action_id,
+                                "Stop rule blocked a queued send — not sent"
+                            );
+                        } else {
+                            match crate::automation::actions::execute_action(
+                                db,
+                                &rule,
+                                action.tenant_id,
+                                &entity_type,
+                                entity_id,
+                            )
+                            .await
+                            {
+                                Ok(()) => {
+                                    executed = true;
+                                    let _ = sqlx::query(
+                                        "UPDATE automation_rules \
                                         SET execution_count = COALESCE(execution_count, 0) + 1, \
                                             last_executed_at = now() \
                                       WHERE id = $1",
-                                )
-                                .bind(rule_id)
-                                .execute(db)
-                                .await;
-                            }
-                            Err(e) => {
-                                tracing::warn!(rule = %rule_id, action = %rule.action_type, error = %e, "Delayed automation action failed");
-                                // THE FAILURE IS KEPT, not just logged (measured 2026-12-11): the row
-                                // was marked executed with the CONDITION's reason and no error, so a
-                                // follow-up task that was never written read as "executed" in the
-                                // console and the only trace of the failure was a log line that
-                                // rotated away. `result.error` is what makes it visible and countable.
-                                failure = Some(e.to_string());
-                                let _ = sqlx::query(
-                                    "UPDATE automation_rules \
+                                    )
+                                    .bind(rule_id)
+                                    .execute(db)
+                                    .await;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(rule = %rule_id, action = %rule.action_type, error = %e, "Delayed automation action failed");
+                                    // THE FAILURE IS KEPT, not just logged (measured 2026-12-11): the row
+                                    // was marked executed with the CONDITION's reason and no error, so a
+                                    // follow-up task that was never written read as "executed" in the
+                                    // console and the only trace of the failure was a log line that
+                                    // rotated away. `result.error` is what makes it visible and countable.
+                                    failure = Some(e.to_string());
+                                    let _ = sqlx::query(
+                                        "UPDATE automation_rules \
                                         SET execution_count = COALESCE(execution_count, 0) + 1, \
                                             last_executed_at = now() \
                                       WHERE id = $1",
-                                )
-                                .bind(rule_id)
-                                .execute(db)
-                                .await;
+                                    )
+                                    .bind(rule_id)
+                                    .execute(db)
+                                    .await;
+                                }
                             }
                         }
                     }

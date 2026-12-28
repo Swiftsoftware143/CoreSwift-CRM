@@ -1482,10 +1482,11 @@ pub async fn list_stage_automations(
         .and_then(|v| Uuid::parse_str(v).ok());
     let hooks: Vec<StageAutomation> = sqlx::query_as(
         "SELECT a.id, a.pipeline_id, a.stage_id, s.name AS stage_name, a.action_kind,
-                a.tag_id, t.name AS tag_name, a.is_active
+                a.tag_id, t.name AS tag_name, a.automation_rule_id, r.name AS rule_name, a.is_active
            FROM deal_stage_automations a
            JOIN pipeline_stages s ON s.id = a.stage_id
            LEFT JOIN tags t ON t.id = a.tag_id
+           LEFT JOIN automation_rules r ON r.id = a.automation_rule_id
           WHERE a.tenant_id = $1 AND ($2::uuid IS NULL OR a.pipeline_id = $2)
           ORDER BY s.position, a.created_at",
     )
@@ -1502,15 +1503,37 @@ pub async fn create_stage_automation(
     Json(req): Json<NewStageAutomationRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant = tenant_of(&claims)?;
-    if !matches!(req.action_kind.as_str(), "tag" | "workflow") {
+    if !matches!(
+        req.action_kind.as_str(),
+        "tag" | "workflow" | "stop_automation" | "stop_sales_followup"
+    ) {
         return Err(AppError::Validation(
-            "action_kind must be tag or workflow".to_string(),
+            "action_kind must be tag, workflow, stop_automation or stop_sales_followup".to_string(),
         ));
     }
     if req.action_kind == "tag" && req.tag_id.is_none() {
         return Err(AppError::Validation(
             "tag_id is required for a tag hook".to_string(),
         ));
+    }
+    if req.action_kind == "stop_automation" && req.automation_rule_id.is_none() {
+        return Err(AppError::Validation(
+            "Pick the automation this stage should stop".to_string(),
+        ));
+    }
+    if let Some(rule_id) = req.automation_rule_id {
+        let ok: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM automation_rules WHERE id = $1 AND tenant_id = $2)",
+        )
+        .bind(rule_id)
+        .bind(tenant)
+        .fetch_one(&state.db)
+        .await?;
+        if !ok {
+            return Err(AppError::NotFound(format!(
+                "Automation {rule_id} not found"
+            )));
+        }
     }
     let stage: Option<(Uuid,)> = sqlx::query_as(
         "SELECT s.pipeline_id FROM pipeline_stages s
@@ -1536,19 +1559,21 @@ pub async fn create_stage_automation(
     }
     let hook: StageAutomation = sqlx::query_as(
         "WITH ins AS (
-            INSERT INTO deal_stage_automations (tenant_id, pipeline_id, stage_id, action_kind, tag_id)
-            VALUES ($1,$2,$3,$4,$5) RETURNING *
+            INSERT INTO deal_stage_automations (tenant_id, pipeline_id, stage_id, action_kind, tag_id, automation_rule_id)
+            VALUES ($1,$2,$3,$4,$5,$6) RETURNING *
          )
          SELECT i.id, i.pipeline_id, i.stage_id, s.name AS stage_name, i.action_kind,
-                i.tag_id, t.name AS tag_name, i.is_active
+                i.tag_id, t.name AS tag_name, i.automation_rule_id, r.name AS rule_name, i.is_active
            FROM ins i JOIN pipeline_stages s ON s.id = i.stage_id
-           LEFT JOIN tags t ON t.id = i.tag_id",
+           LEFT JOIN tags t ON t.id = i.tag_id
+           LEFT JOIN automation_rules r ON r.id = i.automation_rule_id",
     )
     .bind(tenant)
     .bind(pipeline_id)
     .bind(req.stage_id)
     .bind(&req.action_kind)
     .bind(req.tag_id)
+    .bind(req.automation_rule_id)
     .fetch_one(&state.db)
     .await?;
     Ok((StatusCode::CREATED, Json(json!(hook))))

@@ -104,6 +104,9 @@ pub struct StageAutomation {
     pub action_kind: String,
     pub tag_id: Option<Uuid>,
     pub tag_name: Option<String>,
+    /// "Stop an automation" names the chosen rule (kanban t_1f2acf89).
+    pub automation_rule_id: Option<Uuid>,
+    pub rule_name: Option<String>,
     pub is_active: bool,
 }
 
@@ -278,6 +281,8 @@ pub struct NewStageAutomationRequest {
     pub action_kind: String,
     pub tag_id: Option<Uuid>,
     pub webhook_url: Option<String>,
+    /// Required for action_kind = "stop_automation" (the chosen automation).
+    pub automation_rule_id: Option<Uuid>,
 }
 
 /// Result of an upsert — the caller is told which of create/update happened, so a repeated push

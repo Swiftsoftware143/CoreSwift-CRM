@@ -164,6 +164,9 @@ async fn record_list_opt_out(
     .bind(crate::mail_compliance::normalise(email))
     .execute(db)
     .await?;
+    // UNSUBSCRIBE (kanban t_1f2acf89): every automation on this channel stops for the contact —
+    // except notices the law requires. A newsletter (Ongoing group) stops here, not on a reply.
+    crate::automation::stop_rules::on_unsubscribe(db, tenant_id, email).await;
     Ok(())
 }
 

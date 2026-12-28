@@ -78,6 +78,21 @@ pub async fn create_rule(
     if r.name.is_empty() {
         return Err(AppError::Validation("Name required".into()));
     }
+    // TYPE IS REQUIRED (kanban t_1f2acf89): nobody can save an automation without choosing one of
+    // the 12 presets (or one of the account's own saved presets, or Custom).
+    let Some(automation_type) = r
+        .automation_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    else {
+        return Err(AppError::Validation(
+            "Choose what kind of automation this is".into(),
+        ));
+    };
+    let preset = super::presets::resolve_preset(&s.db, t, automation_type)
+        .await?
+        .ok_or_else(|| AppError::Validation("Unknown automation type".into()))?;
     let valid_t = [
         "TagAdded",
         "TagRemoved",
@@ -88,25 +103,40 @@ pub async fn create_rule(
         "tag.assigned",
         "tag.unassigned",
         "stage.changed",
-        // The three trigger kinds the six approved drafts need and the vocabulary was missing
-        // (kanban t_990c386e). Each one has a real emitter: `contact.created` is dispatched from
-        // the contact-creation doors, and `date.renewal` / `contact.inactive` are evaluated by the
-        // clock scanner in src/automation/scan.rs. A label with no emitter is decorative, which is
-        // why none of these is accepted "just in case".
         "contact.created",
         "ContactCreated",
         "date.renewal",
         "contact.inactive",
-        // The open the mail provider reports (2026-12-04). `mail_compliance::record_event` fans a
-        // stored "opened" event out to the contact it belongs to, so this label has a real emitter —
-        // it is what the default cadence's "Email opened — follow up" step runs on.
         "email.opened",
-        // A REAL (non-bot) click on a tracked link (kanban t_30de16b1). Emitted by the signed
-        // redirect's background task after the click row is written.
         "LinkClicked",
         "link.clicked",
+        // kanban t_1f2acf89: the two reply triggers
+        "EmailReplied",
+        "TextReplied",
+        // the preset triggers the engine/booking door emits
+        "AppointmentBooked",
+        "QuoteSent",
+        "InvoiceSent",
+        "PurchaseMade",
+        "JobDone",
     ];
-    if !valid_t.contains(&r.trigger_type.as_str()) {
+    let preset_trigger = preset
+        .starts_when
+        .get("trigger_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let trigger_type = r
+        .trigger_type
+        .clone()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(preset_trigger);
+    if trigger_type.is_empty() {
+        return Err(AppError::Validation(
+            "Choose when this automation starts".into(),
+        ));
+    }
+    if !valid_t.contains(&trigger_type.as_str()) {
         return Err(AppError::Validation("Invalid trigger_type".into()));
     }
     let valid_a = [
@@ -121,52 +151,179 @@ pub async fn create_rule(
         "send_sms",
         "pipeline.move",
         "scoring.update",
-        // The automation can hand work to a person (kanban t_95b5125d).
         "CreateTask",
         "create_task",
-        // The link-tagging spec's two automation actions (kanban t_30de16b1): enter or stop
-        // another automation for the same contact.
         "StartAutomation",
         "start_automation",
         "StopAutomation",
         "stop_automation",
     ];
-    if !valid_a.contains(&r.action_type.as_str()) {
+    let action_type = r
+        .action_type
+        .clone()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "send_email".to_string());
+    if !valid_a.contains(&action_type.as_str()) {
         return Err(AppError::Validation("Invalid action_type".into()));
     }
-    // `trigger_type` / `action_type` are plain `character varying(50)` columns in this database —
-    // the removed `::trigger_type` / `::action_type` casts pointed at enum types that do not
-    // exist (pg_type has business_unit, channel_type, user_role, user_state — nothing else), which
-    // is why this INSERT had never succeeded for anyone.
-    //
-    // `is_active` (kanban t_990c386e): COALESCE keeps the old contract — an omitted field is an
-    // ACTIVE rule, exactly as before this change, because the column's own default is true. The
-    // console's "Save as draft" sends false explicitly; nothing in this endpoint can activate a
-    // rule that was created as a draft, and nothing here queues an action.
-    // Free-text hygiene before the write (`security::free_text`, 2026-11-26): a NUL in the name or
-    // the description reached the INSERT, and one inside either JSON config reached the jsonb cast —
-    // both answered the same raw 500 and saved nothing.
     let name = crate::security::free_text::single_line(&r.name, "Rule name", 200)?;
     let description = crate::security::free_text::nul_free(r.description);
-    let trigger_config = crate::security::free_text::strip_nul_json(&r.trigger_config);
-    let action_config = crate::security::free_text::strip_nul_json(&r.action_config);
-    // S7: a Webhook action's destination is tenant-supplied, so the rule is refused HERE with a
-    // sentence the console can show — not stored and refused on every firing.
-    crate::security::ssrf::check_action_config_url(&r.action_type, &action_config)?;
-    let rule = sqlx::query_as::<_,AutomationRule>(concat!("INSERT INTO automation_rules(id,tenant_id,name,description,trigger_type,trigger_config,action_type,action_config,is_active) VALUES($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,true)) RETURNING ", rule_columns!()))
-        .bind(Uuid::new_v4()).bind(t).bind(&name).bind(&description).bind(&r.trigger_type).bind(&trigger_config).bind(&r.action_type).bind(&action_config).bind(r.is_active).fetch_one(&s.db).await?;
-    // Belt and braces (kanban t_b54589a3): a brand-new rule has no queue rows, so this is a no-op
-    // today — but the invariant "an inactive rule has nothing waiting" is enforced at every door
-    // that can produce an inactive rule, not just at Pause.
+    let mut trigger_config = crate::security::free_text::strip_nul_json(
+        &r.trigger_config.clone().unwrap_or_else(|| {
+            preset
+                .starts_when
+                .get("trigger_config")
+                .cloned()
+                .unwrap_or_else(|| json!({}))
+        }),
+    );
+    if let Some(obj) = trigger_config.as_object_mut() {
+        // the preset's first delay rides on the trigger config, exactly like a hand-made rule
+        if let Some(first) = preset
+            .steps
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|s| s.get("offset_minutes"))
+            .and_then(|v| v.as_i64())
+        {
+            if first > 0 && !obj.contains_key("delay_minutes") {
+                obj.insert("delay_minutes".into(), json!(first));
+            }
+        }
+    }
+    let action_config = crate::security::free_text::strip_nul_json(
+        &r.action_config.clone().unwrap_or_else(|| json!({})),
+    );
+    crate::security::ssrf::check_action_config_url(&action_type, &action_config)?;
+
+    // the sequence: the preset's own steps (starter messages) unless the caller edited them
+    let mut steps_value = r.steps.clone().unwrap_or_else(|| preset.steps.clone());
+    if r.steps.is_none() {
+        // a caller that only filled action_config (the classic single-message form) edits step 1
+        if let Some(arr) = steps_value.as_array_mut() {
+            if let Some(first) = arr.first_mut() {
+                if let Some(obj) = first.as_object_mut() {
+                    for key in ["subject", "body"] {
+                        if let Some(v) = action_config.get(key).and_then(|v| v.as_str()) {
+                            if !v.is_empty() {
+                                obj.insert(key.into(), json!(v));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let steps_value = crate::security::free_text::strip_nul_json(&steps_value);
+    let sending_hours = crate::security::free_text::strip_nul_json(
+        &r.sending_hours
+            .clone()
+            .unwrap_or_else(|| preset.sending_hours.clone()),
+    );
+    let counts_toward_cap = r.counts_toward_cap.unwrap_or(preset.counts_toward_cap);
+    let stop_rules = crate::security::free_text::strip_nul_json(
+        &r.stop_rules
+            .clone()
+            .unwrap_or_else(|| preset.stop_rules.clone()),
+    );
+    let group = preset.grp.clone();
+    let snapshot = super::presets::snapshot(
+        &preset,
+        automation_type,
+        &group,
+        counts_toward_cap,
+        &sending_hours,
+        &stop_rules,
+        &steps_value,
+        preset.legal_required,
+    );
+
+    // MISMATCH WARNING: a type that skips the message cap whose messages carry a sales offer
+    // suggests a Sales type (otherwise reminders become a way round the cap).
+    let warnings = sales_offer_warning(&steps_value, &group, counts_toward_cap);
+
+    let rule = sqlx::query_as::<_, AutomationRule>(concat!(
+        "INSERT INTO automation_rules
+            (id, tenant_id, name, description, trigger_type, trigger_config, action_type, action_config,
+             is_active, automation_type, automation_group, counts_toward_cap, sending_hours,
+             preset_snapshot, stop_rules)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,true),$10,$11,$12,$13,$14,$15)
+         RETURNING ",
+        rule_columns!()
+    ))
+    .bind(Uuid::new_v4())
+    .bind(t)
+    .bind(&name)
+    .bind(&description)
+    .bind(&trigger_type)
+    .bind(&trigger_config)
+    .bind(&action_type)
+    .bind(&action_config)
+    .bind(r.is_active)
+    .bind(automation_type)
+    .bind(&group)
+    .bind(counts_toward_cap)
+    .bind(&sending_hours)
+    .bind(&snapshot)
+    .bind(&stop_rules)
+    .fetch_one(&s.db)
+    .await?;
     let cancelled = if rule.is_active {
         0
     } else {
         cancel_pending_for_rule(&s.db, t, rule.id).await?
     };
-    Ok((
-        StatusCode::CREATED,
-        Json(rule_with_cancelled(&rule, cancelled)?),
-    ))
+    let mut body = rule_with_cancelled(&rule, cancelled)?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("warnings".to_string(), json!(warnings));
+        obj.insert("automation_group".to_string(), json!(group));
+    }
+    Ok((StatusCode::CREATED, Json(body)))
+}
+
+/// A type that does NOT count toward the message cap must not carry a sales offer. Returns the
+/// warning sentences the console shows before saving.
+fn sales_offer_warning(
+    steps: &serde_json::Value,
+    group: &str,
+    counts_toward_cap: bool,
+) -> Vec<String> {
+    if counts_toward_cap || group == "sales" {
+        return vec![];
+    }
+    let text = steps
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|s| {
+                    format!(
+                        "{} {}",
+                        s.get("subject").and_then(|v| v.as_str()).unwrap_or(""),
+                        s.get("body").and_then(|v| v.as_str()).unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default()
+        .to_lowercase();
+    let signals = [
+        "% off",
+        "discount",
+        "special offer",
+        "offer ends",
+        "buy now",
+        "order now",
+        "sale price",
+        "coupon",
+        "limited time",
+        "deal",
+    ];
+    if signals.iter().any(|s| text.contains(s)) {
+        vec!["This kind of automation does not count toward the message cap, and these messages look like a sales offer. Use a Sales type (for example New lead follow-up) so the message cap applies.".to_string()]
+    } else {
+        vec![]
+    }
 }
 
 pub async fn get_rule(
@@ -211,9 +368,47 @@ pub async fn update_rule(
         .action_config
         .as_ref()
         .map(crate::security::free_text::strip_nul_json);
+    // Turning a renewal reminder OFF warns first (some locations require it): the caller must
+    // repeat the request with confirm_renewal_off = true.
+    let mut automation_type_for_update = r.automation_type.clone();
+    if r.is_active == Some(false) && r.confirm_renewal_off != Some(true) {
+        let existing: Option<(Option<String>, Option<bool>)> = sqlx::query_as(
+            "SELECT automation_type, is_active FROM automation_rules WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(t)
+        .fetch_optional(&s.db)
+        .await?;
+        if let Some((Some(at), active)) = existing {
+            if at == "renewal-reminder" && active.unwrap_or(true) {
+                return Err(AppError::Validation(
+                    "Some locations require renewal reminders. Confirm to turn it off.".into(),
+                ));
+            }
+        }
+    }
+    let automation_group = match automation_type_for_update.as_deref() {
+        Some(at) if !at.trim().is_empty() => {
+            match super::presets::resolve_preset(&s.db, t, at.trim()).await? {
+                Some(p) => {
+                    automation_type_for_update = Some(at.trim().to_string());
+                    Some(p.grp)
+                }
+                None => {
+                    return Err(AppError::Validation("Unknown automation type".into()));
+                }
+            }
+        }
+        _ => {
+            automation_type_for_update = None;
+            None
+        }
+    };
     let mut tx = s.db.begin().await?;
-    let rule = sqlx::query_as::<_,AutomationRule>(concat!("UPDATE automation_rules SET name=COALESCE($1,name), description=COALESCE($2,description), trigger_type=COALESCE($3,trigger_type), trigger_config=COALESCE($4,trigger_config), action_type=COALESCE($5,action_type), action_config=COALESCE($6,action_config), is_active=COALESCE($7,is_active), updated_at=NOW() WHERE id=$8 AND tenant_id=$9 RETURNING ", rule_columns!()))
-        .bind(&name).bind(&description).bind(&r.trigger_type).bind(&trigger_config).bind(&r.action_type).bind(&action_config).bind(r.is_active).bind(id).bind(t).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound(format!("Rule {id} not found")))?;
+    let rule = sqlx::query_as::<_,AutomationRule>(concat!("UPDATE automation_rules SET name=COALESCE($1,name), description=COALESCE($2,description), trigger_type=COALESCE($3,trigger_type), trigger_config=COALESCE($4,trigger_config), action_type=COALESCE($5,action_type), action_config=COALESCE($6,action_config), is_active=COALESCE($7,is_active), automation_type=COALESCE($10,automation_type), automation_group=COALESCE($11,automation_group), counts_toward_cap=COALESCE($12,counts_toward_cap), sending_hours=COALESCE($13,sending_hours), stop_rules=COALESCE($14,stop_rules), updated_at=NOW() WHERE id=$8 AND tenant_id=$9 RETURNING ", rule_columns!()))
+        .bind(&name).bind(&description).bind(&r.trigger_type).bind(&trigger_config).bind(&r.action_type).bind(&action_config).bind(r.is_active).bind(id).bind(t)
+        .bind(&automation_type_for_update).bind(&automation_group).bind(r.counts_toward_cap).bind(&r.sending_hours).bind(&r.stop_rules)
+        .fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound(format!("Rule {id} not found")))?;
     // S7: the rule as it will now STAND must pass the outbound guard — an edit can otherwise
     // repoint a stored Webhook action at a loopback/metadata address. The transaction is dropped
     // (rolled back) on the error, so the stored rule is unchanged.
@@ -256,4 +451,253 @@ pub async fn delete_rule(
     Ok(Json(
         json!({"message":"Deleted","cancelled_pending":cancelled}),
     ))
+}
+
+// ── automation presets (kanban t_1f2acf89) ───────────────────────────────────────────────────────
+
+fn preset_json(p: &super::presets::PresetRow, own_id: Option<Uuid>) -> serde_json::Value {
+    let at = own_id
+        .map(|id| format!("own:{}", id))
+        .unwrap_or_else(|| p.preset_key.clone());
+    json!({
+        "type": at,
+        "preset_key": p.preset_key,
+        "name": p.name,
+        "group": p.grp,
+        "starts_when": p.starts_when,
+        "send_schedule_text": p.send_schedule_text,
+        "steps": p.steps,
+        "stop_rules": p.stop_rules,
+        "counts_toward_cap": p.counts_toward_cap,
+        "sending_hours": p.sending_hours,
+        "starter_messages": p.starter_messages,
+        "legal_required": p.legal_required,
+        "is_custom": p.is_custom,
+        "sort_order": p.sort_order,
+        "is_own": own_id.is_some(),
+    })
+}
+
+/// GET /api/automation/presets — the 12 master presets plus this account's own saved presets.
+/// The group is returned so the screen can show the right summary; it is NOT user-editable.
+pub async fn list_presets(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let master = super::presets::load_master_presets(&s.db).await?;
+    let presets: Vec<serde_json::Value> = master.iter().map(|p| preset_json(p, None)).collect();
+    let own_rows: Vec<(Uuid, String, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT id, name, based_on, settings FROM tenant_automation_presets
+          WHERE tenant_id = $1 ORDER BY name",
+    )
+    .bind(t)
+    .fetch_all(&s.db)
+    .await?;
+    let mut own = Vec::new();
+    for (id, name, based_on, settings) in own_rows {
+        let mut p = super::presets::PresetRow {
+            preset_key: format!("own:{}", id),
+            name,
+            grp: settings
+                .get("group")
+                .and_then(|v| v.as_str())
+                .unwrap_or("sales")
+                .to_string(),
+            starts_when: settings
+                .get("starts_when")
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+            send_schedule_text: settings
+                .get("send_schedule_text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            steps: settings.get("steps").cloned().unwrap_or_else(|| json!([])),
+            stop_rules: settings
+                .get("stop_rules")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+            counts_toward_cap: settings
+                .get("counts_toward_cap")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true),
+            sending_hours: settings
+                .get("sending_hours")
+                .cloned()
+                .unwrap_or_else(super::presets::default_hours),
+            starter_messages: settings
+                .get("starter_messages")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
+            legal_required: settings
+                .get("legal_required")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            is_custom: based_on == "custom",
+            sort_order: 1000,
+        };
+        p.preset_key = based_on;
+        own.push(preset_json(&p, Some(id)));
+    }
+    let can_edit_master = crate::auth::platform_admin::is_platform_admin(&s.db, &c.sub)
+        .await
+        .unwrap_or(false);
+    Ok(Json(json!({
+        "presets": presets,
+        "own": own,
+        "can_edit_master": can_edit_master,
+        "sending_hours": super::presets::default_hours(),
+        "group_meaning": {
+            "sales": "A reply, a booking or a purchase ends every running Sales follow-up for the contact.",
+            "service": "Does not count toward the message cap; stops only on its own event.",
+            "ongoing": "Keeps running after a reply; stops on its own stop event (a newsletter stops on unsubscribe)."
+        }
+    })))
+}
+
+#[derive(serde::Deserialize)]
+pub struct SavePresetRequest {
+    pub name: String,
+    pub based_on: String,
+    pub settings: Option<serde_json::Value>,
+}
+
+/// POST /api/automation/presets — "Save as my preset". Visible only to this account.
+pub async fn save_own_preset(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(r): Json<SavePresetRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let name = crate::security::free_text::single_line(&r.name, "Preset name", 120)?;
+    if name.is_empty() {
+        return Err(AppError::Validation("Preset name required".into()));
+    }
+    let base = super::presets::resolve_preset(&s.db, t, r.based_on.trim())
+        .await?
+        .ok_or_else(|| AppError::Validation("Unknown automation type".into()))?;
+    let settings =
+        crate::security::free_text::strip_nul_json(&r.settings.clone().unwrap_or_else(|| {
+            json!({
+                "group": base.grp,
+                "starts_when": base.starts_when,
+                "send_schedule_text": base.send_schedule_text,
+                "steps": base.steps,
+                "stop_rules": base.stop_rules,
+                "counts_toward_cap": base.counts_toward_cap,
+                "sending_hours": base.sending_hours,
+                "starter_messages": base.starter_messages,
+                "legal_required": base.legal_required,
+            })
+        }));
+    let created_by = Uuid::parse_str(&c.sub).ok();
+    let row: (Uuid, String, String, serde_json::Value) = sqlx::query_as(
+        "INSERT INTO tenant_automation_presets (tenant_id, name, based_on, settings, created_by)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (tenant_id, name)
+         DO UPDATE SET based_on = EXCLUDED.based_on, settings = EXCLUDED.settings, updated_at = now()
+         RETURNING id, name, based_on, settings",
+    )
+    .bind(t)
+    .bind(&name)
+    .bind(r.based_on.trim())
+    .bind(&settings)
+    .bind(created_by)
+    .fetch_one(&s.db)
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": row.0,
+            "type": format!("own:{}", row.0),
+            "name": row.1,
+            "based_on": row.2,
+            "settings": row.3,
+        })),
+    ))
+}
+
+/// DELETE /api/automation/presets/:id — an account's own saved preset only.
+pub async fn delete_own_preset(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let r = sqlx::query("DELETE FROM tenant_automation_presets WHERE id = $1 AND tenant_id = $2")
+        .bind(id)
+        .bind(t)
+        .execute(&s.db)
+        .await?;
+    if r.rows_affected() == 0 {
+        return Err(AppError::NotFound("Preset not found".into()));
+    }
+    Ok(Json(json!({"message": "Preset deleted"})))
+}
+
+#[derive(serde::Deserialize)]
+pub struct UpdateMasterPresetRequest {
+    pub name: Option<String>,
+    pub send_schedule_text: Option<String>,
+    pub steps: Option<serde_json::Value>,
+    pub stop_rules: Option<serde_json::Value>,
+    pub counts_toward_cap: Option<bool>,
+    pub sending_hours: Option<serde_json::Value>,
+    pub starts_when: Option<serde_json::Value>,
+    pub starter_messages: Option<serde_json::Value>,
+    pub legal_required: Option<bool>,
+}
+
+/// PATCH /api/automation/presets/master/:key — SwiftSoftware admin only. Changes apply ONLY to new
+/// automations: every existing rule keeps its own snapshot.
+pub async fn update_master_preset(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(key): Path<String>,
+    Json(r): Json<UpdateMasterPresetRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let admin = crate::auth::platform_admin::is_platform_admin(&s.db, &c.sub).await?;
+    if !admin {
+        return Err(AppError::ForbiddenReason(
+            "only the SwiftSoftware admin can edit master presets".into(),
+        ));
+    }
+    super::presets::ensure_master_presets(&s.db).await?;
+    let name = crate::security::free_text::optional_line(r.name.as_deref(), "Preset name", 120)?;
+    let row = sqlx::query_as::<_, super::presets::PresetRow>(
+        "UPDATE automation_presets SET
+            name = COALESCE($2, name),
+            send_schedule_text = COALESCE($3, send_schedule_text),
+            steps = COALESCE($4, steps),
+            stop_rules = COALESCE($5, stop_rules),
+            counts_toward_cap = COALESCE($6, counts_toward_cap),
+            sending_hours = COALESCE($7, sending_hours),
+            starts_when = COALESCE($8, starts_when),
+            starter_messages = COALESCE($9, starter_messages),
+            legal_required = COALESCE($10, legal_required),
+            updated_at = now(),
+            updated_by = NULLIF($11, '')::uuid
+         WHERE preset_key = $1
+         RETURNING preset_key, name, grp, starts_when, send_schedule_text, steps, stop_rules,
+                   counts_toward_cap, sending_hours, starter_messages, legal_required, is_custom, sort_order",
+    )
+    .bind(&key)
+    .bind(&name)
+    .bind(&r.send_schedule_text)
+    .bind(&r.steps)
+    .bind(&r.stop_rules)
+    .bind(r.counts_toward_cap)
+    .bind(&r.sending_hours)
+    .bind(&r.starts_when)
+    .bind(&r.starter_messages)
+    .bind(r.legal_required)
+    .bind(&c.sub)
+    .fetch_optional(&s.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Preset not found".into()))?;
+    Ok(Json(json!({
+        "preset": preset_json(&row, None),
+        "note": "Changes apply to NEW automations only. Existing automations keep their own copy."
+    })))
 }

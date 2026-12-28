@@ -2070,6 +2070,19 @@ pub async fn confirm_order(
     .await?;
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // BOOKED (kanban t_1f2acf89): stop this contact's sales follow-ups, then start the appointment
+    // reminders anchored on the booked time.
+    if let Some(cid) = order.contact_id {
+        if let Ok(Some(starts)) = sqlx::query_scalar::<_, Option<chrono::DateTime<Utc>>>(
+            "SELECT MIN(starts_at) FROM booking_bookings WHERE order_id = $1 AND status <> 'cancelled'",
+        )
+        .bind(order.id)
+        .fetch_one(pool)
+        .await
+        {
+            crate::automation::stop_rules::on_booking(pool, order.tenant_id, cid, starts).await;
+        }
+    }
     // A CONFIRMED BOOKING IS BEHAVIOUR EVIDENCE (kanban t_d88caea0). "Attended a booking in the last
     // N days" is a rule over exactly this row, so the list must move here rather than at the next
     // manual Evaluate. Cheap (one query per dynamic list) and AFTER the commit, so an evaluator
@@ -2120,6 +2133,10 @@ pub async fn cancel_order(
     }
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // CANCELLED (kanban t_1f2acf89): the appointment's reminders go with it.
+    if let Some(cid) = order.contact_id {
+        crate::automation::stop_rules::on_booking_cancelled(pool, order.tenant_id, cid).await;
+    }
     // A cancelled booking's event leaves the connected calendar with it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
     Ok(OrderWithBookings { order, bookings })
@@ -2406,6 +2423,11 @@ pub async fn manage_reschedule(
 
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // MOVED (kanban t_1f2acf89): the old appointment reminders are cancelled and new ones are
+    // created for the new time.
+    if let Some(cid) = order.contact_id {
+        crate::automation::stop_rules::on_reschedule(pool, order.tenant_id, cid, new_start).await;
+    }
     // A reschedule MOVES the mirrored event instead of writing a second one: the bookings row keeps
     // its external event id, and `push` sees the new start/end and PATCHes it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);

@@ -108,6 +108,19 @@ pub async fn fire_rule(
     let condition = condition_of(&rule.trigger_config);
     let is_welcome = crate::lists::welcome::is_welcome_rule(rule);
 
+    // A PRESET AUTOMATION (kanban t_1f2acf89) carries its whole sequence in
+    // `preset_snapshot.steps`: every step is queued at once — each with its own offset, its own
+    // message and the stop-ledger high-water mark — so a later stop cancels/marks them all.
+    let steps = crate::automation::presets::snapshot_steps(rule);
+    if !steps.is_empty() {
+        let queued =
+            queue_preset_steps(db, rule, tenant_id, entity_type, entity_id, &steps, None).await?;
+        if queued > 0 {
+            count_fire(db, rule.id).await;
+        }
+        return Ok(FireOutcome::Scheduled);
+    }
+
     // A WELCOME RULE IS ALWAYS QUEUED, even at a 0-second wait: its queue row is the ledger that
     // proves the contact was welcomed (a 0s welcome used to run inline, leave no row, and so could
     // not be blocked from firing again — not even on the SAME list).
@@ -955,4 +968,279 @@ pub async fn fire_link_clicked_trigger(
                 "LinkClicked automation action failed");
         }
     }
+}
+
+// ── preset sequence queueing (kanban t_1f2acf89) ───────────────────────────────────────────────
+
+/// Queue every step of a preset sequence for one contact. Each row carries:
+///   * its own `action_config` (the step's message or the rule's own action config),
+///   * `condition_config.stop_seq` — the stop-ledger high-water mark at the moment it was queued,
+///     so a stop that lands LATER blocks this row immediately before it would send, while an
+///     automation started BY the stopping event (queued after the stop) keeps running.
+/// Trigger-anchored steps outside sending hours wait for the next window; event-anchored steps
+/// (an appointment, a due date, a renewal date) go out EARLIER, never after the event.
+pub async fn queue_preset_steps(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+    steps: &[Value],
+    anchor_start: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<usize, AppError> {
+    use chrono::{Duration, Utc};
+    let now = Utc::now();
+    let baseline: i64 = if entity_type == "contact" {
+        sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) FROM automation_stops WHERE tenant_id = $1 AND contact_id = $2",
+        )
+        .bind(tenant_id)
+        .bind(entity_id)
+        .fetch_one(db)
+        .await
+        .unwrap_or(0)
+    } else {
+        0
+    };
+    let hours = crate::automation::presets::snapshot_hours(rule);
+    let (start_h, end_h) = crate::automation::presets::window_of(&hours);
+    let tz = if entity_type == "contact" {
+        let name = crate::automation::presets::contact_tz(db, tenant_id, entity_id).await;
+        crate::automation::presets::parse_tz(&name)
+    } else {
+        crate::automation::presets::parse_tz("America/New_York")
+    };
+
+    let total = steps.len();
+    let mut queued = 0usize;
+    for (i, st) in steps.iter().enumerate() {
+        let anchor = st
+            .get("anchor")
+            .and_then(|v| v.as_str())
+            .unwrap_or("trigger");
+        let offset = st
+            .get("offset_minutes")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let event_anchor = anchor != "trigger";
+        let a_start = anchor_start.filter(|a| *a > now);
+        if event_anchor && a_start.is_none() {
+            // the event it is anchored to is already past — nothing useful to send
+            continue;
+        }
+        let mut due = if event_anchor {
+            a_start.unwrap_or(now) + Duration::minutes(offset)
+        } else {
+            now + Duration::minutes(offset)
+        };
+        due = if event_anchor {
+            crate::automation::presets::clamp_earlier_window(due, tz, start_h, end_h)
+        } else {
+            crate::automation::presets::defer_window(due, tz, start_h, end_h)
+        };
+        if event_anchor {
+            if let Some(a_start) = a_start {
+                if due >= a_start {
+                    due = a_start - Duration::minutes(1);
+                }
+            }
+            if due <= now {
+                due = now;
+            }
+        }
+
+        let mut action_config = rule.action_config.clone();
+        if let Some(obj) = action_config.as_object_mut() {
+            for key in ["subject", "body"] {
+                if let Some(v) = st.get(key).and_then(|v| v.as_str()) {
+                    obj.insert(key.to_string(), json!(v));
+                }
+            }
+            obj.insert("step_index".into(), json!(i));
+            obj.insert("step_total".into(), json!(total));
+        } else {
+            action_config = json!({
+                "subject": st.get("subject").cloned().unwrap_or_else(|| json!("")),
+                "body": st.get("body").cloned().unwrap_or_else(|| json!("")),
+                "step_index": i,
+                "step_total": total
+            });
+        }
+        let condition_config = json!({
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "contact_id": if entity_type == "contact" { json!(entity_id) } else { Value::Null },
+            "since": now,
+            "stop_seq": baseline,
+            "preset_step": i,
+            "anchor": anchor
+        });
+        sqlx::query(
+            "INSERT INTO delayed_actions
+                (id, tenant_id, source_rule_id, action_type, action_config, entity_type, entity_id,
+                 condition_type, condition_config, execute_at, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'timeout', $8, $9, now(), now())",
+        )
+        .bind(Uuid::new_v4())
+        .bind(tenant_id)
+        .bind(rule.id)
+        .bind(&rule.action_type)
+        .bind(&action_config)
+        .bind(entity_type)
+        .bind(entity_id)
+        .bind(&condition_config)
+        .bind(due)
+        .execute(db)
+        .await?;
+        if entity_type == "contact" {
+            let _ = sqlx::query(
+                "INSERT INTO automation_entries (tenant_id, rule_id, contact_id, entered_via)
+                 VALUES ($1, $2, $3, 'preset_trigger')
+                 ON CONFLICT (rule_id, contact_id) DO NOTHING",
+            )
+            .bind(tenant_id)
+            .bind(rule.id)
+            .bind(entity_id)
+            .execute(db)
+            .await;
+        }
+        queued += 1;
+    }
+    Ok(queued)
+}
+
+/// An appointment was booked: start every active AppointmentBooked automation, its reminders
+/// anchored on the appointment's start time.
+pub async fn fire_appointment_booked(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    starts_at: chrono::DateTime<chrono::Utc>,
+) -> usize {
+    let automations = automations_enabled(db, tenant_id).await;
+    let rules = match sqlx::query_as::<_, AutomationRule>(concat!(
+        "SELECT ",
+        rule_columns!(),
+        " FROM automation_rules WHERE tenant_id = $1 AND trigger_type = 'AppointmentBooked' \
+         AND is_active IS NOT FALSE ORDER BY execution_count ASC"
+    ))
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "AppointmentBooked rules lookup failed");
+            return 0;
+        }
+    };
+    let mut n = 0usize;
+    for rule in &rules {
+        if !rule_allowed(automations, rule) {
+            continue;
+        }
+        let steps = crate::automation::presets::snapshot_steps(rule);
+        if steps.is_empty() {
+            if let Err(e) = fire_rule(db, rule, tenant_id, "contact", contact_id, false).await {
+                tracing::warn!(rule = %rule.id, error = %e, "AppointmentBooked rule failed");
+            }
+            continue;
+        }
+        match queue_preset_steps(
+            db,
+            rule,
+            tenant_id,
+            "contact",
+            contact_id,
+            &steps,
+            Some(starts_at),
+        )
+        .await
+        {
+            Ok(q) if q > 0 => {
+                count_fire(db, rule.id).await;
+                n += q;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(rule = %rule.id, error = %e, "appointment reminders could not be queued")
+            }
+        }
+    }
+    n
+}
+
+/// The appointment moved: the old reminders are CANCELLED and new ones are created for the new
+/// time (a rescheduled appointment, a changed due date and a changed renewal date all do this).
+pub async fn reschedule_appointment_reminders(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    new_starts_at: chrono::DateTime<chrono::Utc>,
+) -> usize {
+    let rules = match sqlx::query_as::<_, AutomationRule>(concat!(
+        "SELECT ",
+        rule_columns!(),
+        " FROM automation_rules WHERE tenant_id = $1 AND trigger_type = 'AppointmentBooked' \
+         AND is_active IS NOT FALSE"
+    ))
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "reschedule: appointment rules lookup failed");
+            return 0;
+        }
+    };
+    let mut moved = 0usize;
+    for rule in &rules {
+        let _ = sqlx::query(
+            "UPDATE delayed_actions
+                SET cancelled = true, updated_at = NOW(),
+                    result = jsonb_build_object('reason', 'appointment rescheduled — reminder moved',
+                                                'executed', false, 'cancelled', true)
+              WHERE tenant_id = $1 AND source_rule_id = $2 AND entity_id = $3
+                AND executed = false AND cancelled = false",
+        )
+        .bind(tenant_id)
+        .bind(rule.id)
+        .bind(contact_id)
+        .execute(db)
+        .await;
+        let steps = crate::automation::presets::snapshot_steps(rule);
+        if steps.is_empty() {
+            continue;
+        }
+        match queue_preset_steps(
+            db,
+            rule,
+            tenant_id,
+            "contact",
+            contact_id,
+            &steps,
+            Some(new_starts_at),
+        )
+        .await
+        {
+            Ok(q) => moved += q,
+            Err(e) => {
+                tracing::warn!(rule = %rule.id, error = %e, "moved reminders could not be queued")
+            }
+        }
+    }
+    if moved > 0 {
+        let _ = sqlx::query(
+            "INSERT INTO events (id, tenant_id, title, source, event_type, entity_type, entity_id, payload, created_at)
+             VALUES (gen_random_uuid(), $1, 'Appointment moved — reminders moved with it', 'automation',
+                     'automation_rescheduled', 'contact', $2, $3, NOW())",
+        )
+        .bind(tenant_id)
+        .bind(contact_id)
+        .bind(json!({ "new_starts_at": new_starts_at }))
+        .execute(db)
+        .await;
+    }
+    moved
 }

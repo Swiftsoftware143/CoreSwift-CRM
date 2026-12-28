@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::mcp_door::{forward, forward_get};
 use crate::AppState;
 
-pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 16] = [
+pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 18] = [
     "coreswift_get_business_profile",
     "coreswift_set_business_profile",
     "coreswift_list_signatures",
@@ -34,6 +34,9 @@ pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 16] = [
     "coreswift_list_automation_rules",
     "coreswift_create_automation_rule",
     "coreswift_update_automation_rule",
+    // kanban t_1f2acf89: the automation preset library (12 types + the account's own presets)
+    "coreswift_list_automation_presets",
+    "coreswift_save_automation_preset",
 ];
 
 fn no_args() -> Value {
@@ -184,7 +187,7 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
     );
 
     let st = state.clone();
-    reg.with_fn(
+    let reg = reg.with_fn(
         update_automation_rule_spec(),
         move |ctx: Ctx, args: Value| {
             let st = st.clone();
@@ -194,7 +197,52 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
                 forward(&st, &ctx, "PATCH", &format!("automation/rules/{id}"), body).await
             })
         },
+    );
+
+    let st = state.clone();
+    let reg = reg.with_fn(
+        list_automation_presets_spec(),
+        move |ctx: Ctx, _args: Value| {
+            let st = st.clone();
+            Box::pin(async move { forward_get(&st, &ctx, "automation/presets").await })
+        },
+    );
+
+    let st = state.clone();
+    reg.with_fn(
+        save_automation_preset_spec(),
+        move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            Box::pin(async move { forward(&st, &ctx, "POST", "automation/presets", args).await })
+        },
     )
+}
+
+fn list_automation_presets_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_automation_presets",
+        "READ. The 12 automation types (New lead follow-up, Quote follow-up, Win-back, Appointment reminder, Payment reminder, Renewal reminder, New customer onboarding, After-sale follow-up, Review request, Referral request, Newsletter, Custom): what each starts on, sends, stops on, counts toward the message cap, its starter messages, plus this account's own saved presets.",
+    )
+    .schema(no_args())
+    .min_role(Role::ReadOnly)
+}
+
+fn save_automation_preset_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_save_automation_preset",
+        "WRITE. Save one of this account's OWN presets — visible only to this account. `based_on` is one of the preset types from coreswift_list_automation_presets; `settings` (optional) copies that preset when omitted. Every new automation needs `automation_type` (a preset type or `own:<id>`) when created through coreswift_create_automation_rule.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "based_on": { "type": "string" },
+            "settings": { "type": "object" }
+        },
+        "required": ["name", "based_on"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
 }
 
 /// A non-empty string argument, trimmed. Refused in words when it is missing or blank.
@@ -521,18 +569,19 @@ fn list_automation_rules_spec() -> ToolSpec {
 
 /// The trigger/action vocabulary, documented here because this is the one place an agent can see
 /// it before writing a rule — the handler's own validation is the enforcement (automation/handlers.rs).
-const TRIGGER_TYPES_DOC: &str = "TagAdded ({{tag_id}}), TagRemoved, StageChanged, ScoreChanged, ListAdded, ListRemoved, LinkClicked ({{link_id}} optional, or {{}} for any tracked link), ContactCreated, date.renewal, contact.inactive, email.opened";
+const TRIGGER_TYPES_DOC: &str = "TagAdded ({{tag_id}}), TagRemoved, StageChanged, ScoreChanged, ListAdded, ListRemoved, LinkClicked ({{link_id}} optional, or {{}} for any tracked link), ContactCreated, date.renewal, contact.inactive, email.opened, EmailReplied, TextReplied, AppointmentBooked, PurchaseMade, QuoteSent, InvoiceSent, JobDone";
 const ACTION_TYPES_DOC: &str = "AddTag ({{tag_id}}), RemoveTag ({{tag_id}}), MovePipeline, AddToList, RemoveFromList, Webhook, NotifyUser, CreateTask, StartAutomation ({{rule_id}}), StopAutomation ({{rule_id}})";
 
 fn create_automation_rule_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_automation_rule",
         &format!(
-            "WRITE. Create an automation rule. `trigger_type` is one of: {TRIGGER_TYPES_DOC}. \
-             `action_type` is one of: {ACTION_TYPES_DOC}. `trigger_config` / `action_config` hold \
-             the parenthesised fields above (e.g. `{{\"tag_id\": \"...\"}}` for TagAdded/AddTag, \
-             `{{\"rule_id\": \"...\"}}` for StartAutomation/StopAutomation). `is_active: false` \
-             saves it as a draft — it exists but never fires."
+            "WRITE. Create an automation rule. `automation_type` is REQUIRED and is one of the preset \
+             keys from coreswift_list_automation_presets (or `own:<id>` for this account's own preset). \
+             Choosing it fills every unset setting (starts-when, message sequence, stop rules, sending \
+             hours, message cap) from that preset. `trigger_type` is one of: {TRIGGER_TYPES_DOC}. \
+             `action_type` is one of: {ACTION_TYPES_DOC}. `is_active: false` saves it as a draft — it \
+             exists but never fires."
         ),
     )
     .schema(json!({
@@ -540,13 +589,18 @@ fn create_automation_rule_spec() -> ToolSpec {
         "properties": {
             "name": { "type": "string" },
             "description": { "type": "string" },
+            "automation_type": { "type": "string" },
             "trigger_type": { "type": "string" },
             "trigger_config": { "type": "object" },
             "action_type": { "type": "string" },
             "action_config": { "type": "object" },
+            "steps": { "type": "array" },
+            "sending_hours": { "type": "object" },
+            "counts_toward_cap": { "type": "boolean" },
+            "stop_rules": { "type": "array" },
             "is_active": { "type": "boolean" }
         },
-        "required": ["name", "trigger_type", "trigger_config", "action_type", "action_config"],
+        "required": ["name", "automation_type"],
         "additionalProperties": false
     }))
     .min_role(Role::Workspace)

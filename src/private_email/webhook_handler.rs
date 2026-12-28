@@ -1179,6 +1179,17 @@ pub(crate) async fn ingest_inbound(
                     tracing::warn!(error = %e, "an inbound reply could not update the contact's score");
                 }
             }
+            // A HUMAN ANSWERED: stop the sales follow-ups for this contact, then fire the reply
+            // triggers (kanban t_1f2acf89). Stop FIRST so the reply cannot stop what it starts.
+            if !looks_automated {
+                crate::automation::stop_rules::on_email_reply(
+                    &state.db,
+                    tenant_id,
+                    contact_id,
+                    &inbound.from,
+                )
+                .await;
+            }
             let preview: String = inbound.body_plain.chars().take(500).collect();
             let event_payload = serde_json::json!({
                 "from": inbound.from,

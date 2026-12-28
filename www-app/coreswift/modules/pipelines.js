@@ -972,26 +972,37 @@ function plDeleteDeal(pid, oppId) {
 // ── stage automation hooks (entering a stage tags the deal, or runs a workflow) ───────────
 async function plStageHooks(pid) {
   let hooks = [], tags = [], c = plCache(pid);
+  let rules = [];
   try { hooks = (await API.get('/deals/stage-automations?pipeline_id=' + pid)).hooks || []; } catch (_) {}
   try { tags = famList(await API.get('/tags'), 'tags'); } catch (_) {}
+  try { rules = (await API.get('/automation/rules')).rules || []; } catch (_) {}
   const stages = (c && c.stages) || [];
+  const hookLabel = function (hk) {
+    if (hk.action_kind === 'tag') return 'apply tag "' + escapeHtml(hk.tag_name || '') + '"';
+    if (hk.action_kind === 'stop_automation') return 'stop automation "' + escapeHtml(hk.rule_name || hk.automation_rule_id || '') + '"';
+    if (hk.action_kind === 'stop_sales_followup') return 'stop all sales follow-up';
+    return 'run StageChanged workflow';
+  };
   const rows = hooks.map(function (hk) {
     return '<div style="display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid var(--border)">' +
       '<strong style="flex:1">' + escapeHtml(hk.stage_name) + '</strong>' +
-      '<span class="config-desc">' + (hk.action_kind === 'tag'
-        ? 'apply tag "' + escapeHtml(hk.tag_name || '') + '"'
-        : 'run StageChanged workflow') + '</span>' +
+      '<span class="config-desc">' + hookLabel(hk) + '</span>' +
       '<button class="btn btn-ghost btn-xs" onclick="plDeleteHook(\'' + hk.id + '\',\'' + pid + '\')">✕</button></div>';
   }).join('') || '<div class="config-desc">No hooks yet. A hook runs when a deal ENTERS the stage.</div>';
   const stageOpts = stages.map(function (s) { return '<option value="' + s.id + '">' + escapeHtml(s.name) + '</option>'; }).join('');
   const tagOpts = tags.map(function (t) { return '<option value="' + t.id + '">' + escapeHtml(t.name) + '</option>'; }).join('');
+  const ruleOpts = rules.map(function (r) { return '<option value="' + r.id + '">' + escapeHtml(r.name) + '</option>'; }).join('') || '<option value="">(no automations yet)</option>';
   showModal('Stage automation hooks',
     rows +
     '<h4 style="margin:14px 0 6px">Add a hook</h4>' +
     '<div class="form-group"><label>Stage</label><select id="plHookStage">' + stageOpts + '</select></div>' +
     '<div class="form-group"><label>Action</label><select id="plHookKind" onchange="plHookKindChanged()">' +
-      '<option value="tag">Apply a tag</option><option value="workflow">Run the StageChanged workflow</option></select></div>' +
-    '<div class="form-group" id="plHookTagWrap"><label>Tag</label><select id="plHookTag">' + tagOpts + '</select></div>',
+      '<option value="tag">Apply a tag</option><option value="workflow">Run the StageChanged workflow</option>' +
+      '<option value="stop_automation">Stop an automation</option>' +
+      '<option value="stop_sales_followup">Stop all sales follow-up</option></select></div>' +
+    '<div class="form-group" id="plHookTagWrap"><label>Tag</label><select id="plHookTag">' + tagOpts + '</select></div>' +
+    '<div class="form-group" id="plHookRuleWrap" style="display:none"><label>Automation to stop</label><select id="plHookRule">' + ruleOpts + '</select>' +
+      '<small style="color:var(--text-secondary)">Entering this stage stops this automation for the deal\'s contact.</small></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
     '<button class="btn btn-primary" onclick="plCreateHook(\'' + pid + '\')">Add hook</button>', true);
 }
@@ -1000,19 +1011,24 @@ function plHookKindChanged() {
   const kind = (document.getElementById('plHookKind') || {}).value;
   const wrap = document.getElementById('plHookTagWrap');
   if (wrap) wrap.style.display = kind === 'tag' ? '' : 'none';
+  const rw = document.getElementById('plHookRuleWrap');
+  if (rw) rw.style.display = kind === 'stop_automation' ? '' : 'none';
 }
 
 async function plCreateHook(pid) {
   const stage_id = (document.getElementById('plHookStage') || {}).value;
   const action_kind = (document.getElementById('plHookKind') || {}).value;
   const tag_id = (document.getElementById('plHookTag') || {}).value || null;
+  const automation_rule_id = (document.getElementById('plHookRule') || {}).value || null;
   if (!stage_id) { toast('Pick a stage', 'error'); return; }
   if (action_kind === 'tag' && !tag_id) { toast('Pick a tag', 'error'); return; }
+  if (action_kind === 'stop_automation' && !automation_rule_id) { toast('Pick the automation to stop', 'error'); return; }
   try {
     await API.post('/deals/stage-automations', {
       stage_id: stage_id,
       action_kind: action_kind,
-      tag_id: action_kind === 'tag' ? tag_id : null
+      tag_id: action_kind === 'tag' ? tag_id : null,
+      automation_rule_id: action_kind === 'stop_automation' ? automation_rule_id : null
     });
     toast('Hook added', 'success');
     plStageHooks(pid);

@@ -3,7 +3,9 @@ pub mod defaults;
 pub mod engine;
 pub mod handlers;
 pub mod models;
+pub mod presets;
 pub mod scan;
+pub mod stop_rules;
 pub mod wake;
 
 use crate::AppState;
@@ -16,6 +18,18 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/rules/:id", axum::routing::get(handlers::get_rule))
         .route("/rules/:id", axum::routing::patch(handlers::update_rule))
         .route("/rules/:id", axum::routing::delete(handlers::delete_rule))
+        .route(
+            "/presets",
+            axum::routing::get(handlers::list_presets).post(handlers::save_own_preset),
+        )
+        .route(
+            "/presets/:id",
+            axum::routing::delete(handlers::delete_own_preset),
+        )
+        .route(
+            "/presets/master/:key",
+            axum::routing::patch(handlers::update_master_preset),
+        )
         // Plan gating — the admin controls this module per plan
         // (the module & feature registry is the source of truth for the admin UI — see src/module_registry).
         .layer(axum::middleware::from_fn_with_state(

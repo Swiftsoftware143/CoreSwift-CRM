@@ -959,20 +959,53 @@ async fn fire_stage_hooks(
     .await
     .unwrap_or(false);
     if stage_is_won {
+        // PURCHASE = deal won (kanban t_1f2acf89): stop the contact's sales follow-ups FIRST, then
+        // fire the win hooks / after-sale flows the stage move starts.
+        let won_contact: Option<Uuid> = sqlx::query_scalar(
+            "SELECT contact_id FROM opportunities WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(deal_id)
+        .bind(tenant_id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten();
+        if let Some(cid) = won_contact {
+            crate::automation::stop_rules::on_purchase(&state.db, tenant_id, cid, "deal won").await;
+        }
         crate::campaigns::enrol::fire_deal_won(&state.db, tenant_id, deal_id).await;
     }
 
-    let hooks: Result<Vec<(Uuid, String, Option<Uuid>, Option<String>)>, sqlx::Error> =
-        sqlx::query_as(
-            "SELECT a.id, a.action_kind, a.tag_id, t.name
+    let hook_contact: Option<Uuid> =
+        sqlx::query_scalar("SELECT contact_id FROM opportunities WHERE id = $1 AND tenant_id = $2")
+            .bind(deal_id)
+            .bind(tenant_id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+    let stage_name: String =
+        sqlx::query_scalar("SELECT name FROM pipeline_stages WHERE id = $1 AND pipeline_id = (SELECT pipeline_id FROM pipeline_stages WHERE id = $1)")
+            .bind(stage_id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "the new stage".to_string());
+
+    let hooks: Result<
+        Vec<(Uuid, String, Option<Uuid>, Option<String>, Option<Uuid>)>,
+        sqlx::Error,
+    > = sqlx::query_as(
+        "SELECT a.id, a.action_kind, a.tag_id, t.name, a.automation_rule_id
            FROM deal_stage_automations a
            LEFT JOIN tags t ON t.id = a.tag_id
           WHERE a.tenant_id = $1 AND a.stage_id = $2 AND a.is_active",
-        )
-        .bind(tenant_id)
-        .bind(stage_id)
-        .fetch_all(&state.db)
-        .await;
+    )
+    .bind(tenant_id)
+    .bind(stage_id)
+    .fetch_all(&state.db)
+    .await;
 
     let Ok(hooks) = hooks else {
         tracing::warn!(deal = %deal_id, "stage automation lookup failed");
@@ -980,8 +1013,35 @@ async fn fire_stage_hooks(
     };
 
     let mut wants_workflow = false;
-    for (_id, kind, tag_id, tag_name) in hooks {
+    for (_id, kind, tag_id, tag_name, automation_rule_id) in hooks {
         match kind.as_str() {
+            // "Stop all sales follow-up" (kanban t_1f2acf89)
+            "stop_sales_followup" => {
+                if let Some(cid) = hook_contact {
+                    let _ = crate::automation::stop_rules::stop_sales_for_contact(
+                        &state.db,
+                        tenant_id,
+                        cid,
+                        &format!("moved to stage {}", stage_name),
+                        "stage",
+                    )
+                    .await;
+                }
+            }
+            // "Stop an automation" — the chosen automation (kanban t_1f2acf89)
+            "stop_automation" => {
+                if let (Some(cid), Some(rule_id)) = (hook_contact, automation_rule_id) {
+                    let _ = crate::automation::stop_rules::stop_rule_for_contact(
+                        &state.db,
+                        tenant_id,
+                        cid,
+                        rule_id,
+                        &format!("moved to stage {}", stage_name),
+                        "stage",
+                    )
+                    .await;
+                }
+            }
             "tag" => {
                 let Some(tag_id) = tag_id else { continue };
                 match sqlx::query(
@@ -1892,6 +1952,14 @@ pub async fn set_status(
     // push use. Only a TRANSITION counts are needed here — the insert is idempotent, so re-saving an
     // already-won deal cannot double-count it.
     if is_won {
+        // PURCHASE = deal won (kanban t_1f2acf89): stop the contact's sales follow-ups, then the
+        // after-sale flows this event starts. Only on the not-won → won transition.
+        if !deal.is_won {
+            if let Some(cid) = updated.contact_id {
+                crate::automation::stop_rules::on_purchase(&state.db, tenant_id, cid, "deal won")
+                    .await;
+            }
+        }
         crate::products::record_deal_purchase_logged(&state.db, tenant_id, deal_id).await;
     }
 

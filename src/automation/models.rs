@@ -15,6 +15,8 @@ macro_rules! rule_columns {
     () => {
         "id, tenant_id, name, description, trigger_type, trigger_config, \
          action_type, action_config, COALESCE(is_active, true) AS is_active, \
+         automation_type, automation_group, COALESCE(counts_toward_cap, true) AS counts_toward_cap, \
+         sending_hours, preset_snapshot, stop_rules, \
          created_at, updated_at"
     };
 }
@@ -31,6 +33,14 @@ pub struct AutomationRule {
     pub action_type: String,
     pub action_config: serde_json::Value,
     pub is_active: bool,
+    /// One of the 12 master preset keys, or `own:<uuid>` for an account's own saved preset.
+    pub automation_type: Option<String>,
+    /// Hidden group that enforces the stop rules: sales | service | ongoing.
+    pub automation_group: Option<String>,
+    pub counts_toward_cap: bool,
+    pub sending_hours: Option<serde_json::Value>,
+    pub preset_snapshot: Option<serde_json::Value>,
+    pub stop_rules: Option<serde_json::Value>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -39,10 +49,17 @@ pub struct AutomationRule {
 pub struct CreateRuleRequest {
     pub name: String,
     pub description: Option<String>,
-    pub trigger_type: String,
-    pub trigger_config: serde_json::Value,
-    pub action_type: String,
-    pub action_config: serde_json::Value,
+    /// REQUIRED (kanban t_1f2acf89): an automation cannot be saved without a type.
+    pub automation_type: Option<String>,
+    pub trigger_type: Option<String>,
+    pub trigger_config: Option<serde_json::Value>,
+    pub action_type: Option<String>,
+    pub action_config: Option<serde_json::Value>,
+    /// Steps the caller edited (same shape as the preset's `steps`). Absent = the preset's own.
+    pub steps: Option<serde_json::Value>,
+    pub sending_hours: Option<serde_json::Value>,
+    pub counts_toward_cap: Option<bool>,
+    pub stop_rules: Option<serde_json::Value>,
     /// Drafts (kanban t_990c386e). `None` (the field omitted) keeps the historical behaviour — the
     /// column defaults to `true`, so an old caller still creates an ACTIVE rule. `Some(false)` is
     /// the console's "Save as draft": the rule exists, lists, edits and deletes, and the engine's
@@ -62,4 +79,10 @@ pub struct UpdateRuleRequest {
     /// so an existing caller does not break. `None` = "leave as is" (see the COALESCE in the UPDATE).
     #[serde(alias = "is_enabled")]
     pub is_active: Option<bool>,
+    pub automation_type: Option<String>,
+    pub counts_toward_cap: Option<bool>,
+    pub sending_hours: Option<serde_json::Value>,
+    pub stop_rules: Option<serde_json::Value>,
+    /// Turning a renewal reminder off needs this confirmation (some locations require it).
+    pub confirm_renewal_off: Option<bool>,
 }
