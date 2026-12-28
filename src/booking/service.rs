@@ -1013,8 +1013,8 @@ fn apply_limits(
 /// spread through the day instead of being the earliest three).
 fn opening_score(o: &Opening) -> u64 {
     let stamp = o.starts_at.timestamp().unsigned_abs();
-    let mut x = stamp.wrapping_mul(2_654_435_761).rotate_left(13)
-        ^ (stamp / 86_400).wrapping_mul(40_503);
+    let mut x =
+        stamp.wrapping_mul(2_654_435_761).rotate_left(13) ^ (stamp / 86_400).wrapping_mul(40_503);
     x ^= x >> 33;
     x = x.wrapping_mul(0xff51_afd7_ed55_8ccd);
     x ^ (x >> 33)
@@ -1515,7 +1515,8 @@ pub async fn quote(
     if let Some(cap) = AvailabilityLimits::of(cal).max_per_order {
         if items.len() as u32 > cap {
             return Err(BookingError::invalid(if cap == 1 {
-                "This booking takes one time only — remove the extra slots and try again.".to_string()
+                "This booking takes one time only — remove the extra slots and try again."
+                    .to_string()
             } else {
                 format!("This booking takes up to {cap} slots at a time.")
             }));
@@ -1659,7 +1660,8 @@ pub async fn create_order(
     if let Some(cap) = AvailabilityLimits::of(cal).max_per_order {
         if input.items.len() as u32 > cap {
             return Err(BookingError::invalid(if cap == 1 {
-                "This booking takes one time only — remove the extra slots and try again.".to_string()
+                "This booking takes one time only — remove the extra slots and try again."
+                    .to_string()
             } else {
                 format!("This booking takes up to {cap} slots at a time.")
             }));
