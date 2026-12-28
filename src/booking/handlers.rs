@@ -2652,11 +2652,42 @@ pub async fn public_payment_notice(
         order = %order_id, provider = %provider, status = %new_status, previous = %current_status,
         "booking payment notice recorded"
     );
+
+    // CARD 19 — MONEY IN CONFIRMS THE BOOKING (Done-when 3: "a successful payment marks it Paid and
+    // removes it from sale everywhere"). Recording the payment was all this arm did, so the order sat
+    // at `pending` and its booking stayed `held` on the 10-minute timer: ten minutes after paying, the
+    // hold expired and the PAID slot counted as free again (measured 2026-12-28: 50-way race, 4 spots,
+    // 4 winners; after two paid orders on one slot only one counted as occupied). Confirming here, in
+    // the same request that records the money, is what makes a paid slot permanent.
+    let mut confirmed = false;
+    let mut lost = false;
+    if new_status == "paid" {
+        match service::confirm_order(&pool, order_id, None, txn.clone()).await {
+            Ok(with_bookings) => {
+                confirmed = true;
+                let pool2 = pool.clone();
+                crate::tenant_context::spawn_scoped(async move {
+                    super::notify::on_confirmed(&pool2, with_bookings.order.id).await
+                });
+            }
+            Err(e) => {
+                // The hold had already expired AND someone else took the spot. The money arrived, so
+                // this is not a silent no-op: it is reported so the owner can refund or re-place.
+                lost = true;
+                tracing::warn!(
+                    order = %order_id, error = %e,
+                    "booking payment received but the slot was lost — refund or replace"
+                );
+            }
+        }
+    }
     Ok(Json(json!({
         "recorded": true,
         "order_id": order_id,
         "payment_status": new_status,
         "previous": current_status,
+        "confirmed": confirmed,
+        "slot_lost": lost,
     })))
 }
 
