@@ -13,6 +13,9 @@ pub enum BookingError {
     Invalid(String),
     #[error("{0}")]
     Conflict(String),
+    /// Card 19: this calendar is not enabled for the website that is embedding it.
+    #[error("{0}")]
+    Forbidden(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -26,6 +29,9 @@ impl BookingError {
     pub fn conflict(msg: impl Into<String>) -> Self {
         Self::Conflict(msg.into())
     }
+    pub fn forbidden(msg: impl Into<String>) -> Self {
+        Self::Forbidden(msg.into())
+    }
 }
 
 impl IntoResponse for BookingError {
@@ -34,6 +40,7 @@ impl IntoResponse for BookingError {
             Self::NotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
             Self::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, self.to_string()),
             Self::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
+            Self::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),
             Self::Db(sqlx::Error::Database(e)) if e.is_unique_violation() => {
                 (StatusCode::CONFLICT, "already exists".to_string())
             }

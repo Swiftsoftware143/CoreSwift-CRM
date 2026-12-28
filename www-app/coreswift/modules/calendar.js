@@ -1785,6 +1785,21 @@ function bkRulesPanel(cal) {
       // ONE PER POSITION, not one per calendar: four positions in the same issue are four products.
       '<label>Options per day, per position<input id="bkLimDay" type="number" min="1" placeholder="e.g. 1" value="' + escapeHtml(l.max_per_day || '') + '"><span class="muted" style="font-weight:400">One of EACH thing you sell per date — four positions can still show four tiles on the same day.</span></label>' +
       '<label>How far ahead (days)<input id="bkLimAhead" type="number" min="1" placeholder="e.g. 60" value="' + escapeHtml(l.max_advance_days || '') + '"></label>' +
+      // CARD 19: "Don't open before" — earlier days are not offered at all, judged in the calendar's zone.
+      '<label>Don\'t open before (optional)<input id="bkLimOpens" type="date" value="' + escapeHtml(l.not_before || '') + '"></label>' +
+      // CARD 19: "Look busy" — hides some OPEN times. It never claims a time is taken, and the same
+      // times hide on every load; you still see and book everything yourself.
+      '<label>Look busy<select id="bkLimBusy">' +
+        [['0', 'Show every open time'], ['25', 'Hide a few'], ['50', 'Hide about half'], ['75', 'Show only a few']]
+          .map(function (o) { return '<option value="' + o[0] + '"' + ((String(l.look_busy || 0) === o[0]) ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+      '</select><span class="muted" style="font-weight:400">Hidden times stay open for you to book. The page never says a time is taken, and never shows a count.</span></label>' +
+      // CARD 18/19: who sees the price is the owner's decision, enforced on the public payload.
+      '<label>Price on the booking page<select id="bkPriceMode">' +
+        [['shown', 'Shown on the page'], ['private', 'Sent privately after booking'], ['hidden', 'Never shown']]
+          .map(function (o) { return '<option value="' + o[0] + '"' + (((cal.settings && cal.settings.price_display) || 'shown') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+      '</select><span class="muted" style="font-weight:400">Applies to the booking page, its embeds and the quote.</span></label>' +
+      // CARD 19: the websites allowed to show this calendar. One per line. Empty = any website.
+      '<label>Websites allowed to show this calendar (optional)<textarea id="bkEmbedDomains" rows="2" placeholder="one per line, e.g. xridedrivers.com">' + escapeHtml(((cal.settings && cal.settings.embed_domains) || []).join('\n')) + '</textarea><span class="muted" style="font-weight:400">One address per line. Empty allows any website. Your own page and a direct link always work.</span></label>' +
     '</div>' +
     '<button class="btn btn-primary" onclick="bkSaveRules()">Save</button> ' +
     '<button class="btn btn-secondary" onclick="bkLoadBuyerPreview()">Preview as buyer</button>' +
@@ -1837,13 +1852,19 @@ async function bkSaveRules() {
   var limits = {
     max_options: num('bkLimTotal'),
     max_per_day: num('bkLimDay'),
-    max_advance_days: num('bkLimAhead')
+    max_advance_days: num('bkLimAhead'),
+    not_before: ((document.getElementById('bkLimOpens') || {}).value || '').trim() || null,
+    look_busy: parseInt(((document.getElementById('bkLimBusy') || {}).value || '0'), 10) || 0
   };
+  var priceMode = ((document.getElementById('bkPriceMode') || {}).value || 'shown');
+  var domains = (((document.getElementById('bkEmbedDomains') || {}).value || '')
+    .split(/[\s,]+/).map(function (d) { return d.trim().toLowerCase(); }).filter(Boolean));
   try {
-    await bkCall('PATCH', '/calendars/' + BK.current, { settings: { limits: limits } });
+    await bkCall('PATCH', '/calendars/' + BK.current, { settings: {
+      limits: limits, price_display: priceMode, embed_domains: domains } });
     await bkOpenDetail(BK.current, true);
     bkRender();
-    bkFlash('Saved — buyers see that many options.');
+    bkFlash('Saved — the booking page follows these rules.');
   } catch (e) { bkFlash(e.message, false); }
 }
 function bkBack() { BK.current = null; BK.detail = null; bkRender(); }

@@ -1357,16 +1357,138 @@ async fn calendar_for_public_link(
     headers: &axum::http::HeaderMap,
 ) -> Result<Calendar> {
     let explicit = q.w.as_deref().map(str::trim).filter(|w| !w.is_empty());
-    if let Some(ws) = explicit {
-        return service::calendar_by_slug(conn, slug, Some(ws)).await;
-    }
-    let door = workspace_of(headers, q);
-    match service::calendar_by_slug(conn, slug, door.as_deref()).await {
-        Ok(cal) => Ok(cal),
-        Err(BookingError::NotFound(_)) if door.is_some() => {
-            service::calendar_by_slug(conn, slug, None).await
+    let cal = if let Some(ws) = explicit {
+        service::calendar_by_slug(conn, slug, Some(ws)).await?
+    } else {
+        let door = workspace_of(headers, q);
+        match service::calendar_by_slug(conn, slug, door.as_deref()).await {
+            Ok(cal) => cal,
+            Err(BookingError::NotFound(_)) if door.is_some() => {
+                service::calendar_by_slug(conn, slug, None).await?
+            }
+            Err(e) => return Err(e),
         }
-        Err(e) => Err(e),
+    };
+    // CARD 19 — THE EMBED DOMAIN ALLOW-LIST. `settings.embed_domains` lists the websites an owner
+    // has allowed to show this calendar. Unset or empty means every calendar that exists today and
+    // behaves exactly as it does now. When the list is set, a page on another site is refused; a
+    // direct visit to the booking page (no Referer, or our own host) always works, so the owner's
+    // own link is never what breaks.
+    if !embed_host_allowed(&cal, headers) {
+        return Err(BookingError::forbidden(
+            "this calendar is not enabled for that website",
+        ));
+    }
+    Ok(cal)
+}
+
+/// The hostnames allowed to embed this calendar (`settings.embed_domains`). `None` = unrestricted.
+pub fn embed_domains_of(cal: &Calendar) -> Vec<String> {
+    cal.settings
+        .get("embed_domains")
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| {
+                    let s = s.trim().to_ascii_lowercase();
+                    let s = s.split("//").last().unwrap_or(&s).to_string();
+                    s.split('/').next().unwrap_or("").to_string()
+                })
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+fn host_of(url_like: &str) -> Option<String> {
+    url::Url::parse(url_like)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+}
+
+fn embed_host_allowed(cal: &Calendar, headers: &axum::http::HeaderMap) -> bool {
+    let allowed = embed_domains_of(cal);
+    if allowed.is_empty() {
+        return true;
+    }
+    let Some(referer) = headers
+        .get(axum::http::header::REFERER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return true; // typed link, or a client that sends no referrer: the owner's own page
+    };
+    let Some(from) = host_of(referer) else {
+        return true;
+    };
+    // Our own host (the booking page itself, the console preview) is always allowed.
+    let own = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(host_of_fallback)
+        .unwrap_or_default();
+    if !own.is_empty() && from == own {
+        return true;
+    }
+    allowed
+        .iter()
+        .any(|d| from == *d || from.ends_with(&format!(".{d}")))
+}
+
+fn host_of_fallback(host: &str) -> Option<String> {
+    let h = host.trim().to_ascii_lowercase();
+    let h = h.split(':').next().unwrap_or("").to_string();
+    if h.is_empty() {
+        None
+    } else {
+        Some(h)
+    }
+}
+
+/// CARD 19 — WHO SEES THE PRICE. `settings.price_display` is the owner's own choice per calendar:
+/// "shown" (the default, and what every calendar does today), "private" (no price on the page — the
+/// customer is told privately after booking) or "hidden". The setting is enforced on the PUBLIC
+/// payloads, not in the page script: a price that only the browser hides is still published.
+pub fn price_display_of(cal: &Calendar) -> &'static str {
+    match cal
+        .settings
+        .get("price_display")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("private") => "private",
+        Some("hidden") => "hidden",
+        _ => "shown",
+    }
+}
+
+/// Remove every money field from a public payload. Walks the whole value so a price cannot survive
+/// in a nested bundle, a variant or a quote line.
+pub fn strip_prices(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(map) => {
+            for key in [
+                "price_cents",
+                "compare_at_price_cents",
+                "unit_price_cents",
+                "subtotal_cents",
+                "total_cents",
+                "amount_cents",
+                "price",
+            ] {
+                map.remove(key);
+            }
+            for (_, child) in map.iter_mut() {
+                strip_prices(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items.iter_mut() {
+                strip_prices(child);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1444,15 +1566,27 @@ pub async fn public_calendar(
         bc.hour_rules,
         bc.open_slots,
     );
-    Ok(Json(json!({
+    let price_display = price_display_of(&cal);
+    let mut body = json!({
         "calendar": { "name": cal.name, "slug": cal.slug, "kind": cal.kind, "timezone": cal.timezone,
                       "currency": cal.currency, "hold_minutes": cal.hold_minutes, "settings": cal.settings },
         "payment": payment_calendar,
         "resources": resource_json,
         "bundles": bundles,
         "branding": branding,
+        "price_display": price_display,
         "readiness": { "bookable": bookable_now, "needs": readiness_needs },
-    })))
+    });
+    // CARD 19: the owner decided the price is not public — take the money out of the payload itself.
+    if price_display != "shown" {
+        strip_prices(&mut body);
+    }
+    if let Some(cal_obj) = body.get_mut("calendar").and_then(|c| c.as_object_mut()) {
+        if let Some(settings) = cal_obj.get_mut("settings").and_then(|s| s.as_object_mut()) {
+            settings.insert("price_display".into(), json!(price_display));
+        }
+    }
+    Ok(Json(body))
 }
 
 /// `GET /api/public/booking/c/:slug/limits` — what this page is showing, and why.
@@ -1499,13 +1633,19 @@ pub async fn public_availability(
     let sync = crate::calendar_sync::sync_state(&pool, cal.tenant_id, cal.id).await?;
     let synced = sync.synced;
     let reason = sync.reason.clone();
-    Ok(Json(json!({
+    let price_display = price_display_of(&cal);
+    let mut body = json!({
         "availability": openings,
         // the one boolean a caller gates on, lifted to the top level so it cannot be missed
         "synced": synced,
         "warning": reason,
         "sync": sync,
-    })))
+        "price_display": price_display,
+    });
+    if price_display != "shown" {
+        strip_prices(&mut body);
+    }
+    Ok(Json(body))
 }
 
 pub async fn public_quote(

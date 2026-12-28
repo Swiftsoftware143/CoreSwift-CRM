@@ -898,6 +898,12 @@ pub struct AvailabilityLimits {
     pub max_options: Option<u32>,
     pub max_per_day: Option<u32>,
     pub max_advance_days: Option<i64>,
+    /// The first day a visitor may book, as a local date in the calendar's own zone (`not_before`).
+    /// Card 19: "Don't open before". Days earlier than this are not offered at all.
+    pub not_before: Option<NaiveDate>,
+    /// Card 19: "Look busy" — the share of OPEN times hidden from the public page (0-75). It only
+    /// HIDES times: nothing is ever reported as taken, and the same times hide on every load.
+    pub look_busy: Option<u32>,
 }
 
 impl AvailabilityLimits {
@@ -908,6 +914,13 @@ impl AvailabilityLimits {
             max_options: num("max_options").map(|v| v as u32).filter(|v| *v > 0),
             max_per_day: num("max_per_day").map(|v| v as u32).filter(|v| *v > 0),
             max_advance_days: num("max_advance_days").map(|v| v as i64).filter(|v| *v > 0),
+            not_before: l
+                .and_then(|v| v.get("not_before"))
+                .and_then(|v| v.as_str())
+                .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok()),
+            look_busy: num("look_busy")
+                .map(|v| (v as u32).min(75))
+                .filter(|v| *v > 0),
         }
     }
 }
@@ -922,6 +935,11 @@ fn apply_limits(
     if let Some(days) = limits.max_advance_days {
         let horizon = Utc::now() + Duration::days(days);
         out.retain(|o| o.starts_at <= horizon);
+    }
+    // "DON'T OPEN BEFORE" (Card 19): the local date in the calendar's own zone decides, so a day
+    // that is still open in the owner's time zone is not cut by a UTC date boundary.
+    if let Some(day) = limits.not_before {
+        out.retain(|o| o.starts_at.with_timezone(&tz).date_naive() >= day);
     }
     // PER POSITION PER DAY, not per calendar per day (ZaarHub, 2026-11-23). A newsletter sells four
     // positions in the SAME issue: Email TOP, MIDDLE, FOOTER and a sponsored post, all on one date.
@@ -962,6 +980,41 @@ fn apply_limits(
         kept.push(o);
     }
     kept
+}
+
+/// "LOOK BUSY" (Card 19): hide some OPEN times from the public page.
+///
+/// It hides, it never lies: a hidden time stays open and bookable, nothing is marked taken, and no
+/// count is shown. The choice is a pure function of the instant itself, so a refresh hides exactly
+/// the same times. Openings that are already taken (`remaining <= 0`) pass through untouched — an
+/// ad grid still reads as "Booked". At least one open time always survives.
+fn hide_some_open(out: Vec<Opening>, pct: u32, tz: chrono_tz::Tz) -> Vec<Opening> {
+    if pct == 0 || out.iter().filter(|o| o.remaining > 0).count() < 2 {
+        return out;
+    }
+    let kept: Vec<Opening> = out
+        .iter()
+        .filter(|o| {
+            if o.remaining <= 0 {
+                return true;
+            }
+            let stamp = o.starts_at.with_timezone(&tz).timestamp().unsigned_abs();
+            let mixed = stamp.wrapping_mul(2_654_435_761).rotate_left(13)
+                ^ (stamp / 86_400).wrapping_mul(40_503);
+            (mixed % 100) >= pct as u64
+        })
+        .cloned()
+        .collect();
+    if kept.iter().any(|o| o.remaining > 0) {
+        return kept;
+    }
+    // Never a falsely empty page: restore the earliest open time.
+    let mut restored = kept;
+    if let Some(first) = out.iter().find(|o| o.remaining > 0).cloned() {
+        restored.push(first);
+        restored.sort_by_key(|o| o.starts_at);
+    }
+    restored
 }
 
 /// The widest window the availability builder accepts, as a date range from today. Callers that want
@@ -1217,7 +1270,11 @@ pub async fn availability(
         }
     }
     if enforce_limits {
-        out = apply_limits(out, AvailabilityLimits::of(cal), tz);
+        let limits = AvailabilityLimits::of(cal);
+        out = apply_limits(out, limits, tz);
+        if let Some(pct) = limits.look_busy {
+            out = hide_some_open(out, pct, tz);
+        }
     }
     Ok(out)
 }
