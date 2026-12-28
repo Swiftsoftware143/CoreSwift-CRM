@@ -135,7 +135,7 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         let st = st.clone();
         Box::pin(async move {
             let path = match args.get("include_disabled").and_then(Value::as_bool) {
-                Some(true) => "tracked-links/catalog?include_disabled=1".to_string(),
+                Some(true) => "tracked-links/catalog?include_disabled=true".to_string(),
                 _ => "tracked-links/catalog".to_string(),
             };
             forward_get(&st, &ctx, &path).await
