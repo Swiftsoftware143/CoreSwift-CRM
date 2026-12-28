@@ -521,11 +521,11 @@ async function cmEditStep(stepId) {
   CM_EDIT = { stepId: stepId, links: [], status: null, rules: null, selected: null, savedRange: null };
   showModal('Edit step — ' + fh(s.template_name || ''),
     '<div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">' +
-      '<div style="flex:1 1 420px;min-width:300px">' +
+      '<div style="flex:1 1 300px;min-width:0">' +
         '<div class="form-group"><label>Send as</label>' +
           '<select id="csChannel"><option value="email"' + (isSms ? '' : ' selected') + '>Email</option>' +
           '<option value="sms"' + (isSms ? ' selected' : '') + '>Text message (SMS)</option></select>' +
-          '<div class="form-hint">A text sends the body to the contact\'s phone number; the subject is not used. A text sends the campaign name followed by its short link.</div></div>' +
+          '<div class="form-hint">A text sends the body to the contact\'s phone number; the subject is not used. A text carries the campaign name followed by its short link.</div></div>' +
         '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input type="text" id="csPurpose" value="' + escapeHtml(s.purpose || '') + '"></div>' +
         '<div class="form-group"><label>Subject (email only)</label><input type="text" id="csSubject" value="' + escapeHtml(s.subject || '') + '"></div>' +
         '<div class="form-group"><label>Body — the email itself, or the text message</label>' +
@@ -539,7 +539,7 @@ async function cmEditStep(stepId) {
           '<div class="form-hint">Paste the copy here. {{first_name}} becomes the person\'s first name and {{demo_link}} becomes your booking link — both are filled in when the mail goes out. An empty body sends nothing: the sequence stops at that step instead of mailing a blank.</div></div>' +
         '<div class="form-group"><label>Delay (days)</label><input type="number" id="csDelay" value="' + (s.delay_days || 0) + '"></div>' +
       '</div>' +
-      '<div id="cmLinkPanel" data-ops="cm-link-panel" aria-live="polite" style="display:none;flex:0 0 290px;min-width:250px;border:1px solid var(--border-color,#2c3344);border-radius:8px;padding:12px"></div>' +
+      '<div id="cmLinkPanel" data-ops="cm-link-panel" aria-live="polite" style="display:none;flex:0 0 255px;min-width:220px;border:1px solid var(--border-color,#2c3344);border-radius:8px;padding:12px;box-sizing:border-box"></div>' +
     '</div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="cmSaveStep(\'' + stepId + '\')">Save</button>', true);
