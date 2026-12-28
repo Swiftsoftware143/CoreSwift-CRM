@@ -287,7 +287,10 @@ pub struct EnrollContactRequest {
     pub entity_id: Uuid,
 }
 
+/// `deny_unknown_fields` so a field this door cannot write is refused by name,
+/// never answered 200 and silently dropped (same rule as the campaign and step PATCH bodies).
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateEnrollmentRequest {
     pub status: Option<String>,
 }

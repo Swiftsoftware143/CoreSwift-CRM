@@ -1192,6 +1192,11 @@ async fn forward_with(
     let payload: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
     if (200..300).contains(&status) {
         Ok(json!({ "status": status, "body": payload }))
+    } else if status == 404 || status == 410 {
+        // The door's own rule (see `app_error_to_tool`): a row the caller's workspace cannot
+        // reach is `not_found`, never `invalid`. The request was well formed; the row is not
+        // theirs — so a foreign write reads the same as a missing one, and nothing leaks.
+        Err(ToolError::NotFound)
     } else {
         Err(ToolError::Invalid(format!(
             "the app answered {status}: {payload}"
