@@ -1,6 +1,7 @@
 pub mod handlers;
 pub mod models;
 pub mod rewrite;
+pub mod system_tags;
 pub mod token;
 
 use crate::AppState;
@@ -11,8 +12,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/", axum::routing::get(handlers::list_tracked_links))
         .route("/", axum::routing::post(handlers::create_tracked_link))
         // The link-type catalogue the editor's picker reads (before /:id so the literal wins).
-        .route("/catalog", axum::routing::get(handlers::link_catalog))
-        // Switch a link type on or off in the picker (the Link types settings card).
+        .route(
+            "/catalog",
+            axum::routing::get(handlers::link_catalog).post(handlers::create_link_category),
+        )
+        // Edit a link type in the picker (the Link types settings card) — the tenant's own row.
         .route(
             "/catalog/:slug",
             axum::routing::patch(handlers::set_link_category),

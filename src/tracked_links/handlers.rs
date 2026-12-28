@@ -104,7 +104,23 @@ struct CategoryRow {
     completion_tag_name: Option<String>,
     completion_after_clicks: i32,
     is_enabled: bool,
+    is_system: bool,
     sort_order: i32,
+}
+
+impl CategoryRow {
+    fn to_json(&self) -> serde_json::Value {
+        json!({
+            "slug": self.slug,
+            "label": self.label,
+            "click_tag_name": self.click_tag_name,
+            "completion_tag_name": self.completion_tag_name,
+            "completion_after_clicks": self.completion_after_clicks,
+            "is_enabled": self.is_enabled,
+            "is_system": self.is_system,
+            "sort_order": self.sort_order,
+        })
+    }
 }
 
 /// Legacy kinds map onto a launch category; any other slug is passed through lower-cased and
@@ -120,12 +136,15 @@ fn normalize_category(raw: &str) -> String {
     }
 }
 
-async fn load_category(s: &AppState, slug: &str) -> Result<CategoryRow, AppError> {
+/// The TENANT's own copy of a link type — never the global template (migration 332). One
+/// workspace switching a type on/off or renaming its default tag never changes another's.
+async fn load_category(s: &AppState, tenant_id: Uuid, slug: &str) -> Result<CategoryRow, AppError> {
     let row: Option<CategoryRow> = sqlx::query_as(
         "SELECT slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
-                is_enabled, sort_order \
-           FROM link_categories WHERE slug = $1 AND is_enabled = true",
+                is_enabled, is_system, sort_order \
+           FROM tenant_link_categories WHERE tenant_id = $1 AND slug = $2 AND is_enabled = true",
     )
+    .bind(tenant_id)
     .bind(slug)
     .fetch_optional(&s.db)
     .await?;
@@ -136,7 +155,9 @@ async fn load_category(s: &AppState, slug: &str) -> Result<CategoryRow, AppError
     })
 }
 
-/// Find-or-create the workspace's tag with this name (the category default), returning its id.
+/// Find-or-create the workspace's tag with this name (a category's product default), returning
+/// its id. Minted `is_system = true` on insert; an existing tag — system or not — keeps whatever
+/// it already was, only reactivated.
 async fn ensure_tag(
     s: &AppState,
     tenant_id: Uuid,
@@ -148,7 +169,8 @@ async fn ensure_tag(
         return Err(AppError::Validation("Tag name is empty".into()));
     }
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO tags (id, tenant_id, name, color, is_active) VALUES ($1, $2, $3, $4, true) \
+        "INSERT INTO tags (id, tenant_id, name, color, is_active, is_system) \
+         VALUES ($1, $2, $3, $4, true, true) \
          ON CONFLICT (tenant_id, name) DO UPDATE SET is_active = true RETURNING id",
     )
     .bind(Uuid::new_v4())
@@ -158,6 +180,69 @@ async fn ensure_tag(
     .fetch_one(&s.db)
     .await?;
     Ok(id)
+}
+
+/// Find-or-create a tag by name for the tenant, deduped by the shared normalisation key (§4 /
+/// [`crate::security::tag_name::key`]) so a type-ahead field, a link's `tag_names`, or a renamed
+/// catalogue default never mints a second near-duplicate spelling. The caller named this tag
+/// themselves, so a freshly minted one is NOT a system tag.
+async fn ensure_named_tag(s: &AppState, tenant_id: Uuid, raw_name: &str) -> Result<Uuid, AppError> {
+    let name = crate::security::tag_name::normalize_or_validation(raw_name)?;
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(&name)
+    .fetch_optional(&s.db)
+    .await?
+    {
+        return Ok(id);
+    }
+    let key = crate::security::tag_name::key(&name);
+    let pairs: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM tags WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_all(&s.db)
+            .await?;
+    if let Some((id, _)) = pairs
+        .into_iter()
+        .find(|(_, n)| crate::security::tag_name::key(n) == key)
+    {
+        return Ok(id);
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tags (id, tenant_id, name, is_system) VALUES ($1, $2, $3, false) \
+         ON CONFLICT (tenant_id, name) DO UPDATE SET updated_at = now() RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(&name)
+    .fetch_one(&s.db)
+    .await?;
+    Ok(id)
+}
+
+/// The `interest-<topic>` tag name for a `preference` link (§3): the topic lowercased with
+/// spaces/underscores collapsed to `-`, capped so the name (with the `interest-` prefix) fits
+/// `tags.name varchar(100)`. `None` when the topic normalises to nothing.
+fn preference_tag_name(topic: &str) -> Option<String> {
+    const PREFIX: &str = "interest-";
+    let slug = crate::security::tag_name::key(topic);
+    if slug.is_empty() {
+        return None;
+    }
+    let max_topic_chars =
+        crate::security::tag_name::MAX_TAG_NAME_CHARS.saturating_sub(PREFIX.len());
+    let capped: String = slug
+        .chars()
+        .take(max_topic_chars)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string();
+    if capped.is_empty() {
+        return None;
+    }
+    Some(format!("{PREFIX}{capped}"))
 }
 
 async fn validate_one_tag(s: &AppState, tenant_id: Uuid, id: Uuid) -> Result<Uuid, AppError> {
@@ -226,16 +311,41 @@ pub async fn create_tracked_link(
         .or_else(|| r.link_kind.as_deref())
         .unwrap_or("custom");
     let category_slug = normalize_category(raw_cat);
-    let cat = load_category(&s, &category_slug).await?;
+    let cat = load_category(&s, tenant_id, &category_slug).await?;
 
-    let explicit_tags = r.tag_ids.is_some() || r.tag_id.is_some();
-    let tags = if explicit_tags {
+    // §3: `tag_names` (found-or-created) and, for `preference`, the `interest-<topic>` tag both
+    // MERGE onto the explicit `tag_ids`/`tag_id` set; any of the three present means "the caller
+    // named tags", so the category's default click tag does not also pre-fill.
+    let topic_tag_name = if category_slug == "preference" {
+        r.topic.as_deref().and_then(preference_tag_name)
+    } else {
+        None
+    };
+    let has_tag_names = r.tag_names.as_ref().is_some_and(|v| !v.is_empty());
+    let explicit_tags =
+        r.tag_ids.is_some() || r.tag_id.is_some() || has_tag_names || topic_tag_name.is_some();
+    let mut tags = if explicit_tags {
         valid_tags(&s, tenant_id, &requested_tags(&r)).await?
     } else if let Some(name) = cat.click_tag_name.as_deref() {
         vec![ensure_tag(&s, tenant_id, name, "#2563EB").await?]
     } else {
         Vec::new()
     };
+    let mut tag_seen: std::collections::HashSet<Uuid> = tags.iter().copied().collect();
+    if let Some(names) = r.tag_names.as_deref() {
+        for raw in names {
+            let id = ensure_named_tag(&s, tenant_id, raw).await?;
+            if tag_seen.insert(id) {
+                tags.push(id);
+            }
+        }
+    }
+    if let Some(name) = topic_tag_name {
+        let id = ensure_named_tag(&s, tenant_id, &name).await?;
+        if tag_seen.insert(id) {
+            tags.push(id);
+        }
+    }
 
     let completion_tag_id = match r.completion_tag_id.as_deref() {
         Some(v) if is_clear_choice(v) => None,
@@ -361,33 +471,29 @@ pub async fn create_tracked_link(
 
 // ── GET /api/tracked-links/catalog ──────────────────────────────────────────────────────────────
 
-/// The link-type picker's source of truth: the launch categories, their default click tag and
-/// completion tag. Workspace-agnostic (the catalogue is global; the tags are ensured on demand).
+/// The link-type picker's source of truth: THIS workspace's own catalogue (migration 332). Seeds
+/// the tenant on the spot (`ensure_for_tenant`) so an account that somehow has no rows yet still
+/// sees the launch set instead of an empty picker.
 pub async fn link_catalog(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
     Query(q): Query<CatalogQuery>,
 ) -> ApiResult<impl IntoResponse> {
-    let _ = tenant_of(&c)?;
+    let tenant_id = tenant_of(&c)?;
+    crate::tracked_links::system_tags::ensure_for_tenant(&s.db, tenant_id).await?;
     let include_disabled = q.include_disabled.unwrap_or(false);
     let rows: Vec<CategoryRow> = sqlx::query_as(
         "SELECT slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
-                is_enabled, sort_order \
-           FROM link_categories WHERE (is_enabled = true OR $1) ORDER BY sort_order, label",
+                is_enabled, is_system, sort_order \
+           FROM tenant_link_categories WHERE tenant_id = $1 AND (is_enabled = true OR $2) \
+           ORDER BY sort_order, label",
     )
+    .bind(tenant_id)
     .bind(include_disabled)
     .fetch_all(&s.db)
     .await?;
     Ok(Json(json!({
-        "categories": rows.iter().map(|c| json!({
-            "slug": c.slug,
-            "label": c.label,
-            "click_tag_name": c.click_tag_name,
-            "completion_tag_name": c.completion_tag_name,
-            "completion_after_clicks": c.completion_after_clicks,
-            "is_enabled": c.is_enabled,
-            "sort_order": c.sort_order,
-        })).collect::<Vec<_>>()
+        "categories": rows.iter().map(CategoryRow::to_json).collect::<Vec<_>>()
     })))
 }
 
@@ -399,45 +505,255 @@ pub struct CatalogQuery {
     pub include_disabled: Option<bool>,
 }
 
-// ── PATCH /api/tracked-links/catalog/:slug — switch a link type on or off ────────────────────────
+// ── PATCH /api/tracked-links/catalog/:slug — edit the TENANT's own link type ───────────────────
 
-#[derive(Debug, serde::Deserialize)]
-pub struct LinkCategoryToggle {
-    pub is_enabled: bool,
+/// What the Link types card asked to change. Every field is optional: absent = leave it alone;
+/// `click_tag_name`/`completion_tag_name` of `""` clears it (counts clicks, tags nobody).
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct LinkCategoryPatch {
+    #[serde(default)]
+    pub is_enabled: Option<bool>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub click_tag_name: Option<String>,
+    #[serde(default)]
+    pub completion_tag_name: Option<String>,
+    #[serde(default)]
+    pub completion_after_clicks: Option<i32>,
 }
 
-/// Switch a link type in the picker. The catalogue is the PRODUCT's vocabulary (shared by every
-/// workspace, like the launch eight), so switching a type ON makes it available in the link-type
-/// dropdown everywhere and OFF hides it again. Links already carrying that category keep working.
+/// Edit this workspace's own link type (migration 332). Never writes the global template
+/// (`link_categories`) — only the caller's `tenant_link_categories` row, so one workspace renaming
+/// a default tag or switching a type off can never affect another workspace.
 pub async fn set_link_category(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
     Path(slug): Path<String>,
-    Json(r): Json<LinkCategoryToggle>,
+    Json(r): Json<LinkCategoryPatch>,
 ) -> ApiResult<impl IntoResponse> {
-    let _ = tenant_of(&c)?;
+    let tenant_id = tenant_of(&c)?;
     let slug = normalize_category(&slug);
-    let row: Option<CategoryRow> = sqlx::query_as(
-        "UPDATE link_categories SET is_enabled = $2 WHERE slug = $1 \
-         RETURNING slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
-                   is_enabled, sort_order",
+
+    crate::tracked_links::system_tags::ensure_for_tenant(&s.db, tenant_id).await?;
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tenant_link_categories WHERE tenant_id = $1 AND slug = $2",
     )
+    .bind(tenant_id)
     .bind(&slug)
-    .bind(r.is_enabled)
     .fetch_optional(&s.db)
     .await?;
-    let row = row.ok_or_else(|| AppError::NotFound(format!("Unknown link type '{slug}'")))?;
-    Ok(Json(json!({
-        "category": {
-            "slug": row.slug,
-            "label": row.label,
-            "click_tag_name": row.click_tag_name,
-            "completion_tag_name": row.completion_tag_name,
-            "completion_after_clicks": row.completion_after_clicks,
-            "is_enabled": row.is_enabled,
-            "sort_order": row.sort_order,
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!("Unknown link type '{slug}'")));
+    }
+
+    if let Some(v) = r.is_enabled {
+        sqlx::query(
+            "UPDATE tenant_link_categories SET is_enabled = $1 WHERE tenant_id = $2 AND slug = $3",
+        )
+        .bind(v)
+        .bind(tenant_id)
+        .bind(&slug)
+        .execute(&s.db)
+        .await?;
+    }
+    if let Some(raw) = r.label.as_deref() {
+        let label = crate::security::tag_name::normalize_capped(raw, 120, "label")
+            .map_err(AppError::Validation)?;
+        sqlx::query(
+            "UPDATE tenant_link_categories SET label = $1 WHERE tenant_id = $2 AND slug = $3",
+        )
+        .bind(&label)
+        .bind(tenant_id)
+        .bind(&slug)
+        .execute(&s.db)
+        .await?;
+    }
+    let mut click_tag_id: Option<Uuid> = None;
+    if let Some(raw) = r.click_tag_name.as_deref() {
+        if raw.trim().is_empty() {
+            sqlx::query(
+                "UPDATE tenant_link_categories SET click_tag_name = NULL WHERE tenant_id = $1 AND slug = $2",
+            )
+            .bind(tenant_id)
+            .bind(&slug)
+            .execute(&s.db)
+            .await?;
+        } else {
+            let name = crate::security::tag_name::normalize_or_validation(raw)?;
+            let id = ensure_named_tag(&s, tenant_id, &name).await?;
+            sqlx::query(
+                "UPDATE tenant_link_categories SET click_tag_name = $1 WHERE tenant_id = $2 AND slug = $3",
+            )
+            .bind(&name)
+            .bind(tenant_id)
+            .bind(&slug)
+            .execute(&s.db)
+            .await?;
+            click_tag_id = Some(id);
         }
-    })))
+    }
+    let mut completion_tag_id: Option<Uuid> = None;
+    if let Some(raw) = r.completion_tag_name.as_deref() {
+        if raw.trim().is_empty() {
+            sqlx::query(
+                "UPDATE tenant_link_categories SET completion_tag_name = NULL, completion_after_clicks = 0 \
+                  WHERE tenant_id = $1 AND slug = $2",
+            )
+            .bind(tenant_id)
+            .bind(&slug)
+            .execute(&s.db)
+            .await?;
+        } else {
+            let name = crate::security::tag_name::normalize_or_validation(raw)?;
+            let id = ensure_named_tag(&s, tenant_id, &name).await?;
+            sqlx::query(
+                "UPDATE tenant_link_categories SET completion_tag_name = $1 WHERE tenant_id = $2 AND slug = $3",
+            )
+            .bind(&name)
+            .bind(tenant_id)
+            .bind(&slug)
+            .execute(&s.db)
+            .await?;
+            completion_tag_id = Some(id);
+        }
+    }
+    if let Some(v) = r.completion_after_clicks {
+        sqlx::query(
+            "UPDATE tenant_link_categories SET completion_after_clicks = $1 WHERE tenant_id = $2 AND slug = $3",
+        )
+        .bind(v.clamp(0, 100))
+        .bind(tenant_id)
+        .bind(&slug)
+        .execute(&s.db)
+        .await?;
+    }
+
+    let row: CategoryRow = sqlx::query_as(
+        "SELECT slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
+                is_enabled, is_system, sort_order \
+           FROM tenant_link_categories WHERE tenant_id = $1 AND slug = $2",
+    )
+    .bind(tenant_id)
+    .bind(&slug)
+    .fetch_one(&s.db)
+    .await?;
+
+    let mut category = row.to_json();
+    if let Some(id) = click_tag_id {
+        category["click_tag_id"] = json!(id);
+    }
+    if let Some(id) = completion_tag_id {
+        category["completion_tag_id"] = json!(id);
+    }
+    Ok(Json(json!({"category": category})))
+}
+
+// ── POST /api/tracked-links/catalog — add a tenant's own custom link type ──────────────────────
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CreateLinkCategoryRequest {
+    pub label: String,
+    #[serde(default)]
+    pub click_tag_name: Option<String>,
+    #[serde(default)]
+    pub slug: Option<String>,
+}
+
+/// `label` normalised to a slug: lowercase, non-alphanumeric runs collapsed to `-`, capped to 40
+/// characters. Reuses the tag dedupe key's collapsing rule — it is the same "one separator" shape.
+fn slugify_label(label: &str) -> String {
+    crate::security::tag_name::key(label)
+        .chars()
+        .take(40)
+        .collect()
+}
+
+/// A workspace's own custom link type (migration 332, `is_system = false`). The slug defaults to
+/// a normalised form of the label; an existing slug on this tenant is a 409, not a silent merge —
+/// two different custom types should not collide under one slug.
+pub async fn create_link_category(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(r): Json<CreateLinkCategoryRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = tenant_of(&c)?;
+    let label = crate::security::tag_name::normalize_capped(&r.label, 120, "label")
+        .map_err(AppError::Validation)?;
+    let slug = match r.slug.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+        Some(raw) => normalize_category(raw),
+        None => slugify_label(&label),
+    };
+    if slug.is_empty() {
+        return Err(AppError::Validation(
+            "Could not derive a link-type slug from that label — name it differently".into(),
+        ));
+    }
+
+    crate::tracked_links::system_tags::ensure_for_tenant(&s.db, tenant_id).await?;
+    let taken: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM tenant_link_categories WHERE tenant_id = $1 AND slug = $2",
+    )
+    .bind(tenant_id)
+    .bind(&slug)
+    .fetch_optional(&s.db)
+    .await?;
+    if taken.is_some() {
+        return Err(AppError::Duplicate(format!(
+            "A link type with the slug '{slug}' already exists on this account."
+        )));
+    }
+
+    let click_tag_id = match r
+        .click_tag_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        Some(raw) => Some(ensure_named_tag(&s, tenant_id, raw).await?),
+        None => None,
+    };
+    let click_tag_name = match r.click_tag_name.as_deref().map(str::trim) {
+        Some(v) if !v.is_empty() => Some(crate::security::tag_name::normalize_or_validation(v)?),
+        _ => None,
+    };
+
+    let max_sort: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(sort_order), 0) FROM tenant_link_categories WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_one(&s.db)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO tenant_link_categories \
+            (id, tenant_id, slug, label, click_tag_name, is_enabled, is_system, sort_order) \
+         VALUES ($1, $2, $3, $4, $5, true, false, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(&slug)
+    .bind(&label)
+    .bind(&click_tag_name)
+    .bind(max_sort + 10)
+    .execute(&s.db)
+    .await?;
+
+    let row: CategoryRow = sqlx::query_as(
+        "SELECT slug, label, click_tag_name, completion_tag_name, completion_after_clicks, \
+                is_enabled, is_system, sort_order \
+           FROM tenant_link_categories WHERE tenant_id = $1 AND slug = $2",
+    )
+    .bind(tenant_id)
+    .bind(&slug)
+    .fetch_one(&s.db)
+    .await?;
+
+    let mut category = row.to_json();
+    if let Some(id) = click_tag_id {
+        category["click_tag_id"] = json!(id);
+    }
+    Ok((StatusCode::CREATED, Json(json!({"category": category}))))
 }
 
 // ── GET /api/tracked-links ───────────────────────────────────────────────────────────────────────
@@ -692,15 +1008,15 @@ pub async fn update_tracked_link(
     Json(r): Json<UpdateTrackedLinkRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = tenant_of(&c)?;
-    let exists: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM tracked_links WHERE id=$1 AND tenant_id=$2")
+    let current_category: Option<String> =
+        sqlx::query_scalar("SELECT category FROM tracked_links WHERE id=$1 AND tenant_id=$2")
             .bind(id)
             .bind(tenant_id)
             .fetch_optional(&s.db)
             .await?;
-    if exists.is_none() {
+    let Some(current_category) = current_category else {
         return Err(AppError::NotFound(format!("Tracked link {id} not found")));
-    }
+    };
 
     let destination = match r.target_url.as_deref() {
         Some(raw) => Some(validate_destination(raw)?),
@@ -725,14 +1041,41 @@ pub async fn update_tracked_link(
     {
         Some(raw) => {
             let slug = normalize_category(raw);
-            load_category(&s, &slug).await?;
+            load_category(&s, tenant_id, &slug).await?;
             Some(slug)
         }
         None => None,
     };
-    let tags = match r.tag_ids.as_ref() {
-        Some(ids) => Some(valid_tags(&s, tenant_id, ids).await?),
-        None => None,
+    let resolved_category = category.as_deref().unwrap_or(&current_category);
+
+    // §3: the same tag_ids / tag_names / interest-<topic> merge as create — a full replace of the
+    // link's tag set when ANY of the three is present, otherwise `None` (leave unchanged).
+    let topic_tag_name = if resolved_category == "preference" {
+        r.topic.as_deref().and_then(preference_tag_name)
+    } else {
+        None
+    };
+    let has_tag_names = r.tag_names.as_ref().is_some_and(|v| !v.is_empty());
+    let tags = if r.tag_ids.is_some() || has_tag_names || topic_tag_name.is_some() {
+        let mut ids = valid_tags(&s, tenant_id, r.tag_ids.as_deref().unwrap_or(&[])).await?;
+        let mut seen: std::collections::HashSet<Uuid> = ids.iter().copied().collect();
+        if let Some(names) = r.tag_names.as_deref() {
+            for raw in names {
+                let tid = ensure_named_tag(&s, tenant_id, raw).await?;
+                if seen.insert(tid) {
+                    ids.push(tid);
+                }
+            }
+        }
+        if let Some(name) = topic_tag_name {
+            let tid = ensure_named_tag(&s, tenant_id, &name).await?;
+            if seen.insert(tid) {
+                ids.push(tid);
+            }
+        }
+        Some(ids)
+    } else {
+        None
     };
     let completion_req = completion_choice(r.completion_tag_id.as_deref())?;
     let completion_choice = match completion_req {

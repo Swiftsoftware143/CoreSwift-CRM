@@ -20,6 +20,9 @@ pub struct Tag {
     pub color: Option<String>,
     pub parent_id: Option<Uuid>,
     pub is_active: bool,
+    /// Minted from a product default (a link type's click/completion tag, lead temperature, ...)
+    /// rather than typed by the operator (migration 332).
+    pub is_system: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -33,6 +36,7 @@ pub struct TagWithCounts {
     pub color: Option<String>,
     pub parent_id: Option<Uuid>,
     pub is_active: bool,
+    pub is_system: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub contact_count: i64,

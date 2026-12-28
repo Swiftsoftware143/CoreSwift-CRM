@@ -207,6 +207,7 @@ pub async fn list_tags(
             color: tag.color,
             parent_id: tag.parent_id,
             is_active: tag.is_active,
+            is_system: tag.is_system,
             created_at: tag.created_at,
             updated_at: tag.updated_at,
             contact_count: *contact_counts.get(&tag.id).unwrap_or(&0),
@@ -250,6 +251,26 @@ pub async fn create_tag(
     .fetch_optional(&s.db)
     .await?
     {
+        return Ok((StatusCode::OK, Json(json!(existing))));
+    }
+    // NO SECOND NEAR-DUPLICATE: the exact lookup above misses "Takes Surveys" vs "takes_surveys"
+    // vs "takes-surveys", which a type-ahead tag field and a link-type default can each mint
+    // separately. Resolve by the shared normalisation key before falling through to the insert,
+    // and answer the existing row instead of a near-duplicate.
+    let key = crate::security::tag_name::key(&name);
+    let tenant_tag_names: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, name FROM tags WHERE tenant_id=$1")
+            .bind(t)
+            .fetch_all(&s.db)
+            .await?;
+    if let Some((id, _)) = tenant_tag_names
+        .into_iter()
+        .find(|(_, n)| crate::security::tag_name::key(n) == key)
+    {
+        let existing = sqlx::query_as::<_, Tag>("SELECT * FROM tags WHERE id=$1")
+            .bind(id)
+            .fetch_one(&s.db)
+            .await?;
         return Ok((StatusCode::OK, Json(json!(existing))));
     }
     let tag = sqlx::query_as::<_,Tag>("INSERT INTO tags(id,tenant_id,category_id,name,color,parent_id) VALUES($1,$2,$3,$4,$5,$6) RETURNING *")

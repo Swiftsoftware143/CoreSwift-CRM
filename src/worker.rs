@@ -230,6 +230,26 @@ pub async fn start_worker(
     })?;
     sched.add(job3d).await?;
 
+    // Job 3e: Every 10 minutes — seed the per-tenant link-type catalogue + its system tags in
+    // every active workspace that has none. Signup seeds inside its own transaction; this sweep
+    // covers every other door that mints a tenant, the same "property of the DATA, not of nine
+    // call sites" shape as Job 3d above.
+    let db3e = db.clone();
+    let job3e = Job::new_async("0 9/10 * * * *", move |_uuid, _lock| {
+        let db = db3e.clone();
+        svc(async move {
+            match crate::tracked_links::system_tags::ensure_all(&db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    seeded = n,
+                    "link-type catalogue: seeded the default catalogue + system tags in workspaces missing them"
+                ),
+                Err(e) => tracing::error!(error = %e, "link-type catalogue: sweep failed this tick"),
+            }
+        })
+    })?;
+    sched.add(job3e).await?;
+
     // Job 3c: Every 10 minutes — give a key to any workspace that has NEVER held one (plan §6
     // rule 5, kanban t_a68c7658). The doors that create a workspace inside their own transaction
     // mint there and fail closed, so they cannot produce a keyless row; this sweep covers the two

@@ -362,6 +362,34 @@ pub async fn create_account(
         }
     }
 
+    // ── 1f. the per-tenant link-type catalogue + its system tags (migration 332) ──────────────
+    // Same best-effort shape as the temperature tags above: a default catalogue is a product
+    // default, never a condition of having an account (the worker's
+    // `tracked_links::system_tags::ensure_all` sweep fills any workspace that missed it).
+    if sqlx::query("SAVEPOINT link_categories")
+        .execute(&mut *conn)
+        .await
+        .is_ok()
+    {
+        match crate::tracked_links::system_tags::seed_for_tenant_tx(&mut *conn, tenant_id).await {
+            Ok(_) => {
+                let _ = sqlx::query("RELEASE SAVEPOINT link_categories")
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(tenant = %tenant_id, error = %e,
+                    "the link-type catalogue could not be seeded for a new workspace");
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT link_categories")
+                    .execute(&mut *conn)
+                    .await;
+                let _ = sqlx::query("RELEASE SAVEPOINT link_categories")
+                    .execute(&mut *conn)
+                    .await;
+            }
+        }
+    }
+
     // ── 2. the other unique index on `users`: (tenant_id, email) ───────────────────────────────
     // This is the message that tells a team member they already belong to THIS workspace.
     let existing = sqlx::query_scalar::<_, i64>(

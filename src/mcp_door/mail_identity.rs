@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::mcp_door::{forward, forward_get};
 use crate::AppState;
 
-pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 9] = [
+pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 16] = [
     "coreswift_get_business_profile",
     "coreswift_set_business_profile",
     "coreswift_list_signatures",
@@ -25,6 +25,15 @@ pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 9] = [
     "coreswift_list_tracked_links",
     "coreswift_create_tracked_link",
     "coreswift_update_tracked_link",
+    // The link-type catalogue + click detail (migration 332, §5) and the automation rules the
+    // console's trigger/action builder already writes — named tools instead of the generic proxy.
+    "coreswift_list_link_clicks",
+    "coreswift_list_link_catalog",
+    "coreswift_update_link_category",
+    "coreswift_create_link_category",
+    "coreswift_list_automation_rules",
+    "coreswift_create_automation_rule",
+    "coreswift_update_automation_rule",
 ];
 
 fn no_args() -> Value {
@@ -96,14 +105,106 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         Box::pin(async move { forward(&st, &ctx, "POST", "tracked-links", args).await })
     });
     let st = state.clone();
-    reg.with_fn(update_tracked_link_spec(), move |ctx: Ctx, args: Value| {
+    let reg = reg.with_fn(update_tracked_link_spec(), move |ctx: Ctx, args: Value| {
         let st = st.clone();
         Box::pin(async move {
             let id = id_arg(&args, "link_id")?;
             let body = without(&args, "link_id");
             forward(&st, &ctx, "PUT", &format!("tracked-links/{id}"), body).await
         })
-    })
+    });
+
+    let st = state.clone();
+    let reg = reg.with_fn(list_link_clicks_spec(), move |ctx: Ctx, args: Value| {
+        let st = st.clone();
+        Box::pin(async move {
+            let id = id_arg(&args, "link_id")?;
+            let limit = args.get("limit").and_then(Value::as_u64);
+            let mut body = forward_get(&st, &ctx, &format!("tracked-links/{id}/clicks")).await?;
+            if let (Some(limit), Some(inner)) = (limit, body.get_mut("body")) {
+                if let Some(contacts) = inner.get_mut("contacts").and_then(Value::as_array_mut) {
+                    contacts.truncate(limit as usize);
+                }
+            }
+            Ok(body)
+        })
+    });
+
+    let st = state.clone();
+    let reg = reg.with_fn(list_link_catalog_spec(), move |ctx: Ctx, args: Value| {
+        let st = st.clone();
+        Box::pin(async move {
+            let path = match args.get("include_disabled").and_then(Value::as_bool) {
+                Some(true) => "tracked-links/catalog?include_disabled=1".to_string(),
+                _ => "tracked-links/catalog".to_string(),
+            };
+            forward_get(&st, &ctx, &path).await
+        })
+    });
+
+    let st = state.clone();
+    let reg = reg.with_fn(update_link_category_spec(), move |ctx: Ctx, args: Value| {
+        let st = st.clone();
+        Box::pin(async move {
+            let slug = required(&args, "slug")?;
+            let body = without(&args, "slug");
+            forward(
+                &st,
+                &ctx,
+                "PATCH",
+                &format!("tracked-links/catalog/{slug}"),
+                body,
+            )
+            .await
+        })
+    });
+
+    let st = state.clone();
+    let reg = reg.with_fn(create_link_category_spec(), move |ctx: Ctx, args: Value| {
+        let st = st.clone();
+        Box::pin(async move { forward(&st, &ctx, "POST", "tracked-links/catalog", args).await })
+    });
+
+    let st = state.clone();
+    let reg = reg.with_fn(
+        list_automation_rules_spec(),
+        move |ctx: Ctx, _args: Value| {
+            let st = st.clone();
+            Box::pin(async move { forward_get(&st, &ctx, "automation/rules").await })
+        },
+    );
+
+    let st = state.clone();
+    let reg = reg.with_fn(
+        create_automation_rule_spec(),
+        move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            Box::pin(async move { forward(&st, &ctx, "POST", "automation/rules", args).await })
+        },
+    );
+
+    let st = state.clone();
+    reg.with_fn(
+        update_automation_rule_spec(),
+        move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            Box::pin(async move {
+                let id = id_arg(&args, "rule_id")?;
+                let body = without(&args, "rule_id");
+                forward(&st, &ctx, "PATCH", &format!("automation/rules/{id}"), body).await
+            })
+        },
+    )
+}
+
+/// A non-empty string argument, trimmed. Refused in words when it is missing or blank.
+fn required(args: &Value, name: &str) -> Result<String, ToolError> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| ToolError::Invalid(format!("{name} is required")))
 }
 
 /// A uuid argument, refused in words when it is not one.
@@ -273,16 +374,18 @@ fn list_tracked_links_spec() -> ToolSpec {
 fn create_tracked_link_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_tracked_link",
-        "WRITE. Create (or re-save) a tracked link. `category` is the link type from the catalogue (survey | offer | booking | content | download | outgoing | preference | custom) and pre-fills its default click tag when `tag_ids` is omitted. `tag_ids` is the tag set a click applies. `automation_rule_id` optionally starts an automation on a real click (entered once per contact). `completion_tag_id` / `completion_after_clicks` are the clicked-vs-completed rule. Bot/scanner clicks never tag or start automations. The same destination updates the same row; unsubscribe links are never tracked.",
+        "WRITE. Create (or re-save) a tracked link. `category` is the link type from this workspace's own catalogue (survey | offer | booking | content | download | outgoing | preference | custom, plus any custom type the workspace added — see coreswift_list_link_catalog) and pre-fills its default click tag when no tags are named. `tag_ids` names existing tags; `tag_names` finds-or-creates each tag by name and merges it with `tag_ids` (deduped by tag id — no second near-duplicate spelling is minted). For a `preference` link, `topic` becomes the `interest-<topic>` tag instead of typing the prefix. Naming ANY of `tag_ids`/`tag_names`/`topic` skips the category's default click tag. `automation_rule_id` optionally starts an automation on a real click (entered once per contact). `completion_tag_id` / `completion_after_clicks` are the clicked-vs-completed rule. Bot/scanner clicks never tag or start automations. The same destination updates the same row; unsubscribe links are never tracked.",
     )
     .schema(json!({
         "type": "object",
         "properties": {
             "target_url": { "type": "string" },
             "label": { "type": "string" },
-            "category": { "type": "string", "enum": ["survey", "offer", "booking", "content", "download", "outgoing", "preference", "custom"] },
+            "category": { "type": "string" },
             "link_kind": { "type": "string", "enum": ["interest", "visited", "offer", "custom"] },
             "tag_ids": { "type": "array", "items": { "type": "string" } },
+            "tag_names": { "type": "array", "items": { "type": "string" }, "description": "Found-or-created by name; merges with tag_ids." },
+            "topic": { "type": "string", "description": "preference links only: becomes the interest-<topic> tag." },
             "automation_rule_id": { "type": "string" },
             "completion_tag_id": { "type": "string" },
             "completion_after_clicks": { "type": "integer", "minimum": 0, "maximum": 100 },
@@ -297,7 +400,7 @@ fn create_tracked_link_spec() -> ToolSpec {
 fn update_tracked_link_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_update_tracked_link",
-        "WRITE. Edit a tracked link's destination, label, type, tag set, start-automation or completion rule. An absent field is left alone; `tag_ids: []` clears the set (the click is still counted); automation_rule_id/completion_tag_id \"\" or \"none\" clears them.",
+        "WRITE. Edit a tracked link's destination, label, type, tag set, start-automation or completion rule. An absent field is left alone. `tag_ids: []` with no `tag_names`/`topic` clears the tag set (the click is still counted); any of `tag_ids`/`tag_names`/`topic` present replaces the link's tag set with their merged, deduped result. `tag_names` finds-or-creates by name; for a `preference` link `topic` becomes the `interest-<topic>` tag. automation_rule_id/completion_tag_id \"\" or \"none\" clears them.",
     )
     .schema(json!({
         "type": "object",
@@ -305,15 +408,173 @@ fn update_tracked_link_spec() -> ToolSpec {
             "link_id": { "type": "string" },
             "target_url": { "type": "string" },
             "label": { "type": "string" },
-            "category": { "type": "string", "enum": ["survey", "offer", "booking", "content", "download", "outgoing", "preference", "custom"] },
+            "category": { "type": "string" },
             "link_kind": { "type": "string", "enum": ["interest", "visited", "offer", "custom"] },
             "tag_ids": { "type": "array", "items": { "type": "string" } },
+            "tag_names": { "type": "array", "items": { "type": "string" }, "description": "Found-or-created by name; merges with tag_ids." },
+            "topic": { "type": "string", "description": "preference links only: becomes the interest-<topic> tag." },
             "automation_rule_id": { "type": "string" },
             "completion_tag_id": { "type": "string" },
             "completion_after_clicks": { "type": "integer", "minimum": 0, "maximum": 100 },
             "bot_filter": { "type": "boolean" }
         },
         "required": ["link_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+// ── link clicks + per-tenant catalogue ──────────────────────────────────────────────────────────
+
+fn list_link_clicks_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_link_clicks",
+        "READ. The people behind one tracked link's click count: each contact who clicked, their \
+         click count, whether they completed it, and the total bot/scanner clicks filtered out.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "link_id": { "type": "string" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+        },
+        "required": ["link_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+fn list_link_catalog_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_link_catalog",
+        "READ. THIS workspace's own link-type catalogue (migration 332): each type's slug, label, \
+         default click tag, completion tag, on/off state and whether it is a product default \
+         (`is_system`) or a custom type this workspace added. Editing one workspace's catalogue \
+         never affects another's.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "include_disabled": { "type": "boolean", "description": "Also list the switched-off types." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+fn update_link_category_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_link_category",
+        "WRITE. Edit ONE of this workspace's own link types — never the product template, so this \
+         can never change another workspace. An absent field is left alone; `click_tag_name` / \
+         `completion_tag_name` of \"\" clears it (the link type then only counts clicks). Naming a \
+         new tag text creates it in this workspace (not a system tag) and its id comes back in the \
+         response.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "slug": { "type": "string" },
+            "is_enabled": { "type": "boolean" },
+            "label": { "type": "string" },
+            "click_tag_name": { "type": "string" },
+            "completion_tag_name": { "type": "string" },
+            "completion_after_clicks": { "type": "integer", "minimum": 0, "maximum": 100 }
+        },
+        "required": ["slug"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+fn create_link_category_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_link_category",
+        "WRITE. Add a custom link type to this workspace's own catalogue (`is_system = false`). \
+         `slug` defaults to a normalised form of `label`; an existing slug on this workspace is \
+         refused instead of silently merged.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string" },
+            "click_tag_name": { "type": "string" },
+            "slug": { "type": "string" }
+        },
+        "required": ["label"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+// ── automation rules ────────────────────────────────────────────────────────────────────────────
+
+fn list_automation_rules_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_automation_rules",
+        "READ. Every automation rule on this workspace: its trigger, its action, whether it is \
+         live, and its execution count.",
+    )
+    .schema(no_args())
+    .min_role(Role::ReadOnly)
+}
+
+/// The trigger/action vocabulary, documented here because this is the one place an agent can see
+/// it before writing a rule — the handler's own validation is the enforcement (automation/handlers.rs).
+const TRIGGER_TYPES_DOC: &str = "TagAdded ({{tag_id}}), TagRemoved, StageChanged, ScoreChanged, ListAdded, ListRemoved, LinkClicked ({{link_id}} optional, or {{}} for any tracked link), ContactCreated, date.renewal, contact.inactive, email.opened";
+const ACTION_TYPES_DOC: &str = "AddTag ({{tag_id}}), RemoveTag ({{tag_id}}), MovePipeline, AddToList, RemoveFromList, Webhook, NotifyUser, CreateTask, StartAutomation ({{rule_id}}), StopAutomation ({{rule_id}})";
+
+fn create_automation_rule_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_automation_rule",
+        &format!(
+            "WRITE. Create an automation rule. `trigger_type` is one of: {TRIGGER_TYPES_DOC}. \
+             `action_type` is one of: {ACTION_TYPES_DOC}. `trigger_config` / `action_config` hold \
+             the parenthesised fields above (e.g. `{{\"tag_id\": \"...\"}}` for TagAdded/AddTag, \
+             `{{\"rule_id\": \"...\"}}` for StartAutomation/StopAutomation). `is_active: false` \
+             saves it as a draft — it exists but never fires."
+        ),
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "trigger_type": { "type": "string" },
+            "trigger_config": { "type": "object" },
+            "action_type": { "type": "string" },
+            "action_config": { "type": "object" },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["name", "trigger_type", "trigger_config", "action_type", "action_config"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+fn update_automation_rule_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_automation_rule",
+        &format!(
+            "WRITE. Edit an automation rule in place. An absent field is left alone. \
+             `trigger_type` is one of: {TRIGGER_TYPES_DOC}. `action_type` is one of: \
+             {ACTION_TYPES_DOC}. Pausing (`is_active: false`) also cancels every queued step this \
+             rule still had waiting — nothing fires late."
+        ),
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "rule_id": { "type": "string" },
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "trigger_type": { "type": "string" },
+            "trigger_config": { "type": "object" },
+            "action_type": { "type": "string" },
+            "action_config": { "type": "object" },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["rule_id"],
         "additionalProperties": false
     }))
     .min_role(Role::Workspace)

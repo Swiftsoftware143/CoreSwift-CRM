@@ -9,10 +9,13 @@
 let TPL_CACHE = [];
 let TPL_LINK_CATS = [];
 let TPL_LINK_RULES = [];
+let TPL_CATEGORY = 'custom';
+let TPL_TAGS = [];
+let TPL_SELECTED_TAGS = [];
 
-// The editor's link box (kanban t_30de16b1): pick a link TYPE, destination and optional
-// automation, and the link is created (with its default click tag) and dropped into the body.
-// Every link in a sent message is rewritten per recipient into a signed redirect at send time.
+// The editor's link box (kanban t_30de16b1; type-ahead tag field kanban t_8a0575be): pick a link
+// TYPE, destination, tag(s) and optional automation, and the link is created and dropped into the
+// body. Every link in a sent message is rewritten per recipient into a signed redirect at send time.
 async function tplLoadLinkChoices() {
   const catSel = document.getElementById('tplLinkCat');
   const autoSel = document.getElementById('tplLinkAuto');
@@ -33,6 +36,130 @@ async function tplLoadLinkChoices() {
     autoSel.innerHTML = '<option value="">No automation</option>' + TPL_LINK_RULES.map(x =>
       '<option value="' + escapeHtmlAttr(String(x.id)) + '">' + escapeHtml(String(x.name || 'Automation')) + '</option>').join('');
   }
+  TPL_SELECTED_TAGS = [];
+  try {
+    TPL_TAGS = famList(await API.get('/tags'), 'tags').filter(t => t.is_active !== false);
+  } catch (e) { TPL_TAGS = []; }
+  tplRenderTagChips();
+  tplTagSearchInput();
+  TPL_CATEGORY = (catSel && catSel.value) || (TPL_LINK_CATS[0] && TPL_LINK_CATS[0].slug) || 'custom';
+  tplSetCategory(TPL_CATEGORY);
+}
+
+// §4: the same dedupe key the server uses, so the type-ahead offers an existing tag instead of
+// ever proposing a second near-duplicate spelling.
+function tplKeyOf(s) {
+  return String(s == null ? '' : s).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+function tplTopicTagName(topic) {
+  const t = tplKeyOf(topic);
+  return t ? ('interest-' + t) : '';
+}
+
+function tplSetCategory(slug) {
+  TPL_CATEGORY = slug;
+  const topicRow = document.getElementById('tplTopicRow');
+  if (topicRow) topicRow.style.display = (slug === 'preference') ? '' : 'none';
+  const cat = TPL_LINK_CATS.filter(c => c.slug === slug)[0] || {};
+  if (cat.click_tag_name && slug !== 'preference' && slug !== 'custom') {
+    const key = tplKeyOf(cat.click_tag_name);
+    const existing = TPL_TAGS.filter(t => tplKeyOf(t.name) === key)[0];
+    if (existing) {
+      if (TPL_SELECTED_TAGS.indexOf(String(existing.id)) < 0) TPL_SELECTED_TAGS.push(String(existing.id));
+      tplRenderTagChips();
+    } else {
+      API.post('/tags', { name: cat.click_tag_name }).then(t => {
+        if (!t || !t.id) return;
+        TPL_TAGS.push(t);
+        if (TPL_SELECTED_TAGS.indexOf(String(t.id)) < 0) TPL_SELECTED_TAGS.push(String(t.id));
+        tplRenderTagChips();
+      }).catch(() => {});
+    }
+  }
+}
+
+function tplTagChip(t) {
+  return '<span class="badge" style="background:' + (t.color || 'var(--accent-subtle)') + ';color:#fff;display:inline-flex;align-items:center;gap:5px">' +
+    escapeHtml(String(t.name)) +
+    '<button type="button" onclick="tplTagToggle(\'' + escapeHtmlAttr(String(t.id)) + '\')" ' +
+      'style="background:none;border:none;color:#fff;cursor:pointer;font-size:13px;line-height:1;padding:0" ' +
+      'title="Untick this tag">×</button></span>';
+}
+
+function tplRenderTagChips() {
+  const box = document.getElementById('tplTagChips');
+  if (!box) return;
+  const chosen = TPL_TAGS.filter(t => TPL_SELECTED_TAGS.indexOf(String(t.id)) >= 0);
+  box.innerHTML = chosen.length ? chosen.map(tplTagChip).join(' ')
+    : '<span style="color:var(--text-muted);font-size:13px">No tags ticked yet.</span>';
+}
+
+function tplTagToggle(id) {
+  const sid = String(id);
+  const i = TPL_SELECTED_TAGS.indexOf(sid);
+  if (i >= 0) TPL_SELECTED_TAGS.splice(i, 1); else TPL_SELECTED_TAGS.push(sid);
+  tplRenderTagChips();
+  tplTagSearchInput();
+}
+
+function tplTagSearchInput() {
+  const input = document.getElementById('tplTagSearch');
+  const results = document.getElementById('tplTagResults');
+  if (!input || !results) return;
+  const q = input.value.trim();
+  const qKey = tplKeyOf(q);
+  const matches = q
+    ? TPL_TAGS.filter(t => String(t.name).toLowerCase().indexOf(q.toLowerCase()) >= 0)
+    : TPL_TAGS.slice();
+  const exact = q ? TPL_TAGS.filter(t => tplKeyOf(t.name) === qKey)[0] : null;
+  let html = matches.slice(0, 30).map(t => {
+    const on = TPL_SELECTED_TAGS.indexOf(String(t.id)) >= 0;
+    return '<div style="display:flex;align-items:center;gap:8px;padding:5px 8px;cursor:pointer" ' +
+      'onclick="tplTagToggle(\'' + escapeHtmlAttr(String(t.id)) + '\')">' +
+      '<input type="checkbox" tabindex="-1" style="pointer-events:none"' + (on ? ' checked' : '') + '>' +
+      '<span class="badge" style="background:' + (t.color || 'var(--accent-subtle)') + ';color:#fff">' + escapeHtml(String(t.name)) + '</span>' +
+      '</div>';
+  }).join('');
+  if (q && !exact) {
+    html += '<div style="padding:5px 8px;cursor:pointer;color:var(--accent)" onclick="tplTagCreateFromSearch()">' +
+      '＋ Create “' + escapeHtml(q) + '”</div>';
+  }
+  if (!html) html = '<div style="padding:5px 8px;color:var(--text-muted);font-size:13px">No tags yet — type a name to create one.</div>';
+  results.innerHTML = html;
+  results.style.display = 'block';
+}
+
+function tplTagResultsHide() {
+  setTimeout(() => { const r = document.getElementById('tplTagResults'); if (r) r.style.display = 'none'; }, 150);
+}
+
+async function tplTagCreateFromSearch() {
+  const input = document.getElementById('tplTagSearch');
+  const name = ((input || {}).value || '').trim();
+  if (!name) return;
+  try {
+    const t = await API.post('/tags', { name: name });
+    if (!t || !t.id) return;
+    TPL_TAGS.push(t);
+    TPL_SELECTED_TAGS.push(String(t.id));
+    if (input) input.value = '';
+    tplRenderTagChips();
+    tplTagSearchInput();
+    tplShowAutomationShortcut(t);
+    toast('Tag created and ticked', 'success');
+  } catch (e) {
+    toast('Could not create the tag: ' + e.message, 'error');
+  }
+}
+
+// A brand-new tag starts with no automation. This one-line shortcut opens the New Rule modal
+// already set to "Tag added" / this tag.
+function tplShowAutomationShortcut(tag) {
+  const box = document.getElementById('tplTagAutoShortcut');
+  if (!box || !tag || !tag.id) return;
+  box.innerHTML = '<button type="button" class="btn btn-ghost btn-xs" onclick="openNewRuleWithPreset({trigger_type:\'TagAdded\',trigger_config:{tag_id:\'' +
+    escapeHtmlAttr(String(tag.id)) + '\'}})">Use “' + escapeHtml(String(tag.name)) + '” to start an automation</button>';
 }
 
 async function tplInsertTrackedLink() {
@@ -41,13 +168,20 @@ async function tplInsertTrackedLink() {
   const category = (((document.getElementById('tplLinkCat') || {}).value) || 'custom').trim();
   const automation = (((document.getElementById('tplLinkAuto') || {}).value) || '').trim();
   if (!url) { toast('Type the destination URL first', 'error'); return; }
+  const body = {
+    target_url: url,
+    label: label,
+    category: category,
+    automation_rule_id: automation || 'none'
+  };
+  if (TPL_SELECTED_TAGS.length) body.tag_ids = TPL_SELECTED_TAGS.slice();
+  if (category === 'preference') {
+    const topic = (((document.getElementById('tplTopic') || {}).value) || '').trim();
+    const name = tplTopicTagName(topic);
+    if (name) body.tag_names = [name];
+  }
   try {
-    await API.post('/tracked-links', {
-      target_url: url,
-      label: label,
-      category: category,
-      automation_rule_id: automation || 'none'
-    });
+    await API.post('/tracked-links', body);
     const ta = document.getElementById('tplBody');
     if (ta) {
       const start = (typeof ta.selectionStart === 'number') ? ta.selectionStart : ta.value.length;
@@ -60,6 +194,10 @@ async function tplInsertTrackedLink() {
     }
     const u = document.getElementById('tplLinkUrl'); if (u) u.value = '';
     const l = document.getElementById('tplLinkLabel'); if (l) l.value = '';
+    const topicEl = document.getElementById('tplTopic'); if (topicEl) topicEl.value = '';
+    TPL_SELECTED_TAGS = [];
+    tplRenderTagChips();
+    const shortcut = document.getElementById('tplTagAutoShortcut'); if (shortcut) shortcut.innerHTML = '';
     toast('Tracked link created and inserted', 'success');
   } catch (e) {
     toast('Could not create the tracked link: ' + e.message, 'error');
@@ -74,16 +212,27 @@ function templateModal(heading, preset, save) {
     '</select></div>' +
     '<div class="form-group"><label>Subject</label><input type="text" id="tplSubject" value="' + escapeHtmlAttr(preset.subject || '') + '"></div>' +
     '<div class="form-group"><label>Body</label><textarea rows="6" id="tplBody">' + escapeHtml(preset.body || '') + '</textarea></div>' +
-    // The link box: link type / default tag / automation (kanban t_30de16b1).
+    // The link box: link type / tag field / automation (kanban t_30de16b1, type-ahead tags t_8a0575be).
     '<div class="form-group"><label>Add a tracked link (optional)</label>' +
     '<div style="display:grid;gap:6px">' +
-    '<div style="display:flex;gap:6px"><select id="tplLinkCat" style="flex:1"></select>' +
+    '<div style="display:flex;gap:6px"><select id="tplLinkCat" style="flex:1" onchange="tplSetCategory(this.value)"></select>' +
     '<input type="text" id="tplLinkLabel" placeholder="Label (optional)" style="flex:1"></div>' +
+    '<div id="tplTopicRow" style="display:none"><input type="text" id="tplTopic" placeholder="Topic, e.g. product updates">' +
+    '<div class="form-hint">Tags the contact <code>interest-&lt;topic&gt;</code> on a real click — no need to type the prefix.</div></div>' +
+    '<div><div id="tplTagChips" style="margin-bottom:4px"></div>' +
+    '<div style="position:relative">' +
+    '<input type="text" id="tplTagSearch" placeholder="Type to find or create a tag" autocomplete="off" ' +
+      'oninput="tplTagSearchInput()" onfocus="tplTagSearchInput()" onblur="tplTagResultsHide()">' +
+    '<div id="tplTagResults" style="display:none;position:absolute;left:0;right:0;z-index:20;' +
+      'background:var(--bg-card,#fff);border:1px solid var(--border);border-radius:6px;' +
+      'margin-top:2px;max-height:170px;overflow:auto;box-shadow:0 4px 10px rgba(0,0,0,.12)"></div></div>' +
+    '<div id="tplTagAutoShortcut" style="margin-top:4px"></div></div>' +
     '<div style="display:flex;gap:6px"><input type="url" id="tplLinkUrl" placeholder="https://destination" style="flex:2">' +
     '<select id="tplLinkAuto" style="flex:1"></select>' +
     '<button type="button" class="btn btn-secondary btn-sm" onclick="tplInsertTrackedLink()">Create &amp; insert</button></div>' +
-    '<div class="form-hint">The link type pre-fills its default click tag; each recipient is tracked through their own redirect. ' +
-    'Clicks are tagged in the background and bot/scanner clicks are ignored. Unsubscribe links are never tracked.</div></div></div>' +
+    '<div class="form-hint">The link type pre-fills its default click tag, or tick/create your own above; each recipient is ' +
+    'tracked through their own redirect. Clicks are tagged in the background and bot/scanner clicks are ignored. Unsubscribe ' +
+    'links are never tracked.</div></div></div>' +
     // Merge fields come from the SERVER (GET /api/email-templates/merge-fields) — the same list the
     // automation lane fills at send time. This route had no screen at all, so an operator writing a
     // template had to guess the token names, and a guessed name is mailed as literal braces.

@@ -95,7 +95,18 @@ function ruleConfigChanged() {
   }
 }
 
+// A shortcut from another module (tracked-links.js / email-templates.js, kanban t_8a0575be): a
+// brand-new tag starts with no automation, so its "Use this tag to start an automation" button
+// calls this with {trigger_type:'TagAdded', trigger_config:{tag_id}} to land on a rule pre-set to
+// that trigger and tag.
+function openNewRuleWithPreset(preset) {
+  window.AUTO_RULE_PRESET = preset || null;
+  showAddRuleModal();
+}
+
 function showAddRuleModal(){
+  const preset = window.AUTO_RULE_PRESET;
+  window.AUTO_RULE_PRESET = null;
   showModal('New Rule',
     '<div class="form-group"><label>Rule name</label><input type="text" id="newRuleName" placeholder="e.g. New lead: first follow-up"></div>' +
     '<div class="form-group"><label>When</label><select id="newRuleTrigger" onchange="ruleConfigChanged()">' +
@@ -164,7 +175,9 @@ function showAddRuleModal(){
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-ghost" id="newRuleDraft" onclick="createAutomationRule(true)">Save as draft</button>' +
     '<button class="btn btn-primary" id="newRuleActivate" onclick="createAutomationRule(false)">Save &amp; activate</button>');
-  loadRulePickers().then(() => {
+  // A preset tag was just created elsewhere (kanban t_8a0575be): force a fresh tag list so it is
+  // already in the picker, instead of waiting on whatever loadRulePickers last cached.
+  loadRulePickers(!!preset).then(() => {
     ['ruleTagIds','ruleListId','ruleTemplate','ruleActionTag','ruleActionList'].forEach(id => {
       const el = document.getElementById(id);
       if (!el) return;
@@ -175,7 +188,18 @@ function showAddRuleModal(){
     if (linkSel) linkSel.innerHTML = '<option value="">Any tracked link</option>' + rulePickerOpts('links');
     const autoSel = document.getElementById('ruleAutomationId');
     if (autoSel) autoSel.innerHTML = rulePickerOpts('rules');
-    ruleConfigChanged();
+    if (preset && preset.trigger_type) {
+      const trigSel = document.getElementById('newRuleTrigger');
+      if (trigSel) trigSel.value = preset.trigger_type;
+      ruleConfigChanged();
+      const tagId = preset.trigger_config && preset.trigger_config.tag_id;
+      if (tagId) {
+        const tagSel = document.getElementById('ruleTagIds');
+        if (tagSel) Array.from(tagSel.options).forEach(o => { o.selected = (o.value === String(tagId)); });
+      }
+    } else {
+      ruleConfigChanged();
+    }
   }).catch(() => ruleConfigChanged());
   // The people a rule may hand work to (kanban t_95b5125d). Same list the Tasks screen offers,
   // so a task raised by a rule can be assigned the moment the rule is saved.

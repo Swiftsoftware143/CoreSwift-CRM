@@ -50,6 +50,13 @@ pub struct CreateTrackedLinkRequest {
     pub tag_id: Option<Uuid>,
     #[serde(default)]
     pub tag_ids: Option<Vec<Uuid>>,
+    /// Each name is a tag the click should add: found or created in the tenant, merged with
+    /// `tag_ids` and deduped by tag id (migration 332, §3).
+    #[serde(default)]
+    pub tag_names: Option<Vec<String>>,
+    /// For a `preference` link: the chosen topic becomes the `interest-<topic>` tag.
+    #[serde(default)]
+    pub topic: Option<String>,
     pub target_url: String,
     #[serde(default)]
     pub label: Option<String>,
@@ -81,6 +88,13 @@ pub struct UpdateTrackedLinkRequest {
     pub link_kind: Option<String>,
     #[serde(default)]
     pub tag_ids: Option<Vec<Uuid>>,
+    /// Each name is a tag the click should add: found or created in the tenant, merged with
+    /// `tag_ids` and deduped by tag id (migration 332, §3).
+    #[serde(default)]
+    pub tag_names: Option<Vec<String>>,
+    /// For a `preference` link: the chosen topic becomes the `interest-<topic>` tag.
+    #[serde(default)]
+    pub topic: Option<String>,
     #[serde(default)]
     pub category: Option<String>,
     /// Absent = leave; "" or "none" = clear; uuid = set.

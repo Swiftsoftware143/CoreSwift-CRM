@@ -78,6 +78,28 @@ pub fn color_or_validation(raw: &str) -> Result<String, AppError> {
     normalize_color(raw).map_err(AppError::Validation)
 }
 
+/// The duplicate-detection key for a tag name: lowercase, trim, and collapse every run of
+/// characters outside `a-z0-9` to a single `-` (leading/trailing `-` trimmed). `Takes Surveys`,
+/// `takes_surveys` and `takes-surveys` share this key, so a caller resolving a tag by name never
+/// mints a second near-duplicate spelling of one that already exists.
+pub fn key(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut last_was_dash = false;
+    for c in raw.trim().to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            last_was_dash = false;
+        } else if !last_was_dash && !out.is_empty() {
+            out.push('-');
+            last_was_dash = true;
+        }
+    }
+    if out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +130,19 @@ mod tests {
     #[test]
     fn refuses_control_characters() {
         assert!(normalize("Tag\nName").is_err());
+    }
+
+    #[test]
+    fn key_treats_spaces_underscores_and_dashes_as_the_same_separator() {
+        assert_eq!(key("Takes Surveys"), "takes-surveys");
+        assert_eq!(key("takes_surveys"), "takes-surveys");
+        assert_eq!(key("takes-surveys"), "takes-surveys");
+    }
+
+    #[test]
+    fn key_collapses_runs_and_trims_leading_trailing_dashes() {
+        assert_eq!(key("  --Clicked   Survey!!-- "), "clicked-survey");
+        assert_eq!(key(""), "");
     }
 
     #[test]

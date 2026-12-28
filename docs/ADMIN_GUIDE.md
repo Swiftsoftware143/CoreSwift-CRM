@@ -759,3 +759,72 @@ per domain (merge `include:mailgun.org`, never add a second).
 Operator config that no longer applies to trials: `FREE_INBOX_DOMAIN` and
 `FREE_INBOX_WEBHOOK_SIGNING_KEY` were only used by the retired shared-address claim path. Existing
 rows created by it (e.g. the probe mailbox) keep working; no new one can be created.
+
+## Link tagging & tracked links (admin)
+
+Every link inside an email, broadcast, signature or automation message is rewritten per recipient
+into a signed redirect. A click tags the contact, can start one automation, and — separately — can
+mark a completion (clicked vs completed). Migration 332 made the link-type catalogue per-tenant: one
+workspace renaming a type or switching it off can never affect another's.
+
+### Tables
+
+- **`tags`** — gained `is_system boolean NOT NULL DEFAULT false`. A system tag is one the product
+  itself created (a category's default click/completion tag); it is still an ordinary tag a contact
+  can carry, a rule can trigger on, and an operator can rename.
+- **`tenant_link_categories`** — the TENANT's own copy of the link-type catalogue (RLS
+  `tenant_isolation`, `UNIQUE (tenant_id, slug)`). Columns: `slug`, `label`, `click_tag_name`,
+  `completion_tag_name`, `completion_after_clicks`, `is_enabled`, `is_system`, `sort_order`. The
+  global `link_categories` table is now only the TEMPLATE every new tenant is seeded from
+  (`src/tracked_links/system_tags.rs`, mirroring `src/tags/temperature.rs`'s shape) — it is never
+  read or written on a tenant's behalf at request time.
+- **`tracked_links`** — one row per destination per tenant (`UNIQUE (tenant_id, target_hash)`);
+  carries `category`, `automation_rule_id`, `completion_tag_id`, `completion_after_clicks`,
+  `bot_filter`. Its tag set lives in `tracked_link_tags` (many tags per link).
+- **`link_tokens`** / the signed `/t/:token` and `/t/:token/complete` routes — the per-recipient
+  redirect and its completion signal; `link_clicks` is the click ledger (`is_bot`,
+  `filtered_reason`, `completed_at`, `completion_source`), tenant-scoped like every other row here.
+
+### Triggers and actions
+
+- **`TagAdded`** / **`TagRemoved`** — fires once per newly-applied (or removed) tag, including a
+  tag a tracked link just applied on a real click or completion.
+- **`LinkClicked`** — fires on a real (non-bot) click; `trigger_config` is `{}` for "any tracked
+  link" or `{link_id}` for one specific link.
+- **`AddTag`** / **`RemoveTag`** — `action_config {tag_id}`.
+- **`StartAutomation`** / **`StopAutomation`** — `action_config {rule_id}`; entered/stopped once per
+  contact through the same `automation_entries` re-entry ledger every trigger uses, so a click
+  cannot spin a loop.
+
+### Rules worth knowing as an operator
+
+- **Bot filter.** Known bots, scanners, previewers and empty user agents never tag, score or
+  trigger anything — recorded as a filtered click, nothing else. A contact clicking 3+ distinct
+  links from the same message within 15 seconds is treated as a scanner burst, not a decision.
+- **Clicked vs completed.** The completion tag is never applied on an ordinary click. It lands only
+  on the link's own `/complete` signal, or — when the category carries a click threshold — once the
+  contact has really clicked that link enough times (`completion_after_clicks`).
+- **Loop guard with opt-in re-entry.** Every automation entry (tag-triggered, link-triggered, or
+  `StartAutomation`) goes through the same re-entry ledger: entered once per contact unless the
+  rule itself allows re-entry.
+- **Unsubscribe is never tracked.** Opt-out and preference-centre links are never rewritten into a
+  signed redirect, so declining to be mailed is never itself a trackable click.
+- **Tenant separation.** Every table above carries `tenant_id` under RLS; a link, click, tag or
+  category in one tenant is structurally invisible to another — `ensure_for_tenant` seeds a
+  tenant's own catalogue row and tag rows, it never reads or writes another tenant's.
+
+### MCP tools (`src/mcp_door/`)
+
+In addition to the existing `coreswift_list_tracked_links`, `coreswift_create_tracked_link` and
+`coreswift_update_tracked_link` (now also reachable with `tag_names`, `topic` and the completion
+fields):
+
+- `coreswift_list_link_clicks` — `link_id` (required), optional `limit` → the people who clicked.
+- `coreswift_list_link_catalog` — optional `include_disabled` → this tenant's link-type catalogue.
+- `coreswift_update_link_category` — `slug` plus optional `is_enabled`, `label`, `click_tag_name`,
+  `completion_tag_name`, `completion_after_clicks` → edits the TENANT's own row only.
+- `coreswift_create_link_category` — `label`, optional `click_tag_name`, `slug` → a tenant's own
+  custom link type (`is_system = false`).
+- `coreswift_list_automation_rules`, `coreswift_create_automation_rule`,
+  `coreswift_update_automation_rule` — `trigger_type` includes `TagAdded` and `LinkClicked`;
+  `action_type` includes `AddTag`, `RemoveTag`, `StartAutomation`, `StopAutomation`.
