@@ -27,6 +27,24 @@ pub async fn dispatch_rule_event(
     entity_type: Option<&str>,
     entity_id: Option<Uuid>,
 ) {
+    // A REPLY EVENT IS A REPLY (kanban t_1f2acf89): stop every running SALES follow-up for this
+    // contact, and give the owner a Reply-needed task, BEFORE the reply's own triggers are read —
+    // "stop first, then start". Every door that records EmailReplied / TextReplied comes through
+    // here (the inbox receiver calls stop_rules::on_email_reply, the events ingest endpoint lands
+    // here directly), so the rule holds whichever door saw the reply.
+    if entity_type == Some("contact") {
+        if let Some(cid) = entity_id {
+            let channel = match event_type {
+                "EmailReplied" | "email.replied" | "email.reply" => Some("email"),
+                "TextReplied" | "sms.replied" | "sms.reply" => Some("sms"),
+                _ => None,
+            };
+            if let Some(ch) = channel {
+                crate::automation::stop_rules::on_reply_event(db, tenant_id, cid, ch, "").await;
+            }
+        }
+    }
+
     // The entitlement answer, asked ONCE and applied PER RULE (2026-12-04): a plan without the
     // automation builder still receives the default behavioural cadence, because that is what "on
     // by default" means. The exemption rides on the rule's own marker — `rule_allowed`.

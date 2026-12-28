@@ -326,9 +326,16 @@ pub async fn stop_channel_for_contact(
     stopped
 }
 
-/// A human replied by email. Stop the sales follow-ups FIRST, tell the owner, THEN start whatever
-/// the reply triggers — so the event cannot stop the automation it just started.
-pub async fn on_email_reply(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, from_addr: &str) {
+/// A reply EVENT arrived (any door: the inbox receiver, the events ingest endpoint, an integration).
+/// Stop the sales follow-ups FIRST, tell the owner, and let the engine then start whatever the
+/// reply triggers — so the event cannot stop the automation it just started.
+pub async fn on_reply_event(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    channel: &str,
+    from_addr: &str,
+) {
     let stopped = stop_sales_for_contact(db, tenant_id, contact_id, "they replied", "reply").await;
     if stopped > 0 {
         let seq: i64 = sqlx::query_scalar(
@@ -339,8 +346,19 @@ pub async fn on_email_reply(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, from
         .fetch_one(db)
         .await
         .unwrap_or(0);
-        reply_needed_task(db, tenant_id, contact_id, from_addr, seq).await;
+        let who = if from_addr.is_empty() {
+            channel
+        } else {
+            from_addr
+        };
+        reply_needed_task(db, tenant_id, contact_id, who, seq).await;
     }
+}
+
+/// A human replied by email. The stop + the Reply-needed task run at the dispatch hook below, so
+/// every door that records an EmailReplied event (inbox receiver, events ingest, an integration)
+/// applies the same rule.
+pub async fn on_email_reply(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, _from_addr: &str) {
     crate::events::dispatcher::dispatch_rule_event(
         db,
         tenant_id,
@@ -351,21 +369,8 @@ pub async fn on_email_reply(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, from
     .await;
 }
 
-/// A text reply: same stop, via the text channel (TextReplied trigger exists for the new flows).
-pub async fn on_text_reply(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, from_addr: &str) {
-    let stopped =
-        stop_sales_for_contact(db, tenant_id, contact_id, "they replied", "text_reply").await;
-    if stopped > 0 {
-        let seq: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(seq), 0) FROM automation_stops WHERE tenant_id = $1 AND contact_id = $2",
-        )
-        .bind(tenant_id)
-        .bind(contact_id)
-        .fetch_one(db)
-        .await
-        .unwrap_or(0);
-        reply_needed_task(db, tenant_id, contact_id, from_addr, seq).await;
-    }
+/// A text reply: same stop, via the text channel.
+pub async fn on_text_reply(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, _from_addr: &str) {
     crate::events::dispatcher::dispatch_rule_event(
         db,
         tenant_id,
