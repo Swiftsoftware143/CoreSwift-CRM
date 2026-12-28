@@ -319,6 +319,7 @@
      the product's own demo page carried 122 "$0.00" strings and read like a pricing bug. The
      amount is named now: "Free" when the charge is zero, the money figure when it is not. */
   function moneyOrFree(c) {
+    if (STATE.priceDisplay && STATE.priceDisplay !== 'shown') return '';
     return (c || 0) > 0 ? money(c) : 'Free';
   }
   /* THE "WAS" PRICE (2026-11-23). The owner may set a compare-at figure (a founders rate) on a
@@ -326,6 +327,7 @@
      it. Equal or lower renders nothing: a "saving" that is not a saving is a false claim, and the
      amount charged is always the price. */
   function priceHtml(item) {
+    if (STATE.priceDisplay && STATE.priceDisplay !== 'shown') return '';
     if (!(item.price_cents > 0)) return '<span class="free">Free</span>';
     var now = money(item.price_cents);
     var was = item.compare_at_price_cents;
@@ -554,6 +556,10 @@
       // CAN THIS BE BOOKED AT ALL (2026-12-07): the console's own verdict, carried onto the public
       // page so the empty grid can name the real reason instead of guessing at one.
       if (payload.readiness) cal.readiness = payload.readiness;
+      // PRICE VISIBILITY (David, 2026-12-28: "I don't need to have free on those slots"): when the
+      // owner set `price_display` to private/hidden the server strips the amounts, and the page
+      // used to paint an absent price as "Free". A hidden price prints nothing at all.
+      STATE.priceDisplay = payload.price_display || cal.price_display || 'shown';
       STATE.cal = cal;
       // The questions this calendar asks. A failure here must not stop a booking: the server enforces
       // the mandatory ones anyway, and an empty list simply means "no extra questions".
