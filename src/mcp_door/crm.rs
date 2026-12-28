@@ -1107,10 +1107,8 @@ fn update_campaign_spec() -> ToolSpec {
 
 async fn update_campaign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     let id = id_arg(args, "id")?;
-    let mut fields = CAMPAIGN_UPDATE_FIELDS.to_vec();
-    fields.push("id");
-    let map = body(args, &fields);
-    if map.len() < 2 {
+    let map = body(args, &CAMPAIGN_UPDATE_FIELDS);
+    if map.is_empty() {
         return Err(ToolError::Invalid(
             "name at least one field to change besides id".to_string(),
         ));
@@ -1156,11 +1154,8 @@ fn update_campaign_step_spec() -> ToolSpec {
 async fn update_campaign_step(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     let campaign_id = id_arg(args, "campaign_id")?;
     let step_id = id_arg(args, "step_id")?;
-    let mut fields = CAMPAIGN_STEP_FIELDS.to_vec();
-    fields.push("campaign_id");
-    fields.push("step_id");
-    let map = body(args, &fields);
-    if map.len() < 3 {
+    let map = body(args, &CAMPAIGN_STEP_FIELDS);
+    if map.is_empty() {
         return Err(ToolError::Invalid(
             "name at least one field to change besides campaign_id and step_id".to_string(),
         ));

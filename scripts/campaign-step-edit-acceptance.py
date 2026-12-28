@@ -80,9 +80,13 @@ class Db:
         self.db_container = db_container
 
     def q(self, sql: str):
+        # The app's own DB role is under RLS (`app.service = 'on'` is what the app sets for a
+        # cross-tenant service statement); every probe statement names its tenant explicitly, so
+        # the probe runs with that switch on rather than pretending to be a customer.
+        sql = "SET app.service='on'; " + sql
         out = subprocess.run(
             ["docker", "exec", "-i", "-e", f"PGPASSWORD={self.password}", self.db_container,
-             "psql", "-U", self.user, "-d", self.name, "-At", "-F", "\x1f", "-v",
+             "psql", "-q", "-U", self.user, "-d", self.name, "-At", "-F", "\x1f", "-v",
              "ON_ERROR_STOP=1", "-c", sql],
             capture_output=True, text=True, timeout=90)
         if out.returncode != 0:
