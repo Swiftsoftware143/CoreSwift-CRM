@@ -1854,9 +1854,21 @@ pub async fn create_order(
         // runs in the TENANT scope, so a row inserted with a NULL tenant is refused before the
         // backfill below could ever run. Naming it here costs nothing in the service scope (the
         // value is the calendar's own tenant) and makes the row legal in both.
+        // CARD 19 — THE SPOT NUMBER. A placement with four spots numbers them 1..4 and the row takes
+        // the lowest free one, computed INSIDE this insert so two buyers clicking at the same instant
+        // cannot both see it free (the advisory lock above already serialises them; this makes the row
+        // itself carry the spot, and `uq_booking_bookings_spot_confirmed` lets the database refuse a
+        // second confirmed booking on the same spot). Appointment and date-range rows have no slot, so
+        // they carry NULL.
         let b = sqlx::query_as::<_, Booking>(
-            "INSERT INTO booking_bookings (tenant_id, order_id, resource_id, slot_id, starts_at, ends_at, quantity, price_cents, hold_expires_at, meta)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *",
+            "INSERT INTO booking_bookings (tenant_id, order_id, resource_id, slot_id, starts_at, ends_at, quantity, price_cents, hold_expires_at, meta, spot_no)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,
+                     CASE WHEN $4::uuid IS NULL THEN NULL ELSE
+                       (SELECT min(g) FROM generate_series(1, GREATEST(1, (SELECT capacity FROM booking_slots WHERE id = $4::uuid))) g
+                         WHERE g NOT IN (SELECT coalesce(b2.spot_no, 0) FROM booking_bookings b2
+                                          WHERE b2.slot_id = $4::uuid
+                                            AND (b2.status = 'confirmed' OR (b2.status = 'held' AND b2.hold_expires_at > now()))))
+                     END) RETURNING *",
         )
         .bind(cal.tenant_id)
         .bind(order.id)
