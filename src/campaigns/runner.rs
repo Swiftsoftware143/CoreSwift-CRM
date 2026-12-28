@@ -280,6 +280,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         let step = sqlx::query_as::<
             _,
             (
+                Uuid,
                 i32,
                 Option<String>,
                 Option<String>,
@@ -288,7 +289,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                 String,
             ),
         >(
-            "SELECT step_order, subject, body, delay_days, branch_wait_hours, channel
+            "SELECT id, step_order, subject, body, delay_days, branch_wait_hours, channel
                FROM email_campaign_steps
               WHERE campaign_id = $1 AND phase = $2 AND step_order > $3
               ORDER BY step_order
@@ -302,7 +303,8 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         .ok()
         .flatten();
 
-        let Some((step_order, subject, body, delay_days, branch_wait_hours, step_channel)) = step
+        let Some((step_id, step_order, subject, body, delay_days, branch_wait_hours, step_channel)) =
+            step
         else {
             let _ = sqlx::query(
                 "UPDATE email_campaign_enrollments
@@ -345,6 +347,76 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             continue;
         }
 
+        // ── INCENTIVESWIFT CAMPAIGNS PICKED INTO THIS STEP (kanban t_e85434ec) ───────────────────
+        // The step body names the campaign link; the current name + URL resolve HERE. A campaign
+        // that has ended (paused / drafted / past its end date / gone) never sends: the step is
+        // flagged with the reason, THIS message is paused, the campaign is paused so no other
+        // enrolment mails a dead link, and the workspace is told.
+        let raw_body = body.as_deref().unwrap_or("").to_string();
+        let resolved_links =
+            crate::incentiveswift::render::resolve_step_links(db, d.tenant_id, step_id, &raw_body)
+                .await;
+        if !resolved_links.issues.is_empty() {
+            let flag: String = resolved_links
+                .issues
+                .iter()
+                .map(|i| i.reason.clone())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let _ = sqlx::query(
+                "UPDATE email_campaign_steps SET link_issue = $2 \
+                  WHERE id = $1 AND tenant_id = $3",
+            )
+            .bind(step_id)
+            .bind(&flag)
+            .bind(d.tenant_id)
+            .execute(db)
+            .await;
+            let _ = sqlx::query(
+                "UPDATE email_campaign_enrollments \
+                    SET status = 'paused', stop_reason = $2, branch_from_step = NULL \
+                  WHERE id = $1",
+            )
+            .bind(d.enrolment_id)
+            .bind(&flag)
+            .execute(db)
+            .await;
+            let _ = sqlx::query(
+                "UPDATE email_campaigns SET status = 'paused' \
+                  WHERE id = $1 AND tenant_id = $2 AND status = 'active'",
+            )
+            .bind(d.campaign_id)
+            .bind(d.tenant_id)
+            .execute(db)
+            .await;
+            crate::notifications::fanout::campaign_link_ended(
+                db,
+                d.tenant_id,
+                &d.campaign_name,
+                step_order,
+                d.campaign_id,
+                &flag,
+            )
+            .await;
+            report.stopped += 1;
+            tracing::warn!(
+                campaign = %d.campaign_name,
+                enrolment = %d.enrolment_id,
+                step = step_order,
+                "an IncentiveSwift campaign in this step has ended — the message is paused, never sent"
+            );
+            continue;
+        }
+        // The step can send again (the operator fixed the campaign): clear a stale flag.
+        let _ = sqlx::query(
+            "UPDATE email_campaign_steps SET link_issue = NULL \
+              WHERE id = $1 AND tenant_id = $2 AND link_issue IS NOT NULL",
+        )
+        .bind(step_id)
+        .bind(d.tenant_id)
+        .execute(db)
+        .await;
+
         let first = first.unwrap_or_default();
         let last = last.unwrap_or_default();
         let is_sms = step_channel == "sms";
@@ -357,7 +429,7 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         // screen's preview calls). A text goes through the same merge-token vocabulary but without
         // the branded header, the review link or the signature — those belong to mail, not to a
         // 160-character message.
-        let (to_address, subject_text, body_text, body_html) = if is_sms {
+        let (to_address, subject_text, mut body_text, body_html) = if is_sms {
             let Some(number) = phone
                 .as_deref()
                 .map(str::trim)
@@ -393,8 +465,12 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                 &serde_json::json!({}),
             )
             .await;
-            let mut text =
-                crate::merge_tokens::render(body.as_deref().unwrap_or(""), &vars.to_value()).0;
+            let sms_body = if resolved_links.links.is_empty() {
+                body.as_deref().unwrap_or("").to_string()
+            } else {
+                crate::incentiveswift::render::apply_text(&raw_body, &resolved_links.links, true)
+            };
+            let mut text = crate::merge_tokens::render(&sms_body, &vars.to_value()).0;
             // THE SMS LEGAL LINE SURFACE at send time (also enforced in `deliver`).
             if let Ok(doc) =
                 crate::legal_library::resolve_surface(db, d.tenant_id, "sms_legal_line", None, true)
@@ -437,9 +513,24 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             // what an operator previews is what the person receives.
             let brand = super::render::branding_for(db, d.tenant_id).await;
             let demo = super::render::demo_link(db, d.tenant_id).await;
-            let (subject_text, body_text, body_html) = super::render::compose(
+            let (resolved_text, resolved_html) = if resolved_links.links.is_empty() {
+                let t = raw_body.clone();
+                let h = super::render::to_html(&t);
+                (t, h)
+            } else {
+                (
+                    crate::incentiveswift::render::apply_text(
+                        &raw_body,
+                        &resolved_links.links,
+                        false,
+                    ),
+                    crate::incentiveswift::render::apply_html(&raw_body, &resolved_links.links),
+                )
+            };
+            let (subject_text, body_text, body_html) = super::render::compose_parts(
                 subject.as_deref().unwrap_or(&d.campaign_name),
-                body.as_deref().unwrap_or(""),
+                &resolved_text,
+                &resolved_html,
                 &d.campaign_name,
                 &first,
                 &last,
@@ -546,6 +637,42 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         })
         .execute(db)
         .await;
+
+        // ── A TEXT CANNOT HIDE A URL: send the campaign NAME followed by its SHORT TRACKED LINK
+        // (kanban t_e85434ec). The outbound row now exists, so the per-contact signed token can be
+        // minted and stamped onto the queued message BEFORE it is handed to the SMS provider.
+        if is_sms && !resolved_links.links.is_empty() {
+            if let Ok(secret) = std::env::var("JWT_SECRET") {
+                let mut text = body_text.clone();
+                let mut changed = false;
+                for l in &resolved_links.links {
+                    if let Some(short) = crate::tracked_links::rewrite::mint_for_recipient(
+                        db,
+                        &secret,
+                        d.tenant_id,
+                        d.entity_id,
+                        msg_id,
+                        &l.url,
+                    )
+                    .await
+                    {
+                        text = text.replace(&l.url, &short);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    if sqlx::query("UPDATE outbound_messages SET body = $2 WHERE id = $1")
+                        .bind(msg_id)
+                        .bind(&text)
+                        .execute(db)
+                        .await
+                        .is_ok()
+                    {
+                        body_text = text;
+                    }
+                }
+            }
+        }
 
         let outcome = if is_sms {
             // THE EXISTING SMS PATH: `deliver` dispatches on the config's channel, and the sms arm

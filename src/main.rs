@@ -72,6 +72,7 @@ pub mod growth;
 pub mod helpdesk;
 pub mod image_store;
 pub mod inbound;
+pub mod incentiveswift;
 pub mod industries;
 pub mod integration_center;
 pub mod integrations;
@@ -1595,6 +1596,8 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/ai", ai::router(state.clone()))
         // Billing (plan tiers, feature toggles)
         .nest("/api/campaigns", campaigns::router(state.clone()))
+        // IncentiveSwift campaigns picked inside a campaign automation (kanban t_e85434ec)
+        .nest("/api/incentiveswift", incentiveswift::router(state.clone()))
         .nest("/api/templates", templates::handlers::router(state.clone()))
         .nest("/api/playbooks", playbooks::router(state.clone()))
         .nest(

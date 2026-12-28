@@ -55,6 +55,10 @@ pub struct CampaignStep {
     /// What `delay_days` is counted from: `previous` (the historical gap after the last send) or
     /// `booking_start` (the booked slot, so "the day before" means what it says).
     pub delay_anchor: String,
+    /// Why this step cannot send — e.g. the IncentiveSwift campaign it links to has ended (kanban
+    /// t_e85434ec). Set by the runner when it pauses the message; cleared when the step sends.
+    #[serde(default)]
+    pub link_issue: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

@@ -827,6 +827,17 @@ pub const DUAL_CREDENTIAL_ROUTES: &[&str] = &[
 /// The boundary therefore only requires that a non-empty bearer be presented — the decision stays
 /// where the credential lives, which is exactly the "never widen a caller's reach" rule.
 pub const API_KEY_ROUTES: &[&str] = &[
+    // IncentiveSwift campaigns inside CoreSwift automations (kanban t_e85434ec): the picker reads the
+    // workspace's own connected account's campaigns; picking creates/reads its tracked link; the
+    // settings route sets the default click tag. All tenant-scoped by the key like every other door.
+    "/api/incentiveswift/status",
+    "/api/incentiveswift/refresh",
+    "/api/incentiveswift/settings",
+    "/api/incentiveswift/connection",
+    "/api/incentiveswift/campaign-links",
+    "/api/incentiveswift/campaign-links/:link_id",
+    "/api/campaigns/steps/:step_id/campaign-links",
+    "/api/campaigns/campaign-links/:link_id",
     // VERIFICATION SURFACE (David, 2026-11-27): the Giraudy CEO holds a FULL-access key on this account
     // and could not read a response body to verify a report - the capability existed, the key surface
     // did not reach it. These two reads are what an outside verifier needs to check mail compliance;
@@ -1605,6 +1616,11 @@ mod tests {
         Nest {
             prefix: "/api/tracked-links",
             src: include_str!("../tracked_links/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/incentiveswift",
+            src: include_str!("../incentiveswift/mod.rs"),
             func: "router",
         },
         Nest {
@@ -2677,19 +2693,20 @@ mod tests {
     /// could not be edited after creation): `PATCH|PUT /api/campaigns/:id/steps/:step_id` on the
     /// authenticated campaigns router (one `.route(..)` call, two methods; no allowlist entry
     /// needed). The unscoped `PATCH /api/campaigns/steps/:step_id` already existed and is
-    /// unchanged. Re-measured from the router: 829 mounted `.route(..)` calls / 805 on `/api**`
-    /// (829 = 805 /api + the 24 root-level mounts).
+    /// unchanged. Re-measured from the router: 837 mounted `.route(..)` calls / 813 on `/api**`
+    /// (837 = 813 /api + the 24 root-level mounts) — +8 for the IncentiveSwift campaign picker
+    /// (kanban t_e85434ec: 6 on `/api/incentiveswift` + 2 on `/api/campaigns`).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            829,
+            837,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 805,
+            api, 813,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

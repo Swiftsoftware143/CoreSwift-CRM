@@ -476,6 +476,34 @@ async fn rewrite_text(ctx: &mut Ctx<'_>, text: &str) -> Option<String> {
     Some(out)
 }
 
+/// Mint ONE signed, per-recipient tracked URL for a destination (kanban t_e85434ec).
+///
+/// The email gate (`providers::deliver`) rewrites every link in a mail; a TEXT message never passes
+/// that rewrite, so the campaign runner calls THIS to put the campaign's short tracked link into
+/// the SMS body — the same token, the same link row, the same click→tag→automation arm.
+pub async fn mint_for_recipient(
+    db: &PgPool,
+    secret: &str,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    msg_id: Uuid,
+    url: &str,
+) -> Option<String> {
+    let mut ctx = Ctx {
+        db,
+        secret,
+        tenant_id,
+        contact_id,
+        msg_id,
+        base: tenant_tracking_base(db, tenant_id)
+            .await
+            .unwrap_or_else(public_base),
+        now: Utc::now().timestamp(),
+        cache: HashMap::new(),
+    };
+    ctx.tracked(url).await
+}
+
 /// Rewrite one queued message for one recipient. Returns the body (and the optional separate HTML
 /// part) to deliver. On ANY failure the caller's bytes come back unchanged.
 pub async fn wrap_for_recipient(

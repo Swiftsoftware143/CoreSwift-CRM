@@ -126,6 +126,37 @@ async fn fanout_users(
     written
 }
 
+/// A campaign step could not send because an IncentiveSwift campaign it links to has ended
+/// (kanban t_e85434ec). The runner has already paused this enrolment + the campaign and flagged the
+/// step; this tells every active seat of the workspace WHY nothing went out.
+pub async fn campaign_link_ended(
+    db: &PgPool,
+    tenant_id: Uuid,
+    campaign_name: &str,
+    step_order: i32,
+    campaign_id: Uuid,
+    reason: &str,
+) -> usize {
+    let title = format!("Campaign paused — {campaign_name}");
+    let body = format!(
+        "\"{campaign_name}\" was paused at message {step_order}. {reason} Update the campaign link, then turn the campaign back on."
+    );
+    let metadata = json!({
+        "campaign_id": campaign_id.to_string(),
+        "step_order": step_order,
+    });
+    fanout_users(
+        db,
+        tenant_id,
+        "campaign_link_ended",
+        &title,
+        &body,
+        &metadata,
+        None,
+    )
+    .await
+}
+
 /// A contact was created (every contact door funnels here through `contact_created`).
 pub fn contact_created(db: PgPool, tenant_id: Uuid, contact_id: Uuid) {
     crate::tenant_context::spawn_scoped(async move {

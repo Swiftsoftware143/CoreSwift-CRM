@@ -55,13 +55,13 @@ pub async fn branding_for(db: &PgPool, tenant_id: Uuid) -> Branding {
 
 /// True when a body was authored as markup. Used to decide whether the text part needs escaping into
 /// HTML or the body IS the HTML.
-fn looks_like_html(body: &str) -> bool {
+pub(crate) fn looks_like_html(body: &str) -> bool {
     body.contains('<') && body.contains('>')
 }
 
 /// Turn a plain-text body into paragraphs of HTML. A body that already carries markup is passed
 /// through untouched — the operator wrote what they meant.
-fn to_html(body: &str) -> String {
+pub(crate) fn to_html(body: &str) -> String {
     if looks_like_html(body) {
         return body.to_string();
     }
@@ -211,6 +211,46 @@ pub fn compose(
     demo_url: Option<&str>,
     brand: &Branding,
 ) -> (String, String, String) {
+    let vars = json!({
+        "first_name": first,
+        "last_name": last,
+        "email": email,
+        "campaign": campaign_name,
+        "brand_name": brand.brand_name,
+    });
+    let text = crate::email::render_template(body_template, &vars);
+    let html_inner = to_html(&text);
+    compose_parts(
+        subject_template,
+        &text,
+        &html_inner,
+        campaign_name,
+        first,
+        last,
+        email,
+        review_url,
+        demo_url,
+        brand,
+    )
+}
+
+/// Compose one campaign message from a body whose placeholders are ALREADY resolved: the plain
+/// text part and the HTML inner part separately (kanban t_e85434ec — an IncentiveSwift campaign
+/// placeholder becomes a real link in the HTML and "name (URL)" in the text, so the two parts
+/// cannot be derived from one string any more). `compose` is this with `to_html(text)`.
+#[allow(clippy::too_many_arguments)]
+pub fn compose_parts(
+    subject_template: &str,
+    body_text: &str,
+    html_inner: &str,
+    campaign_name: &str,
+    first: &str,
+    last: &str,
+    email: &str,
+    review_url: Option<&str>,
+    demo_url: Option<&str>,
+    brand: &Branding,
+) -> (String, String, String) {
     let logo_url = brand.resolve_logo_url(crate::email::APP_URL);
     let vars = json!({
         "first_name": first,
@@ -230,9 +270,10 @@ pub fn compose(
         },
         &vars,
     );
-    let text = crate::email::render_template(body_template, &vars);
-    let html_inner = to_html(&text);
-    let (text, html, _) = crate::email::apply_branding_pub(Some(brand), &text, &html_inner, true);
+    let text = crate::email::render_template(body_text, &vars);
+    let html_resolved = crate::email::render_template(html_inner, &vars);
+    let (text, html, _) =
+        crate::email::apply_branding_pub(Some(brand), &text, &html_resolved, true);
     (subject, text, html)
 }
 
@@ -258,15 +299,15 @@ pub async fn render_step(
         return Ok(None);
     };
 
-    let step: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT subject, body FROM email_campaign_steps
+    let step: Option<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, subject, body FROM email_campaign_steps
           WHERE campaign_id = $1 AND step_order = $2",
     )
     .bind(campaign_id)
     .bind(step_order)
     .fetch_optional(db)
     .await?;
-    let Some((subject, body)) = step else {
+    let Some((step_id, subject, body)) = step else {
         return Ok(None);
     };
 
@@ -281,11 +322,46 @@ pub async fn render_step(
         return Ok(None);
     };
 
+    // IncentiveSwift campaigns picked into this step (kanban t_e85434ec): the preview resolves the
+    // CURRENT name + URL exactly as the send does, and shows an ended campaign as ended instead of
+    // a working link.
+    let raw_body = body.as_deref().unwrap_or("");
+    let resolved =
+        crate::incentiveswift::render::resolve_step_links(db, tenant_id, step_id, raw_body).await;
+    let preview_body = if resolved.issues.is_empty() {
+        raw_body.to_string()
+    } else {
+        let mut b = raw_body.to_string();
+        for issue in &resolved.issues {
+            if let Some(lid) = issue.link_id {
+                b = b.replace(
+                    &crate::incentiveswift::render::token(lid),
+                    &format!(
+                        "{} (campaign ended — this message will not send)",
+                        issue.campaign_name
+                    ),
+                );
+            }
+        }
+        b
+    };
+
     let brand = branding_for(db, tenant_id).await;
     let demo = demo_link(db, tenant_id).await;
-    let (subject, text, html) = compose(
+    let (resolved_text, resolved_html) = if resolved.links.is_empty() {
+        let t = preview_body.clone();
+        let h = to_html(&t);
+        (t, h)
+    } else {
+        (
+            crate::incentiveswift::render::apply_text(&preview_body, &resolved.links, false),
+            crate::incentiveswift::render::apply_html(&preview_body, &resolved.links),
+        )
+    };
+    let (subject, text, html) = compose_parts(
         subject.as_deref().unwrap_or(&campaign_name),
-        body.as_deref().unwrap_or(""),
+        &resolved_text,
+        &resolved_html,
         &campaign_name,
         first.as_deref().unwrap_or(""),
         last.as_deref().unwrap_or(""),

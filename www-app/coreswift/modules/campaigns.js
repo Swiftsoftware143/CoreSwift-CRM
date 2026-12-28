@@ -198,9 +198,10 @@ async function cmDetails(id) {
               ? '<span class="badge badge-info">📱 Text</span>'
               : '<span class="badge badge-muted">✉ Email</span>',
             fh(s.purpose),
-            written
+            (written
               ? '<span class="badge badge-success">written</span>'
-              : '<span class="badge badge-muted">EMPTY — awaiting copy</span>',
+              : '<span class="badge badge-muted">EMPTY — awaiting copy</span>') +
+              (s.link_issue ? '<div style="margin-top:4px;color:#ef4444;font-size:11px">⚠ ' + fh(s.link_issue) + '</div>' : ''),
             fh(s.subject),
             s.delay_days,
             (s.branch_wait_hours ? '⏱ wait ' + s.branch_wait_hours + 'h, then branch' : 'fixed delay') +
@@ -411,32 +412,362 @@ async function cmPreview(cid, step) {
 function cmArmLabel(phase) {
   return ({ post_booking: 'on booking', post_noshow: 'after a no-show' })[phase] || 'reminder ladder';
 }
+// ── INCENTIVESWIFT CAMPAIGN PICKER (kanban t_e85434ec) ─────────────────────────────────────────
+// The toolbar's "Add IncentiveSwift campaign" opens the connected account's ACTIVE campaigns
+// (names only) and inserts the campaign name at the cursor as a linked chip. The chip's link box
+// (right panel) is the SAME tracked-link model: the words shown, the tag a click adds, the
+// automation to start. The step stores the campaign id through the link row; the current name +
+// URL resolve at SEND time, and an ended campaign pauses the message instead of mailing a dead link.
+let CM_EDIT = null;
+
+function cmBodyEl() { return document.getElementById('csBody'); }
+
+function cmBodyLoad(body) {
+  const el = cmBodyEl();
+  if (!el) return;
+  cmBodyFill(el, body || '', CM_EDIT ? CM_EDIT.links : []);
+  el.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') { ev.preventDefault(); document.execCommand('insertText', false, '\n'); }
+  });
+  el.addEventListener('paste', function (ev) {
+    ev.preventDefault();
+    const t = (ev.clipboardData || window.clipboardData).getData('text/plain');
+    document.execCommand('insertText', false, t);
+  });
+  function remember() {
+    const sel = window.getSelection();
+    if (CM_EDIT && sel && sel.rangeCount && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      CM_EDIT.savedRange = sel.getRangeAt(0).cloneRange();
+    }
+  }
+  el.addEventListener('keyup', remember);
+  el.addEventListener('mouseup', remember);
+}
+
+function cmBodyFill(el, body, links) {
+  const byId = {};
+  (links || []).forEach(function (l) { byId[l.id] = l; });
+  el.innerHTML = '';
+  const re = new RegExp(CM_TOKEN_RE.source, 'g');
+  let last = 0, m;
+  while ((m = re.exec(body)) !== null) {
+    if (m.index > last) el.appendChild(document.createTextNode(body.slice(last, m.index)));
+    el.appendChild(cmLinkSpan(m[1], byId[m[1]]));
+    last = m.index + m[0].length;
+  }
+  if (last < body.length) el.appendChild(document.createTextNode(body.slice(last)));
+}
+
+const CM_TOKEN_RE = /\{\{incentiveswift_campaign:([0-9a-fA-F-]{36})\}\}/g;
+
+function cmLinkSpan(linkId, link) {
+  const sp = document.createElement('span');
+  sp.className = 'cm-clink';
+  sp.setAttribute('contenteditable', 'false');
+  sp.setAttribute('data-link-id', linkId);
+  sp.setAttribute('tabindex', '0');
+  sp.setAttribute('role', 'link');
+  sp.style.cssText = 'display:inline;padding:0 3px;border-radius:4px;text-decoration:underline;cursor:pointer;background:rgba(99,102,241,.18);color:var(--accent,#8ab4ff)';
+  const camp = link && link.campaign;
+  const ended = camp && (camp.ended || (camp.status && camp.status !== 'active'));
+  sp.textContent = link
+    ? (cmLinkWords(link) || (camp && camp.name) || 'Campaign')
+    : 'Missing campaign link';
+  if (ended) {
+    sp.style.background = 'rgba(239,68,68,.22)';
+    sp.title = 'This IncentiveSwift campaign has ended — the message will pause instead of sending';
+  } else {
+    sp.title = 'IncentiveSwift campaign — click to edit the link';
+  }
+  sp.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); cmLinkSelect(linkId); });
+  sp.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); cmLinkSelect(linkId); }
+  });
+  return sp;
+}
+
+function cmLinkWords(link) {
+  const own = link && link.custom_text ? String(link.custom_text).trim() : '';
+  if (own) return own;
+  return (link && link.campaign && link.campaign.name) || (link && link.text) || '';
+}
+
+/// What the step stores: plain text exactly as typed, and each linked chip as its campaign token.
+function cmBodyValue() {
+  const el = cmBodyEl();
+  if (!el) return '';
+  let out = '';
+  (function walk(node) {
+    for (let i = 0; i < node.childNodes.length; i++) {
+      const n = node.childNodes[i];
+      if (n.nodeType === 3) { out += n.nodeValue; continue; }
+      if (n.nodeType !== 1) continue;
+      if (n.classList && n.classList.contains('cm-clink')) {
+        out += '{{incentiveswift_campaign:' + n.getAttribute('data-link-id') + '}}';
+      } else if (n.tagName === 'BR') {
+        out += '\n';
+      } else {
+        if ((n.tagName === 'DIV' || n.tagName === 'P') && out && out.slice(-1) !== '\n') out += '\n';
+        walk(n);
+      }
+    }
+  })(el);
+  return out;
+}
+
 async function cmEditStep(stepId) {
   const s = CM_STEPS[stepId] || {};
   const isSms = s.channel === 'sms';
+  CM_EDIT = { stepId: stepId, links: [], status: null, rules: null, selected: null, savedRange: null };
   showModal('Edit step — ' + fh(s.template_name || ''),
-    '<div class="form-group"><label>Send as</label>' +
-      '<select id="csChannel"><option value="email"' + (isSms ? '' : ' selected') + '>Email</option>' +
-      '<option value="sms"' + (isSms ? ' selected' : '') + '>Text message (SMS)</option></select>' +
-      '<div class="form-hint">A text sends the body to the contact\'s phone number; the subject is not used.</div></div>' +
-    '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input type="text" id="csPurpose" value="' + escapeHtml(s.purpose || '') + '"></div>' +
-    '<div class="form-group"><label>Subject (email only)</label><input type="text" id="csSubject" value="' + escapeHtml(s.subject || '') + '"></div>' +
-    '<div class="form-group"><label>Body — the email itself, or the text message</label>' +
-      '<textarea id="csBody" rows="14" style="width:100%;font-family:inherit;resize:vertical">' + escapeHtml(s.body || '') + '</textarea>' +
-      '<div class="form-hint">Paste the copy here. {{first_name}} becomes the person\'s first name and {{demo_link}} becomes your booking link — both are filled in when the mail goes out. An empty body sends nothing: the sequence stops at that step instead of mailing a blank.</div></div>' +
-    '<div class="form-group"><label>Delay (days)</label><input type="number" id="csDelay" value="' + (s.delay_days || 0) + '"></div>',
+    '<div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">' +
+      '<div style="flex:1 1 420px;min-width:300px">' +
+        '<div class="form-group"><label>Send as</label>' +
+          '<select id="csChannel"><option value="email"' + (isSms ? '' : ' selected') + '>Email</option>' +
+          '<option value="sms"' + (isSms ? ' selected' : '') + '>Text message (SMS)</option></select>' +
+          '<div class="form-hint">A text sends the body to the contact\'s phone number; the subject is not used. A text sends the campaign name followed by its short link.</div></div>' +
+        '<div class="form-group"><label>Purpose (one line, shown in the list)</label><input type="text" id="csPurpose" value="' + escapeHtml(s.purpose || '') + '"></div>' +
+        '<div class="form-group"><label>Subject (email only)</label><input type="text" id="csSubject" value="' + escapeHtml(s.subject || '') + '"></div>' +
+        '<div class="form-group"><label>Body — the email itself, or the text message</label>' +
+          '<div style="display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap">' +
+            '<div style="position:relative">' +
+              '<button type="button" class="btn btn-secondary btn-sm" id="cmCampBtn" data-ops="cm-campaign-pick" aria-haspopup="true" onclick="cmCampToggle(event)">Add IncentiveSwift campaign ▾</button>' +
+              '<div id="cmCampMenu" data-ops="cm-campaign-menu" style="display:none;position:absolute;z-index:40;top:100%;left:0;margin-top:4px;min-width:250px;max-height:320px;overflow:auto;background:var(--bg-card,#1b1f2a);border:1px solid var(--border-color,#2c3344);border-radius:8px;padding:6px;box-shadow:0 8px 24px rgba(0,0,0,.35)"></div>' +
+            '</div>' +
+          '</div>' +
+          '<div id="csBody" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Body — the email itself, or the text message" data-ops="cm-step-body" style="min-height:220px;width:100%;box-sizing:border-box;border:1px solid var(--border-color,#2c3344);border-radius:8px;padding:10px;white-space:pre-wrap;font-family:inherit;font-size:.9rem;line-height:1.5;outline:none"></div>' +
+          '<div class="form-hint">Paste the copy here. {{first_name}} becomes the person\'s first name and {{demo_link}} becomes your booking link — both are filled in when the mail goes out. An empty body sends nothing: the sequence stops at that step instead of mailing a blank.</div></div>' +
+        '<div class="form-group"><label>Delay (days)</label><input type="number" id="csDelay" value="' + (s.delay_days || 0) + '"></div>' +
+      '</div>' +
+      '<div id="cmLinkPanel" data-ops="cm-link-panel" aria-live="polite" style="display:none;flex:0 0 290px;min-width:250px;border:1px solid var(--border-color,#2c3344);border-radius:8px;padding:12px"></div>' +
+    '</div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
-    '<button class="btn btn-primary" onclick="cmSaveStep(\'' + stepId + '\')">Save</button>');
+    '<button class="btn btn-primary" onclick="cmSaveStep(\'' + stepId + '\')">Save</button>', true);
+  cmBodyLoad(s.body || '');
+  cmEditLoad();
 }
+
+async function cmEditLoad() {
+  if (!CM_EDIT) return;
+  try { CM_EDIT.status = await API.get('/incentiveswift/status'); }
+  catch (e) { CM_EDIT.status = { connected: false, campaigns: [], live_error: e.message }; }
+  try {
+    const d = await API.get('/campaigns/steps/' + CM_EDIT.stepId + '/campaign-links');
+    CM_EDIT.links = d.links || [];
+  } catch (e) { CM_EDIT.links = []; }
+  try { if (!CM_TAGS.length) CM_TAGS = famList(await API.get('/tags'), 'tags'); } catch (e2) {}
+  // re-paint the body now the picked links (names, ended state) are known
+  const el = cmBodyEl();
+  if (el) {
+    const body = cmBodyValue();
+    cmBodyFill(el, body, CM_EDIT.links);
+  }
+  if (CM_EDIT.links.length) cmLinkSelect(CM_EDIT.links[0].id);
+}
+
+function cmCampToggle(ev) {
+  if (ev) { ev.preventDefault(); ev.stopPropagation(); }
+  const menu = document.getElementById('cmCampMenu');
+  if (!menu || !CM_EDIT) return;
+  const el = cmBodyEl();
+  const sel = window.getSelection();
+  if (el && sel && sel.rangeCount && el.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+    CM_EDIT.savedRange = sel.getRangeAt(0).cloneRange();
+  }
+  if (menu.style.display === 'block') { menu.style.display = 'none'; return; }
+  menu.innerHTML = cmCampMenuHtml();
+  menu.style.display = 'block';
+}
+
+function cmCampMenuHtml() {
+  const st = (CM_EDIT && CM_EDIT.status) || {};
+  let h = '<div style="padding:6px 8px;font-size:.76rem;color:var(--text-secondary,#9aa4b2);font-weight:600">IncentiveSwift campaigns</div>';
+  if (!st.connected) {
+    h += '<div style="padding:6px 8px;font-size:.82rem">Connect IncentiveSwift to pick one of your campaigns here.</div>' +
+         '<button type="button" class="btn btn-primary btn-sm" style="margin:4px 6px 6px" data-ops="cm-campaign-connect" onclick="cmCampGoConnect()">Connect IncentiveSwift</button>';
+    return h;
+  }
+  const list = st.campaigns || [];
+  if (st.stale && st.cached_at) {
+    h += '<div style="padding:4px 8px;font-size:.75rem;color:#f59e0b">IncentiveSwift is not answering right now — showing the list saved ' + fh(new Date(st.cached_at).toLocaleString()) + '.</div>';
+  }
+  if (!list.length) {
+    h += '<div style="padding:6px 8px;font-size:.82rem">No active campaigns.</div>' +
+         '<a class="btn btn-secondary btn-sm" style="margin:4px 6px 6px" href="https://app.incentiveswift.com" target="_blank" rel="noopener">Create one in IncentiveSwift</a>';
+    return h;
+  }
+  if (list.length > 8) {
+    h += '<input id="cmCampSearch" type="text" placeholder="Search campaigns" aria-label="Search campaigns" oninput="cmCampSearch(this.value)" style="width:calc(100% - 12px);margin:2px 6px 6px;padding:6px 8px;border-radius:6px;border:1px solid var(--border-color,#2c3344);background:transparent;color:inherit">';
+  }
+  h += '<div id="cmCampList">' + cmCampListHtml(list) + '</div>';
+  return h;
+}
+
+function cmCampListHtml(list) {
+  return list.map(function (c) {
+    return '<button type="button" class="cm-camp-opt" data-campaign-id="' + escapeHtml(c.id) + '" onclick="cmCampPick(\'' + escapeHtml(c.id) + '\')" style="display:block;width:100%;text-align:left;padding:7px 8px;border:0;background:transparent;color:inherit;border-radius:6px;cursor:pointer;font-size:.85rem">' + fh(c.name) + '</button>';
+  }).join('');
+}
+
+function cmCampSearch(q) {
+  const st = (CM_EDIT && CM_EDIT.status) || {};
+  const list = (st.campaigns || []).filter(function (c) {
+    return !q || String(c.name || '').toLowerCase().indexOf(String(q).toLowerCase()) >= 0;
+  });
+  const box = document.getElementById('cmCampList');
+  if (box) box.innerHTML = list.length ? cmCampListHtml(list) : '<div style="padding:6px 8px;font-size:.82rem">No campaign matches.</div>';
+}
+
+function cmCampGoConnect() {
+  closeModal();
+  switchTab('integrations');
+  setTimeout(function () {
+    const el = document.getElementById('icIncentiveWrap');
+    if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, 300);
+}
+
+async function cmCampPick(campaignId) {
+  if (!CM_EDIT) return;
+  const menu = document.getElementById('cmCampMenu');
+  if (menu) menu.style.display = 'none';
+  try {
+    const d = await API.post('/campaigns/steps/' + CM_EDIT.stepId + '/campaign-links', { campaign_id: campaignId });
+    CM_EDIT.links.push(d);
+    cmBodyInsert(d.id);
+    cmLinkSelect(d.id);
+    toast('Campaign added — save the step to keep it', 'success');
+  } catch (e) {
+    toast(e.message || 'Could not add the campaign', 'error');
+  }
+}
+
+function cmBodyInsert(linkId) {
+  const el = cmBodyEl();
+  if (!el || !CM_EDIT) return;
+  const link = (CM_EDIT.links || []).find(function (l) { return l.id === linkId; });
+  const sp = cmLinkSpan(linkId, link);
+  el.focus();
+  let range = CM_EDIT.savedRange;
+  if (!range || !el.contains(range.commonAncestorContainer)) {
+    range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+  }
+  range.deleteContents();
+  range.insertNode(sp);
+  const after = document.createRange();
+  after.setStartAfter(sp);
+  after.collapse(true);
+  const sel = window.getSelection();
+  if (sel) { sel.removeAllRanges(); sel.addRange(after); }
+  CM_EDIT.savedRange = after.cloneRange();
+}
+
+function cmCurrentLink() {
+  if (!CM_EDIT || !CM_EDIT.selected) return null;
+  return CM_EDIT.links.find(function (l) { return l.id === CM_EDIT.selected; }) || null;
+}
+
+async function cmLinkSelect(linkId) {
+  if (!CM_EDIT) return;
+  CM_EDIT.selected = linkId;
+  const link = CM_EDIT.links.find(function (l) { return l.id === linkId; });
+  const panel = document.getElementById('cmLinkPanel');
+  if (!panel) return;
+  if (!link) { panel.style.display = 'none'; panel.innerHTML = ''; return; }
+  if (!CM_EDIT.rules) {
+    try { CM_EDIT.rules = (await API.get('/automation/rules')).rules || []; } catch (e) { CM_EDIT.rules = []; }
+  }
+  const box = link.link || {};
+  const camp = link.campaign || {};
+  const tagIds = box.tag_ids || [];
+  const tagOpts = (CM_TAGS || []).slice(0, 500).map(function (t) {
+    return '<option value="' + escapeHtml(t.id) + '"' + (tagIds.indexOf(t.id) >= 0 ? ' selected' : '') + '>' + fh(t.name) + '</option>';
+  }).join('');
+  const ruleOpts = '<option value="">None</option>' + (CM_EDIT.rules || []).map(function (r) {
+    return '<option value="' + escapeHtml(r.id) + '"' + (box.automation_rule_id === r.id ? ' selected' : '') + '>' + fh(r.name) + '</option>';
+  }).join('');
+  const ended = camp.ended || (camp.status && camp.status !== 'active');
+  panel.style.display = 'block';
+  panel.innerHTML =
+    '<div style="font-weight:600;font-size:.95rem">' + fh(camp.name || 'Campaign') + '</div>' +
+    '<div class="form-hint" style="margin:2px 0 10px">Link filled in from IncentiveSwift</div>' +
+    (ended ? '<div style="margin:0 0 10px;padding:8px;border-radius:6px;background:rgba(239,68,68,.15);font-size:.8rem">This campaign has ended. The message pauses instead of sending a dead link until the campaign is active again.</div>' : '') +
+    '<div class="form-group"><label for="cmLinkText">Text shown in the email</label>' +
+      '<input type="text" id="cmLinkText" value="' + escapeHtmlAttr(cmLinkWords(link)) + '" onchange="cmLinkSaveText()"></div>' +
+    '<div class="form-group"><label for="cmLinkTag">When clicked, add tag</label>' +
+      '<select id="cmLinkTag" multiple size="4" onchange="cmLinkSaveTags()">' + tagOpts + '</select>' +
+      '<div class="form-hint">Pick one or more. The default is clicked-reward.</div></div>' +
+    '<div class="form-group"><label for="cmLinkAuto">Then start automation</label>' +
+      '<select id="cmLinkAuto" onchange="cmLinkSaveAuto()">' + ruleOpts + '</select></div>' +
+    '<button type="button" class="btn btn-ghost btn-sm" data-ops="cm-link-remove" onclick="cmLinkRemove()">Remove campaign</button>';
+}
+
+async function cmLinkSaveText() {
+  const link = cmCurrentLink();
+  if (!link) return;
+  const input = document.getElementById('cmLinkText');
+  const val = input ? (input.value || '').trim() : '';
+  try {
+    const d = await API.patch('/campaigns/campaign-links/' + link.id, { custom_text: val });
+    Object.assign(link, d);
+    const sp = document.querySelector('#csBody .cm-clink[data-link-id="' + link.id + '"]');
+    if (sp) sp.textContent = cmLinkWords(link);
+    toast(val ? 'Link text saved' : 'Link text now follows the campaign name', 'success');
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+
+async function cmLinkSaveTags() {
+  const link = cmCurrentLink();
+  if (!link) return;
+  const sel = document.getElementById('cmLinkTag');
+  const ids = sel ? Array.prototype.slice.call(sel.options).filter(function (o) { return o.selected; }).map(function (o) { return o.value; }) : [];
+  try {
+    const d = await API.patch('/campaigns/campaign-links/' + link.id, { tag_ids: ids });
+    Object.assign(link, d);
+    toast('Click tag saved', 'success');
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+
+async function cmLinkSaveAuto() {
+  const link = cmCurrentLink();
+  if (!link) return;
+  const sel = document.getElementById('cmLinkAuto');
+  const val = sel ? (sel.value || '') : '';
+  try {
+    const d = await API.patch('/campaigns/campaign-links/' + link.id, { automation_rule_id: val || 'none' });
+    Object.assign(link, d);
+    toast(val ? 'Automation saved' : 'No automation on this link', 'success');
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+
+async function cmLinkRemove() {
+  const link = cmCurrentLink();
+  if (!link || !CM_EDIT) return;
+  try {
+    await API.del('/campaigns/campaign-links/' + link.id);
+    const sp = document.querySelector('#csBody .cm-clink[data-link-id="' + link.id + '"]');
+    if (sp && sp.parentNode) sp.parentNode.replaceChild(document.createTextNode(sp.textContent || ''), sp);
+    CM_EDIT.links = CM_EDIT.links.filter(function (l) { return l.id !== link.id; });
+    CM_EDIT.selected = null;
+    const panel = document.getElementById('cmLinkPanel');
+    if (panel) { panel.style.display = 'none'; panel.innerHTML = ''; }
+    toast('Campaign removed from this step', 'success');
+  } catch (e) { toast('Remove failed: ' + e.message, 'error'); }
+}
+
 async function cmSaveStep(stepId) {
   try {
     // Empty strings are sent as they are, never folded into null: the server's UPDATE uses COALESCE,
     // so a null would KEEP the old value and a writer could add a subject but never clear one.
+    const bodyEl = document.getElementById('csBody');
+    const body = bodyEl ? cmBodyValue() : '';
     await API.patch('/campaigns/steps/' + stepId, {
       channel: document.getElementById('csChannel').value,
       purpose: (document.getElementById('csPurpose').value || '').trim(),
       subject: (document.getElementById('csSubject').value || '').trim(),
-      body: document.getElementById('csBody').value || '',
+      body: body,
       delay_days: parseInt(document.getElementById('csDelay').value, 10)
     });
     closeModal(); toast('Step updated', 'success');

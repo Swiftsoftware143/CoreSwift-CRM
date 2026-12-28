@@ -186,7 +186,11 @@ async fn ensure_tag(
 /// [`crate::security::tag_name::key`]) so a type-ahead field, a link's `tag_names`, or a renamed
 /// catalogue default never mints a second near-duplicate spelling. The caller named this tag
 /// themselves, so a freshly minted one is NOT a system tag.
-async fn ensure_named_tag(s: &AppState, tenant_id: Uuid, raw_name: &str) -> Result<Uuid, AppError> {
+pub(crate) async fn ensure_named_tag(
+    s: &AppState,
+    tenant_id: Uuid,
+    raw_name: &str,
+) -> Result<Uuid, AppError> {
     let name = crate::security::tag_name::normalize_or_validation(raw_name)?;
     if let Some(id) = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM tags WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
@@ -1008,6 +1012,19 @@ pub async fn update_tracked_link(
     Json(r): Json<UpdateTrackedLinkRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = tenant_of(&c)?;
+    update_link_core(&s, tenant_id, id, r).await?;
+    Ok(Json(json!({"message": "Saved", "id": id})))
+}
+
+/// The ONE per-link editor write (kanban t_8a0575be), shared with every other door that edits a
+/// tracked link's behaviour — the IncentiveSwift campaign link box calls THIS, so a campaign link
+/// and a hand-made link are the same row with the same rules (kanban t_e85434ec).
+pub async fn update_link_core(
+    s: &AppState,
+    tenant_id: Uuid,
+    id: Uuid,
+    r: UpdateTrackedLinkRequest,
+) -> Result<(), AppError> {
     let current_category: Option<String> =
         sqlx::query_scalar("SELECT category FROM tracked_links WHERE id=$1 AND tenant_id=$2")
             .bind(id)
@@ -1179,7 +1196,7 @@ pub async fn update_tracked_link(
     }
     tx.commit().await?;
 
-    Ok(Json(json!({"message": "Saved", "id": id})))
+    Ok(())
 }
 
 // ── DELETE /api/tracked-links/:id ────────────────────────────────────────────────────────────────

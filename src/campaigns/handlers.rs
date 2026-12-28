@@ -4,6 +4,7 @@ use axum::{
     response::IntoResponse,
 };
 use chrono::{TimeDelta, Utc};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::str::FromStr;
@@ -2014,4 +2015,309 @@ fn parse_tenant(c: &Claims) -> Result<Uuid, AppError> {
 
 fn parse_user(c: &Claims) -> Option<Uuid> {
     Uuid::from_str(&c.sub).ok()
+}
+
+// ── IncentiveSwift campaigns picked into a step (kanban t_e85434ec) ───────────────────────────
+//
+// A picked campaign is stored as ONE row in `campaign_step_campaign_links` (the campaign ID, never
+// a URL) plus the placeholder `{{incentiveswift_campaign:<row id>}}` in the step body. The link
+// behaviour (click tag(s), automation) is the SAME tracked-link row `/api/incentiveswift/campaign-links`
+// edits — one link model.
+
+/// The step must belong to the caller's workspace; answers its campaign id.
+async fn step_owned(s: &AppState, tid: Uuid, step_id: Uuid) -> Result<Uuid, AppError> {
+    let campaign_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT campaign_id FROM email_campaign_steps WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(step_id)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?;
+    campaign_id.ok_or_else(|| AppError::NotFound("Campaign step not found".into()))
+}
+
+fn step_link_json(
+    row: (Uuid, Uuid, Option<String>),
+    campaign: Option<&crate::incentiveswift::client::Campaign>,
+    link: Option<Value>,
+) -> Value {
+    let (id, campaign_id, custom_text) = row;
+    json!({
+        "id": id,
+        "token": crate::incentiveswift::render::token(id),
+        "campaign_id": campaign_id,
+        "custom_text": custom_text,
+        "campaign": campaign.map(|c| json!({
+            "id": c.id, "name": c.name, "url": c.url, "status": c.status, "ends_at": c.ends_at,
+            "ended": !crate::incentiveswift::client::is_live(c, Utc::now()),
+        })),
+        "link": link,
+    })
+}
+
+/// GET /api/campaigns/steps/:step_id/campaign-links — every campaign link of one step, with the
+/// current campaign name/URL and its link box.
+pub async fn list_step_campaign_links(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(step_id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    let campaign_id = step_owned(&s, tid, step_id).await?;
+    let campaign_name: String =
+        sqlx::query_scalar("SELECT name FROM email_campaigns WHERE id = $1 AND tenant_id = $2")
+            .bind(campaign_id)
+            .bind(tid)
+            .fetch_optional(&s.db)
+            .await?
+            .unwrap_or_default();
+    let rows: Vec<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT id, incentiveswift_campaign_id, custom_text \
+           FROM campaign_step_campaign_links \
+          WHERE tenant_id = $1 AND step_id = $2 ORDER BY created_at ASC",
+    )
+    .bind(tid)
+    .bind(step_id)
+    .fetch_all(&s.db)
+    .await?;
+    let listed = crate::incentiveswift::client::live_or_saved(&s.db, tid).await?;
+    let now = Utc::now();
+    let mut out = Vec::new();
+    for (id, cid, _custom) in rows {
+        let campaign = listed.campaigns.iter().find(|x| x.id == cid);
+        let link = match sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM tracked_links WHERE tenant_id = $1 AND incentiveswift_campaign_id = $2",
+        )
+        .bind(tid)
+        .bind(cid)
+        .fetch_optional(&s.db)
+        .await?
+        {
+            Some(link_id) => crate::incentiveswift::handlers::link_box(&s, tid, link_id)
+                .await
+                .ok(),
+            None => None,
+        };
+        let mut row = step_link_json((id, cid, None), campaign, link);
+        let custom: Option<String> = sqlx::query_scalar(
+            "SELECT custom_text FROM campaign_step_campaign_links WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(tid)
+        .fetch_optional(&s.db)
+        .await?
+        .flatten();
+        row["custom_text"] = json!(custom);
+        // The words the email shows: the operator's own text, else the campaign's CURRENT name.
+        row["text"] = json!(custom
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+            .or_else(|| campaign.map(|x| x.name.clone()))
+            .unwrap_or_default());
+        let _ = now;
+        out.push(row);
+    }
+    Ok(Json(json!({
+        "campaign_name": campaign_name,
+        "links": out,
+        "stale": listed.stale,
+        "cached_at": listed.cached_at,
+        "live_error": listed.live_error,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AddStepCampaignLink {
+    pub campaign_id: String,
+    #[serde(default)]
+    pub custom_text: Option<String>,
+}
+
+/// POST /api/campaigns/steps/:step_id/campaign-links — pick a campaign into this step.
+pub async fn add_step_campaign_link(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(step_id): Path<Uuid>,
+    Json(r): Json<AddStepCampaignLink>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    step_owned(&s, tid, step_id).await?;
+    let campaign_id = Uuid::parse_str(r.campaign_id.trim())
+        .map_err(|_| AppError::Validation("That campaign id is not a campaign.".into()))?;
+    if crate::incentiveswift::client::connection(&s.db, tid)
+        .await?
+        .is_none()
+    {
+        return Err(AppError::Validation(
+            "Connect IncentiveSwift first — only a connected account's campaigns can be picked."
+                .into(),
+        ));
+    }
+    // THE TENANCY CHECK: the campaign must be one of THIS workspace's own connected account's.
+    let listed = crate::incentiveswift::client::live_or_saved(&s.db, tid).await?;
+    let Some(campaign) = listed.campaigns.iter().find(|x| x.id == campaign_id) else {
+        return Err(AppError::NotFound(
+            "That campaign is not one of this account's IncentiveSwift campaigns.".into(),
+        ));
+    };
+    if !crate::incentiveswift::client::is_live(campaign, Utc::now()) {
+        return Err(AppError::Validation(format!(
+            "The IncentiveSwift campaign '{}' has ended, so it cannot be added to a message.",
+            campaign.name
+        )));
+    }
+    let custom: Option<String> = r
+        .custom_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| t.chars().take(200).collect());
+    let link_row: (Uuid, Uuid, Option<String>) = sqlx::query_as(
+        "INSERT INTO campaign_step_campaign_links \
+            (id, tenant_id, step_id, incentiveswift_campaign_id, custom_text) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING id, incentiveswift_campaign_id, custom_text",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tid)
+    .bind(step_id)
+    .bind(campaign.id)
+    .bind(&custom)
+    .fetch_one(&s.db)
+    .await?;
+    let link_box = crate::incentiveswift::handlers::ensure_campaign_link(&s, tid, campaign).await?;
+    let mut out = step_link_json(link_row, Some(campaign), Some(link_box));
+    out["text"] = json!(out["custom_text"]
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| campaign.name.clone()));
+    Ok(Json(out))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateStepCampaignLink {
+    #[serde(default)]
+    pub custom_text: Option<String>,
+    #[serde(default)]
+    pub tag_ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    pub tag_names: Option<Vec<String>>,
+    #[serde(default)]
+    pub automation_rule_id: Option<String>,
+}
+
+/// PATCH|PUT /api/campaigns/campaign-links/:id — edit the words shown + the link box (tag(s),
+/// automation). The link box write goes through the SAME `update_link_core` as every tracked link.
+pub async fn update_step_campaign_link(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(r): Json<UpdateStepCampaignLink>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    let row: Option<(Uuid, Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT id, incentiveswift_campaign_id, custom_text \
+           FROM campaign_step_campaign_links WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some((id, campaign_id, old_custom)) = row else {
+        return Err(AppError::NotFound("Campaign link not found".into()));
+    };
+    let mut custom = old_custom;
+    if let Some(raw) = r.custom_text.as_deref() {
+        let t = raw.trim();
+        custom = if t.is_empty() {
+            None
+        } else {
+            Some(t.chars().take(200).collect())
+        };
+        sqlx::query(
+            "UPDATE campaign_step_campaign_links SET custom_text = $2 WHERE id = $1 AND tenant_id = $3",
+        )
+        .bind(id)
+        .bind(&custom)
+        .bind(tid)
+        .execute(&s.db)
+        .await?;
+    }
+    let wants_link_edit =
+        r.tag_ids.is_some() || r.tag_names.is_some() || r.automation_rule_id.is_some();
+    let mut link_box: Option<Value> = None;
+    if wants_link_edit {
+        let link_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM tracked_links WHERE tenant_id = $1 AND incentiveswift_campaign_id = $2",
+        )
+        .bind(tid)
+        .bind(campaign_id)
+        .fetch_optional(&s.db)
+        .await?;
+        let Some(link_id) = link_id else {
+            return Err(AppError::NotFound(
+                "The campaign's link is not set up yet — pick the campaign again.".into(),
+            ));
+        };
+        let req = crate::tracked_links::models::UpdateTrackedLinkRequest {
+            target_url: None,
+            label: None,
+            link_kind: None,
+            tag_ids: r.tag_ids,
+            tag_names: r.tag_names,
+            topic: None,
+            category: None,
+            automation_rule_id: r.automation_rule_id,
+            completion_tag_id: None,
+            completion_after_clicks: None,
+            bot_filter: None,
+        };
+        crate::tracked_links::handlers::update_link_core(&s, tid, link_id, req).await?;
+        link_box = crate::incentiveswift::handlers::link_box(&s, tid, link_id)
+            .await
+            .ok();
+    } else if let Some(link_id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM tracked_links WHERE tenant_id = $1 AND incentiveswift_campaign_id = $2",
+    )
+    .bind(tid)
+    .bind(campaign_id)
+    .fetch_optional(&s.db)
+    .await?
+    {
+        link_box = crate::incentiveswift::handlers::link_box(&s, tid, link_id)
+            .await
+            .ok();
+    }
+    let listed = crate::incentiveswift::client::live_or_saved(&s.db, tid).await?;
+    let campaign = listed.campaigns.iter().find(|x| x.id == campaign_id);
+    let mut out = step_link_json((id, campaign_id, custom.clone()), campaign, link_box);
+    out["text"] = json!(custom
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .or_else(|| campaign.map(|x| x.name.clone()))
+        .unwrap_or_default());
+    Ok(Json(out))
+}
+
+/// DELETE /api/campaigns/campaign-links/:id — remove one picked campaign from the step (the
+/// tracked link row stays, so its clicks and tags are kept).
+pub async fn delete_step_campaign_link(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    let done =
+        sqlx::query("DELETE FROM campaign_step_campaign_links WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tid)
+            .execute(&s.db)
+            .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::NotFound("Campaign link not found".into()));
+    }
+    Ok(Json(json!({"message": "Removed", "id": id})))
 }

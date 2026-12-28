@@ -129,6 +129,7 @@ function icBind(el) {
 async function loadIntegrationCenter() {
   IC.isAdmin = icIsAdmin();
   await Promise.all([icLoadApps(), icLoadProviders(), icLoadOverview()]);
+  icLoadIncentiveSwift();
   icRenderUpgradePaths();
   IC.loaded = true;
 }
@@ -288,6 +289,7 @@ async function icConnect(slug, credentials, btn) {
     closeModal();
     toast((r && r.message) || (slug + ' connected'), 'success');
     await icLoadApps();
+    if (slug === 'incentiveswift' && typeof icLoadIncentiveSwift === 'function') icLoadIncentiveSwift();
   } catch (e) {
     toast('Could not connect: ' + e.message, 'error');
     if (btn) btn.disabled = false;
@@ -1276,6 +1278,7 @@ TAB_RENDERERS['integrations'] = () => {
     '<br>' +
     '<div id="icKeysWrap" data-ops="ic-personal-keys"><div class="loading-wrap"><div class="spinner"></div> Loading API keys...</div></div>' +
     '<br>' +
+    '<div id="icIncentiveWrap" data-ops="ic-incentiveswift"><div class="loading-wrap"><div class="spinner"></div> Loading IncentiveSwift...</div></div>' +
     '<div id="icNativeWrap" data-ops="ic-native"><div class="loading-wrap"><div class="spinner"></div> Loading native connectors...</div></div>' +
     '<div id="icSyncWrap" data-ops="ic-sync"></div>' +
     '<br>' +
@@ -1332,3 +1335,113 @@ TAB_LOADERS['native-apps'] = async () => {
       el.innerHTML = `<div class="card"><div class="card-body"><p style="color:var(--text-secondary)">${escapeHtml(readFailed('the native app settings'))}</p></div></div>`;
     }
   };
+
+// ── IncentiveSwift automations: the connect screen + the dropdown's campaign source (kanban t_e85434ec)
+// The settings live here; the key stays on the server. Only THIS account's connected IncentiveSwift
+// account's active campaigns appear in the automation builder's "Add IncentiveSwift campaign" menu.
+let IC_INC = null;
+
+async function icLoadIncentiveSwift() {
+  const wrap = document.getElementById('icIncentiveWrap');
+  if (!wrap) return;
+  wrap.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading IncentiveSwift...</div>';
+  try {
+    const st = await API.get('/incentiveswift/status');
+    let tags = [];
+    try { tags = famList(await API.get('/tags'), 'tags'); } catch (e) { tags = []; }
+    IC_INC = { status: st, tags: tags };
+    icRenderIncentiveSwift();
+  } catch (e) {
+    wrap.innerHTML = icErr('Could not read the IncentiveSwift connection', e.message);
+  }
+}
+
+function icIncentiveUpdated(st) {
+  if (!st || !st.cached_at) return 'never';
+  const when = new Date(st.cached_at);
+  const behind = Date.now() - when.getTime();
+  if (!st.stale && behind >= 0 && behind < 90000) return 'just now';
+  return when.toLocaleString();
+}
+
+function icRenderIncentiveSwift() {
+  const wrap = document.getElementById('icIncentiveWrap');
+  if (!wrap || !IC_INC) return;
+  const st = IC_INC.status || {};
+  const tags = IC_INC.tags || [];
+  const tag = st.default_click_tag || {};
+  const n = st.active_count || 0;
+  const countLine = n + ' active campaign' + (n === 1 ? '' : 's') + ', updated ' + icIncentiveUpdated(st) +
+    (st.stale ? ' — IncentiveSwift is not answering right now, so this is the list saved ' + icIncentiveUpdated(st) : '');
+  const tagOpts = tags.slice(0, 500).map(function (t) {
+    return '<option value="' + escapeHtml(t.id) + '"' + (tag.id === t.id ? ' selected' : '') + '>' + escapeHtml(t.name) + '</option>';
+  }).join('');
+  if (!st.connected) {
+    wrap.innerHTML = card('🎁 IncentiveSwift',
+      '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><strong>IncentiveSwift</strong>' +
+        '<span class="badge badge-muted" data-ops="ic-incentive-badge">Not connected</span></div>' +
+      '<p class="config-desc" style="margin:0 0 10px">Connect your IncentiveSwift account to pick its active campaigns inside a CoreSwift automation — the campaign name is linked in the email and its clicks tag the contact, with no URL copied between apps.</p>' +
+      '<button class="btn btn-primary btn-sm" data-ops="ic-incentive-connect" onclick="icOpenConnect(\'incentiveswift\')">Connect IncentiveSwift</button>');
+    return;
+  }
+  const acct = st.account || null;
+  const acctOpts = acct
+    ? '<option value="' + escapeHtml(acct.id) + '" selected>' + escapeHtml(acct.name) + '</option>'
+    : '<option value="" selected>Connected account</option>';
+  wrap.innerHTML = card('🎁 IncentiveSwift',
+    '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">' +
+      '<div style="display:flex;align-items:center;gap:8px"><strong>IncentiveSwift</strong>' +
+        '<span class="badge badge-success" data-ops="ic-incentive-badge">Connected</span></div>' +
+      '<div style="display:flex;gap:6px">' +
+        '<button class="btn btn-secondary btn-sm" data-ops="ic-incentive-refresh" onclick="icIncentiveRefresh(this)">Refresh</button>' +
+        '<button class="btn btn-ghost btn-sm" data-ops="ic-incentive-disconnect" onclick="icIncentiveDisconnect()">Disconnect</button>' +
+      '</div>' +
+    '</div>' +
+    '<div class="form-group"><label for="icIncentiveAccount">IncentiveSwift account</label>' +
+      '<select id="icIncentiveAccount" data-ops="ic-incentive-account">' + acctOpts + '</select>' +
+      '<div class="form-hint">Only this account\'s campaigns appear in your automations.</div></div>' +
+    '<div class="form-group"><label for="icIncentiveTag">Tag to add when someone clicks a campaign</label>' +
+      '<select id="icIncentiveTag" data-ops="ic-incentive-tag" onchange="icIncentiveSaveTag()">' + tagOpts + '</select>' +
+      '<div class="form-hint">You can change this on any single link.</div></div>' +
+    '<div class="form-hint" data-ops="ic-incentive-status" style="margin:0">' + escapeHtml(countLine) + '</div>');
+}
+
+async function icIncentiveRefresh(btn) {
+  if (btn) btn.disabled = true;
+  try {
+    const st = await API.post('/incentiveswift/refresh', {});
+    if (IC_INC) IC_INC.status = st;
+    icRenderIncentiveSwift();
+    toast((st.active_count || 0) + ' active campaign(s) — list refreshed', 'success');
+  } catch (e) {
+    toast('Could not refresh: ' + e.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function icIncentiveSaveTag() {
+  const sel = document.getElementById('icIncentiveTag');
+  if (!sel) return;
+  try {
+    const d = await API.put('/incentiveswift/settings', { default_click_tag_id: sel.value || 'none' });
+    if (IC_INC) IC_INC.status.default_click_tag = d.default_click_tag;
+    toast('Default click tag saved — new campaign links use it', 'success');
+  } catch (e) {
+    toast('Could not save the tag: ' + e.message, 'error');
+  }
+}
+
+function icIncentiveDisconnect() {
+  confirmThen('Disconnect IncentiveSwift? Stored key is deleted and its campaigns stop appearing in your automations.',
+    async function () {
+      try {
+        await API.del('/incentiveswift/connection');
+        toast('IncentiveSwift disconnected', 'success');
+        await icLoadApps();
+        icLoadIncentiveSwift();
+      } catch (e) {
+        toast('Could not disconnect: ' + e.message, 'error');
+      }
+    });
+}

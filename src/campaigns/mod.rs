@@ -58,6 +58,19 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/:id/pause", axum::routing::post(handlers::pause))
         // Steps
         .route("/steps", axum::routing::post(handlers::add_step))
+        // IncentiveSwift campaigns picked into a step (kanban t_e85434ec): list + pick, then edit
+        // the picked link's words/tag/automation and remove it.
+        .route(
+            "/steps/:step_id/campaign-links",
+            axum::routing::get(handlers::list_step_campaign_links)
+                .post(handlers::add_step_campaign_link),
+        )
+        .route(
+            "/campaign-links/:link_id",
+            axum::routing::patch(handlers::update_step_campaign_link)
+                .put(handlers::update_step_campaign_link)
+                .delete(handlers::delete_step_campaign_link),
+        )
         .route(
             "/steps/:step_id",
             axum::routing::patch(handlers::update_step),
