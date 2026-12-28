@@ -40,6 +40,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/analytics", crate::analytics::routes())
         // THE DAILY CALL LIST (kanban t_60fb3c21): today's call list and the results after a call.
         .nest("/call-list", crate::call_list::routes())
+        // "MARK JOB DONE" and REFERRALS (kanban t_7b2f3629): the same handlers the console screens
+        // call, reachable with a workspace's issued key.
+        .nest("/job-done", crate::job_done::routes())
+        .nest("/referrals", crate::referrals::routes())
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
         .nest("/sequence-events", crate::sequence_events::routes())

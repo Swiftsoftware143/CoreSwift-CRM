@@ -213,6 +213,23 @@ pub const CATALOG: &[TokenDef] = &[
         fallback: "",
         example: "https://g.page/r/example",
     },
+    // The referral vocabulary (kanban t_7b2f3629). `contact.referral_link` is the customer's OWN
+    // personal link (filled per recipient at send time); `referral_reward` is the reward sentence
+    // and is filled ONLY in the referral step of an automation — never in a review message.
+    TokenDef {
+        token: "contact.referral_link",
+        label: "Personal referral link",
+        group: "Referrals",
+        fallback: "",
+        example: "https://app.coreswiftcrm.com/r/AbCdEfGh",
+    },
+    TokenDef {
+        token: "referral_reward",
+        label: "Referral reward sentence",
+        group: "Referrals",
+        fallback: "",
+        example: "As a thank you, when the person you refer books you earn: Spring Rewards.",
+    },
     TokenDef {
         token: "business.facebook",
         label: "Facebook",

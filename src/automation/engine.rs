@@ -1109,6 +1109,53 @@ pub async fn queue_preset_steps(
     Ok(queued)
 }
 
+/// A job was marked done (kanban t_7b2f3629): start every ACTIVE `JobDone` automation for this
+/// contact — ONCE per contact per rule.
+///
+/// "Mark job done" pressed twice starts ONE automation: the mark itself is stamped once (the
+/// caller only calls this on the first press) AND the entry ledger `automation_entries` has a
+/// unique (rule_id, contact_id), so a second job for the same person cannot queue the same rule
+/// twice. A DRAFT (`is_active = false`) ready-made automation is never matched — nothing is sent
+/// until the operator turns it on. Returns the number of rules entered.
+pub async fn fire_job_done(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, via: &str) -> usize {
+    let automations = automations_enabled(db, tenant_id).await;
+    let rules = match sqlx::query_as::<_, AutomationRule>(concat!(
+        "SELECT ",
+        rule_columns!(),
+        " FROM automation_rules WHERE tenant_id = $1 AND trigger_type = 'JobDone' \
+         AND is_active IS NOT FALSE ORDER BY execution_count ASC"
+    ))
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "JobDone rules lookup failed");
+            return 0;
+        }
+    };
+    let mut started = 0usize;
+    for rule in &rules {
+        if !rule_allowed(automations, rule) {
+            continue;
+        }
+        match enter_once(db, tenant_id, rule.id, contact_id, via, None).await {
+            Ok(false) => continue, // this contact already entered this rule
+            Ok(true) => {}
+            Err(e) => {
+                tracing::warn!(rule = %rule.id, error = %e, "JobDone entry could not be recorded");
+                continue;
+            }
+        }
+        match fire_rule(db, rule, tenant_id, "contact", contact_id, false).await {
+            Ok(_) => started += 1,
+            Err(e) => tracing::warn!(rule = %rule.id, error = %e, "JobDone rule failed"),
+        }
+    }
+    started
+}
+
 /// An appointment was booked: start every active AppointmentBooked automation, its reminders
 /// anchored on the appointment's start time.
 pub async fn fire_appointment_booked(

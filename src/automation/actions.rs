@@ -436,6 +436,84 @@ async fn merge_vars(
     })
 }
 
+/// Which role a queued step plays in a preset sequence (kanban t_7b2f3629): `review`,
+/// `review_reminder` or `referral`. `None` for a plain single-action rule.
+///
+/// The review-request / referral-request master presets carry no `role` on their steps, so their
+/// automation_type answers for them.
+fn step_role(rule: &AutomationRule) -> Option<String> {
+    if let Some(t) = rule.automation_type.as_deref() {
+        if t == "review-request" {
+            return Some("review".to_string());
+        }
+        if t == "referral-request" {
+            return Some("referral".to_string());
+        }
+    }
+    let idx = rule
+        .action_config
+        .get("step_index")
+        .and_then(|v| v.as_u64())? as usize;
+    rule.preset_snapshot
+        .as_ref()?
+        .get("steps")?
+        .as_array()?
+        .get(idx)?
+        .get("role")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The referral tokens for ONE contact at send time (kanban t_7b2f3629).
+///
+/// * `contact.referral_link` / `referral_link` — the customer's own personal link.
+/// * `referral_reward` — ONLY in the referral step of an automation (never in a review message):
+///   the plain-English sentence naming the IncentiveSwift campaign the workspace chose as the
+///   reward. With no connected IncentiveSwift account or no campaign chosen the key is absent, the
+///   message still sends, and the referral request works without a reward.
+async fn referral_vars(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut extra = serde_json::Map::new();
+    if entity_type != "contact" {
+        return extra;
+    }
+    if let Some(url) = crate::referrals::service::link_url_for_soft(db, tenant_id, entity_id).await
+    {
+        extra.insert(
+            "contact.referral_link".to_string(),
+            serde_json::json!(url.clone()),
+        );
+        extra.insert("referral_link".to_string(), serde_json::json!(url));
+    }
+    if step_role(rule).as_deref() == Some("referral") {
+        if let Ok(s) = crate::referrals::service::settings(db, tenant_id).await {
+            if s.has_reward() {
+                let name = s
+                    .campaign_name
+                    .clone()
+                    .unwrap_or_else(|| "an IncentiveSwift reward".to_string());
+                let when = if s.reward_trigger == "books" {
+                    "books"
+                } else {
+                    "buys"
+                };
+                let mut line =
+                    format!("As a thank you, when the person you refer {when} you earn: {name}.");
+                if let Some(u) = s.campaign_url.as_deref().filter(|u| !u.trim().is_empty()) {
+                    line.push_str(&format!(" {u}"));
+                }
+                extra.insert("referral_reward".to_string(), serde_json::json!(line));
+            }
+        }
+    }
+    extra
+}
+
 /// Execute send_email action — sends an email via the comms provider
 async fn exec_send_email(
     db: &PgPool,
@@ -532,6 +610,19 @@ async fn exec_send_email(
     let subject_legacy = crate::email::render_template(&raw_subject, &vars);
     let body_legacy = crate::email::render_template(&raw_body, &vars);
 
+    // THE REVIEW GATE (kanban t_7b2f3629): a review message may never offer a reward. Rewards are
+    // for referrals only, in the separate referral message — a review step that mentions one is
+    // refused here, before anything leaves.
+    if let Some(role) = step_role(rule) {
+        if role == "review" || role == "review_reminder" {
+            if let Some(refusal) =
+                crate::referrals::service::review_reward_refusal(&raw_subject, &raw_body)
+            {
+                return Err(AppError::Validation(refusal));
+            }
+        }
+    }
+
     // ── THE ONE TOKEN VOCABULARY (kanban t_f88afff0) ────────────────────────────────────────────
     // The legacy pass above fills `{{name}}` / `{{brand_name}}`; the dotted catalogue
     // (`{{business.phone}}`, `{{contact.first_name}}`, `{{sender.name}}` …) is filled here from the
@@ -542,11 +633,12 @@ async fn exec_send_email(
     } else {
         None
     };
+    let referral_extra = referral_vars(db, rule, tenant_id, entity_type, entity_id).await;
     let token_vars = crate::merge_tokens::build_vars(
         db,
         tenant_id,
         contact_vars.as_ref(),
-        &serde_json::json!({}),
+        &serde_json::Value::Object(referral_extra),
     )
     .await;
     let token_value = token_vars.to_value();
@@ -836,16 +928,26 @@ async fn exec_send_sms(
         ));
     }
     let vars = merge_vars(db, tenant_id, entity_type, entity_id, &to).await;
+    // The same review gate as the email lane (kanban t_7b2f3629): a review text may not offer a
+    // reward.
+    if let Some(role) = step_role(rule) {
+        if role == "review" || role == "review_reminder" {
+            if let Some(refusal) = crate::referrals::service::review_reward_refusal("", &raw_body) {
+                return Err(AppError::Validation(refusal));
+            }
+        }
+    }
     let contact_vars = if entity_type == "contact" {
         crate::merge_tokens::ContactVars::load(db, tenant_id, entity_id).await
     } else {
         None
     };
+    let referral_extra = referral_vars(db, rule, tenant_id, entity_type, entity_id).await;
     let token_vars = crate::merge_tokens::build_vars(
         db,
         tenant_id,
         contact_vars.as_ref(),
-        &serde_json::json!({}),
+        &serde_json::Value::Object(referral_extra),
     )
     .await;
     let token_value = token_vars.to_value();

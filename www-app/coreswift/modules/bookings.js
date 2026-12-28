@@ -257,8 +257,25 @@ async function bkOpenOrder(id) {
     line('Reference', o.reference || o.payment_reference) +
     (rows.length ? dataTable(['Position', 'From', 'To', 'State'], rows, '') : ''),
     '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
+    '<button class="btn btn-secondary" onclick="bkMarkJobDone(\'' + escapeHtml(String(o.id || '')) + '\')">Mark job done</button>' +
     '<button class="btn btn-secondary" onclick="bkAttendance(\'' + escapeHtml(String(o.id || '')) + '\',\'attended\')">Mark attended</button>' +
     '<button class="btn btn-ghost" onclick="bkAttendance(\'' + escapeHtml(String(o.id || '')) + '\',\'no_show\')">Mark no-show</button>');
+}
+
+// MARK JOB DONE on a booking (kanban t_7b2f3629): starts the workspace's JobDone automation (review
+// request, its reminder, then the referral request). Pressing it twice changes nothing.
+async function bkMarkJobDone(orderId) {
+  if (!orderId) return;
+  try {
+    const r = await API.post('/job-done', { kind: 'booking', id: orderId });
+    toast(r.already_done
+      ? 'This job was already marked done — nothing was started again.'
+      : (r.automations_started > 0
+          ? 'Job marked done — the review and referral requests have started.'
+          : 'Job marked done.'),
+      'success');
+    closeModal();
+  } catch (e) { toast('Could not mark the job done: ' + ((e && e.message) || e), 'error'); }
 }
 
 // Did the booking happen? The app cannot know from a clock, so the operator records it. A no-show

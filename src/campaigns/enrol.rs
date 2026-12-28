@@ -326,6 +326,27 @@ pub async fn on_deal_won(
 /// sequence could not be started. A failure is recorded (not swallowed into a zero) so a broken
 /// trigger is visible in the log instead of looking like "nobody was supposed to be asked".
 pub async fn fire_deal_won(db: &PgPool, tenant_id: Uuid, opportunity_id: Uuid) {
+    // A WON DEAL IS A PURCHASE (kanban t_7b2f3629): if the buyer arrived through someone's personal
+    // referral link, the referrer earns their one reward. Best effort — the close must not fail
+    // because a reward could not be written.
+    if let Ok(Some(contact_id)) = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT contact_id FROM opportunities WHERE id = $1 AND tenant_id = $2 AND is_won = true",
+    )
+    .bind(opportunity_id)
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    {
+        if let Some(cid) = contact_id {
+            let evidence = format!("deal:{opportunity_id}");
+            if let Err(e) =
+                crate::referrals::service::on_event(db, tenant_id, cid, "buys", &evidence).await
+            {
+                tracing::warn!(deal = %opportunity_id, error = %e,
+                    "the referral reward for this won deal could not be written");
+            }
+        }
+    }
     match on_deal_won(db, tenant_id, opportunity_id).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(

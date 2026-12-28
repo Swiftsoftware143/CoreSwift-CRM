@@ -32,7 +32,9 @@ const RULE_TRIGGERS = [
   ['EmailReplied', 'Email replied'],
   ['TextReplied', 'Text replied'],
   ['AppointmentBooked', 'Appointment booked'],
-  ['PurchaseMade', 'Purchase made']
+  ['PurchaseMade', 'Purchase made'],
+  // kanban t_7b2f3629: the "Mark job done" button on a deal or a booking starts it.
+  ['JobDone', 'Job marked done']
 ];
 const RULE_ACTIONS = [
   ['send_email', 'Send an email template'],

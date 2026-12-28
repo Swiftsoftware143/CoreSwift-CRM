@@ -302,6 +302,34 @@ pub async fn create_account(
         }
     }
 
+    // ── 1c2. the ready-made "Job done" automation, IN DRAFT (kanban t_7b2f3629) ────────────────
+    // Review request after 1 day, one reminder after 4 days, referral request after 7 days — the
+    // rule arrives with the workspace turned OFF, so nothing is sent until the operator switches it
+    // on. Same savepoint rule: a draft is a product default, never a condition of having an account.
+    if sqlx::query("SAVEPOINT job_done_draft")
+        .execute(&mut *conn)
+        .await
+        .is_ok()
+    {
+        match crate::referrals::service::ensure_draft_automation_conn(&mut *conn, tenant_id).await {
+            Ok(_) => {
+                let _ = sqlx::query("RELEASE SAVEPOINT job_done_draft")
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(tenant = %tenant_id, error = %e,
+                    "the ready-made Job done automation could not be seeded for a new workspace");
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT job_done_draft")
+                    .execute(&mut *conn)
+                    .await;
+                let _ = sqlx::query("RELEASE SAVEPOINT job_done_draft")
+                    .execute(&mut *conn)
+                    .await;
+            }
+        }
+    }
+
     // ── 1d. the template library (David, 2026-12-08; kanban t_cf475ea4) ────────────────────────
     // A brand-new workspace ARRIVES with its plan's lifecycle sequences as DRAFTS: the 27-template
     // catalogue is seeded (editable name/category/steps, stable code) and every template the plan

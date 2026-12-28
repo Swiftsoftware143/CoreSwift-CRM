@@ -78,6 +78,9 @@ pub mod incentiveswift;
 pub mod industries;
 pub mod integration_center;
 pub mod integrations;
+/// "Mark job done" (kanban t_7b2f3629): the button on a deal and a booking that starts the JobDone
+/// automation trigger.
+pub mod job_done;
 pub mod lead_capture;
 /// The per-account LEGAL LIBRARY (David fleet standard, 2026-12-15): one legal document row per
 /// `(workspace, doc_key)`, inherited by campaigns / rewards / lead-capture forms, with a per-item
@@ -116,6 +119,9 @@ pub mod products;
 pub mod profile;
 pub mod provider_keys;
 pub mod rate_limiter;
+/// Referrals (kanban t_7b2f3629): a personal link per customer, the referred contact tied to the
+/// sender, and the one reward for a referral.
+pub mod referrals;
 pub mod round_robin;
 /// A sale either names the person who bought it or says so out loud (kanban t_939b2e68).
 pub mod sales_linkage;
@@ -382,6 +388,18 @@ async fn main() -> anyhow::Result<()> {
                 "MIGRATIONS_FATAL=0: booting anyway with migrations UNAPPLIED — the schema may be behind this binary"
             );
         }
+    }
+
+    // ── THE READY-MADE "JOB DONE" AUTOMATION, IN DRAFT, FOR EVERY WORKSPACE (kanban t_7b2f3629) ──
+    // Ships to every account as soon as it exists; `is_active = false`, so it sends nothing until
+    // the operator turns it on. Idempotent by the draft marker on trigger_config; a failure is
+    // logged and never fatal (the referrals screen seeds its own workspace again on demand).
+    match crate::referrals::service::ensure_draft_for_all_tenants(&owner_db).await {
+        Ok(n) => tracing::info!(
+            workspaces = n,
+            "ready-made Job done automation present in draft"
+        ),
+        Err(e) => tracing::warn!(error = %e, "ready-made Job done automation seed skipped"),
     }
 
     // ── TENANCY BOOT GATE (kanban t_522c1af9) ────────────────────────────────────────────────
@@ -1475,6 +1493,18 @@ pub fn build_router(state: AppState) -> Router {
             "/legal/:doc_key",
             axum::routing::get(legal_library::public_page),
         )
+        // The personal referral link (kanban t_7b2f3629): `/r/<code>` is the page a friend opens and
+        // `/api/public/referral/<code>` is the JSON behind it. Anonymous on purpose — the code in the
+        // link is the credential, and it can only ever write a referral for the workspace that owns it.
+        .route(
+            "/r/:code",
+            axum::routing::get(referrals::handlers::public_page),
+        )
+        .route(
+            "/api/public/referral/:code",
+            axum::routing::get(referrals::handlers::public_info)
+                .post(referrals::handlers::public_submit),
+        )
         .nest(
             "/api/public/sequence-events",
             sequence_events::public_router(),
@@ -1557,6 +1587,10 @@ pub fn build_router(state: AppState) -> Router {
         // THE DAILY CALL LIST (kanban t_60fb3c21): the console's "Call today" screen. Same three
         // handlers the `/api/v1/call-list` door serves with an issued key.
         .nest("/api/call-list", call_list::router(state.clone()))
+        // "MARK JOB DONE" and REFERRALS (kanban t_7b2f3629): the console's own mounts; the same
+        // handlers are reachable with a workspace key under /api/v1.
+        .nest("/api/job-done", job_done::router(state.clone()))
+        .nest("/api/referrals", referrals::router(state.clone()))
         // THE v1 PRODUCT SURFACE (kanban t_21b29b36, David 2026-12-08): the tag vocabulary,
         // assignment to a contact and the two analytics views, reachable with a workspace's ISSUED
         // KEY as well as a console session — so a CEO builds and runs an account over the API/MCP

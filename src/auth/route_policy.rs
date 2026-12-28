@@ -562,6 +562,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/sequence-events/snippet",
     "/api/public/sequence-events/snippet.js",
     "/api/public/sequence-events/native",
+    // THE PERSONAL REFERRAL LINK (kanban t_7b2f3629): `/r/<code>` is the page a friend opens and
+    // `/api/public/referral/<code>` is the read (who sent you) + the write (leave your details). The
+    // code in the link IS the credential; it can only ever write a referral for the workspace that
+    // owns it, and a self-referral earns nothing.
+    "/r/:code",
+    "/api/public/referral/:code",
     // The per-tenant email-branding logo (kanban t_feab8aff). A MAIL CLIENT fetches this <img src>
     // with NO credential at all — a token-gated logo would simply never render. It returns one
     // thing: the image that tenant uploaded, keyed by an unguessable uuid; 404 when there is none.
@@ -949,6 +955,17 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/call-list/today",
     "/api/v1/call-list/results",
     "/api/v1/call-list/contact/:id",
+    // "MARK JOB DONE" AND REFERRALS (kanban t_7b2f3629): the button on a deal and on a booking, the
+    // referral list/settings, the personal link and the ready-made automation switch — the SAME
+    // handlers the console screens call. Reads by key; a write key may mark done, save settings and
+    // switch the automation (a read_only key is refused every write by `refused_for_role`).
+    "/api/v1/job-done",
+    "/api/v1/job-done/state/:kind/:id",
+    "/api/v1/referrals",
+    "/api/v1/referrals/settings",
+    "/api/v1/referrals/link",
+    "/api/v1/referrals/link/:contact_id",
+    "/api/v1/referrals/automation",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1042,6 +1059,12 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     // POST that saves a result after a call is NOT here — a read_only key is refused it.
     ("GET", "/api/v1/call-list/today"),
     ("GET", "/api/v1/call-list/contact/:id"),
+    // "MARK JOB DONE" AND REFERRALS (kanban t_7b2f3629): the two reads (the mark's state, the
+    // referral list/settings/link) are reads; every write on the same paths is refused a read_only key.
+    ("GET", "/api/v1/job-done/state/:kind/:id"),
+    ("GET", "/api/v1/referrals"),
+    ("GET", "/api/v1/referrals/settings"),
+    ("GET", "/api/v1/referrals/link/:contact_id"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1502,6 +1525,28 @@ mod tests {
         Nest {
             prefix: "/api/v1/call-list",
             src: include_str!("../call_list/mod.rs"),
+            func: "routes",
+        },
+        // "MARK JOB DONE" AND REFERRALS (kanban t_7b2f3629): the console mounts and the issued-key
+        // `/api/v1` nests, both over ONE handler set (`routes()`), so the census sees every arm.
+        Nest {
+            prefix: "/api/job-done",
+            src: include_str!("../job_done/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/job-done",
+            src: include_str!("../job_done/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/referrals",
+            src: include_str!("../referrals/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/referrals",
+            src: include_str!("../referrals/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -2734,24 +2779,29 @@ mod tests {
     /// reported 849 BEFORE these six (the 837 pin below had already fallen 12 behind the tree), so
     /// the number pinned is the one the walk reports now: 855 mounted `.route(..)` calls / 831 on
     /// `/api**` (855 = 831 + the 24 root-level mounts).
+    /// +16 mounts (2026-12-28, kanban t_7b2f3629 — "Mark job done" + referrals): the job-done and
+    /// referral arms on two mounts each (`/api/job-done` + `/api/v1/job-done`: 2 arms each = 4;
+    /// `/api/referrals` + `/api/v1/referrals`: 5 arms each = 10) plus the two anonymous root mounts
+    /// for the personal referral link (`GET /r/:code`, `GET|POST /api/public/referral/:code`).
+    /// Re-measured: 871 mounted `.route(..)` calls / 846 on `/api**` (871 = 846 + 25 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            855,
+            871,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 831,
+            api, 846,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
         // the DAV tree (`/portal/logo`, the three `/dav…` mounts and the two
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0).
-        assert_eq!(mounted.len() - api, 24);
+        assert_eq!(mounted.len() - api, 25);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

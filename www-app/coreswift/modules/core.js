@@ -786,6 +786,9 @@ const MENU = [
     // THE DAILY CALL LIST (kanban t_60fb3c21): sits beside the pipeline because that is the work
     // it feeds — up to 25 people to call today, ranked by why each one matters.
     { id:'call-list', icon:'📞', label:'Call today' },
+    // REFERRALS (kanban t_7b2f3629): personal referral links, the one reward a referral earns, and
+    // the ready-made review + referral request automation.
+    { id:'referrals', icon:'🎁', label:'Referrals' },
     { id:'companies', icon:'🏢', label:'Companies' }
   ]},
   { type:'group', icon:'📣', label:'Marketing', children:[

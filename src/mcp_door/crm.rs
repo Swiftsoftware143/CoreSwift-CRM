@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 11] = [
+pub const OBJECT_READ_NAMES: [&str; 12] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -52,10 +52,12 @@ pub const OBJECT_READ_NAMES: [&str; 11] = [
     "coreswift_sale_credit",
     // The daily call list (kanban t_60fb3c21): today's up-to-25 people, ranked by reason.
     "coreswift_call_list",
+    // Referrals (kanban t_7b2f3629): who referred whom, the one reward, the settings.
+    "coreswift_list_referrals",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 16] = [
+pub const OBJECT_WRITE_NAMES: [&str; 18] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -78,6 +80,9 @@ pub const OBJECT_WRITE_NAMES: [&str; 16] = [
     "coreswift_set_sales_credit_window",
     // The daily call list (kanban t_60fb3c21): save the result the person picked after a call.
     "coreswift_record_call_result",
+    // "Mark job done" and the referral settings (kanban t_7b2f3629).
+    "coreswift_mark_job_done",
+    "coreswift_set_referral_settings",
 ];
 
 macro_rules! add_tool {
@@ -106,6 +111,15 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     let reg = add_tool!(reg, state, set_credit_window_spec(), set_credit_window);
     let reg = add_tool!(reg, state, call_list_spec(), call_list);
     let reg = add_tool!(reg, state, record_call_result_spec(), record_call_result);
+    // "Mark job done" and referrals (kanban t_7b2f3629).
+    let reg = add_tool!(reg, state, list_referrals_spec(), list_referrals);
+    let reg = add_tool!(reg, state, mark_job_done_spec(), mark_job_done);
+    let reg = add_tool!(
+        reg,
+        state,
+        set_referral_settings_spec(),
+        set_referral_settings
+    );
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -1166,6 +1180,112 @@ async fn record_call_result(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Va
     obj.insert("contact_id".to_string(), json!(contact_id));
     obj.insert("outcome".to_string(), json!(outcome));
     forward(st, ctx, "POST", "v1/call-list/results", Value::Object(obj)).await
+}
+
+// ── "MARK JOB DONE" AND REFERRALS (kanban t_7b2f3629) ────────────────────────────────────────
+
+fn list_referrals_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_referrals",
+        "The referral programme of this workspace: who referred whom, whether the referred person \
+         is still waiting, qualified (they booked or bought) or was a self-referral (earns \
+         nothing), the ONE reward a referrer earned and the IncentiveSwift campaign it names, plus \
+         the settings (what earns the reward: 'books' or 'buys') and whether the ready-made \
+         'Job done' automation is on or still a draft.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "limit": { "type": "integer", "description": "How many referrals to return (1-200, default 100)." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_referrals(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let limit = args
+        .get("limit")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(100)
+        .clamp(1, 200);
+    let path = format!("v1/referrals?limit={limit}");
+    forward_get(st, ctx, &path).await
+}
+
+fn mark_job_done_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_mark_job_done",
+        "WRITE. Mark a deal or a booking 'job done' — the same button the console has. This \
+         starts the workspace's JobDone automation (the ready-made one asks for a review after 1 \
+         day, reminds once after 4 days, then asks for a referral after 7 days). Pressing it a \
+         second time changes nothing and starts nothing again: one job, one automation.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["deal", "booking"] },
+            "id": { "type": "string", "description": "The deal id or the booking order id (the id the API returns)." }
+        },
+        "required": ["kind", "id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn mark_job_done(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let kind = required(args, "kind")?;
+    if kind != "deal" && kind != "booking" {
+        return Err(ToolError::Invalid(
+            "kind must be 'deal' or 'booking'".to_string(),
+        ));
+    }
+    let id = id_arg(args, "id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        "v1/job-done",
+        json!({ "kind": kind, "id": id }),
+    )
+    .await
+}
+
+fn set_referral_settings_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_referral_settings",
+        "WRITE. Choose what earns a referral reward — 'books' (the referred person books) or \
+         'buys' (the referred person buys) — and which IncentiveSwift campaign is the reward \
+         (the campaign's id from the workspace's own connected IncentiveSwift list). Clearing the \
+         campaign leaves the referral request working with no reward.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "reward_trigger": { "type": "string", "enum": ["books", "buys"] },
+            "incentiveswift_campaign_id": { "type": "string", "description": "The IncentiveSwift campaign id, or empty/'none' to clear it." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_referral_settings(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut obj = body(args, &["reward_trigger", "incentiveswift_campaign_id"]);
+    if obj.is_empty() {
+        return Err(ToolError::Invalid(
+            "send reward_trigger ('books' or 'buys') and/or incentiveswift_campaign_id".to_string(),
+        ));
+    }
+    if let Some(v) = obj
+        .get("incentiveswift_campaign_id")
+        .and_then(|v| v.as_str())
+    {
+        if v.trim().is_empty() || v.trim().eq_ignore_ascii_case("none") {
+            obj.insert("clear_campaign".to_string(), json!(true));
+        }
+    }
+    forward(st, ctx, "PUT", "v1/referrals/settings", Value::Object(obj)).await
 }
 
 fn create_campaign_spec() -> ToolSpec {

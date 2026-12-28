@@ -327,6 +327,23 @@ pub async fn handle_purchase(
     }
 
     let outcome = sync_purchase(&s.db, tenant_id, &req).await?;
+    // A PURCHASE BY A REFERRED PERSON EARNS THE REFERRER'S ONE REWARD (kanban t_7b2f3629). A
+    // replayed delivery (`duplicate`) earns nothing; the reward writer is idempotent anyway.
+    if !outcome.duplicate {
+        let evidence = format!("purchase:{}", req.purchase_id);
+        if let Err(e) = crate::referrals::service::on_event(
+            &s.db,
+            tenant_id,
+            outcome.contact_id,
+            "buys",
+            &evidence,
+        )
+        .await
+        {
+            tracing::warn!(purchase = %req.purchase_id, error = %e,
+                "the referral reward for this purchase could not be written");
+        }
+    }
     tracing::info!(
         tenant = %tenant_id,
         contact = %outcome.contact_id,

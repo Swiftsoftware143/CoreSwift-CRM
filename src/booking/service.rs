@@ -2152,6 +2152,19 @@ pub async fn confirm_order(
             crate::automation::stop_rules::on_booking(pool, order.tenant_id, cid, starts).await;
         }
     }
+    // A CONFIRMED BOOKING BY A REFERRED PERSON IS THE "they booked" QUALIFIER (kanban t_7b2f3629):
+    // when the workspace set "the referred person books" as what earns the reward, the referrer's
+    // one reward is written here. Best effort, after the commit.
+    if let Some(cid) = order.contact_id {
+        let evidence = format!("booking:{}", order.id);
+        if let Err(e) =
+            crate::referrals::service::on_event(pool, order.tenant_id, cid, "books", &evidence)
+                .await
+        {
+            tracing::warn!(order = %order.id, error = %e,
+                "the referral reward for this booking could not be written");
+        }
+    }
     // A CONFIRMED BOOKING IS BEHAVIOUR EVIDENCE (kanban t_d88caea0). "Attended a booking in the last
     // N days" is a rule over exactly this row, so the list must move here rather than at the next
     // manual Evaluate. Cheap (one query per dynamic list) and AFTER the commit, so an evaluator

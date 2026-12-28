@@ -391,11 +391,32 @@ async function plShowReport() {
 }
 
 // ── one deal: detail, timeline, follow-ups, files, custom fields ───────────────────────────
+let PL_JOB = null;
+
 async function plOpenDeal(id) {
   try {
     PL_DETAIL = await API.get('/deals/' + id);
+    try { PL_JOB = await API.get('/job-done/state/deal/' + encodeURIComponent(id)); } catch (_) { PL_JOB = null; }
     plRenderDeal();
   } catch (e) { toast('Could not open deal: ' + e.message, 'error'); }
+}
+
+// MARK JOB DONE (kanban t_7b2f3629): the same one mark the bookings screen has. It starts the
+// workspace's JobDone automation (the ready-made one asks for a review after 1 day, reminds once
+// after 4 days, then asks for a referral after 7 days). Pressing it twice starts nothing twice.
+async function plMarkJobDone() {
+  if (!PL_DETAIL) return;
+  const id = PL_DETAIL.deal.id;
+  try {
+    const r = await API.post('/job-done', { kind: 'deal', id: id });
+    toast(r.already_done
+      ? 'This job was already marked done — nothing was started again.'
+      : (r.automations_started > 0
+          ? 'Job marked done — the review and referral requests have started.'
+          : 'Job marked done.'),
+      'success');
+    await plOpenDeal(id);
+  } catch (e) { toast('Could not mark the job done: ' + ((e && e.message) || e), 'error'); }
 }
 
 function plRenderDeal() {
@@ -498,8 +519,11 @@ function plRenderDeal() {
       '<input type="text" id="plNewNote" placeholder="Add a note…" style="flex:1;padding:6px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)">' +
       '<button class="btn btn-secondary btn-sm" onclick="plAddNote()">Add note</button></div>';
 
+  const jobDone = !!(PL_JOB && PL_JOB.job_done);
   const footer =
     '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
+    '<button class="btn btn-secondary"' + (jobDone ? ' disabled' : '') + ' onclick="plMarkJobDone()">' +
+      (jobDone ? 'Job done \u2713' : 'Mark job done') + '</button>' +
     '<button class="btn btn-secondary" onclick="plMarkStatus(\'lost\')">Mark lost</button>' +
     '<button class="btn btn-secondary" onclick="plMarkStatus(\'won\')">Mark won</button>' +
     '<button class="btn btn-primary" onclick="plSaveDeal()">Save</button>';
