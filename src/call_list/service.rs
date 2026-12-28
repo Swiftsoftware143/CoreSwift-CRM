@@ -280,9 +280,9 @@ pub async fn build(db: &PgPool, tenant_id: Uuid) -> Result<Value, AppError> {
                )
                AND NOT (cand.last_called_at IS NOT NULL
                         AND cand.last_called_at > now() - interval '24 hours'
-                        AND NOT (cand.last_outcome = 'callback'
+                        AND NOT (COALESCE(cand.last_outcome, '') = 'callback'
                                  AND cand.last_callback_on <= (SELECT today FROM acct)))
-               AND NOT (cand.last_outcome = 'callback'
+               AND NOT (COALESCE(cand.last_outcome, '') = 'callback'
                         AND cand.last_callback_on > (SELECT today FROM acct))
         ),
         listed AS (
