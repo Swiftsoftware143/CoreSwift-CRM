@@ -835,9 +835,15 @@ pub async fn set_window(
             "The credit window must be between {MIN_WINDOW_DAYS} and {MAX_WINDOW_DAYS} days."
         )));
     }
+    // NESTED jsonb: jsonb_set cannot create a MISSING intermediate object ({sales} here), so the
+    // tenant's settings started empty and the write silently changed nothing (measured live
+    // 2026-12-28). The merge writes the object and its key in one statement.
     sqlx::query(
         "UPDATE tenants
-            SET settings = jsonb_set(COALESCE(settings, '{}'::jsonb), '{sales,credit_window_days}', to_jsonb($2::int), true)
+            SET settings = COALESCE(settings, '{}'::jsonb)
+              || jsonb_build_object('sales',
+                   COALESCE(settings->'sales', '{}'::jsonb)
+                   || jsonb_build_object('credit_window_days', $2::int))
           WHERE id = $1",
     )
     .bind(t)
