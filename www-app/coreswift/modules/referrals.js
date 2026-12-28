@@ -16,6 +16,8 @@ let REF_DATA = null;
 let REF_IS_CAMPAIGNS = [];
 let REF_IS_CONNECTED = false;
 
+function plural(n, one, many) { return (n === 1 ? '1 ' + one : (n || 0) + ' ' + many); }
+
 function refMoneyRow(label, value) { return '<span><span class="config-desc">' + label + ':</span> <strong>' + value + '</strong></span>'; }
 
 async function refLoad() {
@@ -129,8 +131,8 @@ function refRender() {
     '<div class="card" style="padding:14px;border:1px solid var(--border);border-radius:10px">' +
       '<h4 style="margin:0 0 6px">Referrals</h4>' +
       '<div class="config-desc" style="margin-bottom:8px">' +
-        counts.pending + ' waiting · ' + counts.qualified + ' qualified · ' +
-        counts.rewards + ' rewards earned · ' + counts.self_referrals + ' self-referrals (earn nothing)</div>' +
+        plural(counts.pending, 'waiting', 'waiting') + ' · ' + plural(counts.qualified, 'qualified', 'qualified') + ' · ' +
+        plural(counts.rewards, 'reward earned', 'rewards earned') + ' · ' + plural(counts.self_referrals, 'self-referral', 'self-referrals') + ' (earn nothing)</div>' +
       (rows.length
         ? dataTable(['Referred by', 'Friend', 'Email', 'What happened'], rows, '')
         : '<div class="config-desc">No referrals yet. Share a customer\'s personal link — a referral appears here the moment someone joins through it.</div>') +
