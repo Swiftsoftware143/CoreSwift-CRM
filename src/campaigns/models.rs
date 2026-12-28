@@ -118,7 +118,13 @@ pub struct StepDefinition {
     pub purpose: Option<String>,
 }
 
+/// PATCH /api/campaigns/{id}.
+///
+/// `deny_unknown_fields` is deliberate (Giraudy CEO report, 2026-12-27): the struct used to accept
+/// any key and silently drop it, so `PATCH {"steps": [...]}` answered 200 with the steps untouched
+/// and the caller believed the edit had saved. An unknown field is now refused by name.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateCampaignRequest {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -145,6 +151,36 @@ pub struct UpdateCampaignRequest {
     pub from_address: Option<String>,
     /// The From display name ("David Giraudy, Publisher, Boca Luxe Ledger"). An empty string clears.
     pub from_name: Option<String>,
+    /// Edits to the campaign's own steps, applied in the same call (Giraudy CEO report,
+    /// 2026-12-27): each entry names the step by `id` and only the fields present change. An id
+    /// that is not a step of THIS campaign is refused — never skipped.
+    pub steps: Option<Vec<CampaignStepEdit>>,
+}
+
+/// One step edit inside `PATCH /api/campaigns/{id}`'s `steps` array.
+///
+/// The read-only identity fields a caller may echo back from `GET /api/campaigns/{id}` are
+/// accepted (`campaign_id`, `created_at`, `phase`, `delay_anchor`) so a whole step object works;
+/// `campaign_id`, `phase` and `delay_anchor` must MATCH the stored row or the whole call is
+/// refused — this door edits wording and timing, not which arm of the journey a step belongs to.
+/// Anything else unknown is refused by name.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CampaignStepEdit {
+    pub id: Uuid,
+    pub template_name: Option<String>,
+    pub subject: Option<String>,
+    pub body: Option<String>,
+    pub delay_days: Option<i32>,
+    pub step_order: Option<i32>,
+    pub channel: Option<String>,
+    pub purpose: Option<String>,
+    pub branch_wait_hours: Option<i32>,
+    /// Echo fields from `GET /api/campaigns/{id}` — checked, never written.
+    pub campaign_id: Option<Uuid>,
+    pub phase: Option<String>,
+    pub delay_anchor: Option<String>,
+    pub created_at: Option<String>,
 }
 
 /// POST /api/campaigns/review-request — build the review-request sequence in one call.
@@ -185,7 +221,10 @@ pub struct AddStepRequest {
     pub branch_wait_hours: Option<i32>,
 }
 
-#[derive(Debug, Deserialize)]
+/// PATCH/PUT /api/campaigns/{id}/steps/{step_id} and PATCH /api/campaigns/steps/{step_id}.
+/// `deny_unknown_fields` so a field this door cannot write is refused by name, never 200-ignored.
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateStepRequest {
     pub template_name: Option<String>,
     pub subject: Option<String>,

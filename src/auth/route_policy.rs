@@ -2673,17 +2673,23 @@ mod tests {
     /// nest, on the public allowlist like its three sibling arms (same public token, same rate
     /// limiter). Re-measured from the router: 828 mounted `.route(..)` calls / 804 on `/api**`
     /// (828 = 804 /api + the 24 root-level mounts).
+    /// +1 mount on `/api**` (2026-12-27, kanban t_975b9a01 — Giraudy CEO report: campaign steps
+    /// could not be edited after creation): `PATCH|PUT /api/campaigns/:id/steps/:step_id` on the
+    /// authenticated campaigns router (one `.route(..)` call, two methods; no allowlist entry
+    /// needed). The unscoped `PATCH /api/campaigns/steps/:step_id` already existed and is
+    /// unchanged. Re-measured from the router: 829 mounted `.route(..)` calls / 805 on `/api**`
+    /// (829 = 805 /api + the 24 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            828,
+            829,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 804,
+            api, 805,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

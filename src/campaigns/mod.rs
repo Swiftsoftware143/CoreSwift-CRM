@@ -62,6 +62,13 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/steps/:step_id",
             axum::routing::patch(handlers::update_step),
         )
+        // Edit one step of a named campaign — the shape callers expected (Giraudy CEO report,
+        // 2026-12-27: this path answered 404). PUT is the same write as PATCH.
+        .route(
+            "/:id/steps/:step_id",
+            axum::routing::patch(handlers::update_campaign_step)
+                .put(handlers::update_campaign_step),
+        )
         .route(
             "/steps/:step_id",
             axum::routing::delete(handlers::delete_step),

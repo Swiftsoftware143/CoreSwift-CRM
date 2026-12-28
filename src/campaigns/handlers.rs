@@ -277,6 +277,56 @@ pub async fn update(
     }
     r.description = crate::security::free_text::nul_free(r.description);
 
+    // ── STEPS IN THE SAME CALL (Giraudy CEO report, 2026-12-27) ─────────────────────────────────
+    // `PATCH {steps: [{id, body}]}` used to answer 200 with the steps untouched. Each named step is
+    // now checked BEFORE any write — it must be a step of THIS campaign, and the echo fields a
+    // caller copied from GET must match the stored row — then applied after the campaign fields
+    // save. The answer carries the updated steps so read-back shows the change.
+    let step_edits: Vec<CampaignStepEdit> = r.steps.take().unwrap_or_default();
+    if !step_edits.is_empty() {
+        let ids: Vec<Uuid> = step_edits.iter().map(|e| e.id).collect();
+        let stored: Vec<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT id, phase, delay_anchor FROM email_campaign_steps
+              WHERE campaign_id = $1 AND id = ANY($2)",
+        )
+        .bind(id)
+        .bind(&ids)
+        .fetch_all(&s.db)
+        .await?;
+        for e in &step_edits {
+            let found = stored.iter().find(|(sid, _, _)| *sid == e.id);
+            let Some((_, phase, delay_anchor)) = found else {
+                return Err(AppError::NotFound(format!(
+                    "Step {} is not part of this campaign.",
+                    e.id
+                )));
+            };
+            if let Some(cid) = e.campaign_id {
+                if cid != id {
+                    return Err(AppError::Validation(
+                        "A step's campaign_id must be this campaign.".into(),
+                    ));
+                }
+            }
+            if let Some(ph) = e.phase.as_deref() {
+                if ph != phase {
+                    return Err(AppError::Validation(format!(
+                        "phase is not editable here (step {} is '{phase}').",
+                        e.id
+                    )));
+                }
+            }
+            if let Some(da) = e.delay_anchor.as_deref() {
+                if da != delay_anchor {
+                    return Err(AppError::Validation(format!(
+                        "delay_anchor is not editable here (step {} is '{delay_anchor}').",
+                        e.id
+                    )));
+                }
+            }
+        }
+    }
+
     // ── THE DEAL-WON TRIGGER AND ITS REVIEW LINK (kanban t_a43781bc) ────────────────────────────
     // A review sequence with no address renders an ask pointing nowhere, so the two are decided
     // together below: an empty string CLEARS the link, and the UPDATE refuses to leave a campaign
@@ -416,7 +466,28 @@ pub async fn update(
         }
     }
 
-    Ok(Json(json!(campaign)))
+    let mut updated_steps: Vec<CampaignStep> = Vec::with_capacity(step_edits.len());
+    for e in step_edits {
+        let req = UpdateStepRequest {
+            template_name: e.template_name,
+            subject: e.subject,
+            body: e.body,
+            delay_days: e.delay_days,
+            step_order: e.step_order,
+            channel: e.channel,
+            purpose: e.purpose,
+            branch_wait_hours: e.branch_wait_hours,
+        };
+        updated_steps.push(apply_step_update(&s.db, tid, Some(id), e.id, req).await?);
+    }
+    if updated_steps.is_empty() {
+        return Ok(Json(json!(campaign)));
+    }
+    let mut out = json!(campaign);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("steps".to_string(), json!(updated_steps));
+    }
+    Ok(Json(out))
 }
 
 /// DELETE /api/campaigns/{id}
@@ -563,14 +634,18 @@ pub async fn add_step(
     Ok((StatusCode::CREATED, Json(json!(step))))
 }
 
-/// PATCH /api/campaigns/steps/{step_id}
-pub async fn update_step(
-    State(s): State<AppState>,
-    Extension(c): Extension<Claims>,
-    Path(step_id): Path<Uuid>,
-    Json(mut r): Json<UpdateStepRequest>,
-) -> ApiResult<impl IntoResponse> {
-    let tid = parse_tenant(&c)?;
+/// The one step UPDATE every edit door shares: `PATCH /api/campaigns/steps/{step_id}`, the
+/// campaign-scoped `PATCH|PUT /api/campaigns/{id}/steps/{step_id}` and the campaign PATCH's
+/// `steps` array. Ownership is proved through `email_campaigns.tenant_id`; when `campaign_id` is
+/// given the step must ALSO be a step of that campaign, so a step of a sibling campaign in the same
+/// workspace cannot be edited through the wrong campaign's path.
+async fn apply_step_update(
+    db: &PgPool,
+    tid: Uuid,
+    campaign_id: Option<Uuid>,
+    step_id: Uuid,
+    mut r: UpdateStepRequest,
+) -> Result<CampaignStep, AppError> {
     r.template_name = crate::security::free_text::nul_free(r.template_name);
     r.subject = crate::security::free_text::nul_free(r.subject);
     r.body = crate::security::free_text::nul_free(r.body);
@@ -597,6 +672,7 @@ pub async fn update_step(
            WHERE email_campaign_steps.id = $6
              AND email_campaigns.id = email_campaign_steps.campaign_id
              AND email_campaigns.tenant_id = $7
+             AND ($11::uuid IS NULL OR email_campaign_steps.campaign_id = $11)
            RETURNING email_campaign_steps.*"#,
     )
     .bind(&r.template_name)
@@ -609,10 +685,40 @@ pub async fn update_step(
     .bind(crate::security::free_text::nul_free(r.purpose.clone()))
     .bind(r.branch_wait_hours)
     .bind(channel.as_deref())
-    .fetch_optional(&s.db)
+    .bind(campaign_id)
+    .fetch_optional(db)
     .await?
-    .ok_or(AppError::NotFound("Step not found".into()))?;
+    .ok_or(AppError::NotFound("Campaign step not found".into()))?;
 
+    Ok(step)
+}
+
+/// PATCH /api/campaigns/steps/{step_id}
+pub async fn update_step(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(step_id): Path<Uuid>,
+    Json(r): Json<UpdateStepRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    let step = apply_step_update(&s.db, tid, None, step_id, r).await?;
+    Ok(Json(json!(step)))
+}
+
+/// PATCH|PUT /api/campaigns/{id}/steps/{step_id} — edit one step of a named campaign.
+///
+/// Giraudy CEO report (2026-12-27): this is the shape every caller expected
+/// (`campaigns/<id>/steps/<step_id>`) and it answered 404 because only the unscoped
+/// `/campaigns/steps/{step_id}` existed. PUT is the same write as PATCH: both name the fields that
+/// change and leave the rest alone. The response is the updated step, so read-back shows the change.
+pub async fn update_campaign_step(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((campaign_id, step_id)): Path<(Uuid, Uuid)>,
+    Json(r): Json<UpdateStepRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let tid = parse_tenant(&c)?;
+    let step = apply_step_update(&s.db, tid, Some(campaign_id), step_id, r).await?;
     Ok(Json(json!(step)))
 }
 

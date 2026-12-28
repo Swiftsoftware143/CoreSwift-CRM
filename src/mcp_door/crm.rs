@@ -49,7 +49,7 @@ pub const OBJECT_READ_NAMES: [&str; 8] = [
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 12] = [
+pub const OBJECT_WRITE_NAMES: [&str; 14] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -65,6 +65,9 @@ pub const OBJECT_WRITE_NAMES: [&str; 12] = [
     "coreswift_rename_tag",
     "coreswift_delete_tag",
     "coreswift_remove_tag",
+    // Editing a campaign and its steps after creation (Giraudy CEO report, 2026-12-27).
+    "coreswift_update_campaign",
+    "coreswift_update_campaign_step",
 ];
 
 macro_rules! add_tool {
@@ -108,7 +111,14 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     } else {
         reg
     };
-    add_tool!(reg, state, create_campaign_spec(), create_campaign)
+    let reg = add_tool!(reg, state, create_campaign_spec(), create_campaign);
+    let reg = add_tool!(reg, state, update_campaign_spec(), update_campaign);
+    add_tool!(
+        reg,
+        state,
+        update_campaign_step_spec(),
+        update_campaign_step
+    )
 }
 
 // ── writes: one body builder, one forwarder ──────────────────────────────────────────────────
@@ -1037,4 +1047,130 @@ async fn create_campaign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value
     required(args, "name")?;
     let payload = body(args, &["name", "description", "steps"]);
     forward(st, ctx, "POST", "campaigns", Value::Object(payload)).await
+}
+
+/// The fields a campaign PATCH accepts from this door. `status` is deliberately absent: activating
+/// is a person's click in the console (the send arm is refused here in `api_proxy`).
+const CAMPAIGN_UPDATE_FIELDS: [&str; 10] = [
+    "name",
+    "description",
+    "enrol_on_deal_won",
+    "review_url",
+    "stop_on_booking",
+    "enrol_on_booking",
+    "enrol_on_no_show",
+    "signature_id",
+    "from_address",
+    "from_name",
+];
+
+/// The fields a campaign-step edit accepts. Same vocabulary as `PATCH /campaigns/{id}/steps/{id}`.
+const CAMPAIGN_STEP_FIELDS: [&str; 8] = [
+    "template_name",
+    "subject",
+    "body",
+    "delay_days",
+    "step_order",
+    "channel",
+    "purpose",
+    "branch_wait_hours",
+];
+
+fn update_campaign_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_campaign",
+        "WRITE. Change fields on one campaign of this workspace. Only the fields you send change. \
+         A campaign in another workspace answers not_found. Drafting and editing are allowed on \
+         this door; activating it (which starts sending) is not — that is a person's click in the \
+         console.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The campaign id (a uuid) from coreswift_list_campaigns." },
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "enrol_on_deal_won": { "type": "boolean" },
+            "review_url": { "type": "string" },
+            "stop_on_booking": { "type": "boolean" },
+            "enrol_on_booking": { "type": "boolean" },
+            "enrol_on_no_show": { "type": "boolean" },
+            "signature_id": { "type": "string" },
+            "from_address": { "type": "string" },
+            "from_name": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_campaign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut fields = CAMPAIGN_UPDATE_FIELDS.to_vec();
+    fields.push("id");
+    let map = body(args, &fields);
+    if map.len() < 2 {
+        return Err(ToolError::Invalid(
+            "name at least one field to change besides id".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("campaigns/{id}"),
+        Value::Object(map),
+    )
+    .await
+}
+
+fn update_campaign_step_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_campaign_step",
+        "WRITE. Edit one step of a campaign after it was created: its wording (subject, body), \
+         delivery channel, delay, order, purpose or decision-point wait. Only the fields you send \
+         change; the updated step is returned and a read-back shows it. The step must belong to \
+         the campaign named in campaign_id, and both must belong to this workspace.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "campaign_id": { "type": "string", "description": "The campaign id (a uuid) from coreswift_list_campaigns." },
+            "step_id": { "type": "string", "description": "The step id from GET /api/campaigns/{id}." },
+            "template_name": { "type": "string" },
+            "subject": { "type": "string" },
+            "body": { "type": "string" },
+            "delay_days": { "type": "integer", "minimum": 0 },
+            "step_order": { "type": "integer" },
+            "channel": { "type": "string", "enum": ["email", "sms"] },
+            "purpose": { "type": "string" },
+            "branch_wait_hours": { "type": "integer" }
+        },
+        "required": ["campaign_id", "step_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_campaign_step(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let campaign_id = id_arg(args, "campaign_id")?;
+    let step_id = id_arg(args, "step_id")?;
+    let mut fields = CAMPAIGN_STEP_FIELDS.to_vec();
+    fields.push("campaign_id");
+    fields.push("step_id");
+    let map = body(args, &fields);
+    if map.len() < 3 {
+        return Err(ToolError::Invalid(
+            "name at least one field to change besides campaign_id and step_id".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("campaigns/{campaign_id}/steps/{step_id}"),
+        Value::Object(map),
+    )
+    .await
 }
