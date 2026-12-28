@@ -411,10 +411,11 @@ pub async fn build(db: &PgPool, tenant_id: Uuid) -> Result<Value, AppError> {
             "ready_until": r.ready_until,
             "call": { "mode": mode, "href": href, "label": call_label },
         }));
+        // The count per reason is the TRUE count over everyone eligible (the window function is
+        // computed before LIMIT), not how many of that reason happen to be inside the 25 shown.
         let key = r.reason_rank.to_string();
         if let Some(obj) = reasons.as_object_mut() {
-            let seen = obj.get(&key).and_then(|v| v.as_i64()).unwrap_or(0);
-            obj.insert(key, json!(seen + 1));
+            obj.insert(key, json!(r.reason_total));
         }
     }
 

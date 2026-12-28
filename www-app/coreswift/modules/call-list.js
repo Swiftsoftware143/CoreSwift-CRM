@@ -55,7 +55,7 @@ async function loadCallList() {
     callListTile('Callbacks due', String((d.reason_counts && d.reason_counts['1']) || 0), false) +
     callListTile('Replies waiting', String((d.reason_counts && d.reason_counts['2']) || 0), false) +
     callListTile('Ready now', String((d.reason_counts && d.reason_counts['3']) || 0), false) +
-    callListTile('Hot', String((d.reason_counts && d.reason_counts['6']) || 0), false) +
+    callListTile('Hot score', String((d.reason_counts && d.reason_counts['6']) || 0), false) +
     '</div>';
   if (!entries.length) {
     el.innerHTML = tiles +
