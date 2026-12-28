@@ -41,13 +41,15 @@ pub async fn create_rule(
         ));
     }
     // Rule ceiling (`limit_scoring_rules`, migration 114): the plan table sells "Pro 3 / Enterprise
-    // unlimited". The `ai_enabled` module gate on the router already refuses free/starter; this is
-    // the number of rules a plan that HAS scoring may define. ADD path only.
-    let existing: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM score_rules WHERE tenant_id = $1")
-            .bind(t)
-            .fetch_one(&s.db)
-            .await?;
+    // unlimited". It counts the OPERATOR'S OWN criteria — the seeded product defaults (is_default)
+    // ship on every account (lead-scoring spec, migration 334) and must never fill the quota.
+    // ADD path only.
+    let existing: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM score_rules WHERE tenant_id = $1 AND is_default = false",
+    )
+    .bind(t)
+    .fetch_one(&s.db)
+    .await?;
     crate::features::enforce_usage_limit(
         &s.db,
         t,
@@ -99,17 +101,61 @@ pub async fn get_score(
     Path(cid): Path<Uuid>,
 ) -> ApiResult<impl IntoResponse> {
     let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
-    engine::ensure_score_record(&s.db, t, cid).await?;
-    Ok(Json(json!(sqlx::query_as::<_, Score>(
-        "SELECT * FROM scores WHERE tenant_id=$1 AND contact_id=$2"
+    // Recompute first (fit + faded engagement + the ready-now window), so the score a card shows
+    // is never a stale stored total.
+    let score = engine::refresh_score(&s.db, t, cid).await?;
+
+    // WHY: every history row already carries its reason ("Survey click, +5").
+    let reasons: Vec<serde_json::Value> =
+        sqlx::query_as::<_, (String, i32, Option<String>, chrono::DateTime<chrono::Utc>)>(
+            "SELECT event_type, points, reason, created_at FROM score_history \
+          WHERE tenant_id=$1 AND contact_id=$2 ORDER BY created_at DESC LIMIT 50",
+        )
+        .bind(t)
+        .bind(cid)
+        .fetch_all(&s.db)
+        .await?
+        .into_iter()
+        .map(|(event_type, points, reason, created_at)| {
+            serde_json::json!({
+                "event_type": event_type,
+                "points": points,
+                "reason": reason.unwrap_or_else(|| format!("{event_type}, {:+}", points)),
+                "created_at": created_at,
+            })
+        })
+        .collect();
+
+    let fit: Option<(i32, String, serde_json::Value)> = sqlx::query_as(
+        "SELECT points, reason, signals FROM fit_scores WHERE tenant_id=$1 AND contact_id=$2 LIMIT 1",
     )
     .bind(t)
     .bind(cid)
     .fetch_optional(&s.db)
-    .await?
-    .ok_or(AppError::NotFound(format!(
-        "Score for contact {cid} not found"
-    )))?)))
+    .await?;
+
+    let mut out = serde_json::to_value(&score).unwrap_or(serde_json::Value::Null);
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("score".into(), json!(score.total_score));
+        obj.insert("band".into(), json!(score.category));
+        obj.insert(
+            "ready_now".into(),
+            json!(score
+                .ready_until
+                .map(|r| r > chrono::Utc::now())
+                .unwrap_or(false)),
+        );
+        obj.insert("reasons".into(), json!(reasons));
+        obj.insert(
+            "fit".into(),
+            json!({
+                "points": fit.as_ref().map(|f| f.0).unwrap_or(0),
+                "reason": fit.as_ref().map(|f| f.1.clone()).unwrap_or_default(),
+                "signals": fit.as_ref().map(|f| f.2.clone()).unwrap_or(serde_json::json!({})),
+            }),
+        );
+    }
+    Ok(Json(out))
 }
 
 pub async fn calculate_score(
@@ -134,7 +180,7 @@ pub async fn get_score_history(
 ) -> ApiResult<impl IntoResponse> {
     let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     Ok(Json(
-        json!({"history": sqlx::query_as::<_,ScoreHistory>("SELECT * FROM score_history WHERE contact_id=$2 AND EXISTS (SELECT 1 FROM scores s WHERE s.contact_id=$2 AND s.tenant_id=$1) ORDER BY created_at DESC").bind(t).bind(cid).fetch_all(&s.db).await?}),
+        json!({"history": sqlx::query_as::<_,ScoreHistory>("SELECT * FROM score_history WHERE tenant_id=$1 AND contact_id=$2 ORDER BY created_at DESC").bind(t).bind(cid).fetch_all(&s.db).await?}),
     ))
 }
 

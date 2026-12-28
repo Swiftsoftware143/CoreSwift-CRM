@@ -250,6 +250,25 @@ pub async fn start_worker(
     })?;
     sched.add(job3e).await?;
 
+    // Job 3f: Every 10 minutes — seed the default lead-scoring criteria in every active workspace
+    // that has no `scoring_settings` row yet (lead-scoring spec, migration 334). Signup seeds in
+    // its own transaction; this sweep is the backfill for every other door that mints a tenant.
+    let db3f = db.clone();
+    let job3f = Job::new_async("20 9/10 * * * *", move |_uuid, _lock| {
+        let db = db3f.clone();
+        svc(async move {
+            match crate::scoring::seed::ensure_all(&db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    seeded = n,
+                    "lead scoring: seeded the default scoring criteria in workspaces missing them"
+                ),
+                Err(e) => tracing::error!(error = %e, "lead scoring: seed sweep failed this tick"),
+            }
+        })
+    })?;
+    sched.add(job3f).await?;
+
     // Job 3c: Every 10 minutes — give a key to any workspace that has NEVER held one (plan §6
     // rule 5, kanban t_a68c7658). The doors that create a workspace inside their own transaction
     // mint there and fail closed, so they cannot produce a keyless row; this sweep covers the two

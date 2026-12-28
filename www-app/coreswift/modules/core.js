@@ -1206,7 +1206,9 @@ async function checkPlan() {
   // sidebar shows no badge, never a guess.
   const PLAN_LOCK_TABS = {
     account_match: ['duplicates'],
-    ai_enabled: ['lead-scoring', 'ai-assistant', 'ai-settings'],
+    // lead-scoring left this list (lead-scoring spec, 2026-12-28): every account scores its
+    // contacts, so the screen is never locked behind a plan.
+    ai_enabled: ['ai-assistant', 'ai-settings'],
     // NOT 'rules' any more (David, 2026-12-04): the Rules screen is reachable on EVERY plan because
     // the default follow-up cadence lives on it and runs from day one. A "Upgrade" badge on a screen
     // whose first card says "already running" teaches the customer the cadence is locked too. The

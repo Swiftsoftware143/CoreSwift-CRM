@@ -736,20 +736,27 @@
   </div>
   <div class="card">
     <h3>Lead Scoring</h3>
-    <p>Score rules fire automatically:</p>
+    <p>Every contact carries a score from 0 to 100: <strong>fit</strong> (up to 30) plus <strong>engagement</strong> (up to 70). Fit looks at the contact itself: a valid email (+10), a valid phone (+10), an address in your service area (+5) and whether they want something you sell (+5). Engagement comes from the criteria on the <strong>Lead Scoring</strong> screen, one set per account from day one — change the points or switch any criterion off.</p>
     <div class="twrap">
       <table>
-        <thead><tr><th>Rule</th><th>Points</th><th>Direction</th></tr></thead>
+        <thead><tr><th>Criterion</th><th>Points</th></tr></thead>
         <tbody>
-          <tr><td>Email Opened</td><td>+5</td><td>Add</td></tr>
-          <tr><td>Email Clicked</td><td>+15</td><td>Add</td></tr>
-          <tr><td>Email Replied</td><td>+25</td><td>Add</td></tr>
-          <tr><td>Booked a Call</td><td>+50</td><td>Add</td></tr>
-          <tr><td>Proposal Requested</td><td>+75</td><td>Add</td></tr>
-          <tr><td>No Activity 30 Days</td><td>-20</td><td>Subtract</td></tr>
-          <tr><td>Unsubscribed</td><td>-100</td><td>Subtract</td></tr>
+          <tr><td>Booking booked</td><td>+30</td></tr>
+          <tr><td>Quote request</td><td>+25</td></tr>
+          <tr><td>Replied to email</td><td>+20</td></tr>
+          <tr><td>Campaign completed</td><td>+15</td></tr>
+          <tr><td>Pricing click</td><td>+12</td></tr>
+          <tr><td>Survey click</td><td>+5</td></tr>
+          <tr><td>Link clicked</td><td>+5</td></tr>
+          <tr><td>Missed appointment</td><td>-15</td></tr>
         </tbody>
       </table>
+    </div>
+    <p><strong>Bands:</strong> Hot 70 and over, Warm 40&ndash;69, Cool 15&ndash;39, Cold under 15. Moving into a band can start an automation (Rules &rarr; Score changed).</p>
+    <p><strong>Points fade:</strong> a scoring event counts fully for 14 days, half until day 30, then nothing.</p>
+    <p><strong>Ready now:</strong> anyone who books, asks for a quote or calls in shows Hot for 72 hours whatever their score.</p>
+    <p><strong>Click limits:</strong> clicks are capped at 25 points per 30 days, a repeat click on the same link in the same day scores nothing, and email opens score zero.</p>
+    <p><strong>Why a score is what it is:</strong> open the contact card and click the score &mdash; it lists every reason (for example &ldquo;Survey click, +5&rdquo;).</p>
     </div>
   </div>
   <div class="card">

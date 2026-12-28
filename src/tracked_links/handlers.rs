@@ -1256,12 +1256,18 @@ pub async fn redirect_tracked_link(
             });
             let score_db = s.db.clone();
             let score_tenant = link.tenant_id;
+            let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+            let dedupe = format!("click:{}:{}:{}", contact_id, link.id, day);
             crate::tenant_context::spawn_scoped(async move {
-                if let Err(e) = crate::scoring::engine::calculate_score(
+                if let Err(e) = crate::scoring::engine::calculate_score_event(
                     &score_db,
                     score_tenant,
                     contact_id,
-                    "link_clicked",
+                    crate::scoring::engine::ScoreEvent {
+                        event_type: "link_clicked",
+                        reason: None,
+                        dedupe: Some(dedupe),
+                    },
                 )
                 .await
                 {
@@ -1344,11 +1350,15 @@ fn is_scanner_ua(ua: &str) -> bool {
 }
 
 /// Apply the completion tag (idempotent) and fan out only when it was NEWLY assigned.
+/// The completion SCORE (+15 "Campaign completed") rides the same "newly assigned" edge, keyed
+/// `complete:<contact>:<link>`, so it fires ONCE per completed link however many ways the
+/// completion is signalled (thank-you redirect, click threshold, a second submission).
 async fn apply_completion_tag(
     db: &PgPool,
     tenant_id: Uuid,
     contact_id: Uuid,
     tag_id: Uuid,
+    tracked_link_id: Uuid,
 ) -> Result<Option<Uuid>, sqlx::Error> {
     let row: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id, assigned_by) \
@@ -1366,6 +1376,21 @@ async fn apply_completion_tag(
             db, tenant_id, "contact", contact_id, tid, "TagAdded",
         )
         .await;
+        let dedupe = format!("complete:{}:{}", contact_id, tracked_link_id);
+        if let Err(e) = crate::scoring::engine::calculate_score_event(
+            db,
+            tenant_id,
+            contact_id,
+            crate::scoring::engine::ScoreEvent {
+                event_type: "campaign_completed",
+                reason: None,
+                dedupe: Some(dedupe),
+            },
+        )
+        .await
+        {
+            tracing::warn!(error = %e, "a completed campaign could not update the contact's score");
+        }
     }
     Ok(row)
 }
@@ -1500,7 +1525,7 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
                     .map(|r| r.rows_affected())
                     .unwrap_or(0);
                     if marked > 0 {
-                        if let Err(e) = apply_completion_tag(&db, p.t, p.c, z).await {
+                        if let Err(e) = apply_completion_tag(&db, p.t, p.c, z, p.l).await {
                             tracing::warn!(error = %e, "completion tag could not be applied at threshold");
                         }
                     }
@@ -1522,7 +1547,24 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
     crate::automation::engine::fire_link_clicked_trigger(&db, p.t, p.c, p.l, &p.cat).await;
 
     // 5. Lead score and dynamic lists keep their existing consumers.
-    if let Err(e) = crate::scoring::engine::calculate_score(&db, p.t, p.c, "link_clicked").await {
+    //    ONE score per click per contact per link per day (the dedupe key), and the event is the
+    //    link's own category: survey/quiz → survey_click, pricing → pricing_click, else link_clicked.
+    //    Bot/scanner clicks already returned above, so they never reach this line.
+    let click_event = crate::scoring::models::click_event_for_category(&p.cat);
+    let day = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let dedupe = format!("click:{}:{}:{}", p.c, p.l, day);
+    if let Err(e) = crate::scoring::engine::calculate_score_event(
+        &db,
+        p.t,
+        p.c,
+        crate::scoring::engine::ScoreEvent {
+            event_type: click_event,
+            reason: None,
+            dedupe: Some(dedupe),
+        },
+    )
+    .await
+    {
         tracing::warn!(error = %e, "a tracked-link click could not update the contact's score");
     }
     crate::lists::evaluator::refresh_dynamic_lists(&db, p.t).await;
@@ -1575,7 +1617,7 @@ async fn record_completion(db: &PgPool, p: &LinkPayload, tag_id: Uuid) -> bool {
     .bind(p.c)
     .execute(db)
     .await;
-    let applied = match apply_completion_tag(db, p.t, p.c, tag_id).await {
+    let applied = match apply_completion_tag(db, p.t, p.c, tag_id, p.l).await {
         Ok(v) => v.is_some(),
         Err(e) => {
             tracing::warn!(error = %e, link = %p.l, "completion tag could not be applied");

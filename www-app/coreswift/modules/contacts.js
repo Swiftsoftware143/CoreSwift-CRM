@@ -160,6 +160,12 @@ async function editContact(id) {
   }).join('');
   // Purchases ledger (read-only, kanban t_c3f1344f): the same rows the directory purchase webhook
   // writes. A failure here must not stop the card opening — the editable fields are why it opened.
+  // Lead score block (lead-scoring spec, 2026-12-28): the score, its band, and — on click — why.
+  let scoreHtml = '';
+  try {
+    const sc = await API.get('/scoring/scores/' + encodeURIComponent(id));
+    scoreHtml = ctScoreHtml(sc);
+  } catch (e) { scoreHtml = ''; }
   let purchasesHtml = '';
   try {
     const pd = await API.get('/contacts/' + encodeURIComponent(id) + '/purchases');
@@ -173,7 +179,7 @@ async function editContact(id) {
     // The ledger goes FIRST on the card (kanban t_c3f1344f): opening a contact should show what they
     // have bought, whether a subscription is active and how long they have been a customer before
     // the editable fields below — a block at the very bottom of a long form is hidden until scrolled.
-    purchasesHtml +
+    scoreHtml + purchasesHtml +
     '<div style="margin:14px 0 4px;border-top:1px solid rgba(128,128,128,.25)"></div>' +
     '<div class="form-group"><label>First name *</label><input type="text" id="ctEditFirst" value="' + escapeHtmlAttr(c.first_name || '') + '"></div>' +
     '<div class="form-group"><label>Last name *</label><input type="text" id="ctEditLast" value="' + escapeHtmlAttr(c.last_name || '') + '"></div>' +
@@ -198,6 +204,39 @@ async function editContact(id) {
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-danger btn-sm" data-ops="contact-delete-from-editor" onclick="deleteContactFromEditor()">Delete</button>' +
     '<button class="btn btn-primary btn-sm" data-ops="contact-update" onclick="saveContactEdit()">Save</button>');
+}
+
+
+// ── LEAD SCORE ON THE CONTACT CARD (lead-scoring spec, 2026-12-28) ────────────────────────
+// Score 0-100 = fit (max 30) + engagement (max 70). Bands: Hot 70+, Warm 40-69, Cool 15-39,
+// Cold under 15. Clicking the score lists why ("Replied to email, +20").
+function ctScoreHtml(s) {
+  if (!s || s.total_score === undefined) return '';
+  const band = String(s.category || 'cold');
+  const colours = { hot: '#ef4444', warm: '#f59e0b', cool: '#3b82f6', cold: '#6b7280' };
+  const names = { hot: 'Hot', warm: 'Warm', cool: 'Cool', cold: 'Cold' };
+  const rs = s.reasons || [];
+  const why = rs.length
+    ? rs.slice(0, 15).map(function (x) {
+        return '<div style="font-size:.85rem;color:var(--text-secondary)">' + escapeHtml(x.reason || x.event_type) + '</div>';
+      }).join('')
+    : '<div style="font-size:.85rem;color:var(--text-secondary)">Nothing scored yet — a link click, campaign completion, reply, booking or quote request adds points.</div>';
+  const fitLine = '<div style="font-size:.85rem;color:var(--text-secondary)">Fit ' + (s.fit_score || 0) + '/30' +
+    (s.fit && s.fit.reason ? ' \u00b7 ' + escapeHtml(s.fit.reason) : '') +
+    ' \u00b7 Engagement ' + (s.engagement_score || 0) + '/70</div>';
+  const ready = s.ready_now ? ' <span style="opacity:.85">\u00b7 READY NOW</span>' : '';
+  return '<div style="margin:0 0 10px">' +
+    '<div role="button" tabindex="0" title="Click to see why this contact has this score" ' +
+      'onclick="var w=document.getElementById(\'ctScoreWhy\');if(w){w.style.display=(w.style.display===\'none\'?\'block\':\'none\');}" ' +
+      'style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;padding:6px 12px;border-radius:999px;' +
+      'border:1px solid ' + (colours[band] || '#6b7280') + '">' +
+      '<strong style="font-size:1.05rem">' + (s.total_score || 0) + '</strong>' +
+      '<span style="color:' + (colours[band] || '#6b7280') + ';font-weight:600">' + escapeHtml(names[band] || band) + '</span>' +
+      ready + '<span style="font-size:.75rem;color:var(--text-secondary)">click for why</span>' +
+    '</div>' +
+    '<div id="ctScoreWhy" style="display:none;margin-top:6px;padding:8px 10px;border-radius:8px;background:var(--bg-secondary)">' +
+      fitLine + why +
+    '</div></div>';
 }
 
 // ── PURCHASES BLOCK on the contact card (kanban t_c3f1344f) ──────────────────────────────

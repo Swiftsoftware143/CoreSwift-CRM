@@ -9,6 +9,54 @@
 let SC_CONTACTS = [];
 let SC_CID = '';
 
+// THE SCORING EVENTS a workspace can price (lead-scoring spec, 2026-12-28). The seeded criteria
+// are on every account; the list is what the Add Criterion picker offers so nobody has to type an
+// event name. Values are the event_type the engine reads.
+const SC_EVENTS = [
+  ['link_clicked', 'Link clicked'],
+  ['pricing_click', 'Pricing click'],
+  ['survey_click', 'Survey click'],
+  ['campaign_completed', 'Campaign completed'],
+  ['booking_completed', 'Booking booked'],
+  ['quote_requested', 'Quote request'],
+  ['reply_received', 'Replied to email'],
+  ['missed_appointment', 'Missed appointment'],
+  ['form_submit', 'Form submitted'],
+  ['web_visit', 'Website visit'],
+  ['deal_closed', 'Deal closed'],
+  ['email_opened', 'Email opened (scores 0)'],
+];
+function scEventLabel(ev) {
+  var hit = SC_EVENTS.filter(function (e) { return e[0] === ev; })[0];
+  return hit ? hit[1] : ev;
+}
+function scBandLabel(b) {
+  var m = { hot: 'Hot', warm: 'Warm', cool: 'Cool', cold: 'Cold' };
+  return m[String(b || '').toLowerCase()] || (b || '\u2014');
+}
+function scEventOptions(selected) {
+  return SC_EVENTS.map(function (e) {
+    return '<option value="' + escapeHtmlAttr(e[0]) + '"' + (e[0] === selected ? ' selected' : '') + '>' +
+      escapeHtml(e[1]) + '</option>';
+  }).join('');
+}
+async function scSaveRulePoints(id) {
+  const el = document.getElementById('scPts_' + id);
+  if (!el) return;
+  const pts = parseInt(el.value, 10);
+  if (isNaN(pts)) { toast('Enter a number of points', 'error'); return; }
+  try {
+    await API.patch('/scoring/rules/' + id, { points: Math.abs(pts) });
+    toast('Points saved', 'success'); loadScoringTab();
+  } catch (e) { toast('Save failed: ' + e.message, 'error'); }
+}
+async function scToggleRule(id, on) {
+  try {
+    await API.patch('/scoring/rules/' + id, { is_active: !!on });
+    toast(on ? 'Criterion switched on' : 'Criterion switched off', 'success'); loadScoringTab();
+  } catch (e) { toast('Update failed: ' + e.message, 'error'); }
+}
+
 function scoringShell() {
   return pageHeader('Lead Scoring', 'Score leads from real rules, thresholds and history',
     '<button class="btn btn-primary btn-sm" onclick="scNewRule()">+ Add Criterion</button> ' +
@@ -24,14 +72,16 @@ async function loadScoringTab() {
     const thresholds = famList(await API.get('/scoring/thresholds'), 'thresholds');
     const dist = famList(await API.get('/scoring/distribution'), 'distribution');
     try { SC_CONTACTS = famList(await API.get('/contacts'), 'contacts'); } catch (_) {}
-    let h = card('Score Criteria — ' + rules.length + ' rule(s)',
-      dataTable(['Rule', 'Event', 'Points', 'Direction', 'Active', 'Actions'],
+    let h = card('Score Criteria — ' + rules.length + ' rule(s). Points rank a contact 0\u2013100 = fit (max 30) + engagement (max 70). Bands: Hot 70+, Warm 40\u201369, Cool 15\u201339, Cold under 15. Points count fully for 14 days, half until day 30, then fade out.',
+      dataTable(['Rule', 'Event', 'Points', 'On', 'Actions'],
         rules.map(function (r) {
           return [
-            fh(r.name), fh(r.event_type),
-            (r.direction === 'subtract' ? '−' : '+') + r.points,
-            fh(r.direction),
-            r.is_active ? '<span class="badge badge-success">active</span>' : '<span class="badge badge-muted">off</span>',
+            fh(r.name) + (r.is_default ? ' <span class="badge badge-muted">default</span>' : '') + (r.direction === 'subtract' ? ' <span class="badge badge-muted">minus</span>' : ''),
+            fh(scEventLabel(r.event_type)),
+            '<input type="number" id="scPts_' + r.id + '" value="' + (r.points || 0) + '" min="0" style="width:72px;padding:4px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)"> ' +
+              '<button class="btn btn-secondary btn-xs" onclick="scSaveRulePoints(\'' + r.id + '\')">Save</button>',
+            '<button class="btn btn-ghost btn-xs" onclick="scToggleRule(\'' + r.id + '\', ' + (r.is_active ? 'false' : 'true') + ')">' +
+              (r.is_active ? '<span class="badge badge-success">on</span>' : '<span class="badge badge-muted">off</span>') + '</button>',
             '<button class="btn btn-ghost btn-xs" onclick="scDeleteRule(\'' + r.id + '\')">Delete</button>'
           ];
         }), 'No scoring rules yet — add a criterion.'), '');
@@ -66,8 +116,7 @@ async function loadScoringTab() {
       '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:12px">' +
         '<div><label for="scEvent" style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Recalculate on event</label>' +
         '<select id="scEvent" style="padding:8px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)">' +
-          '<option value="email_opened">Email opened</option><option value="link_clicked">Link clicked</option>' +
-          '<option value="form_submit">Form submitted</option><option value="deal_closed">Deal closed</option></select></div>' +
+          scEventOptions('link_clicked') + '</select></div>' +
         '<button class="btn btn-primary btn-sm" onclick="scRecalc()">Recalculate score</button>' +
       '</div>' +
       '<div id="scContactOut" style="margin-top:12px"></div>', '');
@@ -76,18 +125,24 @@ async function loadScoringTab() {
 }
 function scNewRule() {
   showModal('Add Scoring Criterion',
-    '<div class="form-group"><label>Name</label><input type="text" id="srName" placeholder="Email opened"></div>' +
-    '<div class="form-group"><label>Event type</label><input type="text" id="srEvent" placeholder="email_opened"></div>' +
-    '<div class="form-group"><label>Points</label><input type="number" id="srPoints" value="5"></div>' +
-    '<div class="form-group"><label>Direction</label><select id="srDir"><option value="add">Add</option>' +
+    '<div class="form-group"><label for="srEvent">What happened</label><select id="srEvent" onchange="scRuleNameHint()">' +
+      scEventOptions('link_clicked') + '</select></div>' +
+    '<div class="form-group"><label for="srName">Name</label><input type="text" id="srName" placeholder="Link clicked"></div>' +
+    '<div class="form-group"><label for="srPoints">Points</label><input type="number" id="srPoints" value="5" min="0"></div>' +
+    '<div class="form-group"><label for="srDir">Direction</label><select id="srDir"><option value="add">Add</option>' +
       '<option value="subtract">Subtract</option></select></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="scCreateRule()">Add</button>');
+  scRuleNameHint();
+}
+function scRuleNameHint() {
+  const sel = document.getElementById('srEvent'), nm = document.getElementById('srName');
+  if (sel && nm && !nm.value.trim()) nm.placeholder = scEventLabel(sel.value);
 }
 async function scCreateRule() {
-  const name = (document.getElementById('srName').value || '').trim();
   const ev = (document.getElementById('srEvent').value || '').trim();
-  if (!name || !ev) { toast('Name and event type are required', 'error'); return; }
+  const name = (document.getElementById('srName').value || '').trim() || scEventLabel(ev);
+  if (!name || !ev) { toast('Pick what happened and give it a name', 'error'); return; }
   try {
     await API.post('/scoring/rules', {
       name: name, event_type: ev,
@@ -170,10 +225,21 @@ async function scLoadContact() {
   SC_CID = cid;
   try {
     const s = await API.get('/scoring/scores/' + cid);
+    let why = '<div style="margin-top:10px"><strong>Why:</strong> ' +
+      'fit ' + (s.fit_score || 0) + '/30 (' + escapeHtml((s.fit && s.fit.reason) || 'no fit signals yet') + '), ' +
+      'engagement ' + (s.engagement_score || 0) + '/70</div>';
+    if (s.ready_now) why += '<div style="margin-top:4px"><span class="badge badge-success">ready now</span> Hot for 72 hours from their call, quote request or booking.</div>';
+    const rs = s.reasons || [];
+    why += rs.length
+      ? '<div style="margin-top:8px">' + rs.map(function (x) {
+          return '<div style="font-size:.85rem;color:var(--text-secondary)">' + escapeHtml(x.reason || x.event_type) +
+            ' <span style="opacity:.6">\u00b7 ' + (x.created_at ? new Date(x.created_at).toLocaleDateString() : '') + '</span></div>';
+        }).join('') + '</div>'
+      : '<div style="margin-top:8px;color:var(--text-secondary)">Nothing scored yet — a link click, reply, booking or quote request will show up here.</div>';
     out.innerHTML = '<div class="stats-grid"><div class="stat-card accent"><div class="stat-value">' +
-      (s.total_score || 0) + '</div><div class="stat-label">Score</div></div>' +
-      '<div class="stat-card"><div class="stat-value">' + fh(s.category) + '</div><div class="stat-label">Category</div></div>' +
-      '<div class="stat-card"><div class="stat-value">' + fh(s.last_event_type) + '</div><div class="stat-label">Last event</div></div></div>';
+      (s.total_score || 0) + '</div><div class="stat-label">Score (0\u2013100)</div></div>' +
+      '<div class="stat-card"><div class="stat-value">' + fh(scBandLabel(s.category)) + '</div><div class="stat-label">Band</div></div>' +
+      '<div class="stat-card"><div class="stat-value">' + fh(scEventLabel(s.last_event_type || '')) + '</div><div class="stat-label">Last event</div></div></div>' + why;
   } catch (e) {
     out.innerHTML = '<p style="color:var(--text-secondary)">Score for this contact: ' + escapeHtml(e.message) + '</p>';
   }

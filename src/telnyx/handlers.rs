@@ -881,6 +881,57 @@ async fn process_voice_event(state: &AppState, body: &Value) -> ApiResult<Value>
     // Both rows landed, so the call is paid for: only now does the credit leave the purse.
     tx.commit().await?;
 
+    // A CALLER IS READY NOW (lead-scoring spec: booking, quote request or call in = HOT for 72
+    // hours whatever the score). The caller's number is matched to a contact in THIS tenant;
+    // no match is a caller we do not know, not an error. Fire-and-forget: Telnyx still gets its
+    // answer on time.
+    {
+        let digits: String = normalized_caller
+            .chars()
+            .filter(|c| c.is_ascii_digit())
+            .collect();
+        let last10: String = digits
+            .chars()
+            .rev()
+            .take(10)
+            .collect::<Vec<char>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if last10.len() >= 7 {
+            let db = state.db.clone();
+            crate::tenant_context::spawn_scoped(async move {
+                let found: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM contacts WHERE tenant_id=$1 AND phone IS NOT NULL \
+                        AND RIGHT(regexp_replace(phone,'\\D','','g'), 10) = $2 LIMIT 1",
+                )
+                .bind(tenant_id)
+                .bind(&last10)
+                .fetch_optional(&db)
+                .await
+                .ok()
+                .flatten();
+                if let Some(cid) = found {
+                    let dedupe = format!("call:{}:{}", cid, call_id);
+                    if let Err(e) = crate::scoring::engine::calculate_score_event(
+                        &db,
+                        tenant_id,
+                        cid,
+                        crate::scoring::engine::ScoreEvent {
+                            event_type: "call_logged",
+                            reason: None,
+                            dedupe: Some(dedupe),
+                        },
+                    )
+                    .await
+                    {
+                        tracing::warn!(error = %e, "an inbound call could not update the contact's score");
+                    }
+                }
+            });
+        }
+    }
+
     tracing::info!(
         "Processed Telnyx inbound call for tenant {}: call_id={}",
         tenant_id,

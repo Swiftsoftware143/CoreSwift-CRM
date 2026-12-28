@@ -431,46 +431,58 @@ pub async fn evaluate_tag_triggers(
     Ok(())
 }
 
-pub async fn fire_score_trigger(
-    db: &PgPool,
+/// Fire the workspace's ScoreChanged automations for a contact that just landed in a new band.
+///
+/// BOXED on purpose: a ScoreChanged automation can itself adjust points (`scoring.update`), which
+/// runs back through `scoring::engine::add_manual_points` and lands here again. Awaiting the
+/// `scoring.update` path statically makes the async call graph a cycle (E0733 / the Send check
+/// cannot close), so the future is type-erased behind a Box. The runtime depth is still bounded
+/// by the rule's own trigger (a band change) — a rule that never changes the band never re-enters.
+pub fn fire_score_trigger<'a>(
+    db: &'a PgPool,
     tenant_id: Uuid,
     contact_id: Uuid,
     total_score: i32,
-    category: &str,
-) {
-    let automations = automations_enabled(db, tenant_id).await;
-    let Ok(rules) = sqlx::query_as::<_, AutomationRule>(concat!("SELECT ", rule_columns!(), " FROM automation_rules WHERE tenant_id=$1 AND trigger_type='ScoreChanged' AND is_active IS NOT FALSE"))
+    category: &'a str,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    let category = category.to_string();
+    Box::pin(async move {
+        let category = category.as_str();
+        let automations = automations_enabled(db, tenant_id).await;
+        let Ok(rules) = sqlx::query_as::<_, AutomationRule>(concat!("SELECT ", rule_columns!(), " FROM automation_rules WHERE tenant_id=$1 AND trigger_type='ScoreChanged' AND is_active IS NOT FALSE"))
         .bind(tenant_id).fetch_all(db).await else { return };
-    for rule in rules {
-        // Per-rule (2026-12-04): the default cadence is on for every plan; a customer's own
-        // ScoreChanged rule still needs the automation module.
-        if !rule_allowed(automations, &rule) {
-            continue;
-        }
-        let should = match rule.trigger_config.get("category").and_then(|v| v.as_str()) {
-            Some(cat) => cat == category,
-            None => {
-                let min = rule
-                    .trigger_config
-                    .get("min_score")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(i64::MIN);
-                let max = rule
-                    .trigger_config
-                    .get("max_score")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(i64::MAX);
-                (total_score as i64) >= min && (total_score as i64) <= max
+        for rule in rules {
+            // Per-rule (2026-12-04): the default cadence is on for every plan; a customer's own
+            // ScoreChanged rule still needs the automation module.
+            if !rule_allowed(automations, &rule) {
+                continue;
             }
-        };
-        if should {
-            // Same as the tag path: a dropped action error left no trace anywhere, and a delay or a
-            // condition must queue instead of firing (kanban t_990c386e).
-            if let Err(e) = fire_rule(db, &rule, tenant_id, "contact", contact_id, false).await {
-                tracing::warn!(rule = %rule.id, action = %rule.action_type, error = %e, "Automation action failed");
+            let should = match rule.trigger_config.get("category").and_then(|v| v.as_str()) {
+                Some(cat) => cat == category,
+                None => {
+                    let min = rule
+                        .trigger_config
+                        .get("min_score")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(i64::MIN);
+                    let max = rule
+                        .trigger_config
+                        .get("max_score")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(i64::MAX);
+                    (total_score as i64) >= min && (total_score as i64) <= max
+                }
+            };
+            if should {
+                // Same as the tag path: a dropped action error left no trace anywhere, and a delay or a
+                // condition must queue instead of firing (kanban t_990c386e).
+                if let Err(e) = fire_rule(db, &rule, tenant_id, "contact", contact_id, false).await
+                {
+                    tracing::warn!(rule = %rule.id, action = %rule.action_type, error = %e, "Automation action failed");
+                }
             }
         }
-    }
+    })
 }
 
 pub async fn fire_list_trigger(

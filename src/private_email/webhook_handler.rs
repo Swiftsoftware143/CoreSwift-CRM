@@ -1159,6 +1159,26 @@ pub(crate) async fn ingest_inbound(
         // No contact → no contact-keyed event (kanban t_a48c8797). The stored message is the
         // record; the auto-reply arm below keeps behaving exactly as it did for machine senders.
         if let Some(contact_id) = contact_id {
+            // A HUMAN ANSWERED = +20 (lead-scoring spec: "reply +20", reason "Replied to email").
+            // Only a genuine, new, non-machine message reaches here; the message row id is the
+            // idempotency key so one reply scores exactly once.
+            if !looks_automated {
+                let dedupe = format!("reply:{}:{}", contact_id, message_id);
+                if let Err(e) = crate::scoring::engine::calculate_score_event(
+                    &state.db,
+                    tenant_id,
+                    contact_id,
+                    crate::scoring::engine::ScoreEvent {
+                        event_type: "reply_received",
+                        reason: None,
+                        dedupe: Some(dedupe),
+                    },
+                )
+                .await
+                {
+                    tracing::warn!(error = %e, "an inbound reply could not update the contact's score");
+                }
+            }
             let preview: String = inbound.body_plain.chars().take(500).collect();
             let event_payload = serde_json::json!({
                 "from": inbound.from,

@@ -132,8 +132,8 @@ async function loadLeadTaskBar() {
           escapeHtmlAttr(String(typeof s.due_in_days === 'number' ? s.due_in_days : 1)) + '"></div>' +
         '<button class="btn btn-primary btn-sm" id="ltSave" data-ops="lead-task-save" onclick="saveLeadTaskBar()">Save</button>' +
       '</div>' +
-      '<p class="config-desc" style="margin:10px 0 0">The engine\'s own bands: interested up to 39, ' +
-      'qualified 40\u201369, hot 70\u201389, sold 90 and above. The default bar is 70, the start of hot.</p>';
+      '<p class="config-desc" style="margin:10px 0 0">The engine\'s own bands: cold under 15, ' +
+      'cool 15\u201339, warm 40\u201369, hot 70 and above. The default bar is 70, the start of hot.</p>';
   } catch (e) {
     // A plan gate is not a failure (measured live 2026-12-10 on a Free workspace): this catch used to
     // paint the gate's own sentence in the ERROR colour as "Could not read the hot-lead bar: AI scoring

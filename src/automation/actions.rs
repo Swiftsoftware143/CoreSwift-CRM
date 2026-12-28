@@ -992,52 +992,21 @@ async fn exec_scoring_update(
         .unwrap_or(0) as i32;
 
     if points != 0 {
-        let score_id = match sqlx::query_as::<_, (Uuid,)>(
-            "SELECT id FROM scores WHERE tenant_id=$1 AND contact_id=$2",
-        )
-        .bind(tenant_id)
-        .bind(entity_id)
-        .fetch_optional(db)
-        .await?
-        {
-            Some((sid,)) => sid,
-            None => {
-                let sid = Uuid::new_v4();
-                sqlx::query(
-                    "INSERT INTO scores(id,tenant_id,contact_id,total_score,category,updated_at) VALUES($1,$2,$3,0,'interested',NOW())"
-                )
-                .bind(sid)
-                .bind(tenant_id)
-                .bind(entity_id)
-                .execute(db)
-                .await?;
-                sid
-            }
-        };
-
-        let new_total: i32 = sqlx::query_scalar(
-            "UPDATE scores SET total_score = GREATEST(0, total_score + $1), last_event_type = 'automation', last_event_at = NOW(), updated_at = NOW() WHERE id = $2 RETURNING total_score"
-        )
-        .bind(points)
-        .bind(score_id)
-        .fetch_one(db)
-        .await?;
-
-        // The automation arm is a SECOND door onto the same score (kanban t_97689541): a rule that
-        // adds points can carry a contact across the hot-lead bar without any HTTP score event, and
-        // the follow-up task must appear for that crossing too. Same writer, same idempotency key,
-        // so a rule that fires twice for one crossing still writes one task.
-        if let Err(e) = crate::tasks::writer::generate_hot_lead_task(
+        // ONE WRITER (lead-scoring spec, 2026-12-28): a manual point adjustment goes through the
+        // engine, so it writes a score_history row with its reason and the 0-100 decayed total
+        // agrees with every other scoring door. Before this the action bumped scores.total_score
+        // directly, skipping history and the band, and the next event recomputed over it.
+        if let Err(e) = crate::scoring::engine::add_manual_points(
             db,
             tenant_id,
             entity_id,
-            (new_total - points).max(0),
-            new_total,
+            points,
+            "Automation",
         )
         .await
         {
             tracing::warn!(rule = %rule.id, contact = %entity_id, error = %e,
-                "the hot-lead follow-up task could not be created from a scoring automation");
+                "a scoring automation could not adjust the contact's score");
         }
     }
 

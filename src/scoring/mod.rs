@@ -1,6 +1,7 @@
 pub mod engine;
 pub mod handlers;
 pub mod models;
+pub mod seed;
 
 use crate::AppState;
 use axum::{middleware, Router};
@@ -55,10 +56,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,
         ))
-        .layer(middleware::from_fn_with_state(
-            crate::features::FeatureGate::new(state.db.clone(), "ai_enabled", "AI scoring"),
-            crate::features::gate_mw,
-        ))
+        // Scoring is ON FOR EVERY ACCOUNT (lead-scoring spec, 2026-12-28): every contact carries a
+        // score and the Lead Scoring screen is where the point values live, so this router no
+        // longer sits behind the `ai_enabled` plan gate. It sends nothing until an automation or a
+        // threshold names it.
         .layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::middleware::auth_middleware,

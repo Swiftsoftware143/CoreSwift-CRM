@@ -298,46 +298,11 @@ pub async fn mailgun_events(
                 tracing::warn!(error = %e, "follow-up engagement trigger could not be evaluated");
             }
 
-            // OPENING OR CLICKING MOVES THE LEAD SCORE (2026-12-01). The event was stored and handed
-            // to the campaign runner, but the scoring engine only ever fired on a completed booking,
-            // so "track opens and clicks, update the lead score" was half-built: a rule an operator
-            // wrote for "Email opened" could never fire on a real open. The contact is matched by
-            // address INSIDE this same tenant; an address with no contact is a normal miss, not an
-            // error. Fire-and-forget: the provider must get its 200 promptly.
-            let score_db = state.db.clone();
-            let scoring_event = if event == "opened" {
-                "email_opened"
-            } else {
-                "link_clicked"
-            };
-            let score_addr = addr.to_string();
-            crate::tenant_context::spawn_scoped(async move {
-                let found: Option<uuid::Uuid> = sqlx::query_scalar(
-                    "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
-                )
-                .bind(tenant_id)
-                .bind(&score_addr)
-                .fetch_optional(&score_db)
-                .await
-                .ok()
-                .flatten();
-                if let Some(contact_id) = found {
-                    if let Err(e) = crate::scoring::engine::calculate_score(
-                        &score_db,
-                        tenant_id,
-                        contact_id,
-                        scoring_event,
-                    )
-                    .await
-                    {
-                        tracing::warn!(
-                            error = %e,
-                            event = scoring_event,
-                            "engagement could not update the lead score"
-                        );
-                    }
-                }
-            });
+            // OPENING OR CLICKING DOES NOT SCORE (lead-scoring spec, 2026-12-28): email opens
+            // score ZERO, and a provider "clicked" event is the same click the tracked-link path
+            // already scores (with the bot filter and the one-per-link-per-day key). Scoring here
+            // would double-count a click and could never filter a scanner. The lists below still
+            // follow the provider's own events.
         }
     }
     // BEHAVIOUR LISTS FOLLOW THE PROVIDER'S OWN EVENTS (kanban t_d88caea0). An open, a click or a
