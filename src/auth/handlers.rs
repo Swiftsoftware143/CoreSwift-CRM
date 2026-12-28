@@ -164,6 +164,25 @@ pub async fn register(
         ));
     }
 
+    // "What kind of business is this?" (kanban t_57952d51): checked BEFORE any row is written, so an
+    // unknown business type is a sentence the visitor can fix rather than an account that quietly
+    // loaded nothing.
+    let industry_pack_code = req
+        .industry_pack
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("none"))
+        .map(|c| c.to_ascii_lowercase());
+    if let Some(code) = industry_pack_code.as_deref() {
+        if crate::industry_packs::packs::get(code).is_none() {
+            return Err(AppError::BadRequest(
+                "That business type is not one we set up yet — leave it blank or pick one from the \
+                 list."
+                    .to_string(),
+            ));
+        }
+    }
+
     // `users.email` carries a GLOBAL unique constraint (`users_email_key`, migration 002) and
     // `login` resolves a user by email alone — one address, one workspace, forever. Since 2026-12-06
     // (kanban t_3fc9a11a) the identity is the LOWER-CASE address (`idx_users_email_lower`, migration
@@ -250,6 +269,44 @@ pub async fn register(
     if let Err(e) = crate::deals::writer::ensure_pipeline(&state, tenant_id, None, None).await {
         tracing::warn!(error = %e, tenant = %tenant_id, "register: could not seed the starter pipeline");
     }
+
+    // ── The business type picked at signup (kanban t_57952d51) ─────────────────────────────────
+    // "What kind of business is this?" loads that trade's pack (ONE pipeline, tags, a service list
+    // without prices, DRAFT emails and DRAFT automations) BEFORE the response returns, so a new
+    // Courier account has its kit within the minute. Nothing is sent: every automation is saved
+    // inactive and every email is a draft campaign. Best effort, like the starter pipeline below:
+    // the account is already committed, so a pack failure is logged and reported in the response,
+    // never turned into a failed signup.
+    let industry_pack = match industry_pack_code.as_deref() {
+        Some(code) => {
+            match crate::industry_packs::service::load(
+                &state.db,
+                tenant_id,
+                code,
+                Some(user.id),
+                "signup",
+            )
+            .await
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    tracing::error!(
+                        error = %e,
+                        tenant = %tenant_id,
+                        pack = code,
+                        "register: account created but its industry pack could not be loaded"
+                    );
+                    json!({
+                        "loaded": false,
+                        "already_loaded": false,
+                        "pack_code": code,
+                        "error": format!("The industry pack could not be loaded just now: {e}"),
+                    })
+                }
+            }
+        }
+        None => serde_json::Value::Null,
+    };
 
     // NO AUTO-LOGIN (David, 2026-12-14; bus seq 5597): the account has no password anyone knows,
     // so there is no session to hand back. The customer gets in only by spending the single-use
@@ -349,6 +406,7 @@ pub async fn register(
             credentials_emailed,
             api_key,
             plan_request,
+            industry_pack,
             account: AccountResponse {
                 id: tenant_id,
                 name: tenant_name,

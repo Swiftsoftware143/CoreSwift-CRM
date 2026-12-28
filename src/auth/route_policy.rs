@@ -492,6 +492,10 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // the same way).
     "/api/available-providers",
     "/api/industries/available",
+    // INDUSTRY PACKS (kanban t_57952d51): the signup page's "What kind of business is this?" picker
+    // reads the pack catalogue before a session exists. Catalogue only (codes, names, versions,
+    // counts); no customer data.
+    "/api/industry-packs/catalog",
     // The ANONYMOUS PRICE LIST (kanban t_3f4c16a7). The marketing pricing page at
     // `nginx/www/coreswift/pricing.html` is read by a visitor with no session, and it carries the
     // operator's own `payment_instructions` ("how do I pay you?") beside the tiers — this app has no
@@ -966,6 +970,12 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/referrals/link",
     "/api/v1/referrals/link/:contact_id",
     "/api/v1/referrals/automation",
+    // INDUSTRY PACKS (kanban t_57952d51): the same list/preview/load handlers the console screen
+    // calls. Reads by key; a write key may load a pack (a read_only key is refused the POST by
+    // `refused_for_role`).
+    "/api/v1/industry-packs",
+    "/api/v1/industry-packs/:code/preview",
+    "/api/v1/industry-packs/:code/load",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1065,6 +1075,10 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/referrals"),
     ("GET", "/api/v1/referrals/settings"),
     ("GET", "/api/v1/referrals/link/:contact_id"),
+    // INDUSTRY PACKS (kanban t_57952d51): the list and a preview are reads; the load POST on the
+    // same prefix is refused a read_only key.
+    ("GET", "/api/v1/industry-packs"),
+    ("GET", "/api/v1/industry-packs/:code/preview"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1547,6 +1561,23 @@ mod tests {
         Nest {
             prefix: "/api/v1/referrals",
             src: include_str!("../referrals/mod.rs"),
+            func: "routes",
+        },
+        // INDUSTRY PACKS (kanban t_57952d51): the console mount (session), its anonymous catalogue
+        // for the signup form, and the issued-key `/api/v1` nest — ONE handler set, three rows.
+        Nest {
+            prefix: "/api/industry-packs",
+            src: include_str!("../industry_packs/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/industry-packs",
+            src: include_str!("../industry_packs/mod.rs"),
+            func: "public_router",
+        },
+        Nest {
+            prefix: "/api/v1/industry-packs",
+            src: include_str!("../industry_packs/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -2784,17 +2815,20 @@ mod tests {
     /// `/api/referrals` + `/api/v1/referrals`: 5 arms each = 10) plus the two anonymous root mounts
     /// for the personal referral link (`GET /r/:code`, `GET|POST /api/public/referral/:code`).
     /// Re-measured: 871 mounted `.route(..)` calls / 846 on `/api**` (871 = 846 + 25 root-level).
+    /// +7 mounts (2026-12-28, kanban t_57952d51 — industry packs): the console mount (3 arms) + its
+    /// anonymous `/catalog` (1) + the issued-key `/api/v1` nest (3). Re-measured: 878 mounted
+    /// `.route(..)` calls / 853 on `/api**` (878 = 853 + 25 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            871,
+            878,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 846,
+            api, 853,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 12] = [
+pub const OBJECT_READ_NAMES: [&str; 14] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -54,10 +54,13 @@ pub const OBJECT_READ_NAMES: [&str; 12] = [
     "coreswift_call_list",
     // Referrals (kanban t_7b2f3629): who referred whom, the one reward, the settings.
     "coreswift_list_referrals",
+    // Industry packs (kanban t_57952d51): the catalogue + loaded state, and a preview of a pack.
+    "coreswift_list_industry_packs",
+    "coreswift_preview_industry_pack",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 18] = [
+pub const OBJECT_WRITE_NAMES: [&str; 19] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -83,6 +86,8 @@ pub const OBJECT_WRITE_NAMES: [&str; 18] = [
     // "Mark job done" and the referral settings (kanban t_7b2f3629).
     "coreswift_mark_job_done",
     "coreswift_set_referral_settings",
+    // Industry packs (kanban t_57952d51): load one pack once (nothing is sent).
+    "coreswift_load_industry_pack",
 ];
 
 macro_rules! add_tool {
@@ -120,6 +125,15 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         set_referral_settings_spec(),
         set_referral_settings
     );
+    // Industry packs (kanban t_57952d51).
+    let reg = add_tool!(reg, state, list_industry_packs_spec(), list_industry_packs);
+    let reg = add_tool!(
+        reg,
+        state,
+        preview_industry_pack_spec(),
+        preview_industry_pack
+    );
+    let reg = add_tool!(reg, state, load_industry_pack_spec(), load_industry_pack);
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -1286,6 +1300,93 @@ async fn set_referral_settings(st: &AppState, ctx: &Ctx, args: &Value) -> Result
         }
     }
     forward(st, ctx, "PUT", "v1/referrals/settings", Value::Object(obj)).await
+}
+
+fn list_industry_packs_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_industry_packs",
+        "The industry packs this app carries (Courier, Dental, Moving) — each adds ONE pipeline, \
+         tags, a service list without prices, draft emails and DRAFT automations — plus which \
+         packs THIS workspace already loaded and at what version.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_industry_packs(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/industry-packs").await
+}
+
+fn preview_industry_pack_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_preview_industry_pack",
+        "Preview exactly what loading an industry pack will add to this workspace (pipeline and \
+         stages, tags, services with no price, draft emails, draft automations), or that it is \
+         already loaded and will add nothing. Read-only — changes nothing.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "pack_code": { "type": "string", "enum": ["courier", "dental", "moving"] }
+        },
+        "required": ["pack_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+fn pack_code_arg(args: &Value) -> Result<String, ToolError> {
+    let code = required(args, "pack_code")?;
+    if !code
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ToolError::Invalid(
+            "pack_code must be a catalogue code such as 'courier', 'dental' or 'moving'"
+                .to_string(),
+        ));
+    }
+    Ok(code.to_ascii_lowercase())
+}
+
+async fn preview_industry_pack(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = pack_code_arg(args)?;
+    forward_get(st, ctx, &format!("v1/industry-packs/{code}/preview")).await
+}
+
+fn load_industry_pack_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_load_industry_pack",
+        "WRITE. Load an industry pack once into this workspace: ONE pipeline with its own stages, \
+         tags, a service list WITHOUT prices, draft emails and DRAFT automations. Nothing is sent \
+         and existing records are never overwritten (a taken name gets the pack name added). \
+         Loading the same pack twice adds nothing the second time.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "pack_code": { "type": "string", "enum": ["courier", "dental", "moving"] }
+        },
+        "required": ["pack_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn load_industry_pack(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = pack_code_arg(args)?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/industry-packs/{code}/load"),
+        json!({}),
+    )
+    .await
 }
 
 fn create_campaign_spec() -> ToolSpec {

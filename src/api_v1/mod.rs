@@ -44,6 +44,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         // call, reachable with a workspace's issued key.
         .nest("/job-done", crate::job_done::routes())
         .nest("/referrals", crate::referrals::routes())
+        // INDUSTRY PACKS (kanban t_57952d51): the same preview/load handlers the console screen calls.
+        .nest("/industry-packs", crate::industry_packs::routes())
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
         .nest("/sequence-events", crate::sequence_events::routes())

@@ -3054,6 +3054,16 @@ hover, instead of failing when you press it.</li>
 <li><strong>Works without IncentiveSwift.</strong> With no IncentiveSwift connection (or no campaign picked) the personal link and the referral request still work &mdash; there is just no reward to give.</li>
 <li><strong>Also on the API and the MCP door.</strong> <code>GET /api/v1/referrals</code>, <code>GET|PUT /api/v1/referrals/settings</code>, <code>POST /api/v1/referrals/link</code>, <code>POST /api/v1/referrals/automation</code>, <code>POST /api/v1/job-done</code> and <code>GET /api/v1/job-done/state/&lt;kind&gt;/&lt;id&gt;</code>; the MCP tools are <code>coreswift_list_referrals</code>, <code>coreswift_mark_job_done</code> and <code>coreswift_set_referral_settings</code>. A personal link opens at <code>/r/&lt;code&gt;</code>, where a friend leaves their details and the new contact is tied to the person who sent them.</li>
 </ul></section>
+<section id="industry-packs"><h2>Industry packs &mdash; &ldquo;What kind of business is this?&rdquo;</h2>
+<p>Sign-up asks <strong>What kind of business is this?</strong> and settings (and the <strong>Industries</strong> tab) ask the same question. Pick <strong>Courier</strong>, <strong>Dental</strong> or <strong>Moving</strong>, press <strong>Preview what will be added</strong>, then <strong>Load this pack</strong>.</p>
+<ul>
+<li><strong>What one pack adds.</strong> ONE pipeline with its own stages, tags, a service list <strong>without prices</strong> (each shown as &ldquo;No price set&rdquo; until you add your own), ready-made emails saved as <strong>draft campaigns</strong>, and ready-made automations saved as <strong>drafts turned off</strong>.</li>
+<li><strong>Nothing is sent by loading.</strong> Emails arrive as drafts and automations arrive off, so no email, text or call starts until you turn one on.</li>
+<li><strong>Loaded once, never overwritten.</strong> Loading the same pack twice adds nothing the second time. If a name is already taken on your account, the new item carries the pack name (for example &ldquo;Same-day (Courier)&rdquo;) and your existing records are never changed.</li>
+<li><strong>The pack version is saved.</strong> An account that loaded a pack keeps the version it loaded; updating the pack later does not change accounts that already loaded it.</li>
+<li><strong>Plain copy, clear placeholders.</strong> Pack wording makes no legal, medical or results promises, and facts only your business knows (service area, pickup cut-off, opening hours, booking lead time) appear as <span style="font-family:monospace">[AMBER: &hellip;]</span> placeholders for you to fill in.</li>
+<li><strong>Also on the API and the MCP door.</strong> <code>GET /api/industry-packs</code>, <code>GET /api/industry-packs/&lt;code&gt;/preview</code>, <code>POST /api/industry-packs/&lt;code&gt;/load</code> (and the same under <code>/api/v1/industry-packs</code> for an issued key); the MCP tools are <code>coreswift_list_industry_packs</code>, <code>coreswift_preview_industry_pack</code> and <code>coreswift_load_industry_pack</code>. The catalogue at <code>GET /api/industry-packs/catalog</code> is public so the signup form can list the packs.</li>
+</ul></section>
 </body>
 </html>
 

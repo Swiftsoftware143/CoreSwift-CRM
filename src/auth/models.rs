@@ -178,6 +178,12 @@ pub struct RegisterRequest {
     /// filed with no interval rather than inventing one.
     #[serde(default)]
     pub billing_cycle: Option<String>,
+    /// OPTIONAL: "What kind of business is this?" at signup (kanban t_57952d51) — a pack code from
+    /// the catalogue (`courier`, `dental`, `moving`). When set, the pack (one pipeline, tags, a
+    /// service list without prices, draft emails and draft automations) is loaded before the
+    /// response returns. Blank/absent loads nothing.
+    #[serde(default)]
+    pub industry_pack: Option<String>,
 }
 
 /// Register response with account info included.
@@ -210,6 +216,10 @@ pub struct RegisterResponse {
     /// operator's queue. `null` means nothing was asked for (or the slug named nothing on sale), so
     /// the page must not claim a request was passed on.
     pub plan_request: Value,
+    /// The industry pack loaded at signup (kanban t_57952d51): the load answer, or `null` when the
+    /// visitor did not pick a business type. `null` never means "silently failed" — a load failure
+    /// answers `{loaded:false, error:…}` here and is logged.
+    pub industry_pack: Value,
 }
 
 /// Account info for response (from `tenants` table).

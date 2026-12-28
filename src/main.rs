@@ -76,6 +76,7 @@ pub mod image_store;
 pub mod inbound;
 pub mod incentiveswift;
 pub mod industries;
+pub mod industry_packs;
 pub mod integration_center;
 pub mod integrations;
 /// "Mark job done" (kanban t_7b2f3629): the button on a deal and a booking that starts the JobDone
@@ -1800,6 +1801,13 @@ pub fn build_router(state: AppState) -> Router {
         // `GET /api/auth/me/usage` reports could never leave 0 (kanban t_0986ba98). Its ceiling comes
         // from the admin-assignable `limit_max_industries` module feature, not `plans.max_industries`.
         .nest("/api/industries", industries::router(state.clone()))
+        // INDUSTRY PACKS (kanban t_57952d51): "What kind of business is this?" — the catalogue is
+        // anonymous for the signup form; preview/load/list read the account from the session. The
+        // same handlers are reachable with a workspace key under /api/v1.
+        .nest(
+            "/api/industry-packs",
+            industry_packs::router(state.clone()).merge(industry_packs::public_router()),
+        )
         // Email Templates CRUD (admin only)
         .nest(
             "/api/email-templates",

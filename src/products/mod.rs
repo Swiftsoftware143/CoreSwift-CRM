@@ -79,6 +79,10 @@ pub struct ProductBody {
     pub note: Option<String>,
     #[serde(default)]
     pub is_active: Option<bool>,
+    /// false = a name-only service with NO price (an industry-pack service). Omitted keeps the
+    /// normal product behaviour (a real price); sending `price_cents` on an edit sets it back to true.
+    #[serde(default)]
+    pub price_set: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,8 +123,17 @@ async fn list_products(
     Extension(c): Extension<Claims>,
 ) -> Result<Json<Value>> {
     let tenant_id = tenant_of(&c)?;
-    let rows: Vec<(Uuid, String, String, i64, String, bool, Option<String>)> = sqlx::query_as(
-        "SELECT id, name, interval, price_cents, currency, is_active, note
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        i64,
+        String,
+        bool,
+        Option<String>,
+        bool,
+    )> = sqlx::query_as(
+        "SELECT id, name, interval, price_cents, currency, is_active, note, price_set
            FROM products WHERE tenant_id = $1 ORDER BY is_active DESC, name",
     )
     .bind(tenant_id)
@@ -130,10 +143,11 @@ async fn list_products(
     let products: Vec<Value> = rows
         .into_iter()
         .map(
-            |(id, name, interval, price_cents, currency, is_active, note)| {
+            |(id, name, interval, price_cents, currency, is_active, note, price_set)| {
                 json!({
                     "id": id, "name": name, "interval": interval, "price_cents": price_cents,
-                    "currency": currency, "is_active": is_active, "note": note
+                    "currency": currency, "is_active": is_active, "note": note,
+                    "price_set": price_set
                 })
             },
         )
@@ -153,9 +167,10 @@ async fn create_product(
     }
     let interval = check_interval(b.interval.as_deref().unwrap_or("one_off"))?;
     let price = b.price_cents.unwrap_or(0).max(0);
+    let price_set = b.price_set.unwrap_or(true);
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO products (tenant_id, name, interval, price_cents, currency, note)
-         VALUES ($1,$2,$3,$4,COALESCE($5,'USD'),$6) RETURNING id",
+        "INSERT INTO products (tenant_id, name, interval, price_cents, currency, note, price_set)
+         VALUES ($1,$2,$3,$4,COALESCE($5,'USD'),$6,$7) RETURNING id",
     )
     .bind(tenant_id)
     .bind(&name)
@@ -163,10 +178,14 @@ async fn create_product(
     .bind(price)
     .bind(b.currency.as_deref())
     .bind(b.note.as_deref())
+    .bind(price_set)
     .fetch_one(&state.db)
     .await
     .map_err(AppError::Database)?;
-    Ok((StatusCode::CREATED, Json(json!({ "id": id, "name": name }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "name": name, "price_set": price_set })),
+    ))
 }
 
 async fn update_product(
@@ -188,6 +207,7 @@ async fn update_product(
             currency = COALESCE($6, currency),
             note = COALESCE($7, note),
             is_active = COALESCE($8, is_active),
+            price_set = COALESCE($9, CASE WHEN $5 IS NOT NULL THEN true ELSE price_set END),
             updated_at = now()
           WHERE id = $1 AND tenant_id = $2 RETURNING id",
     )
@@ -199,6 +219,7 @@ async fn update_product(
     .bind(b.currency.as_deref())
     .bind(b.note.as_deref())
     .bind(b.is_active)
+    .bind(b.price_set)
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::Database)?;

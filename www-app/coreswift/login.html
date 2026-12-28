@@ -112,6 +112,15 @@ button:disabled{opacity:.6;cursor:not-allowed}
       <input id="rgWs" autocomplete="organization" placeholder="Your company name">
       <p class="hint" id="rgWsAddr" style="margin:4px 0 10px">This becomes your address in CoreSwift — your team and your clients will see it. You can add more workspaces later if your plan allows.</p>
     </div>
+    <!-- "What kind of business is this?" (kanban t_57952d51): picking a trade loads its starting
+         pack — one pipeline, tags, a service list without prices, draft emails and draft
+         automations. Nothing is sent until the customer turns an automation on, and an email is
+         needed first: the account is created and a set-password link emailed. -->
+    <label for="rgIndustry">What kind of business is this?</label>
+    <select id="rgIndustry" autocomplete="off">
+      <option value="">Not sure yet — set this up later</option>
+    </select>
+    <p class="hint" id="rgIndustryHint" style="margin:4px 0 10px">CoreSwift will set up your pipeline, tags, a service list (no prices) and ready-made emails and automations in draft. Nothing is sent until you turn it on.</p>
     <label for="rgEmail">Work email</label><input id="rgEmail" type="email" autocomplete="email" required>
     <!-- ONE EMAIL = ONE ACCOUNT (David, 2026-12-06, kanban t_3fc9a11a): said on the screen as well as
          in the refusal. A signup that LOOKS like it failed used to be retried, and the same human ended
@@ -275,6 +284,22 @@ button:disabled{opacity:.6;cursor:not-allowed}
     }
     input.addEventListener('input', paint);
     paint();
+  })();
+
+  // "What kind of business is this?" (kanban t_57952d51): the picker is filled from the live
+  // catalogue so the options can never drift from the packs the server can actually load.
+  (function loadIndustryPackPicker(){
+    var sel = document.getElementById('rgIndustry');
+    if (!sel) return;
+    fetch('/api/industry-packs/catalog').then(function (r) { return r.json(); }).then(function (d) {
+      var packs = (d && d.packs) || [];
+      packs.forEach(function (p) {
+        var o = document.createElement('option');
+        o.value = p.code;
+        o.textContent = p.name;
+        sel.appendChild(o);
+      });
+    }).catch(function () { /* the picker simply stays on "Not sure yet" */ });
   })();
 
   // POST the signup and hand back {res, data} so the caller can retry a TAKEN address:
@@ -474,6 +499,12 @@ button:disabled{opacity:.6;cursor:not-allowed}
       // resolve_account() joins the inviter's tenant when this field is present and ignores
       // account_name/account_slug, so they are deliberately omitted on the invite path.
       body.invite_token = INVITE;
+    } else {
+      // "What kind of business is this?" — a pack loads its pipeline, tags, services (no prices),
+      // draft emails and draft automations (kanban t_57952d51). Left blank = nothing loaded.
+      var indSel = document.getElementById('rgIndustry');
+      var indVal = indSel ? String(indSel.value || '').trim() : '';
+      if (indVal) body.industry_pack = indVal;
     }
     // The plan the signup link carried travels WITH the signup, so the request is filed
     // by the same POST that mints the account (kanban t_71a3a39f) — no second call the page could

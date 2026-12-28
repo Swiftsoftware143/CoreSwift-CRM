@@ -39,7 +39,7 @@ function productsShell() {
       '<div id="pvProducts"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
       '<div class="bk-form" style="margin-top:12px">' +
         '<label>Name<input id="pvName" placeholder="Starter Package"></label>' +
-        '<label>Price ($)<input id="pvPrice" type="number" min="0" step="0.01" value="0.00"><span class="muted" style="font-weight:400">Dollars and cents — type 135 for $135.00</span></label>' +
+        '<label>Price ($)<input id="pvPrice" type="number" min="0" step="0.01" placeholder="0.00"><span class="muted" style="font-weight:400">Dollars and cents — type 135 for $135.00. Leave blank to save a service with no price yet (shown as “No price set”).</span></label>' +
         '<label>Charged<select id="pvInterval"><option value="one_off">Once</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></label>' +
         '<button class="btn btn-primary btn-sm" id="pvSaveBtn" onclick="pvAddProduct()">Add product</button>' +
         '<button class="btn btn-secondary btn-sm" id="pvCancelBtn" style="display:none" onclick="pvCancelEdit()">Cancel</button>' +
@@ -63,7 +63,11 @@ function productsShell() {
 
 async function pvAddProduct() {
   const name = (document.getElementById('pvName').value || '').trim();
-  const price = Math.round((parseFloat(document.getElementById('pvPrice').value) || 0) * 100);
+  const rawPrice = (document.getElementById('pvPrice').value || '').trim();
+  // A blank price is a service with NO price yet (an industry-pack service): saved with
+  // price_set=false, never as an invented $0.00.
+  const priced = rawPrice !== '';
+  const price = Math.round((parseFloat(rawPrice) || 0) * 100);
   const interval = document.getElementById('pvInterval').value;
   const msg = document.getElementById('pvMsg');
   if (!name) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">A product needs a name.</span>'; return; }
@@ -73,13 +77,18 @@ async function pvAddProduct() {
     // (name, price, charge interval) instead of forcing a retire-and-re-add — which used to be the
     // only way to correct a price, and left the old row retired with a misleading retired entry.
     if (editing) {
-      await API.patch('/products/' + encodeURIComponent(editing), { name: name, price_cents: price, interval: interval });
+      const body = { name: name, interval: interval, price_set: priced };
+      if (priced) body.price_cents = price;
+      await API.patch('/products/' + encodeURIComponent(editing), body);
       if (msg) msg.innerHTML = '<span style="color:var(--success)">Saved &ldquo;' + escapeHtml(name) + '&rdquo;.</span>';
       pvCancelEdit();
     } else {
-      await API.post('/products', { name: name, price_cents: price, interval: interval });
+      const body = { name: name, interval: interval, price_set: priced };
+      if (priced) body.price_cents = price;
+      await API.post('/products', body);
       if (msg) msg.innerHTML = '<span style="color:var(--success)">Product added.</span>';
       document.getElementById('pvName').value = '';
+      document.getElementById('pvPrice').value = '';
     }
     pvLoadProducts();
   } catch (e) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>'; }
@@ -93,7 +102,7 @@ function pvEditProduct(id) {
   pvEditing = r.id;
   const n = document.getElementById('pvName'), p = document.getElementById('pvPrice'), i = document.getElementById('pvInterval');
   if (n) n.value = r.name || '';
-  if (p) p.value = (Number(r.price_cents || 0) / 100).toFixed(2);
+  if (p) p.value = r.price_set === false ? '' : (Number(r.price_cents || 0) / 100).toFixed(2);
   if (i) i.value = r.interval || 'one_off';
   const btn = document.getElementById('pvSaveBtn'), cx = document.getElementById('pvCancelBtn'), msg = document.getElementById('pvMsg');
   if (btn) btn.textContent = 'Save changes';
@@ -107,7 +116,7 @@ function pvCancelEdit() {
   pvEditing = null;
   const n = document.getElementById('pvName'), p = document.getElementById('pvPrice'), i = document.getElementById('pvInterval');
   if (n) n.value = '';
-  if (p) p.value = '0.00';
+  if (p) p.value = '';
   if (i) i.value = 'one_off';
   const btn = document.getElementById('pvSaveBtn'), cx = document.getElementById('pvCancelBtn');
   if (btn) btn.textContent = 'Add product';
@@ -145,7 +154,7 @@ async function pvLoadProducts() {
       const label = { one_off: 'Once', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[r.interval] || r.interval;
       const idAttr = escapeHtmlAttr(r.id);
       return '<tr><td>' + escapeHtml(r.name) + (r.is_active ? '' : ' <span class="badge">retired</span>') + '</td>' +
-        '<td>' + bkMoney(r.price_cents) + '</td><td>' + escapeHtml(label) + '</td>' +
+        '<td>' + (r.price_set === false ? '<span class="muted" title="This service has no price yet — edit it to add your own.">No price set</span>' : bkMoney(r.price_cents)) + '</td><td>' + escapeHtml(label) + '</td>' +
         '<td style="text-align:right;white-space:nowrap">' +
           '<button class="btn btn-secondary btn-sm" onclick="pvEditProduct(\'' + idAttr + '\')">Edit</button> ' +
           (r.is_active

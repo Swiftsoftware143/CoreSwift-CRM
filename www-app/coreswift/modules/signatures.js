@@ -24,7 +24,10 @@ function bpShell() {
   return pageHeader('Business Profile',
     'The one record for your company: signatures, emails, broadcasts and automations all read it',
     '<button class="btn btn-secondary btn-sm" data-ops="bp-reload" onclick="bpLoad()">Refresh</button>') +
-    '<div id="bpWrap"><div class="loading-wrap"><div class="spinner"></div> Loading your business details...</div></div>';
+    '<div id="bpWrap"><div class="loading-wrap"><div class="spinner"></div> Loading your business details...</div></div>' +
+    // "What kind of business is this?" in Settings (kanban t_57952d51): the industry-pack picker,
+    // preview and load — the same panel as the Industries tab, mounted here so it lives in settings.
+    '<div id="industryPackSettings" style="margin-top:18px"></div>';
 }
 
 function bpField(id, label, value, hint, type) {
@@ -45,6 +48,7 @@ async function bpLoad() {
     return;
   }
   bpRender();
+  if (typeof loadIndustryPackSettings === 'function') loadIndustryPackSettings();
 }
 
 function bpRender() {
