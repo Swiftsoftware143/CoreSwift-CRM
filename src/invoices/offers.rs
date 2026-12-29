@@ -724,11 +724,13 @@ pub async fn accept_upsell(
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::Database)?;
+    // The offer invoice's own line carries NO checkout_offer_id: the INVOICE names the offer
+    // (invoices.checkout_offer_id), and only a bump's line is marked as one.
     sqlx::query(
         "INSERT INTO invoice_items
             (tenant_id, invoice_id, position, product_id, name, description, quantity_milli,
-             unit_price_cents, line_total_cents, checkout_offer_id)
-         VALUES ($1,$2,0,$3,$4,$5,1000,$6,$6,$7)",
+             unit_price_cents, line_total_cents)
+         VALUES ($1,$2,0,$3,$4,$5,1000,$6,$6)",
     )
     .bind(inv.tenant_id)
     .bind(offer_inv.id)
@@ -736,7 +738,6 @@ pub async fn accept_upsell(
     .bind(&offer.title)
     .bind(&offer.description)
     .bind(offer.price_cents)
-    .bind(offer.id)
     .execute(&mut *tx)
     .await
     .map_err(AppError::Database)?;
@@ -1069,7 +1070,7 @@ pub async fn accepted_offer_cents_kept_db(
     original_invoice_id: Uuid,
 ) -> i64 {
     sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(SUM(GREATEST(price_cents - refunded_cents, 0)), 0)
+        "SELECT COALESCE(SUM(GREATEST(price_cents - refunded_cents, 0)), 0)::bigint
            FROM checkout_offer_decisions
           WHERE tenant_id = $1 AND original_invoice_id = $2 AND offer_kind = 'bump'
             AND state = 'accepted'",

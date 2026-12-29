@@ -764,13 +764,18 @@ pub(crate) async fn write_purchase_row(
         },
     };
     let net = service::net_paid_cents(inv);
-    let full = net >= inv.total_cents;
+    // "Paid in full" is about the money RECEIVED (a partial refund of an offer must not un-make the
+    // sale): the link's item and its bumps are split once paid_cents covers the invoice total.
+    let full = inv.paid_cents >= inv.total_cents;
 
     // Does this invoice carry bumps? Their lines are the invoice's own, their money their own.
     let bump_lines: Vec<(Option<Uuid>, String, i64)> = sqlx::query_as(
-        "SELECT checkout_offer_id, name, line_total_cents FROM invoice_items
-          WHERE invoice_id = $1 AND tenant_id = $2 AND checkout_offer_id IS NOT NULL
-          ORDER BY position ASC, id ASC",
+        "SELECT ii.checkout_offer_id, ii.name, ii.line_total_cents FROM invoice_items ii
+          WHERE ii.invoice_id = $1 AND ii.tenant_id = $2 AND ii.checkout_offer_id IS NOT NULL
+            AND EXISTS (SELECT 1 FROM checkout_offers o
+                         WHERE o.id = ii.checkout_offer_id AND o.tenant_id = ii.tenant_id
+                           AND o.kind = 'bump')
+          ORDER BY ii.position ASC, ii.id ASC",
     )
     .bind(inv.id)
     .bind(inv.tenant_id)
