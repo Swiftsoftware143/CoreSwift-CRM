@@ -88,7 +88,7 @@ pub fn routes() -> Router<AppState> {
                 .delete(handlers::delete_offer),
         )
         .route(
-            "/:id/offers/:offer_id/refund",
+            "/:id/offers/:decision_id/refund",
             routing::post(handlers::refund_offer),
         )
         .route("/:id/send", routing::post(handlers::send_invoice))

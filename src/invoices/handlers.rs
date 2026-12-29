@@ -501,17 +501,17 @@ pub async fn delete_offer(
     Ok(Json(json!({ "deleted": true })))
 }
 
-/// `POST /api/invoices/:id/offers/:offer_id/refund` — refund an accepted bump on its own (its own
-/// money back through the same payment's processor refund; the original purchase is untouched).
+/// `POST /api/invoices/:id/offers/:decision_id/refund` — refund an accepted bump on its own (its
+/// own money back through the same payment's processor refund; the original purchase untouched).
 pub async fn refund_offer(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
-    Path((id, offer_id)): Path<(Uuid, Uuid)>,
+    Path((id, decision_id)): Path<(Uuid, Uuid)>,
     Json(input): Json<OfferRefundInput>,
 ) -> ApiResult<impl IntoResponse> {
     let t = tenant(&c)?;
     let who = actor_name(&s.db, actor(&c)).await;
-    let out = offers::refund_offer(&s, t, who.as_deref(), id, offer_id, input).await?;
+    let out = offers::refund_offer(&s, t, who.as_deref(), id, decision_id, input).await?;
     Ok(Json(out))
 }
 
