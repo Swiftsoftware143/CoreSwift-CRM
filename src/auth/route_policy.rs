@@ -738,6 +738,9 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/invoices/:code",
     "/api/public/invoices/:code/pay",
     "/api/public/pay-links/:code",
+    // The discount code a buyer types on the checkout: priced by the server, nothing spent here
+    // (kanban t_c90937c7, Card 6B).
+    "/api/public/pay-links/:code/coupon",
     "/api/public/pay-links/:code/start",
     "/api/payment-webhooks/invoice-return",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
@@ -1061,6 +1064,9 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/invoices/from-quote",
     "/api/v1/invoices/payment-links",
     "/api/v1/invoices/payment-links/:id",
+    // Discount codes (kanban t_c90937c7, Card 6B): the code book over an issued key or a session.
+    "/api/v1/invoices/coupons",
+    "/api/v1/invoices/coupons/:id",
     "/api/v1/invoices/:id",
     "/api/v1/invoices/:id/send",
     "/api/v1/invoices/:id/void",
@@ -1208,6 +1214,8 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
     ("GET", "/api/v1/invoices/payment-links/:id"),
+    ("GET", "/api/v1/invoices/coupons"),
+    ("GET", "/api/v1/invoices/coupons/:id"),
     // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the reads a read_only key may make.
     ("GET", "/api/v1/win-back/options"),
     ("GET", "/api/v1/win-back/preview"),
@@ -3103,17 +3111,22 @@ mod tests {
     /// `win_back::routes` (6 `.route(..)` calls, read once under the `/api/v1/win-back` nest; the
     /// console `/api/win-back` row's `router` body only calls `routes()`). Re-measured from the
     /// router: 948 mounted `.route(..)` calls / 919 on `/api**` (948 = 919 + 29 root-level).
+    /// +3 mounts (2026-12-29, kanban t_c90937c7 — card 6B discount codes): `invoices::routes` gains
+    /// `/coupons` (GET+POST) and `/coupons/:id` (GET+PUT+DELETE) (+2, read once under the
+    /// `/api/v1/invoices` nest) and `invoices::pay_links_public_router` gains `POST /:code/coupon`
+    /// (+1 under `/api/public/pay-links`). Re-measured from the router: 951 mounted `.route(..)`
+    /// calls / 922 on `/api**` (951 = 922 + 29 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            948,
+            951,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 919,
+            api, 922,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus

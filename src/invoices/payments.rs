@@ -528,6 +528,12 @@ pub async fn refund_payment(
 
     write_purchase_row(&mut tx, &inv_row, None).await?;
 
+    // A discount code's use comes back ONLY when the purchase is fully refunded (net kept is
+    // zero). A partial refund leaves the redemption — and the count — alone.
+    if new_status == "refunded" {
+        crate::invoices::coupons::restore_on_full_refund(&mut tx, tenant, inv.id).await;
+    }
+
     let _ = sqlx::query(
         "INSERT INTO invoice_events (tenant_id, invoice_id, kind, message, actor_name, detail)
          VALUES ($1,$2,'refund',$3,$4,$5) ON CONFLICT DO NOTHING",
@@ -676,6 +682,9 @@ pub async fn apply_succeeded_in_tx(
         .bind(json!({ "payment_id": payment.id }))
         .execute(&mut **tx)
         .await;
+        // A discount code on this invoice is now REDEEMED: the use it reserved becomes the use
+        // it spent.
+        crate::invoices::coupons::mark_redeemed(tx, payment.tenant_id, inv.id).await;
     }
     Ok((updated, PaymentOutcome { newly_paid, partly }))
 }
@@ -717,18 +726,28 @@ async fn write_purchase_row(
     };
     let net = service::net_paid_cents(inv);
     let status = if net > 0 { "paid" } else { "refunded" };
+    // The discount as money: amount_cents above is what was actually taken (net of refunds),
+    // pre_discount_cents is the list total before the code, discount_cents is the amount off and
+    // coupon_code names the code (empty for a typed discount). The revenue report reads
+    // amount_cents, so a discounted sale counts the discounted money, never the list price.
     sqlx::query(
         "INSERT INTO purchases
             (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
-             interval, source, external_ref, paid_at, note, checkout_steps, payment_link_id)
+             interval, source, external_ref, paid_at, note, checkout_steps, payment_link_id,
+             coupon_id, coupon_code, discount_cents, pre_discount_cents)
          VALUES ($1,$2,$3,$4,$5,$6,$7,'one_off','invoice',$8,
-                 CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11)
+                 CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11,
+                 $12, $13, $14, $15)
          ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL
          DO UPDATE SET amount_cents = EXCLUDED.amount_cents, status = EXCLUDED.status,
                        currency = EXCLUDED.currency,
                        paid_at = COALESCE(purchases.paid_at, EXCLUDED.paid_at),
                        checkout_steps = COALESCE(EXCLUDED.checkout_steps, purchases.checkout_steps),
                        payment_link_id = COALESCE(purchases.payment_link_id, EXCLUDED.payment_link_id),
+                       coupon_id = EXCLUDED.coupon_id,
+                       coupon_code = EXCLUDED.coupon_code,
+                       discount_cents = EXCLUDED.discount_cents,
+                       pre_discount_cents = EXCLUDED.pre_discount_cents,
                        updated_at = NOW()",
     )
     .bind(inv.tenant_id)
@@ -742,6 +761,10 @@ async fn write_purchase_row(
     .bind(format!("Invoice {}", inv.invoice_number))
     .bind(steps)
     .bind(inv.payment_link_id)
+    .bind(inv.coupon_id)
+    .bind(&inv.coupon_code)
+    .bind(inv.discount_cents)
+    .bind(inv.subtotal_cents)
     .execute(&mut **tx)
     .await
     .map_err(AppError::Database)?;
@@ -763,6 +786,14 @@ async fn after_payment_committed(
 
     if was_full {
         service::fire_trigger(db, tenant, inv.contact_id, "InvoicePaid").await;
+        // CouponRedeemed: the code on this invoice has just been redeemed — a follow-up can fire
+        // on the FIRST redemption (the entry ledger keeps it to one per contact per code).
+        if let Some(cid) = inv.coupon_id {
+            if let Some(c) = crate::invoices::coupons::find_by_id(db, tenant, cid).await {
+                crate::invoices::coupons::fire_coupon_redeemed(db, tenant, inv.contact_id, &c)
+                    .await;
+            }
+        }
         // Purchase means a deal is won or an invoice is paid: stop the sales follow-ups and start
         // the after-sale flows (fires PurchaseMade).
         crate::automation::stop_rules::on_purchase(

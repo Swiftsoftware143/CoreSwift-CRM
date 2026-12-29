@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 32] = [
+pub const OBJECT_READ_NAMES: [&str; 34] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -79,6 +79,9 @@ pub const OBJECT_READ_NAMES: [&str; 32] = [
     "coreswift_get_invoice",
     "coreswift_list_payment_links",
     "coreswift_get_payment_link",
+    // Discount codes (kanban t_c90937c7, Card 6B): the code book.
+    "coreswift_list_coupons",
+    "coreswift_get_coupon",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9).
     "coreswift_win_back_options",
     "coreswift_win_back_preview",
@@ -87,7 +90,7 @@ pub const OBJECT_READ_NAMES: [&str; 32] = [
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 44] = [
+pub const OBJECT_WRITE_NAMES: [&str; 46] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -152,6 +155,11 @@ pub const OBJECT_WRITE_NAMES: [&str; 44] = [
     "coreswift_refund_invoice_payment",
     "coreswift_create_payment_link",
     "coreswift_update_payment_link",
+    // Discount codes (kanban t_c90937c7, Card 6B): create a code and edit it (switch it off
+    // instead of deleting a used one). A code is applied by putting its CODE on an invoice
+    // (coreswift_create_invoice's coupon_code) or by the buyer typing it on the checkout.
+    "coreswift_create_coupon",
+    "coreswift_update_coupon",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9): create a win-back as a NORMAL
     // automation in draft, and run one win-back's scan now. Nothing sends until it is turned on.
     "coreswift_win_back_create",
@@ -301,6 +309,11 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     );
     let reg = add_tool!(reg, state, create_payment_link_spec(), create_payment_link);
     let reg = add_tool!(reg, state, update_payment_link_spec(), update_payment_link);
+    // Discount codes (kanban t_c90937c7, Card 6B).
+    let reg = add_tool!(reg, state, list_coupons_spec(), list_coupons);
+    let reg = add_tool!(reg, state, get_coupon_spec(), get_coupon);
+    let reg = add_tool!(reg, state, create_coupon_spec(), create_coupon);
+    let reg = add_tool!(reg, state, update_coupon_spec(), update_coupon);
     let reg = add_tool!(
         reg,
         state,
@@ -2850,8 +2863,10 @@ fn create_invoice_spec() -> ToolSpec {
         "coreswift_create_invoice",
         "WRITE. Create a DRAFT invoice for a contact: line items (name + unit_price_cents or a \
          product_id, optional quantity), optional discount, tax percent, due date (or due_in_days, \
-         default 14) and an optional deposit (deposit_cents or deposit_percent). The server \
-         calculates every total. Nothing is emailed until coreswift_send_invoice.",
+         default 14) and an optional deposit (deposit_cents or deposit_percent). A coupon_code \
+         from this workspace's code book sets the discount instead of discount_cents (the server \
+         prices it; the two never stack). The server calculates every total. Nothing is emailed \
+         until coreswift_send_invoice.",
     )
     .schema(json!({
         "type": "object",
@@ -2860,6 +2875,7 @@ fn create_invoice_spec() -> ToolSpec {
             "deal_id": { "type": "string" },
             "currency": { "type": "string" },
             "discount_cents": { "type": "integer", "minimum": 0 },
+            "coupon_code": { "type": "string", "description": "A discount code from this workspace." },
             "tax_rate_percent": { "type": "number", "minimum": 0 },
             "deposit_cents": { "type": "integer", "minimum": 0 },
             "deposit_percent": { "type": "number", "minimum": 0, "maximum": 100 },
@@ -3113,4 +3129,118 @@ async fn update_payment_link(st: &AppState, ctx: &Ctx, args: &Value) -> Result<V
         body,
     )
     .await
+}
+
+// ── Discount codes (kanban t_c90937c7, Card 6B) ─────────────────────────────────────────────────
+
+fn list_coupons_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_coupons",
+        "READ. This workspace's discount codes (newest first): the code, percent off or amount \
+         off, the product it is restricted to (when set), the total use limit and count, the \
+         per-buyer limit, the expiry date, the on/off switch and whether it is active, expired or \
+         used up.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_coupons(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/invoices/coupons").await
+}
+
+fn get_coupon_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_coupon",
+        "READ. One discount code in full: the code, the discount, the limits, the expiry, the \
+         use count and its state.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The discount code's id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_coupon(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/invoices/coupons/{id}")).await
+}
+
+fn create_coupon_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_coupon",
+        "WRITE. Create a discount code for this workspace: a code (2-32 letters/numbers/dashes), \
+         kind 'percent' with percent (1-99) or kind 'amount' with amount_cents, an optional \
+         product_id the code is restricted to, optional max_uses (total), max_uses_per_buyer, an \
+         expiry (expires_at 'YYYY-MM-DD' or expires_in_days) and is_active. The code is unique in \
+         this workspace and never works in another account. Apply it by putting the code in \
+         coreswift_create_invoice's coupon_code, or let the buyer type it on the payment link.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "code": { "type": "string" },
+            "description": { "type": "string" },
+            "kind": { "type": "string", "enum": ["percent", "amount"] },
+            "percent": { "type": "number", "minimum": 1, "maximum": 99 },
+            "amount_cents": { "type": "integer", "minimum": 1 },
+            "product_id": { "type": "string" },
+            "currency": { "type": "string" },
+            "max_uses": { "type": "integer", "minimum": 1 },
+            "max_uses_per_buyer": { "type": "integer", "minimum": 1 },
+            "expires_at": { "type": "string", "description": "YYYY-MM-DD" },
+            "expires_in_days": { "type": "integer", "minimum": 1 },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_coupon(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/invoices/coupons", args.clone()).await
+}
+
+fn update_coupon_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_coupon",
+        "WRITE. Change a discount code: the code itself, description, percent or amount, the \
+         product restriction (null clears it), max_uses, max_uses_per_buyer, the expiry \
+         (null clears it) and the on/off switch (is_active false switches the code off — a used \
+         code is switched off, never deleted).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "code": { "type": "string" },
+            "description": { "type": "string" },
+            "kind": { "type": "string", "enum": ["percent", "amount"] },
+            "percent": { "type": "number", "minimum": 1, "maximum": 99 },
+            "amount_cents": { "type": "integer", "minimum": 1 },
+            "product_id": { "type": ["string", "null"] },
+            "currency": { "type": "string" },
+            "max_uses": { "type": ["integer", "null"], "minimum": 1 },
+            "max_uses_per_buyer": { "type": ["integer", "null"], "minimum": 1 },
+            "expires_at": { "type": ["string", "null"], "description": "YYYY-MM-DD or null" },
+            "expires_in_days": { "type": "integer", "minimum": 1 },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_coupon(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("id");
+    }
+    forward(st, ctx, "PUT", &format!("v1/invoices/coupons/{id}"), body).await
 }

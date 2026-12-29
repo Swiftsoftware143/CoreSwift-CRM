@@ -51,6 +51,8 @@ pub struct InvoiceRow {
     pub deposit_cents: i64,
     pub paid_cents: i64,
     pub refunded_cents: i64,
+    pub coupon_id: Option<Uuid>,
+    pub coupon_code: Option<String>,
     pub notes: Option<String>,
     pub terms: Option<String>,
     pub public_code: String,
@@ -136,6 +138,10 @@ pub struct InvoiceInput {
     pub due_date: Option<NaiveDate>,
     pub due_in_days: Option<i64>,
     pub items: Option<Vec<ItemInput>>,
+    /// A discount code from this account's code book. The code picks the discount: the server
+    /// prices it, and it never stacks with a typed discount_cents. An empty string removes the
+    /// code already on a draft; leaving the field out keeps it.
+    pub coupon_code: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +215,8 @@ pub fn invoice_json(inv: &InvoiceRow) -> Value {
         "source": inv.source,
         "currency": inv.currency,
         "discount_cents": inv.discount_cents,
+        "coupon_id": inv.coupon_id,
+        "coupon_code": inv.coupon_code,
         "tax_rate_bp": inv.tax_rate_bp,
         "subtotal_cents": inv.subtotal_cents,
         "tax_cents": inv.tax_cents,
@@ -397,6 +405,21 @@ async fn contact_exists(db: &PgPool, tenant: Uuid, contact_id: Uuid) -> Result<(
     Ok(())
 }
 
+/// The contact's email, lower-cased — the buyer identity a per-buyer limit counts against.
+async fn contact_email(db: &PgPool, tenant: Uuid, contact_id: Uuid) -> Option<String> {
+    let got: Option<Option<String>> =
+        sqlx::query_scalar("SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2")
+            .bind(contact_id)
+            .bind(tenant)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+    got.flatten()
+        .map(|e| e.trim().to_lowercase())
+        .filter(|e| !e.is_empty())
+}
+
 async fn deal_exists(db: &PgPool, tenant: Uuid, deal_id: Uuid) -> Result<(), AppError> {
     let ok: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM opportunities WHERE id = $1 AND tenant_id = $2)",
@@ -508,8 +531,6 @@ pub async fn create_invoice(
         .map(|i| (i.unit_price_cents, i.quantity_milli))
         .collect();
     let tax_rate_bp = parse_tax_rate_bp(input.tax_rate_percent.as_ref())?;
-    let discount_cents = input.discount_cents.unwrap_or(0);
-    let totals = compute_totals(&pairs, discount_cents, tax_rate_bp)?;
     let currency = input
         .currency
         .as_deref()
@@ -522,11 +543,20 @@ pub async fn create_invoice(
             "The currency must be a 3-letter code such as USD.".into(),
         ));
     }
-    let deposit_cents = resolve_deposit(
-        totals.total_cents,
-        input.deposit_cents,
-        input.deposit_percent.as_ref(),
-    )?;
+    let want_coupon: Option<String> = input
+        .coupon_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    if want_coupon.is_some() && input.discount_cents.unwrap_or(0) > 0 {
+        return Err(AppError::Validation(
+            "A discount code sets the discount — clear the Discount amount, or leave the code \
+             empty to give your own discount."
+                .into(),
+        ));
+    }
+    let buyer_email = contact_email(db, tenant, contact_id).await;
     let due_date = due_date_of(&input).await?;
     let notes = input
         .notes
@@ -542,6 +572,45 @@ pub async fn create_invoice(
     let id = Uuid::new_v4();
     let code = random_code_pub();
     let mut tx = db.begin().await.map_err(AppError::Database)?;
+    // The code is locked, checked and priced INSIDE this transaction: two invoices racing the
+    // last use of a code cannot both get it.
+    let coupon_use: Option<crate::invoices::coupons::LockedCoupon> = match want_coupon.as_deref() {
+        Some(raw) => {
+            let scope = crate::invoices::coupons::PriceScope::Items {
+                items: &items,
+                currency: &currency,
+            };
+            Some(
+                crate::invoices::coupons::lock_and_price(
+                    &mut tx,
+                    tenant,
+                    raw,
+                    scope,
+                    buyer_email.as_deref(),
+                    None,
+                )
+                .await?,
+            )
+        }
+        None => None,
+    };
+    let discount_cents = match &coupon_use {
+        Some(u) => u.discount_cents,
+        None => input.discount_cents.unwrap_or(0),
+    };
+    let totals = compute_totals(&pairs, discount_cents, tax_rate_bp)?;
+    if coupon_use.is_some() && totals.total_cents <= 0 {
+        return Err(AppError::Validation(
+            "That code covers the whole invoice, so there would be nothing to pay. \
+             Use a smaller discount."
+                .into(),
+        ));
+    }
+    let deposit_cents = resolve_deposit(
+        totals.total_cents,
+        input.deposit_cents,
+        input.deposit_percent.as_ref(),
+    )?;
     let number = next_invoice_number(&mut tx, tenant)
         .await
         .map_err(AppError::Database)?;
@@ -549,8 +618,8 @@ pub async fn create_invoice(
         "INSERT INTO invoices
             (id, tenant_id, contact_id, deal_id, invoice_number, status, source, currency,
              discount_cents, tax_rate_bp, subtotal_cents, tax_cents, total_cents, deposit_cents,
-             notes, terms, public_code, due_date, created_by)
-         VALUES ($1,$2,$3,$4,$5,'draft','manual',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+             notes, terms, public_code, due_date, created_by, coupon_id, coupon_code)
+         VALUES ($1,$2,$3,$4,$5,'draft','manual',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
          RETURNING *",
     )
     .bind(id)
@@ -570,12 +639,26 @@ pub async fn create_invoice(
     .bind(&code)
     .bind(due_date)
     .bind(actor)
+    .bind(coupon_use.as_ref().map(|u| u.coupon.id))
+    .bind(coupon_use.as_ref().map(|u| u.coupon.code.clone()))
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::Database)?;
     insert_items(&mut tx, tenant, id, &items)
         .await
         .map_err(AppError::Database)?;
+    if let Some(locked) = &coupon_use {
+        crate::invoices::coupons::spend(
+            &mut tx,
+            tenant,
+            locked,
+            id,
+            Some(contact_id),
+            buyer_email.as_deref().unwrap_or(""),
+            totals.total_cents,
+        )
+        .await?;
+    }
     tx.commit().await.map_err(AppError::Database)?;
     let _ = add_event(
         db,
@@ -586,6 +669,30 @@ pub async fn create_invoice(
         json!({}),
     )
     .await;
+    if let Some(locked) = &coupon_use {
+        let _ = add_event(
+            db,
+            &row,
+            "note",
+            Some(&format!(
+                "Discount code {} applied — {} off ({} before, {} to pay)",
+                locked.coupon.code,
+                money(locked.discount_cents, &row.currency),
+                money(row.subtotal_cents, &row.currency),
+                money(row.total_cents, &row.currency)
+            )),
+            None,
+            json!({
+                "coupon_id": locked.coupon.id,
+                "code": locked.coupon.code,
+                "discount_cents": locked.discount_cents,
+                "pre_discount_cents": row.subtotal_cents,
+                "total_cents": row.total_cents
+            }),
+        )
+        .await;
+        crate::invoices::coupons::fire_coupon_applied(db, tenant, contact_id, &locked.coupon).await;
+    }
     Ok(row)
 }
 
@@ -813,8 +920,6 @@ pub async fn update_invoice(
         Some(v) => parse_tax_rate_bp(Some(v))?,
         None => existing.tax_rate_bp,
     };
-    let discount_cents = input.discount_cents.unwrap_or(existing.discount_cents);
-    let totals = compute_totals(&pairs, discount_cents, tax_rate_bp)?;
     let currency = match input
         .currency
         .as_deref()
@@ -831,15 +936,6 @@ pub async fn update_invoice(
             up
         }
         None => existing.currency.clone(),
-    };
-    let deposit_cents = if input.deposit_cents.is_some() || input.deposit_percent.is_some() {
-        resolve_deposit(
-            totals.total_cents,
-            input.deposit_cents,
-            input.deposit_percent.as_ref(),
-        )?
-    } else {
-        existing.deposit_cents.min(totals.total_cents)
     };
     let due_date = match (input.due_date, input.due_in_days) {
         (Some(d), _) => d,
@@ -875,12 +971,146 @@ pub async fn update_invoice(
         }
         None => existing.terms.clone(),
     };
+
+    // ── the discount code ───────────────────────────────────────────────────────────────────────
+    // Not sent = keep what the draft carries (re-priced on the new lines). "" = remove the code.
+    // A code = price it; the same code keeps its one reserved use, a different code spends a new
+    // use and gives the old one back.
+    let requested: Option<Option<String>> = match input.coupon_code.as_deref() {
+        None => None,
+        Some(s) if s.trim().is_empty() => Some(None),
+        Some(s) => Some(Some(crate::invoices::coupons::normalize_code(s)?)),
+    };
+    if matches!(&requested, Some(Some(_))) && input.discount_cents.unwrap_or(0) > 0 {
+        return Err(AppError::Validation(
+            "A discount code sets the discount — clear the Discount amount, or remove the code \
+             to give your own discount."
+                .into(),
+        ));
+    }
+    let buyer_email = contact_email(db, tenant, contact_id).await;
+    let mut coupon_id: Option<Uuid> = existing.coupon_id;
+    let mut coupon_code: Option<String> = existing.coupon_code.clone();
+    let mut discount_cents: i64 = input.discount_cents.unwrap_or(existing.discount_cents);
+    let mut eligible_override: Option<i64> = None;
+    let mut release_first = false;
+    let mut new_coupon: Option<crate::invoices::coupons::LockedCoupon> = None;
+
     let mut tx = db.begin().await.map_err(AppError::Database)?;
+    match &requested {
+        Some(Some(code)) => {
+            let same = existing.coupon_id.is_some()
+                && existing
+                    .coupon_code
+                    .as_deref()
+                    .map(|c| c.eq_ignore_ascii_case(code))
+                    .unwrap_or(false);
+            if same {
+                let cid = existing.coupon_id.unwrap_or_default();
+                match crate::invoices::coupons::reprice_invoice(db, tenant, cid, &items, &currency)
+                    .await?
+                {
+                    Some((d, elig)) if elig > 0 => {
+                        discount_cents = d;
+                        eligible_override = Some(elig);
+                        coupon_id = Some(cid);
+                        coupon_code = Some(code.clone());
+                    }
+                    Some(_) => {
+                        return Err(AppError::Validation(format!(
+                            "The code {code} no longer applies to any line on this invoice — \
+                             remove the code or add its product back."
+                        )));
+                    }
+                    None => {
+                        coupon_id = None;
+                        coupon_code = None;
+                        discount_cents = input.discount_cents.unwrap_or(0);
+                        release_first = true;
+                    }
+                }
+            } else {
+                if existing.coupon_id.is_some() {
+                    release_first = true;
+                }
+                let scope = crate::invoices::coupons::PriceScope::Items {
+                    items: &items,
+                    currency: &currency,
+                };
+                let locked = crate::invoices::coupons::lock_and_price(
+                    &mut tx,
+                    tenant,
+                    code,
+                    scope,
+                    buyer_email.as_deref(),
+                    Some(id),
+                )
+                .await?;
+                discount_cents = locked.discount_cents;
+                eligible_override = Some(locked.eligible_cents);
+                coupon_id = Some(locked.coupon.id);
+                coupon_code = Some(locked.coupon.code.clone());
+                new_coupon = Some(locked);
+            }
+        }
+        Some(None) => {
+            coupon_id = None;
+            coupon_code = None;
+            discount_cents = input.discount_cents.unwrap_or(0);
+            release_first = true;
+        }
+        None => {
+            if let Some(cid) = existing.coupon_id {
+                match crate::invoices::coupons::reprice_invoice(db, tenant, cid, &items, &currency)
+                    .await?
+                {
+                    Some((d, elig)) if elig > 0 => {
+                        discount_cents = d;
+                        eligible_override = Some(elig);
+                    }
+                    Some(_) => {
+                        return Err(AppError::Validation(format!(
+                            "The code {} no longer applies to any line on this invoice — remove \
+                             the code or add its product back.",
+                            existing.coupon_code.clone().unwrap_or_default()
+                        )));
+                    }
+                    None => {
+                        coupon_id = None;
+                        coupon_code = None;
+                        discount_cents = input.discount_cents.unwrap_or(existing.discount_cents);
+                        release_first = true;
+                    }
+                }
+            }
+        }
+    }
+    if release_first {
+        crate::invoices::coupons::release_for_invoice(&mut tx, tenant, id).await;
+    }
+    let totals = compute_totals(&pairs, discount_cents, tax_rate_bp)?;
+    if new_coupon.is_some() && totals.total_cents <= 0 {
+        return Err(AppError::Validation(
+            "That code covers the whole invoice, so there would be nothing to pay. \
+             Use a smaller discount."
+                .into(),
+        ));
+    }
+    let deposit_cents = if input.deposit_cents.is_some() || input.deposit_percent.is_some() {
+        resolve_deposit(
+            totals.total_cents,
+            input.deposit_cents,
+            input.deposit_percent.as_ref(),
+        )?
+    } else {
+        existing.deposit_cents.min(totals.total_cents)
+    };
     let row: InvoiceRow = sqlx::query_as(
         "UPDATE invoices
             SET contact_id = $3, deal_id = $4, currency = $5, discount_cents = $6,
                 tax_rate_bp = $7, subtotal_cents = $8, tax_cents = $9, total_cents = $10,
-                deposit_cents = $11, notes = $12, terms = $13, due_date = $14, updated_at = NOW()
+                deposit_cents = $11, notes = $12, terms = $13, due_date = $14,
+                coupon_id = $15, coupon_code = $16, updated_at = NOW()
           WHERE id = $1 AND tenant_id = $2 AND status = 'draft'
           RETURNING *",
     )
@@ -898,6 +1128,8 @@ pub async fn update_invoice(
     .bind(&notes)
     .bind(&terms)
     .bind(due_date)
+    .bind(coupon_id)
+    .bind(&coupon_code)
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::Database)?
@@ -913,7 +1145,53 @@ pub async fn update_invoice(
     insert_items(&mut tx, tenant, id, &items)
         .await
         .map_err(AppError::Database)?;
+    if let Some(locked) = &new_coupon {
+        crate::invoices::coupons::spend(
+            &mut tx,
+            tenant,
+            locked,
+            id,
+            Some(contact_id),
+            buyer_email.as_deref().unwrap_or(""),
+            totals.total_cents,
+        )
+        .await?;
+    } else if coupon_id.is_some() {
+        crate::invoices::coupons::amend_redemption(
+            &mut tx,
+            tenant,
+            id,
+            totals.discount_cents,
+            eligible_override.unwrap_or(totals.subtotal_cents),
+            totals.total_cents,
+        )
+        .await;
+    }
     tx.commit().await.map_err(AppError::Database)?;
+    if let Some(locked) = &new_coupon {
+        let _ = add_event(
+            db,
+            &row,
+            "note",
+            Some(&format!(
+                "Discount code {} applied — {} off ({} before, {} to pay)",
+                locked.coupon.code,
+                money(locked.discount_cents, &row.currency),
+                money(row.subtotal_cents, &row.currency),
+                money(row.total_cents, &row.currency)
+            )),
+            None,
+            json!({
+                "coupon_id": locked.coupon.id,
+                "code": locked.coupon.code,
+                "discount_cents": locked.discount_cents,
+                "pre_discount_cents": row.subtotal_cents,
+                "total_cents": row.total_cents
+            }),
+        )
+        .await;
+        crate::invoices::coupons::fire_coupon_applied(db, tenant, contact_id, &locked.coupon).await;
+    }
     Ok(row)
 }
 
@@ -927,12 +1205,17 @@ pub async fn delete_invoice(db: &PgPool, tenant: Uuid, id: Uuid) -> Result<(), A
             status_label(&inv.status)
         )));
     }
+    let mut tx = db.begin().await.map_err(AppError::Database)?;
+    // The use the draft was holding goes back to the code before the row (and its redemption
+    // row, which cascades) disappears.
+    crate::invoices::coupons::release_for_invoice(&mut tx, tenant, id).await;
     sqlx::query("DELETE FROM invoices WHERE id = $1 AND tenant_id = $2 AND status = 'draft'")
         .bind(id)
         .bind(tenant)
-        .execute(db)
+        .execute(&mut *tx)
         .await
         .map_err(AppError::Database)?;
+    tx.commit().await.map_err(AppError::Database)?;
     Ok(())
 }
 
@@ -1050,6 +1333,12 @@ pub async fn void_invoice(
     .bind(tenant)
     .execute(db)
     .await;
+    // A code applied to this invoice gives its use back: the invoice will never be paid.
+    if let Ok(mut ctx) = db.begin().await {
+        if crate::invoices::coupons::release_for_invoice(&mut ctx, tenant, id).await {
+            let _ = ctx.commit().await;
+        }
+    }
     let _ = add_event(
         db,
         &row,

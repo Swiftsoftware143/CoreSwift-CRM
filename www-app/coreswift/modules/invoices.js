@@ -5,12 +5,17 @@
  * card is entered on the payment processor's own hosted page — CoreSwift never sees it);
  * Record a payment for cash and cheques; Refund; Void a sent invoice instead of deleting it;
  * and shareable payment links (1/2/3 step checkout, optional/required address, expiry, use
- * limit, attribution).
+ * limit, attribution); and DISCOUNT CODES (kanban t_c90937c7, Card 6B) — a code book (percent or
+ * amount off, an optional product, a total use limit, a per-buyer limit, an expiry and an on/off
+ * switch). A code is applied by the buyer on the payment link checkout (the price changes before
+ * they pay) or by the operator on an invoice; the server computes the discount and the code never
+ * works in another account.
  */
 
 const INV_STATE = {
   invoices: [], links: [], products: [], contacts: [], quotes: [], detail: null,
-  formItems: [], showForm: false, editing: null, msg: '', linkForm: false
+  formItems: [], showForm: false, editing: null, msg: '', linkForm: false,
+  coupons: [], couponForm: false, editingCoupon: null
 };
 
 const INV_STATUSES = ['draft', 'sent', 'viewed', 'partly_paid', 'paid', 'overdue', 'void', 'refunded'];
@@ -49,7 +54,10 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       'An invoice is a bill your customer opens on their phone and pays on the payment processor\u2019s own secure page \u2014 ' +
       'the card number never reaches CoreSwift. Send an invoice to lock it: a sent invoice cannot be edited, only voided. ' +
       'Record cash and cheques with Record payment. Refunds lower the invoice and the revenue report. ' +
-      'Payment links sell a product to a stranger without a login (1, 2 or 3 steps, optional or required address).' +
+      'Payment links sell a product to a stranger without a login (1, 2 or 3 steps, optional or required address). ' +
+      'Discount codes (percent off or a fixed amount, with an optional product, a use limit, a per-buyer limit and an expiry) ' +
+      'are typed by the buyer on the checkout \u2014 the price changes before they pay \u2014 or on an invoice. ' +
+      'The server works out the discount and the revenue report counts the money actually taken.' +
     '</div>' +
     '<div id="invFormBox">' + invFormHtml() + '</div>' +
     '<div id="invDetailBox"></div>' +
@@ -62,13 +70,21 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       '<div style="margin-bottom:8px"><button class="btn btn-primary btn-sm" onclick="invToggleLinkForm()">+ New payment link</button></div>' +
       '<div id="invLinkFormBox"></div>' +
       '<div id="invLinkList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Discount codes</h3>' +
+      '<div class="config-desc" style="margin-bottom:8px">A code your buyer types on the checkout, or you put on an invoice. ' +
+      'Percent off or a fixed amount, an optional product, a total use limit, a limit per buyer and an expiry. ' +
+      'A code belongs to this account only and is never shared with another account.</div>' +
+      '<div style="margin-bottom:8px"><button class="btn btn-primary btn-sm" onclick="invCouponOpenForm(null)">+ New discount code</button></div>' +
+      '<div id="invCouponFormBox"></div>' +
+      '<div id="invCouponList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
     '</div>';
 };
 
 TAB_LOADERS['invoices'] = function () { invLoadAll(); };
 
 async function invLoadAll() {
-  await Promise.all([invLoadInvoices(), invLoadLinks()]);
+  await Promise.all([invLoadInvoices(), invLoadLinks(), invLoadCoupons()]);
   invLoadPickers();
 }
 
@@ -210,7 +226,9 @@ function invFormHtml() {
         '<div class="form-group"><label for="invDue">Due in (days)</label><input type="number" id="invDue" min="0" value="14"></div>' +
         '<div class="form-group"><label for="invTax">Tax (%)</label><input type="number" id="invTax" step="0.01" min="0" value="0"></div>' +
         '<div class="form-group"><label for="invDiscount">Discount ($)</label><input type="number" id="invDiscount" step="0.01" min="0" value="0"></div>' +
+        '<div class="form-group"><label for="invCouponCode">Discount code (optional)</label><input type="text" id="invCouponCode" placeholder="e.g. SAVE20"></div>' +
       '</div>' +
+      '<div class="config-desc" style="margin:-6px 0 8px">A discount code sets the discount and replaces the Discount box \u2014 leave the box at 0 when you type a code.</div>' +
       '<div style="display:flex;gap:10px;flex-wrap:wrap">' +
         '<div class="form-group"><label for="invDeposit">Deposit ($, optional)</label><input type="number" id="invDeposit" step="0.01" min="0" placeholder="0.00"></div>' +
         '<div class="form-group"><label for="invDepositPct">or deposit (%)</label><input type="number" id="invDepositPct" step="0.01" min="0" max="100" placeholder="e.g. 30"></div>' +
@@ -284,15 +302,17 @@ async function invSave() {
     return o;
   });
   if (!items.length) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Add at least one line.</span>'; return; }
+  const couponCode = ((document.getElementById('invCouponCode') || {}).value || '').trim();
   const body = {
     contact_id: contact_id,
     items: items,
     due_in_days: Number((document.getElementById('invDue') || {}).value || 14),
     tax_rate_percent: Number((document.getElementById('invTax') || {}).value || 0),
-    discount_cents: Math.round((parseFloat((document.getElementById('invDiscount') || {}).value || '0') || 0) * 100),
+    discount_cents: couponCode ? 0 : Math.round((parseFloat((document.getElementById('invDiscount') || {}).value || '0') || 0) * 100),
     notes: (document.getElementById('invNotes') || {}).value || '',
     terms: (document.getElementById('invTerms') || {}).value || ''
   };
+  if (couponCode) body.coupon_code = couponCode;
   const dep = parseFloat((document.getElementById('invDeposit') || {}).value || '');
   const depPct = parseFloat((document.getElementById('invDepositPct') || {}).value || '');
   if (!isNaN(dep) && dep > 0) body.deposit_cents = Math.round(dep * 100);
@@ -377,7 +397,7 @@ function invDetailHtml(v) {
     '<table class="data-table" style="margin-top:10px"><thead><tr><th>Item</th><th class="num">Qty × price</th><th class="num">Line total</th></tr></thead><tbody>' + items + '</tbody></table>' +
     '<div style="margin-top:10px;text-align:right">' +
       'Subtotal ' + escapeHtml(invMoney(v.subtotal_cents, cur)) +
-      (v.discount_cents ? ' · Discount -' + escapeHtml(invMoney(v.discount_cents, cur)) : '') +
+      (v.discount_cents ? ' · Discount' + (v.coupon_code ? ' (' + escapeHtml(v.coupon_code) + ')' : '') + ' -' + escapeHtml(invMoney(v.discount_cents, cur)) : '') +
       (v.tax_cents ? ' · Tax ' + escapeHtml(invMoney(v.tax_cents, cur)) : '') +
       ' · <strong>Total ' + escapeHtml(invMoney(v.total_cents, cur)) + '</strong>' +
       ' · Paid ' + escapeHtml(invMoney(v.paid_cents, cur)) +
@@ -543,4 +563,138 @@ async function invDeleteLink(id) {
     await API.del('/invoices/payment-links/' + encodeURIComponent(id));
     invLoadLinks();
   } catch (e) { window.alert('Could not delete it: ' + (e.message || e)); }
+}
+
+// ── discount codes (kanban t_c90937c7, Card 6B) ────────────────────────────────────────────────
+
+function invCouponStateBadge(st) {
+  const map = { active: ['Active', 'badge-success'], inactive: ['Switched off', 'badge-muted'], expired: ['Expired', 'badge-error'], used_up: ['Used up', 'badge-warning'] };
+  const it = map[st] || [st, 'badge-muted'];
+  return '<span class="badge ' + it[1] + '">' + escapeHtml(it[0]) + '</span>';
+}
+
+async function invLoadCoupons() {
+  const el = document.getElementById('invCouponList');
+  if (!el) return;
+  try {
+    const d = await API.get('/invoices/coupons');
+    INV_STATE.coupons = (d && d.coupons) || [];
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--error);margin:0">Could not read the discount codes: ' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  if (!INV_STATE.coupons.length) {
+    el.innerHTML = '<p class="config-desc" style="margin:0">No discount codes yet. Press <strong>+ New discount code</strong> to make the first one.</p>';
+    return;
+  }
+  let h = '<table class="data-table"><thead><tr><th>Code</th><th>Discount</th><th>Works on</th><th>Used</th><th>Per buyer</th><th>Expires</th><th>State</th><th></th></tr></thead><tbody>';
+  INV_STATE.coupons.forEach(function (c) {
+    const used = (c.used_count || 0) + (c.max_uses ? ' / ' + c.max_uses : '');
+    h += '<tr><td><strong>' + escapeHtml(c.code) + '</strong>' + (c.description ? '<div class="config-desc" style="margin:0">' + escapeHtml(c.description) + '</div>' : '') + '</td>' +
+      '<td>' + escapeHtml(c.label || '') + '</td>' +
+      '<td>' + escapeHtml(c.product_name || 'Whole order') + '</td>' +
+      '<td>' + escapeHtml(String(used)) + '</td>' +
+      '<td>' + escapeHtml(c.max_uses_per_buyer ? String(c.max_uses_per_buyer) : 'No limit') + '</td>' +
+      '<td>' + escapeHtml(c.expires_on || 'No expiry') + '</td>' +
+      '<td>' + invCouponStateBadge(c.state) + '</td>' +
+      '<td><a href="#" onclick="invCouponOpenForm(\'' + escapeHtmlAttr(c.id) + '\');return false">Edit</a> · ' +
+      '<a href="#" onclick="invCouponToggle(\'' + escapeHtmlAttr(c.id) + '\',' + (c.is_active ? 'false' : 'true') + ');return false">' + (c.is_active ? 'Switch off' : 'Switch on') + '</a> · ' +
+      '<a href="#" onclick="invCouponDelete(\'' + escapeHtmlAttr(c.id) + '\');return false">Delete</a></td></tr>';
+  });
+  h += '</tbody></table>';
+  el.innerHTML = h;
+}
+
+function invCouponOpenForm(id) {
+  const c = id ? (INV_STATE.coupons || []).filter(function (x) { return x.id === id; })[0] : null;
+  INV_STATE.editingCoupon = c || null;
+  INV_STATE.couponForm = true;
+  const box = document.getElementById('invCouponFormBox');
+  if (box) box.innerHTML = invCouponFormHtml();
+}
+
+function invCouponClose() {
+  INV_STATE.couponForm = false;
+  INV_STATE.editingCoupon = null;
+  const box = document.getElementById('invCouponFormBox');
+  if (box) box.innerHTML = '';
+}
+
+function invCouponFormHtml() {
+  if (!INV_STATE.couponForm) return '';
+  const c = INV_STATE.editingCoupon || {};
+  const isEdit = !!c.id;
+  const kind = c.kind || 'percent';
+  const prodOpts = '<option value="">Whole order</option>' + (INV_STATE.products || []).map(function (p) {
+    return '<option value="' + escapeHtmlAttr(p.id) + '"' + (c.product_id === p.id ? ' selected' : '') + '>' + escapeHtml(p.name || '') + '</option>';
+  }).join('');
+  return '<div class="bk-form" style="padding:10px;border:1px solid var(--border,#e5e7eb);border-radius:8px;margin-bottom:10px">' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div class="form-group"><label for="cpCode">Code</label><input type="text" id="cpCode" placeholder="e.g. SAVE20" value="' + escapeHtmlAttr(c.code || '') + '"></div>' +
+      '<div class="form-group"><label for="cpKind">Type</label><select id="cpKind"><option value="percent"' + (kind === 'percent' ? ' selected' : '') + '>Percent off</option><option value="amount"' + (kind === 'amount' ? ' selected' : '') + '>Fixed amount off</option></select></div>' +
+      '<div class="form-group"><label for="cpPercent">Percent (%)</label><input type="number" id="cpPercent" step="0.01" min="1" max="99" value="' + escapeHtmlAttr(c.percent != null ? c.percent : '') + '"></div>' +
+      '<div class="form-group"><label for="cpAmount">Amount off ($)</label><input type="number" id="cpAmount" step="0.01" min="0.01" value="' + escapeHtmlAttr(c.amount_cents != null ? (c.amount_cents / 100).toFixed(2) : '') + '"></div>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div class="form-group"><label for="cpProduct">Only works on</label><select id="cpProduct">' + prodOpts + '</select></div>' +
+      '<div class="form-group"><label for="cpMaxUses">Total use limit</label><input type="number" id="cpMaxUses" min="1" value="' + escapeHtmlAttr(c.max_uses != null ? c.max_uses : '') + '"></div>' +
+      '<div class="form-group"><label for="cpPerBuyer">Limit per buyer</label><input type="number" id="cpPerBuyer" min="1" value="' + escapeHtmlAttr(c.max_uses_per_buyer != null ? c.max_uses_per_buyer : '') + '"></div>' +
+      '<div class="form-group"><label for="cpExpires">Expires on</label><input type="date" id="cpExpires" value="' + escapeHtmlAttr(c.expires_on || '') + '"></div>' +
+    '</div>' +
+    '<div class="form-group"><label for="cpDesc">What it is for (optional)</label><input type="text" id="cpDesc" value="' + escapeHtmlAttr(c.description || '') + '"></div>' +
+    '<div style="display:flex;gap:8px;align-items:center"><button class="btn btn-primary btn-sm" onclick="invSaveCoupon()">' + (isEdit ? 'Save code' : 'Create discount code') + '</button>' +
+    '<button class="btn btn-ghost btn-sm" onclick="invCouponClose()">Cancel</button></div>' +
+    '<div id="cpMsg" class="config-desc"></div></div>';
+}
+
+async function invSaveCoupon() {
+  const msg = document.getElementById('cpMsg');
+  const code = ((document.getElementById('cpCode') || {}).value || '').trim();
+  if (!code) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Enter a code.</span>'; return; }
+  const kind = ((document.getElementById('cpKind') || {}).value || 'percent');
+  const body = { code: code, kind: kind };
+  if (kind === 'percent') {
+    const pct = parseFloat((document.getElementById('cpPercent') || {}).value || '');
+    if (isNaN(pct) || pct <= 0) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Enter the percent off, like 20.</span>'; return; }
+    body.percent = pct;
+  } else {
+    const amt = parseFloat((document.getElementById('cpAmount') || {}).value || '');
+    if (isNaN(amt) || amt <= 0) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Enter the amount off in dollars, like 25.</span>'; return; }
+    body.amount_cents = Math.round(amt * 100);
+  }
+  const pid = ((document.getElementById('cpProduct') || {}).value || '');
+  body.product_id = pid || null;
+  const mu = parseInt((document.getElementById('cpMaxUses') || {}).value || '', 10);
+  body.max_uses = isNaN(mu) ? null : mu;
+  const pb = parseInt((document.getElementById('cpPerBuyer') || {}).value || '', 10);
+  body.max_uses_per_buyer = isNaN(pb) ? null : pb;
+  const ex = ((document.getElementById('cpExpires') || {}).value || '').trim();
+  body.expires_at = ex || null;
+  body.description = ((document.getElementById('cpDesc') || {}).value || '');
+  try {
+    if (INV_STATE.editingCoupon && INV_STATE.editingCoupon.id) {
+      await API.put('/invoices/coupons/' + encodeURIComponent(INV_STATE.editingCoupon.id), body);
+    } else {
+      await API.post('/invoices/coupons', body);
+    }
+    invCouponClose();
+    invLoadCoupons();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
+async function invCouponToggle(id, active) {
+  try {
+    await API.put('/invoices/coupons/' + encodeURIComponent(id), { is_active: active });
+    invLoadCoupons();
+  } catch (e) { window.alert('Could not change the code: ' + (e.message || e)); }
+}
+
+async function invCouponDelete(id) {
+  if (!confirmThen('Delete this discount code? A code that has been used cannot be deleted \u2014 switch it off instead.')) return;
+  try {
+    await API.del('/invoices/coupons/' + encodeURIComponent(id));
+    invLoadCoupons();
+  } catch (e) { window.alert('Could not delete the code: ' + (e.message || e)); }
 }

@@ -147,6 +147,10 @@ pub async fn create_rule_inner(
         "InvoicePaid",
         "InvoicePartlyPaid",
         "InvoiceOverdue",
+        // kanban t_c90937c7 (Card 6B): discount codes — applied on a checkout or an invoice, and
+        // redeemed when the invoice holding the code is paid in full (once per contact per code).
+        "CouponApplied",
+        "CouponRedeemed",
         "PurchaseMade",
         "JobDone",
     ];

@@ -3,6 +3,7 @@
 
 use crate::auth::models::Claims;
 use crate::errors::{ApiResult, AppError};
+use crate::invoices::coupons::{self, CouponInput};
 use crate::invoices::links::{self, LinkBuyer, LinkInput, LinkRow};
 use crate::invoices::payments::{self, ManualPaymentInput, RefundInput};
 use crate::invoices::service::{self, InvoiceInput, InvoiceRow};
@@ -363,6 +364,82 @@ pub async fn delete_link(
     Ok(Json(json!({ "deleted": true })))
 }
 
+// ── The discount code book ──────────────────────────────────────────────────────────────────────
+
+async fn coupon_json_one(db: &sqlx::PgPool, tenant: Uuid, c: &coupons::CouponRow) -> Value {
+    let pname: Option<String> = match c.product_id {
+        Some(pid) => sqlx::query_scalar::<_, String>(
+            "SELECT name FROM products WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(pid)
+        .bind(tenant)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten(),
+        None => None,
+    };
+    coupons::coupon_json(c, pname.as_deref())
+}
+
+/// `GET /api/invoices/coupons` — this account's discount codes.
+pub async fn list_coupons(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let rows = coupons::list_coupons(&s.db, t).await?;
+    Ok(Json(json!({ "coupons": rows, "count": rows.len() })))
+}
+
+/// `POST /api/invoices/coupons` — a new discount code.
+pub async fn create_coupon(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(input): Json<CouponInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = coupons::create_coupon(&s.db, t, actor(&c), input).await?;
+    let v = coupon_json_one(&s.db, t, &row).await;
+    Ok((StatusCode::CREATED, Json(json!({ "coupon": v }))))
+}
+
+/// `GET /api/invoices/coupons/:id`
+pub async fn get_coupon(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = coupons::get_coupon(&s.db, t, id).await?;
+    let v = coupon_json_one(&s.db, t, &row).await;
+    Ok(Json(json!({ "coupon": v })))
+}
+
+/// `PUT /api/invoices/coupons/:id` — edit a code (a used code can be switched off, not deleted).
+pub async fn update_coupon(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<CouponInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = coupons::update_coupon(&s.db, t, id, input).await?;
+    let v = coupon_json_one(&s.db, t, &row).await;
+    Ok(Json(json!({ "coupon": v })))
+}
+
+/// `DELETE /api/invoices/coupons/:id` — an unused code only.
+pub async fn delete_coupon(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    coupons::delete_coupon(&s.db, t, id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
 // ── The customer's invoice door ─────────────────────────────────────────────────────────────────
 
 fn public_invoice_json(
@@ -396,6 +473,7 @@ fn public_invoice_json(
         })).collect::<Vec<_>>(),
         "subtotal_cents": inv.subtotal_cents,
         "discount_cents": inv.discount_cents,
+        "coupon_code": inv.coupon_code,
         "tax_rate_bp": inv.tax_rate_bp,
         "tax_cents": inv.tax_cents,
         "total_cents": inv.total_cents,
@@ -635,8 +713,13 @@ fn invoice_page_html(
     };
 
     let discount_row = if inv.discount_cents > 0 {
+        let label = match inv.coupon_code.as_deref().filter(|c| !c.trim().is_empty()) {
+            Some(c) => format!("Discount ({})", c.trim()),
+            None => "Discount".to_string(),
+        };
         format!(
-            "<tr><td>Discount</td><td class=\"num\">-{}</td></tr>",
+            "<tr><td>{}</td><td class=\"num\">-{}</td></tr>",
+            esc(&label),
             esc(&service::money(inv.discount_cents, cur))
         )
     } else {
@@ -769,6 +852,48 @@ pub async fn public_link(
     ))
 }
 
+/// `POST /api/public/pay-links/:code/coupon` — price a discount code on this checkout BEFORE the
+/// buyer pays. The server computes the discount from the stored code; nothing is spent here (the
+/// use is taken when the checkout starts). Every refusal is one plain sentence.
+pub async fn public_link_coupon(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    let link = links::find_by_code(&s.db, &code)
+        .await?
+        .ok_or_else(|| AppError::NotFound("That payment link was not found.".into()))?;
+    let (state, closed) = links::link_state(&link);
+    if state != "open" {
+        return Err(AppError::Conflict(
+            closed.unwrap_or_else(|| "This payment link is closed.".into()),
+        ));
+    }
+    if let Some(obj) = body.as_object() {
+        for k in obj.keys() {
+            if !["code", "email"].contains(&k.as_str()) {
+                return Err(AppError::Validation(format!(
+                    "This form only accepts a discount code — '{k}' is not part of applying one."
+                )));
+            }
+        }
+    }
+    let raw = body
+        .get("code")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let email = body
+        .get("email")
+        .and_then(Value::as_str)
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty());
+    let q = coupons::preview_for_link(&s.db, &link, &raw, email.as_deref()).await?;
+    Ok(Json(
+        json!({ "coupon": coupons::quote_json(&q, link.amount_cents, &link.currency) }),
+    ))
+}
+
 /// `POST /api/public/pay-links/:code/start` — the final step of the checkout: contact, invoice,
 /// one charge, hosted page URL. Refuses a card-shaped field before anything else.
 pub async fn public_link_start(
@@ -798,7 +923,10 @@ pub async fn public_link_start(
         "payment_id": out.payment_id,
         "invoice_number": out.invoice.invoice_number,
         "invoice_code": out.invoice.public_code,
-        "amount_cents": link.amount_cents,
+        "amount_cents": out.invoice.total_cents,
+        "list_cents": link.amount_cents,
+        "discount_cents": out.invoice.discount_cents,
+        "coupon_code": out.invoice.coupon_code,
         "reused": out.reused,
     })))
 }
@@ -877,11 +1005,19 @@ input{{width:100%;padding:11px 12px;border:1px solid #d1d5db;border-radius:9px;f
 .fine{{color:#6b7280;font-size:12px;margin-top:10px}}.amountline{{font-size:14px;color:#374151;margin-top:6px}}\
 </style></head><body><div class=\"wrap\">\
 <div class=\"top\">{logo}<div><h1>{label}</h1><div class=\"desc\">{biz}</div></div></div>\
-<div class=\"card\"><div class=\"amountline\">Amount due</div><div class=\"price\">{amount}</div>{desc}</div>\
+<div class=\"card\"><div class=\"amountline\">Amount due</div><div class=\"price\" id=\"amtNow\">{amount}</div>{desc}</div>\
+<div class=\"card\">\
+<label for=\"f_code\" style=\"margin-top:0\">Discount code (optional)</label>\
+<div class=\"row\"><div><input id=\"f_code\" autocomplete=\"off\" placeholder=\"Enter a code\" value=\"\"></div>\
+<div style=\"flex:0 0 120px\"><button class=\"btn secondary\" style=\"margin-top:0\" id=\"codeBtn\" onclick=\"applyCode()\">Apply</button></div></div>\
+<div id=\"codeMsg\" class=\"fine\" style=\"display:none\"></div>\
+<div id=\"codeLines\" style=\"display:none;margin-top:8px;font-size:14px\"></div>\
+</div>\
 <div class=\"steps\" id=\"stepLine\"></div>\
 <div class=\"card\">\
 <div id=\"stepFields\"></div>\
-<div class=\"amountline\">Amount: <strong>{amount}</strong></div>\
+<div class=\"amountline\">Amount: <strong id=\"amtLine\">{amount}</strong></div>\
+<div class=\"amountline\" id=\"discLine\" style=\"display:none\"></div>\
 <button class=\"btn secondary\" id=\"backBtn\" style=\"display:none\" onclick=\"backStep()\">Back</button>\
 <button class=\"btn\" id=\"payBtn\" onclick=\"submitStep()\">Continue</button>\
 <div class=\"fine\">Your card is entered on our payment processor's own secure page. This page never sees or stores a card number.</div>\
@@ -897,6 +1033,45 @@ var KEY='cs_paylink_'+LINK_CODE;\
 try{{ draft=JSON.parse(localStorage.getItem(KEY)||'{{}}')||{{}}; }}catch(e){{ draft={{}}; }}\
 function save(){{ try{{ localStorage.setItem(KEY, JSON.stringify(draft)); }}catch(e){{}} }}\
 function val(id){{ var el=document.getElementById(id); return el?el.value.trim():''; }}\
+var COUPON=null;\
+var LIST_LABEL={amount_json};\
+var TOTAL_LABEL=LIST_LABEL;\
+function hf(v){{ return String(v||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }}\
+function paintCoupon(){{\
+  var d=document.getElementById('discLine'); var t=document.getElementById('codeLines');\
+  var btn=document.getElementById('codeBtn');\
+  var both=[document.getElementById('amtNow'),document.getElementById('amtLine')];\
+  if(COUPON){{\
+    TOTAL_LABEL=COUPON.total_label;\
+    both.forEach(function(e){{ if(e) e.textContent=TOTAL_LABEL; }});\
+    d.style.display='block'; d.innerHTML='<span>Discount ('+hf(COUPON.code)+')</span> &nbsp; <span>'+hf(COUPON.discount_label)+'</span>';\
+    t.style.display='block'; t.innerHTML='Subtotal '+hf(COUPON.list_label)+' &middot; '+hf(COUPON.label)+' &middot; <strong>Total '+hf(COUPON.total_label)+'</strong>';\
+    btn.textContent='Remove';\
+  }} else {{\
+    TOTAL_LABEL=LIST_LABEL;\
+    both.forEach(function(e){{ if(e) e.textContent=TOTAL_LABEL; }});\
+    d.style.display='none'; d.innerHTML=''; t.style.display='none'; t.innerHTML='';\
+    btn.textContent='Apply';\
+  }}\
+  document.getElementById('payBtn').textContent=(step<STEPS)?'Continue':('Pay '+TOTAL_LABEL);\
+}}\
+function applyCode(){{\
+  var err=document.getElementById('err'); var msg=document.getElementById('codeMsg');\
+  if(COUPON){{ COUPON=null; draft.coupon_code=''; save(); msg.style.display='none'; paintCoupon(); return; }}\
+  var code=val('f_code');\
+  if(!code){{ msg.style.display='block'; msg.textContent='Enter a discount code first.'; return; }}\
+  msg.style.display='none'; err.textContent='';\
+  var btn=document.getElementById('codeBtn'); btn.disabled=true;\
+  fetch('/api/public/pay-links/'+LINK_CODE+'/coupon',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{code:code,email:(draft.email||'')}})}})\
+   .then(function(r){{ return r.json().then(function(j){{ return {{ok:r.ok,j:j}}; }}); }})\
+   .then(function(x){{\
+     btn.disabled=false;\
+     if(!x.ok){{ COUPON=null; draft.coupon_code=''; save(); paintCoupon(); msg.style.display='block'; msg.textContent=(x.j.error||x.j.message||'That code cannot be used.'); return; }}\
+     COUPON=x.j.coupon; draft.coupon_code=COUPON.code; save();\
+     document.getElementById('f_code').value=COUPON.code; msg.style.display='none'; paintCoupon();\
+   }})\
+   .catch(function(){{ btn.disabled=false; err.textContent='Network problem — please try again.'; }});\
+}}\
 function fieldsFor(s){{\
   var html='';\
   if(s===1){{\
@@ -940,7 +1115,7 @@ function render(){{\
   target.innerHTML=(step===1?fieldsFor(1):(STEPS===3&&step===2?fieldsFor(2):fieldsFor(1)));\
   if(STEPS===2 && step===2 && ADDRESS_MODE!=='off'){{ target.innerHTML=fieldsFor(1)+addressFields(''); }}\
   document.getElementById('backBtn').style.display=step>1?'block':'none';\
-  document.getElementById('payBtn').textContent=(step<STEPS)?'Continue':'Pay {amount_js}';\
+  paintCoupon();\
   document.getElementById('err').textContent='';\
 }}\
 function backStep(){{ collect(); if(step>1){{ step--; render(); }} }}\
@@ -953,13 +1128,14 @@ function submitStep(){{\
     name:draft.name||'', email:draft.email||'', phone:draft.phone||'',\
     address_line1:draft.address_line1||'', address_line2:draft.address_line2||'',\
     city:draft.city||'', state:draft.state||'', postal_code:draft.postal_code||'',\
-    country:draft.country||'', step:step\
+    country:draft.country||'', step:step, coupon_code:(COUPON?COUPON.code:(draft.coupon_code||''))\
   }})}}).then(function(r){{ return r.json().then(function(j){{ return {{ok:r.ok,j:j}}; }}); }}).then(function(x){{\
     if(!x.ok){{ err.textContent=(x.j.error||x.j.message||'The checkout could not be started.'); btn.disabled=false; return; }}\
     window.location=x.j.redirect_url;\
   }}).catch(function(){{ err.textContent='Network problem — please try again.'; btn.disabled=false; }});\
 }}\
 render();\
+if(draft.coupon_code){{ var fc=document.getElementById('f_code'); if(fc){{ fc.value=draft.coupon_code; applyCode(); }} }}\
 </script></body></html>",
         label = esc(&link.label),
         biz = esc(business),
@@ -969,7 +1145,7 @@ render();\
         code_json = json!(link.code),
         steps = steps,
         address_json = json!(address_mode),
-        amount_js = esc(&amount_label.replace('"', "")),
+        amount_json = json!(amount_label),
     )
 }
 

@@ -470,6 +470,10 @@ pub struct LinkBuyer {
     /// What step the buyer pressed Pay on (recorded for support; the server validates the fields).
     #[serde(default)]
     pub step: Option<i16>,
+    /// The discount code the buyer typed on the checkout. Only the CODE travels: the server
+    /// looks it up, prices it and writes the discount (the browser never sends an amount).
+    #[serde(default)]
+    pub coupon_code: Option<String>,
 }
 
 fn non_empty(v: &Option<String>) -> Option<String> {
@@ -678,6 +682,15 @@ pub async fn start_link_checkout(
         .await
         .map_err(AppError::Database)?;
 
+    // The code the buyer typed, in its stored form. A press without a code and a press with one
+    // must never share a pending hosted page, so the reuse lookup matches on the code too.
+    let want_coupon: Option<String> = buyer
+        .coupon_code
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_uppercase());
+
     // A pending capture for this link and buyer inside the reuse window: same hosted page.
     let pending: Option<(Uuid, String, Uuid)> = sqlx::query_as(
         "SELECT p.id, p.hosted_url, i.id FROM invoice_payments p
@@ -685,12 +698,14 @@ pub async fn start_link_checkout(
           WHERE i.tenant_id = $1 AND i.payment_link_id = $2 AND i.contact_id = $3
             AND p.status = 'pending' AND p.hosted_url IS NOT NULL
             AND p.created_at > now() - make_interval(mins => $4)
+            AND i.coupon_code IS NOT DISTINCT FROM $5
           ORDER BY p.created_at DESC LIMIT 1",
     )
     .bind(link.tenant_id)
     .bind(link.id)
     .bind(contact_id)
     .bind(service::PENDING_REUSE_MINUTES as i32)
+    .bind(&want_coupon)
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::Database)?;
@@ -705,6 +720,31 @@ pub async fn start_link_checkout(
         });
     }
 
+    // The code is locked, checked and priced INSIDE this transaction: a second buyer racing the
+    // last use waits on this lock, then reads the new count and is refused before any money moves.
+    let coupon_use: Option<crate::invoices::coupons::LockedCoupon> = match want_coupon.as_deref() {
+        Some(raw) => {
+            let scope = crate::invoices::coupons::PriceScope::Link {
+                amount_cents: link.amount_cents,
+                currency: &link.currency,
+                product_id: link.product_id,
+            };
+            Some(
+                crate::invoices::coupons::lock_and_price(
+                    &mut tx,
+                    link.tenant_id,
+                    raw,
+                    scope,
+                    Some(&email),
+                    None,
+                )
+                .await?,
+            )
+        }
+        None => None,
+    };
+    let discount_cents = coupon_use.as_ref().map(|u| u.discount_cents).unwrap_or(0);
+    let total_cents = (link.amount_cents - discount_cents).max(0);
     let number = service::next_invoice_number(&mut tx, link.tenant_id)
         .await
         .map_err(AppError::Database)?;
@@ -712,9 +752,9 @@ pub async fn start_link_checkout(
     let invoice: InvoiceRow = sqlx::query_as(
         "INSERT INTO invoices
             (id, tenant_id, contact_id, payment_link_id, invoice_number, status, source, currency,
-             subtotal_cents, tax_cents, total_cents, deposit_cents, public_code, due_date,
-             sent_at)
-         VALUES ($1,$2,$3,$4,$5,'sent','payment_link',$6,$7,0,$7,0,$8,CURRENT_DATE,NOW())
+             discount_cents, subtotal_cents, tax_cents, total_cents, deposit_cents, coupon_id,
+             coupon_code, public_code, due_date, sent_at)
+         VALUES ($1,$2,$3,$4,$5,'sent','payment_link',$6,$7,$8,0,$9,0,$10,$11,$12,CURRENT_DATE,NOW())
          RETURNING *",
     )
     .bind(Uuid::new_v4())
@@ -723,7 +763,11 @@ pub async fn start_link_checkout(
     .bind(link.id)
     .bind(&number)
     .bind(&link.currency)
+    .bind(discount_cents)
     .bind(link.amount_cents)
+    .bind(total_cents)
+    .bind(coupon_use.as_ref().map(|u| u.coupon.id))
+    .bind(coupon_use.as_ref().map(|u| u.coupon.code.clone()))
     .bind(&code)
     .fetch_one(&mut *tx)
     .await
@@ -752,12 +796,56 @@ pub async fn start_link_checkout(
     .bind(json!({ "payment_link_id": link.id, "checkout_steps": link.checkout_steps }))
     .execute(&mut *tx)
     .await;
+    if let Some(locked) = &coupon_use {
+        crate::invoices::coupons::spend(
+            &mut tx,
+            link.tenant_id,
+            locked,
+            invoice.id,
+            Some(contact_id),
+            &email,
+            total_cents,
+        )
+        .await?;
+        let _ = sqlx::query(
+            "INSERT INTO invoice_events (tenant_id, invoice_id, kind, message, detail)
+             VALUES ($1,$2,'note',$3,$4)",
+        )
+        .bind(link.tenant_id)
+        .bind(invoice.id)
+        .bind(format!(
+            "Discount code {} applied — {} off ({} before, {} to pay)",
+            locked.coupon.code,
+            service::money(locked.discount_cents, &link.currency),
+            service::money(link.amount_cents, &link.currency),
+            service::money(total_cents, &link.currency)
+        ))
+        .bind(json!({
+            "coupon_id": locked.coupon.id,
+            "code": locked.coupon.code,
+            "discount_cents": locked.discount_cents,
+            "pre_discount_cents": link.amount_cents,
+            "total_cents": total_cents
+        }))
+        .execute(&mut *tx)
+        .await;
+    }
     tx.commit().await.map_err(AppError::Database)?;
+
+    if let Some(locked) = &coupon_use {
+        crate::invoices::coupons::fire_coupon_applied(
+            &state.db,
+            link.tenant_id,
+            contact_id,
+            &locked.coupon,
+        )
+        .await;
+    }
 
     // The same ONE connector an invoice page uses. A double press that slipped past the reuse
     // query is still guarded by the one-pending-charge index inside start_charge.
     let started =
-        crate::invoices::payments::start_charge(state, link.tenant_id, &invoice, link.amount_cents)
+        crate::invoices::payments::start_charge(state, link.tenant_id, &invoice, total_cents)
             .await?;
     Ok(LinkCheckout {
         invoice,

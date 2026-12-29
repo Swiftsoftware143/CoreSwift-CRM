@@ -16,6 +16,12 @@
 //!   * **Record a payment** — cash, cheque or other, with the same money step as a card payment.
 //!   * **Triggers** — InvoiceSent, InvoicePaid, InvoicePartlyPaid and InvoiceOverdue (after the
 //!     chosen number of days past the due date).
+//!   * **Discount codes** — `coupons.rs`: one code book per workspace (percent or amount off, an
+//!     optional product, a total use limit, a per-buyer limit, an expiry and an on/off switch),
+//!     applied on the payment link's checkout (the buyer types it and the price changes BEFORE
+//!     paying) and on an invoice (the operator types it on the draft). The use counter is spent
+//!     under the code's row lock, so a usage limit is atomic; a full refund gives the use back.
+//!     Triggers: CouponApplied and CouponRedeemed.
 //!   * **Payment links** — `links.rs`: a shareable checkout link (product or custom label + amount),
 //!     one/two/three step checkout, optional/required address collection, expiry, use limit and its
 //!     own attribution. A paid link creates the contact (when absent), the invoice, the payment and
@@ -26,6 +32,7 @@
 //! middleware. The customer doors are [`public_router`] and [`pay_links_public_router`] plus the
 //! branded HTML pages at `/i/:code` and `/buy/:code`.
 
+pub mod coupons;
 pub mod handlers;
 pub mod links;
 pub mod payments;
@@ -83,5 +90,6 @@ pub fn public_router() -> Router<AppState> {
 pub fn pay_links_public_router() -> Router<AppState> {
     Router::new()
         .route("/:code", routing::get(handlers::public_link))
+        .route("/:code/coupon", routing::post(handlers::public_link_coupon))
         .route("/:code/start", routing::post(handlers::public_link_start))
 }

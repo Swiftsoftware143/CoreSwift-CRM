@@ -54,7 +54,11 @@ const RULE_TRIGGERS = [
   ['InvoiceSent', 'Invoice sent'],
   ['InvoicePaid', 'Invoice paid'],
   ['InvoicePartlyPaid', 'Invoice partly paid'],
-  ['InvoiceOverdue', 'Invoice overdue after N days']
+  ['InvoiceOverdue', 'Invoice overdue after N days'],
+  // kanban t_c90937c7 (Card 6B DISCOUNT CODES): the code was applied on a checkout or invoice,
+  // and the code was redeemed (the invoice holding it was paid in full).
+  ['CouponApplied', 'Discount code applied'],
+  ['CouponRedeemed', 'Discount code redeemed']
 ];
 const RULE_ACTIONS = [
   ['send_email', 'Send an email template'],
