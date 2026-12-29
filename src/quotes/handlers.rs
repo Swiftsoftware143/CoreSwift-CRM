@@ -260,10 +260,10 @@ pub async fn list_quotes(
                 q.public_code, q.subtotal_cents, q.discount_cents, q.total_cents, q.tax_rate_bp,
                 q.expires_at, q.created_at, q.sent_at, q.viewed_at, q.accepted_at,
                 q.root_id,
-                NULLIF(trim(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')), ''),
-                ct.email, o.name,
-                NULLIF(trim(COALESCE(q.notes, '')), ''),
-                NULLIF(trim(COALESCE(q.terms, '')), '')
+                NULLIF(trim(COALESCE(ct.first_name, '') || ' ' || COALESCE(ct.last_name, '')), '') AS customer_name,
+                ct.email AS customer_email, o.name AS deal_name,
+                NULLIF(trim(COALESCE(q.notes, '')), '') AS notes,
+                NULLIF(trim(COALESCE(q.terms, '')), '') AS terms
            FROM quotes q
            JOIN contacts ct ON ct.id = q.contact_id AND ct.tenant_id = q.tenant_id
            LEFT JOIN opportunities o ON o.id = q.deal_id AND o.tenant_id = q.tenant_id
