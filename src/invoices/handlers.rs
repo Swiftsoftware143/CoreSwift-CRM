@@ -265,6 +265,14 @@ pub async fn record_payment(
     Path(id): Path<Uuid>,
     Json(input): Json<ManualPaymentInput>,
 ) -> ApiResult<impl IntoResponse> {
+    // Fleet rule 4.14 — NO MACHINE CREDENTIAL TOUCHES MONEY (David, 2026-12-11): recording a
+    // payment is a person's act. A durable API key (role `workspace` or `read_only`) is refused
+    // here in the fleet's one sentence.
+    if matches!(c.role.as_str(), "workspace" | "read_only") {
+        return Err(AppError::ForbiddenReason(
+            crate::api_proxy::FINANCE_REFUSAL.to_string(),
+        ));
+    }
     let t = tenant(&c)?;
     let name = actor_name(&s.db, actor(&c)).await;
     let (inv, _payment) =
@@ -282,6 +290,12 @@ pub async fn refund_payment(
     Path(id): Path<Uuid>,
     Json(input): Json<RefundInput>,
 ) -> ApiResult<impl IntoResponse> {
+    // Fleet rule 4.14: a refund moves money — a signed-in person does it, never a durable key.
+    if matches!(c.role.as_str(), "workspace" | "read_only") {
+        return Err(AppError::ForbiddenReason(
+            crate::api_proxy::FINANCE_REFUSAL.to_string(),
+        ));
+    }
     let t = tenant(&c)?;
     let name = actor_name(&s.db, actor(&c)).await;
     let inv = payments::refund_payment(&s, t, actor(&c), name.as_deref(), id, input).await?;

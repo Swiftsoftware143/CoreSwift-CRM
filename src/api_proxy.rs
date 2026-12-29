@@ -93,6 +93,14 @@ pub fn finance_refused(path: &str) -> bool {
     if clean == "billing/plans" || clean.starts_with("billing/plans/") {
         return false;
     }
+    // INVOICES (kanban t_b921e0e6, Card 6): rule 4.14 still closes every invoice arm that RECORDS
+    // or MOVES money to a durable key — recording a payment, a refund. Setting an invoice up is
+    // the same class as configuring a plan (which this door has always allowed): reading it,
+    // drafting it, sending it, voiding an unpaid one and issuing a checkout link move no money,
+    // and the card's MCP door needs them. The signed-in console keeps every arm.
+    if clean == "invoices" || clean.starts_with("invoices/") {
+        return invoice_arm_moves_money(clean);
+    }
     if FINANCE_PREFIXES
         .iter()
         .any(|p| clean == *p || (clean.starts_with(p) && clean[p.len()..].starts_with('/')))
@@ -103,6 +111,21 @@ pub fn finance_refused(path: &str) -> bool {
         .split('/')
         .filter(|s| !s.is_empty())
         .any(|seg| FINANCE_SEGMENTS.contains(&seg))
+}
+
+/// Which invoice arm a durable key may NOT call: the two that record money.
+fn invoice_arm_moves_money(clean: &str) -> bool {
+    let rest = clean.trim_start_matches("invoices").trim_matches('/');
+    let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        // collection (list / create draft), from-quote, the checkout links and one invoice (read /
+        // edit a draft / delete a draft) are setup, not money.
+        [] | ["from-quote"] | ["payment-links", ..] | [_] => false,
+        // ...and so is sending one (it emails the pay link; nothing is charged).
+        [_, "send"] => false,
+        // /:id/payments, /:id/refund (and anything new that is not listed above) stay closed.
+        _ => true,
+    }
 }
 
 /// Calls the forwarding doors may not carry, as (method, path-pattern) pairs. `*` matches exactly one
@@ -404,7 +427,10 @@ mod money_route_tests {
             "admin/payouts",
             "admin/commissions",
             "payment-processors",
-            "invoices",
+            // Rule 4.14 still holds for the invoice arms that record money (Card 6 keeps the setup
+            // arms open — see `invoice_arm_moves_money`).
+            "invoices/6a1c3f/payments",
+            "invoices/6a1c3f/refund",
             "affiliate/links",
             "v1/billing/checkout/session",
             // NESTED money surfaces (2026-12-11): where the customer pays and the credential the
@@ -420,6 +446,11 @@ mod money_route_tests {
         for p in [
             "billing/plans",
             "billing/plans/registry",
+            // Card 6: invoice setup (read, draft, send, checkout link) is not moving money.
+            "invoices/6a1c3f",
+            "invoices/6a1c3f/send",
+            "invoices/payment-links",
+            "v1/invoices",
             "billing/plans/slug/professional",
             "billing/plans/6a1c3f",
             "contacts",
