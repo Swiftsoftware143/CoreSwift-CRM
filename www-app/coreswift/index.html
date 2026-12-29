@@ -18,7 +18,7 @@
 <meta name="twitter:title" content="CoreSwift CRM — Free Single Source of Truth for Your Ecosystem">
 <meta name="twitter:description" content="One CRM behind every SwiftSoftware app: leads, clients and activity in one place. Sign in to your CoreSwift CRM account.">
 <meta name="twitter:image" content="https://coreswiftcrm.com/assets/og-coreswift.png">
-<link rel="stylesheet" href="/assets/console.css?v=8ea46240c4d6">
+<link rel="stylesheet" href="/assets/console.css?v=cf0595fbcc">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="alternate icon" href="/favicon.ico"><link rel="apple-touch-icon" href="/favicon.svg"><script id="theme-boot">/* Day/night, applied before first paint (see themeApply below). */
 /* THE CHOICE CROSSES SUBDOMAINS (CEO correction, 2026-11-21): localStorage is per-ORIGIN, so a
    choice made in this console was invisible on booking./inbox. and vice versa. The shared value is a
@@ -91,11 +91,16 @@
       </button>
     </div>
   </aside>
+  <div id="navScrim" class="nav-scrim" onclick="csPhoneMenu(false)" aria-hidden="true"></div>
 
   <!-- MAIN -->
   <div class="main-wrap" id="mainWrap">
     <header class="header">
       <div class="header-left">
+        <!-- PHONE MENU (David, 2026-12-29): on a phone the sidebar was a 60px icon rail, so the
+             collapsible groups could not be read or opened. This button opens the real menu over
+             the page; hidden on a desktop, where the sidebar is always there. -->
+        <button class="btn btn-ghost btn-sm" id="menuToggle" onclick="csPhoneMenu()" title="Menu" aria-label="Open the menu" aria-controls="sidebar" aria-expanded="false">☰</button>
         <span class="header-title" id="pageTitle">Dashboard</span>
         <!-- Global DATA search (contacts, companies, deals). Distinct from #sidebarSearch, which
              filters the list of screens. Ctrl/Cmd+K focuses it; results open their own editor. -->
@@ -180,7 +185,7 @@
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
-<script src="/modules/core.min.js?v=f2d979579c"></script>
+<script src="/modules/core.min.js?v=9e152e6b49"></script>
 <script src="/modules/support-chat.min.js?v=5de295b461"></script>
 <script src="/modules/feedback.min.js?v=7df9f09d5d"></script>
 <script src="/modules/billing.min.js?v=080acf8a27"></script>

@@ -1137,6 +1137,20 @@ document.addEventListener('keydown', function (e) {
   box.select();
 });
 
+// THE PHONE MENU (David, 2026-12-29): on a phone the sidebar is off-canvas — this opens it over the
+// page with every group and label readable, and closes it again when a screen is chosen or the
+// scrim is tapped. A no-op on a desktop, where the sidebar never moves.
+function csPhoneMenu(open) {
+  const sb = document.getElementById('sidebar');
+  const sc = document.getElementById('navScrim');
+  const btn = document.getElementById('menuToggle');
+  if (!sb) return;
+  const on = (open === undefined) ? !sb.classList.contains('phone-open') : !!open;
+  sb.classList.toggle('phone-open', on);
+  if (sc) sc.classList.toggle('show', on);
+  if (btn) btn.setAttribute('aria-expanded', on ? 'true' : 'false');
+}
+
 function toggleGroup(gid) {
   const items = document.getElementById(gid);
   const btn = document.querySelector(`[data-group="${gid}"]`);
@@ -1178,6 +1192,7 @@ function switchTab(tabId) {
   document.querySelectorAll('.nav-item[data-tab]').forEach(el => {
     el.classList.toggle('active', el.dataset.tab === tabId);
   });
+  if (window.innerWidth <= 768 && typeof csPhoneMenu === 'function') csPhoneMenu(false);
   renderTab(tabId);
   // Keep the address bar on the screen that is open, so a reload and a copied link both come back
   // HERE. replaceState, not pushState: a screen switch is not a new history entry, so Back keeps its

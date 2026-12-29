@@ -429,3 +429,28 @@ tr:hover td{background:var(--bg-hover)}
     html[data-theme="dark"] .bk-form label{color:var(--text-secondary)}
     html[data-theme="dark"] .bk-form input,
     html[data-theme="dark"] .bk-form select{background:var(--bg-secondary);border-color:var(--border);color:var(--text-primary)}
+
+/* ===== PHONE MENU DRAWER (David, 2026-12-29) =====
+   The phone rules above leave a 60px icon rail with every label hidden, which was fine when the
+   sidebar was a flat list of icons and is NOT fine now that it is eight collapsible groups: the
+   group names cannot be read and the screens inside a closed group cannot be reached (measured at
+   390x844: sidebar width 60, .nav-text display:none, group items unreachable). A phone now gets the
+   real menu — the ☰ button in the header slides the full sidebar over the page with labels and
+   groups, tapping a screen or the scrim closes it, and the content gets the full 390px instead of
+   330px. This block is deliberately last in the file so its !important rules win over the phone
+   shell block above, which they equal in specificity. Desktop is untouched: #menuToggle is hidden
+   at every width above 768px. */
+#menuToggle{display:none}
+.nav-scrim{display:none}
+@media(max-width:768px){
+  #menuToggle{display:inline-flex;align-items:center;justify-content:center;flex:none;font-size:1.05rem}
+  .main-wrap,.main-wrap.expanded{margin-left:0!important}
+  .sidebar{width:var(--sidebar-w)!important;transform:translateX(-105%);transition:transform .18s ease;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+  .sidebar.phone-open{transform:translateX(0)}
+  .sidebar .nav-text,.sidebar .nav-arrow,.sidebar .sidebar-brand-text{display:inline!important}
+  .sidebar .nav-item{justify-content:flex-start;padding:8px 12px}
+  .sidebar .nav-icon{margin-right:8px;font-size:1rem}
+  .sidebar .nav-group-items .nav-item{padding-left:26px}
+  .sidebar-nav{overflow-y:auto}
+  .nav-scrim.show{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:99}
+}
