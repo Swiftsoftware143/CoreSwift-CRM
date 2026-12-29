@@ -1748,9 +1748,15 @@ pub async fn public_ad_upload(
     }
 
     if saved == 0 && words.trim().is_empty() && !design {
-        return Err(BookingError::invalid(
-            "add a file or some words, or ask us to design it".to_string(),
-        ));
+        // SAY WHAT WAS WRONG WITH THE FILE, in the sponsor's own words. A refused upload that only
+        // answers "add a file" reads like the form ignored them; the reason it was refused is the
+        // one thing they need (card 19: "tell the sponsor if a file can't be opened").
+        let why = if refused.is_empty() {
+            "add a file or some words, or ask us to design it".to_string()
+        } else {
+            refused.join("; ")
+        };
+        return Err(BookingError::invalid(why));
     }
     if saved > 0 && !permission {
         return Err(BookingError::invalid(
