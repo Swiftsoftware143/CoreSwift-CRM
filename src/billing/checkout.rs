@@ -262,6 +262,7 @@ pub async fn create_session(
             reference,
             reference_kind: "plan",
             affiliate_id: None,
+            store_card: false,
             success_url,
             cancel_url,
         },
@@ -686,7 +687,8 @@ pub async fn nmi_return(State(s): State<AppState>, Query(q): Query<ReturnQuery>)
     };
 
     match adapters::complete_nmi(&slot, &token, amount_cents, &reference.to_string()).await {
-        Ok(txn) => {
+        Ok(sale) => {
+            let txn = sale.txn_id;
             let _ = sqlx::query(
                 "UPDATE plan_checkout_sessions SET provider_transaction_id = $2 \
                   WHERE id = $1 AND provider_transaction_id IS NULL",

@@ -5,6 +5,7 @@ use crate::auth::models::Claims;
 use crate::errors::{ApiResult, AppError};
 use crate::invoices::coupons::{self, CouponInput};
 use crate::invoices::links::{self, LinkBuyer, LinkInput, LinkRow};
+use crate::invoices::offers::{self, OfferInput, OfferRefundInput};
 use crate::invoices::payments::{self, ManualPaymentInput, RefundInput};
 use crate::invoices::service::{self, InvoiceInput, InvoiceRow};
 use crate::AppState;
@@ -440,6 +441,104 @@ pub async fn delete_coupon(
     Ok(Json(json!({ "deleted": true })))
 }
 
+// ── Order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C) ──────────────────────────────
+
+/// `GET /api/invoices/offers` — this account's checkout offers.
+pub async fn list_offers(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let rows = offers::list_offers(&s.db, t).await?;
+    Ok(Json(json!({ "offers": rows, "count": rows.len() })))
+}
+
+/// `POST /api/invoices/offers` — a new order bump or one-click upsell on a payment link.
+pub async fn create_offer(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(input): Json<OfferInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = offers::create_offer(&s.db, t, actor(&c), input).await?;
+    let v = offers::offer_json_detail(&s.db, &row).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "offer": v }))))
+}
+
+/// `GET /api/invoices/offers/:id`
+pub async fn get_offer(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = offers::get_offer(&s.db, t, id).await?;
+    let v = offers::offer_json_detail(&s.db, &row).await?;
+    Ok(Json(json!({ "offer": v })))
+}
+
+/// `PUT /api/invoices/offers/:id` — edit an offer's copy, price or switch.
+pub async fn update_offer(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<OfferInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = offers::update_offer(&s.db, t, id, input).await?;
+    let v = offers::offer_json_detail(&s.db, &row).await?;
+    Ok(Json(json!({ "offer": v })))
+}
+
+/// `DELETE /api/invoices/offers/:id` — an offer never shown to a buyer only.
+pub async fn delete_offer(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    offers::delete_offer(&s.db, t, id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+/// `POST /api/invoices/:id/offers/:offer_id/refund` — refund an accepted bump on its own (its own
+/// money back through the same payment's processor refund; the original purchase is untouched).
+pub async fn refund_offer(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path((id, offer_id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<OfferRefundInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let who = actor_name(&s.db, actor(&c)).await;
+    let out = offers::refund_offer(&s, t, who.as_deref(), id, offer_id, input).await?;
+    Ok(Json(out))
+}
+
+/// `POST /api/public/invoices/:code/upsell/:offer_id/accept` — the buyer takes the one-click offer.
+pub async fn public_upsell_accept(
+    State(s): State<AppState>,
+    Path((code, offer_id)): Path<(String, Uuid)>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    if let Some(msg) = payments::refuses_card_fields(&body) {
+        return Err(AppError::Validation(msg));
+    }
+    Ok(Json(offers::accept_upsell(&s, &code, offer_id).await?))
+}
+
+/// `POST /api/public/invoices/:code/upsell/:offer_id/decline` — the buyer says no.
+pub async fn public_upsell_decline(
+    State(s): State<AppState>,
+    Path((code, offer_id)): Path<(String, Uuid)>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    if let Some(msg) = payments::refuses_card_fields(&body) {
+        return Err(AppError::Validation(msg));
+    }
+    Ok(Json(offers::decline_upsell(&s, &code, offer_id).await?))
+}
+
 // ── The customer's invoice door ─────────────────────────────────────────────────────────────────
 
 fn public_invoice_json(
@@ -592,6 +691,8 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
     };
     let (customer, _) = contact_of(&s.db, inv.tenant_id, inv.contact_id).await;
     let (business, primary, logo) = branding_of(&s.db, inv.tenant_id).await;
+    let upsells = crate::invoices::offers::upsells_for_invoice(&s.db, &inv).await;
+    let upsell_box = upsell_box_html(&upsells, &code, &inv.currency);
     Html(invoice_page_html(
         &inv,
         &items,
@@ -600,8 +701,90 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
         &primary,
         logo.as_deref(),
         &code,
+        &upsell_box,
     ))
     .into_response()
+}
+
+/// The follow-up offers on a PAID invoice page (kanban t_2cfbb71f, Card 6C): a one-click button
+/// when the processor kept the card, a normal pay page otherwise. Declining never changes the
+/// paid order — the receipt and the delivery stand.
+fn upsell_box_html(views: &[crate::invoices::offers::UpsellView], code: &str, cur: &str) -> String {
+    let mut out = String::new();
+    for v in views {
+        let o = &v.offer;
+        let price = service::money(o.price_cents, cur);
+        let desc = o
+            .description
+            .as_deref()
+            .filter(|d| !d.trim().is_empty())
+            .map(|d| format!("<div class=\"sub\">{}</div>", esc(d)))
+            .unwrap_or_default();
+        let (btn, fine) = if v.mode == "one_click" {
+            (
+                format!(
+                    "<button class=\"btn\" id=\"offerBtn-{}\" onclick=\"acceptOffer('{}', this)\">{} — {}</button>",
+                    o.id,
+                    o.id,
+                    esc(o.button_label.as_deref().unwrap_or(crate::invoices::offers::DEFAULT_BUTTON_LABEL)),
+                    esc(&price)
+                ),
+                "One click — charged to the card you just used. Declining changes nothing about your order.",
+            )
+        } else {
+            (
+                format!(
+                    "<button class=\"btn\" id=\"offerBtn-{}\" onclick=\"acceptOffer('{}', this)\">Add it — {}</button>",
+                    o.id,
+                    o.id,
+                    esc(&price)
+                ),
+                "This opens a normal secure payment page for the offer. Declining changes nothing about your order.",
+            )
+        };
+        out.push_str(&format!(
+            "<div class=\"card offer\" id=\"offer-{id}\">\
+<div class=\"state ok\" style=\"margin-bottom:10px\"><strong>One more thing — add this to your order</strong></div>\
+<h2>{title}</h2>{desc}<div class=\"offerprice\">+{price}</div>\
+{btn}<button class=\"btn secondary\" onclick=\"declineOffer('{id}', this)\">{no}</button>\
+<div class=\"err\" id=\"offerErr-{id}\"></div><div class=\"fine\">{fine}</div></div>",
+            id = o.id,
+            title = esc(&o.title),
+            desc = desc,
+            price = esc(&price),
+            btn = btn,
+            no = esc(o.decline_label.as_deref().unwrap_or(crate::invoices::offers::DEFAULT_DECLINE_LABEL)),
+            fine = fine,
+        ));
+    }
+    if out.is_empty() {
+        return out;
+    }
+    // One small script for both buttons; the invoice's own code travels in the path.
+    let code_js = json!(code);
+    out.push_str(&format!(
+        "<script>\
+async function offerCall(kind, id, btn){{\
+  var err=document.getElementById('offerErr-'+id); if(err) err.textContent='';\
+  if(btn) btn.disabled=true;\
+  try{{\
+    var r=await fetch('/api/public/invoices/'+{code}+'/upsell/'+id+'/'+kind,{{method:'POST',headers:{{'Content-Type':'application/json'}},body:'{{}}'}});\
+    var j=await r.json();\
+    if(!r.ok){{ throw new Error(j.error||j.message||'That offer could not be handled.'); }}\
+    if(j.pay_url){{ window.location=j.pay_url; return; }}\
+    var box=document.getElementById('offer-'+id);\
+    if(box){{\
+      if(kind==='accept'){{ box.innerHTML='<div class=\"state ok\"><strong>Added — thank you.</strong> '+(j.already?'This offer was already on your order.':'It was charged to the card you used.')+'</div>'; }}\
+      else {{ box.innerHTML='<div class=\"state void\"><strong>No thanks — nothing was added.</strong> Your order is complete.</div>'; }}\
+    }}\
+  }}catch(e){{ if(err) err.textContent=e.message; if(btn) btn.disabled=false; }}\
+}}\
+function acceptOffer(id, btn){{ offerCall('accept', id, btn); }}\
+function declineOffer(id, btn){{ offerCall('decline', id, btn); }}\
+</script>",
+        code = code_js,
+    ));
+    out
 }
 
 fn invoice_page_html(
@@ -612,6 +795,7 @@ fn invoice_page_html(
     primary: &str,
     logo: Option<&str>,
     code: &str,
+    upsell_box: &str,
 ) -> String {
     let balance = service::balance_cents(inv);
     let due_now = service::amount_due_now(inv);
@@ -789,7 +973,8 @@ tr:last-child td{{border-bottom:none}}.num{{text-align:right;white-space:nowrap}
 .btn{{display:inline-block;border:none;border-radius:10px;background:{primary};color:#fff;font-size:16px;font-weight:600;padding:13px 22px;cursor:pointer;margin:4px 6px 4px 0}}\
 .btn.secondary{{background:#fff;color:{primary};border:1px solid {primary}}}.btn:disabled{{opacity:.6;cursor:default}}\
 .fine{{color:#6b7280;font-size:12px;margin-top:8px}}.err{{color:#b91c1c;font-size:13px;margin-top:8px;white-space:pre-line}}\
-.note{{white-space:normal;font-size:13px;color:#374151;margin-top:8px}}.small{{font-size:12px;color:#6b7280}}\
+|.note{{white-space:normal;font-size:13px;color:#374151;margin-top:8px}}.small{{font-size:12px;color:#6b7280}}\
+|.offerprice{{font-weight:700;font-size:18px;margin:8px 0 4px}}\
 </style></head><body><div class=\"wrap\">\
 <div class=\"top\">{logo}<div><h1>Invoice {num}</h1><div class=\"sub\">from {biz}</div></div></div>\
 {state_box}\
@@ -801,6 +986,7 @@ tr:last-child td{{border-bottom:none}}.num{{text-align:right;white-space:nowrap}
 <tr><td class=\"big\">{balLabel}</td><td class=\"num big\">{balance}</td></tr></table>\
 {notes}{terms}</div>\
 {pay_box}\
+{upsell_box}\
 </div>\
 <script>\
 async function payInvoice(amount, btn){{\
@@ -831,6 +1017,7 @@ async function payInvoice(amount, btn){{\
         notes = notes,
         terms = terms,
         pay_box = pay_box,
+        upsell_box = upsell_box,
         code = esc(code),
         primary = esc(primary),
     )
@@ -943,10 +1130,31 @@ pub async fn public_link_page(State(s): State<AppState>, Path(code): Path<String
         }
     };
     let (business, primary, logo) = branding_of(&s.db, link.tenant_id).await;
-    Html(link_page_html(&link, &business, &primary, logo.as_deref())).into_response()
+    let bumps = crate::invoices::offers::active_offers_for_link(
+        &s.db,
+        link.tenant_id,
+        link.id,
+        crate::invoices::offers::KIND_BUMP,
+    )
+    .await
+    .unwrap_or_default();
+    Html(link_page_html(
+        &link,
+        &business,
+        &primary,
+        logo.as_deref(),
+        &bumps,
+    ))
+    .into_response()
 }
 
-fn link_page_html(link: &LinkRow, business: &str, primary: &str, logo: Option<&str>) -> String {
+fn link_page_html(
+    link: &LinkRow,
+    business: &str,
+    primary: &str,
+    logo: Option<&str>,
+    bumps: &[crate::invoices::offers::OfferRow],
+) -> String {
     let (state, closed) = links::link_state(link);
     let logo_html = match logo {
         Some(u) if u.starts_with("http://") || u.starts_with("https://") || u.starts_with('/') => {
@@ -974,6 +1182,35 @@ img.logo{{max-height:44px;max-width:180px;margin-bottom:14px}}h1{{font-size:19px
         );
     }
     let amount_label = service::money(link.amount_cents, &link.currency);
+    // The tick-boxes: each active bump offer of this link, priced by the server.
+    let bumps_html: String = bumps
+        .iter()
+        .map(|b| {
+            format!(
+                "<label class=\"bump\"><input type=\"checkbox\" class=\"bumpCb\" value=\"{}\" \
+data-cents=\"{}\" onchange=\"paintTotals()\"><span class=\"bumptxt\"><strong>{}</strong> \
+<span class=\"bumpprice\">+{}</span>{}</span></label>",
+                esc(&b.id.to_string()),
+                b.price_cents,
+                esc(&b.title),
+                esc(&service::money(b.price_cents, &link.currency)),
+                b.description
+                    .as_deref()
+                    .filter(|d| !d.trim().is_empty())
+                    .map(|d| format!("<br><span class=\"bumpdesc\">{}</span>", esc(d)))
+                    .unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    let bump_card = if bumps.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "<div class=\"card\"><div class=\"amountline\" style=\"margin-top:0\"><strong>Add to \
+             your order</strong></div>{bumps_html}</div>"
+        )
+    };
     let steps = link.checkout_steps;
     let address_mode = &link.address_mode;
     let desc = link
@@ -1003,6 +1240,11 @@ input{{width:100%;padding:11px 12px;border:1px solid #d1d5db;border-radius:9px;f
 .btn.secondary{{background:#fff;color:#374151;border:1px solid #d1d5db}}\
 .btn:disabled{{opacity:.6}}.err{{color:#b91c1c;font-size:13px;margin-top:10px;white-space:pre-line}}\
 .fine{{color:#6b7280;font-size:12px;margin-top:10px}}.amountline{{font-size:14px;color:#374151;margin-top:6px}}\
+.bump{{display:flex;gap:10px;align-items:flex-start;border:1px solid #d1d5db;border-radius:10px;padding:10px;margin-top:10px;cursor:pointer;font-weight:400}}\
+.bump input{{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0}}\
+.bumpprice{{font-weight:700}}.bumpdesc{{color:#6b7280;font-size:12px;font-weight:400}}\
+.offerbtn{{display:inline-block;border:none;border-radius:10px;background:{primary};color:#fff;font-size:15px;font-weight:600;padding:12px 18px;cursor:pointer}}\
+.offerbtn.no{{background:#fff;color:#374151;border:1px solid #d1d5db;margin-left:8px}}\
 </style></head><body><div class=\"wrap\">\
 <div class=\"top\">{logo}<div><h1>{label}</h1><div class=\"desc\">{biz}</div></div></div>\
 <div class=\"card\"><div class=\"amountline\">Amount due</div><div class=\"price\" id=\"amtNow\">{amount}</div>{desc}</div>\
@@ -1013,11 +1255,12 @@ input{{width:100%;padding:11px 12px;border:1px solid #d1d5db;border-radius:9px;f
 <div id=\"codeMsg\" class=\"fine\" style=\"display:none\"></div>\
 <div id=\"codeLines\" style=\"display:none;margin-top:8px;font-size:14px\"></div>\
 </div>\
-<div class=\"steps\" id=\"stepLine\"></div>\
+{bump_card}<div class=\"steps\" id=\"stepLine\"></div>\
 <div class=\"card\">\
 <div id=\"stepFields\"></div>\
 <div class=\"amountline\">Amount: <strong id=\"amtLine\">{amount}</strong></div>\
 <div class=\"amountline\" id=\"discLine\" style=\"display:none\"></div>\
+<div class=\"amountline\" id=\"bumpLine\" style=\"display:none\"></div>\
 <button class=\"btn secondary\" id=\"backBtn\" style=\"display:none\" onclick=\"backStep()\">Back</button>\
 <button class=\"btn\" id=\"payBtn\" onclick=\"submitStep()\">Continue</button>\
 <div class=\"fine\">Your card is entered on our payment processor's own secure page. This page never sees or stores a card number.</div>\
@@ -1034,26 +1277,36 @@ try{{ draft=JSON.parse(localStorage.getItem(KEY)||'{{}}')||{{}}; }}catch(e){{ dr
 function save(){{ try{{ localStorage.setItem(KEY, JSON.stringify(draft)); }}catch(e){{}} }}\
 function val(id){{ var el=document.getElementById(id); return el?el.value.trim():''; }}\
 var COUPON=null;\
+var LIST_CENTS={list_cents_json};\
 var LIST_LABEL={amount_json};\
 var TOTAL_LABEL=LIST_LABEL;\
+function money(c){{ return '$'+(c/100).toFixed(2); }}\
+function bumpIds(){{ var a=[]; document.querySelectorAll('.bumpCb:checked').forEach(function(b){{ a.push(b.value); }}); return a; }}\
+function bumpCents(){{ var t=0; document.querySelectorAll('.bumpCb:checked').forEach(function(b){{ t+=parseInt(b.getAttribute('data-cents')||'0',10); }}); return t; }}\
+function paintTotals(){{\
+  var lbl=money((COUPON?COUPON.total_cents:LIST_CENTS)+bumpCents());\
+  TOTAL_LABEL=lbl;\
+  var both=[document.getElementById('amtNow'),document.getElementById('amtLine')];\
+  both.forEach(function(e){{ if(e) e.textContent=lbl; }});\
+  var bl=document.getElementById('bumpLine');\
+  if(bl){{ if(bumpCents()>0){{ bl.style.display='block'; bl.textContent='Including added items: '+money(bumpCents()); }} else {{ bl.style.display='none'; bl.textContent=''; }} }}\
+  var cl=document.getElementById('codeLines');\
+  if(cl && COUPON){{ cl.innerHTML='Subtotal '+hf(COUPON.list_label)+' &middot; '+hf(COUPON.label)+' &middot; <strong>Total '+hf(lbl)+'</strong>'; }}\
+  document.getElementById('payBtn').textContent=(step<STEPS)?'Continue':('Pay '+lbl);\
+}}\
 function hf(v){{ return String(v||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }}\
 function paintCoupon(){{\
   var d=document.getElementById('discLine'); var t=document.getElementById('codeLines');\
   var btn=document.getElementById('codeBtn');\
-  var both=[document.getElementById('amtNow'),document.getElementById('amtLine')];\
   if(COUPON){{\
-    TOTAL_LABEL=COUPON.total_label;\
-    both.forEach(function(e){{ if(e) e.textContent=TOTAL_LABEL; }});\
     d.style.display='block'; d.innerHTML='<span>Discount ('+hf(COUPON.code)+')</span> &nbsp; <span>'+hf(COUPON.discount_label)+'</span>';\
-    t.style.display='block'; t.innerHTML='Subtotal '+hf(COUPON.list_label)+' &middot; '+hf(COUPON.label)+' &middot; <strong>Total '+hf(COUPON.total_label)+'</strong>';\
+    t.style.display='block';\
     btn.textContent='Remove';\
   }} else {{\
-    TOTAL_LABEL=LIST_LABEL;\
-    both.forEach(function(e){{ if(e) e.textContent=TOTAL_LABEL; }});\
     d.style.display='none'; d.innerHTML=''; t.style.display='none'; t.innerHTML='';\
     btn.textContent='Apply';\
   }}\
-  document.getElementById('payBtn').textContent=(step<STEPS)?'Continue':('Pay '+TOTAL_LABEL);\
+  paintTotals();\
 }}\
 function applyCode(){{\
   var err=document.getElementById('err'); var msg=document.getElementById('codeMsg');\
@@ -1128,7 +1381,8 @@ function submitStep(){{\
     name:draft.name||'', email:draft.email||'', phone:draft.phone||'',\
     address_line1:draft.address_line1||'', address_line2:draft.address_line2||'',\
     city:draft.city||'', state:draft.state||'', postal_code:draft.postal_code||'',\
-    country:draft.country||'', step:step, coupon_code:(COUPON?COUPON.code:(draft.coupon_code||''))\
+    country:draft.country||'', step:step, coupon_code:(COUPON?COUPON.code:(draft.coupon_code||'')),\
+    bump_ids:bumpIds()\
   }})}}).then(function(r){{ return r.json().then(function(j){{ return {{ok:r.ok,j:j}}; }}); }}).then(function(x){{\
     if(!x.ok){{ err.textContent=(x.j.error||x.j.message||'The checkout could not be started.'); btn.disabled=false; return; }}\
     window.location=x.j.redirect_url;\
@@ -1146,6 +1400,8 @@ if(draft.coupon_code){{ var fc=document.getElementById('f_code'); if(fc){{ fc.va
         steps = steps,
         address_json = json!(address_mode),
         amount_json = json!(amount_label),
+        list_cents_json = link.amount_cents,
+        bump_card = bump_card,
     )
 }
 

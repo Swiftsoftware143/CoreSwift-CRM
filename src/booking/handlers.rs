@@ -2057,6 +2057,7 @@ pub async fn public_deposit(
             reference: id,
             reference_kind: "booking",
             affiliate_id: None,
+            store_card: false,
             success_url: format!("{manage}?payment=success"),
             cancel_url: format!("{manage}?payment=cancelled"),
         },

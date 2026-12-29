@@ -474,6 +474,10 @@ pub struct LinkBuyer {
     /// looks it up, prices it and writes the discount (the browser never sends an amount).
     #[serde(default)]
     pub coupon_code: Option<String>,
+    /// The order bumps the buyer TICKED on the pay step. Only the offer ids travel: the server
+    /// checks each one belongs to this link and prices it from the offer row (kanban t_2cfbb71f).
+    #[serde(default)]
+    pub bump_ids: Vec<Uuid>,
 }
 
 fn non_empty(v: &Option<String>) -> Option<String> {
@@ -682,8 +686,17 @@ pub async fn start_link_checkout(
         .await
         .map_err(AppError::Database)?;
 
+    // The bumps the buyer ticked: each must be an active bump offer of THIS link, priced by the
+    // server from the offer row. Their money joins the same invoice, so one charge covers both.
+    let bumps =
+        crate::invoices::offers::resolve_bumps(&mut tx, link.tenant_id, link.id, &buyer.bump_ids)
+            .await?;
+    let bump_total: i64 = bumps.iter().map(|b| b.price_cents).sum();
+    let bump_ids: Vec<Uuid> = bumps.iter().map(|b| b.id).collect();
+
     // The code the buyer typed, in its stored form. A press without a code and a press with one
-    // must never share a pending hosted page, so the reuse lookup matches on the code too.
+    // must never share a pending hosted page, so the reuse lookup matches on the code too — and
+    // on the bumps ticked: a different tick-box set is a different checkout.
     let want_coupon: Option<String> = buyer
         .coupon_code
         .as_deref()
@@ -699,6 +712,13 @@ pub async fn start_link_checkout(
             AND p.status = 'pending' AND p.hosted_url IS NOT NULL
             AND p.created_at > now() - make_interval(mins => $4)
             AND i.coupon_code IS NOT DISTINCT FROM $5
+            AND (SELECT count(*) FROM invoice_items ii
+                  WHERE ii.invoice_id = i.id AND ii.tenant_id = i.tenant_id
+                    AND ii.checkout_offer_id IS NOT NULL) = $6
+            AND NOT EXISTS (SELECT 1 FROM invoice_items ii
+                  WHERE ii.invoice_id = i.id AND ii.tenant_id = i.tenant_id
+                    AND ii.checkout_offer_id IS NOT NULL
+                    AND NOT (ii.checkout_offer_id = ANY($7)))
           ORDER BY p.created_at DESC LIMIT 1",
     )
     .bind(link.tenant_id)
@@ -706,6 +726,8 @@ pub async fn start_link_checkout(
     .bind(contact_id)
     .bind(service::PENDING_REUSE_MINUTES as i32)
     .bind(&want_coupon)
+    .bind(bump_ids.len() as i64)
+    .bind(&bump_ids)
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::Database)?;
@@ -744,7 +766,10 @@ pub async fn start_link_checkout(
         None => None,
     };
     let discount_cents = coupon_use.as_ref().map(|u| u.discount_cents).unwrap_or(0);
-    let total_cents = (link.amount_cents - discount_cents).max(0);
+    // The invoice's subtotal is the link's own item PLUS every bump ticked; the code discounts the
+    // link's amount (it was priced against it), so the total is subtotal − discount.
+    let subtotal_cents = link.amount_cents + bump_total;
+    let total_cents = (subtotal_cents - discount_cents).max(0);
     let number = service::next_invoice_number(&mut tx, link.tenant_id)
         .await
         .map_err(AppError::Database)?;
@@ -764,7 +789,7 @@ pub async fn start_link_checkout(
     .bind(&number)
     .bind(&link.currency)
     .bind(discount_cents)
-    .bind(link.amount_cents)
+    .bind(subtotal_cents)
     .bind(total_cents)
     .bind(coupon_use.as_ref().map(|u| u.coupon.id))
     .bind(coupon_use.as_ref().map(|u| u.coupon.code.clone()))
@@ -787,6 +812,8 @@ pub async fn start_link_checkout(
     .execute(&mut *tx)
     .await
     .map_err(AppError::Database)?;
+    // Every ticked bump: its own line on THIS invoice, so the same single charge covers it.
+    crate::invoices::offers::add_bump_items(&mut tx, link.tenant_id, invoice.id, &bumps).await?;
     let _ = sqlx::query(
         "INSERT INTO invoice_events (tenant_id, invoice_id, kind, message, detail)
          VALUES ($1,$2,'created','Created by payment link',$3) ON CONFLICT DO NOTHING",

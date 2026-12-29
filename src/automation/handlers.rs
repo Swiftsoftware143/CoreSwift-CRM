@@ -151,6 +151,11 @@ pub async fn create_rule_inner(
         // redeemed when the invoice holding the code is paid in full (once per contact per code).
         "CouponApplied",
         "CouponRedeemed",
+        // kanban t_2cfbb71f (Card 6C): order bumps and one-click upsells — a bump paid with the
+        // checkout, an upsell charged on the card already used, an upsell the buyer said no to.
+        "BumpAccepted",
+        "UpsellAccepted",
+        "UpsellDeclined",
         "PurchaseMade",
         "JobDone",
     ];

@@ -737,6 +737,11 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // redirects back; the signed receiver is what confirms the money.
     "/api/public/invoices/:code",
     "/api/public/invoices/:code/pay",
+    // The one-click upsell's two buttons on the PAID invoice page (kanban t_2cfbb71f, Card 6C):
+    // accept charges the card the processor kept; decline records the no. The 64-hex code is the
+    // credential, exactly like the invoice's own arms above.
+    "/api/public/invoices/:code/upsell/:offer_id/accept",
+    "/api/public/invoices/:code/upsell/:offer_id/decline",
     "/api/public/pay-links/:code",
     // The discount code a buyer types on the checkout: priced by the server, nothing spent here
     // (kanban t_c90937c7, Card 6B).
@@ -3126,17 +3131,23 @@ mod tests {
     /// after the repair: 950 mounted `.route(..)` calls / 921 on `/api**` at HEAD (the 2 over the last
     /// measurement are Card 22's own arms), and 953 / 924 with this card's three
     /// (953 = 924 + 29 root-level).
+    ///
+    /// CARD 6C (kanban t_2cfbb71f) adds five: `POST /:code/upsell/:offer_id/accept` and
+    /// `POST /:code/upsell/:offer_id/decline` on `invoices::public_router` (+2 under
+    /// `/api/public/invoices`), and `/offers` (GET+POST), `/offers/:id` (GET+PUT+DELETE) and
+    /// `/:id/offers/:offer_id/refund` (POST) inside `invoices::routes()` (+3, read once under the
+    /// `/api/v1/invoices` nest) → 958 / 929 (958 = 929 + 29 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            953,
+            958,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 924,
+            api, 929,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus

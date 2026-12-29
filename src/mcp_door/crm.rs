@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 34] = [
+pub const OBJECT_READ_NAMES: [&str; 36] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -82,6 +82,9 @@ pub const OBJECT_READ_NAMES: [&str; 34] = [
     // Discount codes (kanban t_c90937c7, Card 6B): the code book.
     "coreswift_list_coupons",
     "coreswift_get_coupon",
+    // Order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C): the offer book.
+    "coreswift_list_checkout_offers",
+    "coreswift_get_checkout_offer",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9).
     "coreswift_win_back_options",
     "coreswift_win_back_preview",
@@ -90,7 +93,7 @@ pub const OBJECT_READ_NAMES: [&str; 34] = [
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 46] = [
+pub const OBJECT_WRITE_NAMES: [&str; 48] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -160,6 +163,10 @@ pub const OBJECT_WRITE_NAMES: [&str; 46] = [
     // (coreswift_create_invoice's coupon_code) or by the buyer typing it on the checkout.
     "coreswift_create_coupon",
     "coreswift_update_coupon",
+    // Order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C): create an offer and edit it
+    // (switch it off instead of deleting one a buyer already saw).
+    "coreswift_create_checkout_offer",
+    "coreswift_update_checkout_offer",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9): create a win-back as a NORMAL
     // automation in draft, and run one win-back's scan now. Nothing sends until it is turned on.
     "coreswift_win_back_create",
@@ -314,6 +321,11 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     let reg = add_tool!(reg, state, get_coupon_spec(), get_coupon);
     let reg = add_tool!(reg, state, create_coupon_spec(), create_coupon);
     let reg = add_tool!(reg, state, update_coupon_spec(), update_coupon);
+    // Order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C).
+    let reg = add_tool!(reg, state, list_offers_spec(), list_offers);
+    let reg = add_tool!(reg, state, get_offer_spec(), get_offer);
+    let reg = add_tool!(reg, state, create_offer_spec(), create_offer);
+    let reg = add_tool!(reg, state, update_offer_spec(), update_offer);
     let reg = add_tool!(
         reg,
         state,
@@ -3243,4 +3255,112 @@ async fn update_coupon(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, 
         o.remove("id");
     }
     forward(st, ctx, "PUT", &format!("v1/invoices/coupons/{id}"), body).await
+}
+
+// ── Order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C) ─────────────────────────────
+
+fn list_offers_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_checkout_offers",
+        "READ. This workspace's checkout offers: each order bump (a tick-box on a payment link's \
+         checkout, added to the same charge) and one-click upsell (offered after the payment, on \
+         the card the buyer already used), with its link, its copy, its price and its on/off \
+         switch.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_offers(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/invoices/offers").await
+}
+
+fn get_offer_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_checkout_offer",
+        "READ. One checkout offer in full: the payment link it sits on, bump or upsell, the copy, \
+         the price, the button and decline labels and the on/off switch.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The offer's id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_offer(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/invoices/offers/{id}")).await
+}
+
+fn create_offer_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_checkout_offer",
+        "WRITE. Create an offer on a payment link: kind 'bump' (a tick-box on the checkout pay \
+         step — ticking it adds the item to the same single charge) or 'upsell' (a one-click \
+         offer after the payment succeeded, charged to the card the buyer already used), with \
+         the link id, its own title, description, price_cents, button_label, decline_label and \
+         position. A bump line and an accepted upsell each get their own purchase row, tied to \
+         the buyer and the original purchase.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "payment_link_id": { "type": "string", "description": "The payment link's id (uuid)." },
+            "kind": { "type": "string", "enum": ["bump", "upsell"] },
+            "title": { "type": "string", "description": "The offer's own copy, e.g. 'Add the printed version'." },
+            "description": { "type": "string" },
+            "price_cents": { "type": "integer", "minimum": 1 },
+            "product_id": { "type": "string" },
+            "button_label": { "type": "string" },
+            "decline_label": { "type": "string" },
+            "position": { "type": "integer" },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["payment_link_id", "kind", "title", "price_cents"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_offer(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/invoices/offers", args.clone()).await
+}
+
+fn update_offer_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_checkout_offer",
+        "WRITE. Change a checkout offer: its title, description, price_cents, product_id, \
+         button_label, decline_label, position and the on/off switch (is_active false switches \
+         it off — an offer a buyer already saw is switched off, never deleted). A bump cannot \
+         become an upsell.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "title": { "type": "string" },
+            "description": { "type": ["string", "null"] },
+            "price_cents": { "type": "integer", "minimum": 1 },
+            "product_id": { "type": ["string", "null"] },
+            "button_label": { "type": ["string", "null"] },
+            "decline_label": { "type": ["string", "null"] },
+            "position": { "type": "integer" },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_offer(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("id");
+    }
+    forward(st, ctx, "PUT", &format!("v1/invoices/offers/{id}"), body).await
 }

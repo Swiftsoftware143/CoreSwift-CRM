@@ -15,7 +15,8 @@
 const INV_STATE = {
   invoices: [], links: [], products: [], contacts: [], quotes: [], detail: null,
   formItems: [], showForm: false, editing: null, msg: '', linkForm: false,
-  coupons: [], couponForm: false, editingCoupon: null
+  coupons: [], couponForm: false, editingCoupon: null,
+  offers: [], offerForm: false, editingOffer: null
 };
 
 const INV_STATUSES = ['draft', 'sent', 'viewed', 'partly_paid', 'paid', 'overdue', 'void', 'refunded'];
@@ -57,7 +58,10 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       'Payment links sell a product to a stranger without a login (1, 2 or 3 steps, optional or required address). ' +
       'Discount codes (percent off or a fixed amount, with an optional product, a use limit, a per-buyer limit and an expiry) ' +
       'are typed by the buyer on the checkout \u2014 the price changes before they pay \u2014 or on an invoice. ' +
-      'The server works out the discount and the revenue report counts the money actually taken.' +
+      'The server works out the discount and the revenue report counts the money actually taken. ' +
+      'Checkout offers add an extra item to a payment link: an order bump is a tick-box on the checkout that joins the SAME charge, ' +
+      'and a one-click upsell is offered after the payment and charged to the card the buyer already used \u2014 each accepted offer ' +
+      'is its own purchase (and its own refund) tied to the original sale.' +
     '</div>' +
     '<div id="invFormBox">' + invFormHtml() + '</div>' +
     '<div id="invDetailBox"></div>' +
@@ -70,6 +74,16 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       '<div style="margin-bottom:8px"><button class="btn btn-primary btn-sm" onclick="invToggleLinkForm()">+ New payment link</button></div>' +
       '<div id="invLinkFormBox"></div>' +
       '<div id="invLinkList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Checkout offers</h3>' +
+      '<div class="config-desc" style="margin-bottom:8px">An extra item offered on a payment link. ' +
+      '<strong>Order bump</strong>: a tick-box on the checkout — ticking it adds the item to the same single charge. ' +
+      '<strong>One-click upsell</strong>: offered after the payment succeeded, charged to the card the buyer already used ' +
+      '(no card details typed again). Each accepted offer is its own purchase row, tied to the buyer and to the original sale, ' +
+      'and has its own refund.</div>' +
+      '<div style="margin-bottom:8px"><button class="btn btn-primary btn-sm" onclick="invOfferOpenForm(null)">+ New checkout offer</button></div>' +
+      '<div id="invOfferFormBox"></div>' +
+      '<div id="invOfferList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
     '</div>' +
     '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Discount codes</h3>' +
       '<div class="config-desc" style="margin-bottom:8px">A code your buyer types on the checkout, or you put on an invoice. ' +
@@ -84,7 +98,7 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
 TAB_LOADERS['invoices'] = function () { invLoadAll(); };
 
 async function invLoadAll() {
-  await Promise.all([invLoadInvoices(), invLoadLinks(), invLoadCoupons()]);
+  await Promise.all([invLoadInvoices(), invLoadLinks(), invLoadCoupons(), invLoadOffers()]);
   invLoadPickers();
 }
 
@@ -697,4 +711,138 @@ async function invCouponDelete(id) {
     await API.del('/invoices/coupons/' + encodeURIComponent(id));
     invLoadCoupons();
   } catch (e) { window.alert('Could not delete the code: ' + (e.message || e)); }
+}
+
+// ── checkout offers: order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C) ───────────
+
+function invOfferKindBadge(kind) {
+  return kind === 'bump'
+    ? '<span class="badge badge-primary">Order bump</span>'
+    : '<span class="badge badge-warning">One-click upsell</span>';
+}
+
+async function invLoadOffers() {
+  const el = document.getElementById('invOfferList');
+  if (!el) return;
+  try {
+    const d = await API.get('/invoices/offers');
+    INV_STATE.offers = (d && d.offers) || [];
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--error);margin:0">Could not read the checkout offers: ' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  if (!INV_STATE.offers.length) {
+    el.innerHTML = '<p class="config-desc" style="margin:0">No checkout offers yet. Press <strong>+ New checkout offer</strong> to add a bump or a one-click upsell to a payment link.</p>';
+    return;
+  }
+  let h = '<table class="data-table"><thead><tr><th>Offer</th><th>Type</th><th>On link</th><th>Price</th><th>State</th><th></th></tr></thead><tbody>';
+  INV_STATE.offers.forEach(function (o) {
+    h += '<tr><td><strong>' + escapeHtml(o.title) + '</strong>' +
+        (o.description ? '<div class="config-desc" style="margin:0">' + escapeHtml(o.description) + '</div>' : '') + '</td>' +
+      '<td>' + invOfferKindBadge(o.kind) + '</td>' +
+      '<td>' + escapeHtml(o.link_label || '—') + '</td>' +
+      '<td>' + escapeHtml(o.price_label || invMoney(o.price_cents)) + '</td>' +
+      '<td>' + (o.is_active ? '<span class="badge badge-success">Live</span>' : '<span class="badge badge-muted">Switched off</span>') + '</td>' +
+      '<td><a href="#" onclick="invOfferOpenForm(\'' + escapeHtmlAttr(o.id) + '\');return false">Edit</a> · ' +
+      '<a href="#" onclick="invOfferToggle(\'' + escapeHtmlAttr(o.id) + '\',' + (o.is_active ? 'false' : 'true') + ');return false">' + (o.is_active ? 'Switch off' : 'Switch on') + '</a> · ' +
+      '<a href="#" onclick="invOfferDelete(\'' + escapeHtmlAttr(o.id) + '\');return false">Delete</a></td></tr>';
+  });
+  h += '</tbody></table>';
+  el.innerHTML = h;
+}
+
+function invOfferOpenForm(id) {
+  const o = id ? (INV_STATE.offers || []).filter(function (x) { return x.id === id; })[0] : null;
+  INV_STATE.editingOffer = o || null;
+  INV_STATE.offerForm = true;
+  const box = document.getElementById('invOfferFormBox');
+  if (box) box.innerHTML = invOfferFormHtml();
+}
+
+function invOfferClose() {
+  INV_STATE.offerForm = false;
+  INV_STATE.editingOffer = null;
+  const box = document.getElementById('invOfferFormBox');
+  if (box) box.innerHTML = '';
+}
+
+function invOfferFormHtml() {
+  if (!INV_STATE.offerForm) return '';
+  const o = INV_STATE.editingOffer || {};
+  const isEdit = !!o.id;
+  const kind = o.kind || 'bump';
+  const linkOpts = (INV_STATE.links || []).map(function (l) {
+    return '<option value="' + escapeHtmlAttr(l.id) + '"' + (o.payment_link_id === l.id ? ' selected' : '') + '>' +
+      escapeHtml(l.label || '') + ' — ' + escapeHtml(invMoney(l.amount_cents, l.currency)) + '</option>';
+  }).join('');
+  const prodOpts = '<option value="">No product linked</option>' + (INV_STATE.products || []).map(function (p) {
+    return '<option value="' + escapeHtmlAttr(p.id) + '"' + (o.product_id === p.id ? ' selected' : '') + '>' + escapeHtml(p.name || '') + '</option>';
+  }).join('');
+  return '<div class="bk-form" style="padding:10px;border:1px solid var(--border,#e5e7eb);border-radius:8px;margin-bottom:10px">' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div class="form-group"><label for="ofLink">Payment link</label><select id="ofLink"' + (isEdit ? ' disabled' : '') + '>' + linkOpts + '</select></div>' +
+      '<div class="form-group"><label for="ofKind">Offered as</label><select id="ofKind"' + (isEdit ? ' disabled' : '') + '>' +
+        '<option value="bump"' + (kind === 'bump' ? ' selected' : '') + '>Order bump (tick-box on the checkout)</option>' +
+        '<option value="upsell"' + (kind === 'upsell' ? ' selected' : '') + '>One-click upsell (after the payment)</option>' +
+      '</select></div>' +
+      '<div class="form-group"><label for="ofPrice">Price ($)</label><input type="number" id="ofPrice" step="0.01" min="0.01" value="' + escapeHtmlAttr(o.price_cents != null ? (o.price_cents / 100).toFixed(2) : '') + '"></div>' +
+    '</div>' +
+    '<div class="form-group"><label for="ofTitle">What the buyer sees</label><input type="text" id="ofTitle" placeholder="e.g. Add the printed version" value="' + escapeHtmlAttr(o.title || '') + '"></div>' +
+    '<div class="form-group"><label for="ofDesc">One line of detail (optional)</label><input type="text" id="ofDesc" value="' + escapeHtmlAttr(o.description || '') + '"></div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div class="form-group"><label for="ofProduct">Product it records</label><select id="ofProduct">' + prodOpts + '</select></div>' +
+      '<div class="form-group"><label for="ofBtn">Button label</label><input type="text" id="ofBtn" placeholder="Yes, add it" value="' + escapeHtmlAttr(o.button_label || '') + '"></div>' +
+      '<div class="form-group"><label for="ofNo">Decline label</label><input type="text" id="ofNo" placeholder="No thanks" value="' + escapeHtmlAttr(o.decline_label || '') + '"></div>' +
+      '<div class="form-group"><label for="ofPos">Order</label><input type="number" id="ofPos" min="0" value="' + escapeHtmlAttr(o.position != null ? o.position : 0) + '"></div>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;align-items:center"><button class="btn btn-primary btn-sm" onclick="invSaveOffer()">' + (isEdit ? 'Save offer' : 'Create checkout offer') + '</button>' +
+    '<button class="btn btn-ghost btn-sm" onclick="invOfferClose()">Cancel</button></div>' +
+    '<div id="ofMsg" class="config-desc"></div></div>';
+}
+
+async function invSaveOffer() {
+  const msg = document.getElementById('ofMsg');
+  const title = ((document.getElementById('ofTitle') || {}).value || '').trim();
+  if (!title) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Give the offer a name, like "Add the printed version".</span>'; return; }
+  const price = parseFloat((document.getElementById('ofPrice') || {}).value || '');
+  if (isNaN(price) || price <= 0) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Enter the offer price in dollars, like 39.</span>'; return; }
+  const body = {
+    title: title,
+    price_cents: Math.round(price * 100),
+    description: ((document.getElementById('ofDesc') || {}).value || '').trim() || null,
+    button_label: ((document.getElementById('ofBtn') || {}).value || '').trim() || null,
+    decline_label: ((document.getElementById('ofNo') || {}).value || '').trim() || null,
+    position: parseInt((document.getElementById('ofPos') || {}).value || '0', 10) || 0
+  };
+  const pid = ((document.getElementById('ofProduct') || {}).value || '');
+  body.product_id = pid || null;
+  try {
+    if (INV_STATE.editingOffer && INV_STATE.editingOffer.id) {
+      await API.put('/invoices/offers/' + encodeURIComponent(INV_STATE.editingOffer.id), body);
+    } else {
+      body.payment_link_id = ((document.getElementById('ofLink') || {}).value || '');
+      body.kind = ((document.getElementById('ofKind') || {}).value || 'bump');
+      if (!body.payment_link_id) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Choose the payment link the offer appears on.</span>'; return; }
+      await API.post('/invoices/offers', body);
+    }
+    invOfferClose();
+    invLoadOffers();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
+async function invOfferToggle(id, active) {
+  try {
+    await API.put('/invoices/offers/' + encodeURIComponent(id), { is_active: active });
+    invLoadOffers();
+  } catch (e) { window.alert('Could not change the offer: ' + (e.message || e)); }
+}
+
+async function invOfferDelete(id) {
+  if (!confirmThen('Delete this checkout offer? An offer a buyer already saw cannot be deleted — switch it off instead.')) return;
+  try {
+    await API.del('/invoices/offers/' + encodeURIComponent(id));
+    invLoadOffers();
+  } catch (e) { window.alert('Could not delete the offer: ' + (e.message || e)); }
 }

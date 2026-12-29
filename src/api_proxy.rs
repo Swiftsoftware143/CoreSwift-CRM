@@ -122,7 +122,9 @@ fn invoice_arm_moves_money(clean: &str) -> bool {
         // (kanban t_c90937c7 — a code is configuration like a plan's price: applying one to an
         // invoice is setup, and nothing here charges anybody) and one invoice (read / edit a draft /
         // delete a draft) are setup, not money.
-        [] | ["from-quote"] | ["payment-links", ..] | ["coupons", ..] | [_] => false,
+        [] | ["from-quote"] | ["payment-links", ..] | ["coupons", ..] | ["offers", ..] | [_] => {
+            false
+        }
         // ...and so is sending one (it emails the pay link; nothing is charged).
         [_, "send"] => false,
         // /:id/payments, /:id/refund (and anything new that is not listed above) stay closed.

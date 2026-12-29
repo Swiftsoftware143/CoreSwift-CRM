@@ -197,6 +197,9 @@ pub async fn start_charge(
         reference: payment.id,
         reference_kind: "invoice",
         affiliate_id: None,
+        // Keep the card with the processor when this link carries a one-click upsell — that handle
+        // is the only thing a later upsell charge uses (kanban t_2cfbb71f, Card 6C).
+        store_card: crate::invoices::offers::link_wants_vault(&state.db, inv).await,
         success_url,
         cancel_url,
     };
@@ -274,7 +277,20 @@ pub async fn complete_nmi_return(
             )
         })?;
     let order_id = payment.id.to_string();
-    adapters::complete_nmi(&slot, token_id, payment.amount_cents, &order_id).await
+    let sale = adapters::complete_nmi(&slot, token_id, payment.amount_cents, &order_id).await?;
+    // The processor's handle for the card it just kept (NMI Customer Vault). Written on the payment
+    // row — never a card number — so a one-click upsell can charge it after the payment lands.
+    if let Some(vault_id) = sale.vault_id.as_deref() {
+        let _ = sqlx::query(
+            "UPDATE invoice_payments SET vault_id = $2, updated_at = NOW()
+              WHERE id = $1 AND vault_id IS NULL",
+        )
+        .bind(payment.id)
+        .bind(vault_id)
+        .execute(&state.db)
+        .await;
+    }
+    Ok(sale.txn_id)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -441,6 +457,19 @@ pub async fn refund_payment(
         .as_deref()
         .map(|s| crate::security::free_text::strip_nul(s.trim()))
         .filter(|s| !s.is_empty());
+
+    // An accepted bump is money of its OWN and has its own refund path (`offers::refund_offer`):
+    // a plain invoice refund may not take the offer's money, or the ledger would count it twice.
+    let offers_kept =
+        crate::invoices::offers::accepted_offer_cents_kept_db(&state.db, tenant, inv.id).await;
+    if offers_kept > 0 && amount > refundable - offers_kept {
+        return Err(AppError::Conflict(format!(
+            "This invoice includes an added offer of {}. Refund the offer from its own line, and \
+             plain-refund no more than {} here.",
+            service::money(offers_kept, &payment.currency),
+            service::money((refundable - offers_kept).max(0), &payment.currency)
+        )));
+    }
 
     // A card refund goes through the processor BEFORE any of our rows change.
     let mut refund_ref: Option<String> = None;
@@ -689,16 +718,26 @@ pub async fn apply_succeeded_in_tx(
     Ok((updated, PaymentOutcome { newly_paid, partly }))
 }
 
-/// The one row per invoice in the purchases ledger. `link_steps` / `link_id` are used by a payment
-/// link sale (the step count the buyer checked out through); the invoice already carries the link.
-async fn write_purchase_row(
+/// The rows in the purchases ledger for one invoice.
+///
+///   * the invoice's OWN row (`external_ref` = invoice id) carries the base money. When the invoice
+///     was paid IN FULL and carried order bumps, each accepted bump is its OWN row instead
+///     (`external_ref` = `<invoice>:bump:<offer>`), tied to the buyer and to this original purchase
+///     (`parent_purchase_id`), so the revenue report counts the link's item and every accepted
+///     offer exactly once;
+///   * an accepted upsell is its own invoice, so its row is that invoice's own row and it also
+///     points at the original purchase through `parent_purchase_id`.
+///
+/// `link_steps` is the step count a payment link sale was checked out through.
+pub(crate) async fn write_purchase_row(
     tx: &mut Transaction<'_, Postgres>,
     inv: &InvoiceRow,
     link_steps: Option<i16>,
 ) -> Result<(), AppError> {
     let first: Option<(Option<Uuid>, String)> = sqlx::query_as(
         "SELECT product_id, name FROM invoice_items
-          WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY position ASC, id ASC LIMIT 1",
+          WHERE invoice_id = $1 AND tenant_id = $2 AND checkout_offer_id IS NULL
+          ORDER BY position ASC, id ASC LIMIT 1",
     )
     .bind(inv.id)
     .bind(inv.tenant_id)
@@ -725,7 +764,84 @@ async fn write_purchase_row(
         },
     };
     let net = service::net_paid_cents(inv);
-    let status = if net > 0 { "paid" } else { "refunded" };
+    let full = net >= inv.total_cents;
+
+    // Does this invoice carry bumps? Their lines are the invoice's own, their money their own.
+    let bump_lines: Vec<(Option<Uuid>, String, i64)> = sqlx::query_as(
+        "SELECT checkout_offer_id, name, line_total_cents FROM invoice_items
+          WHERE invoice_id = $1 AND tenant_id = $2 AND checkout_offer_id IS NOT NULL
+          ORDER BY position ASC, id ASC",
+    )
+    .bind(inv.id)
+    .bind(inv.tenant_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(AppError::Database)?;
+    // paid in full with bumps → the bump decisions exist (one per offer) and take their money out
+    // of the invoice's own row; before that the row simply carries what was taken so far.
+    let mut bump_rows: Vec<(Uuid, i64, i64)> = Vec::new(); // (offer, list price, kept)
+    if full && !bump_lines.is_empty() {
+        for (offer_id, name, total) in &bump_lines {
+            let Some(oid) = offer_id else { continue };
+            sqlx::query(
+                "INSERT INTO checkout_offer_decisions
+                    (tenant_id, offer_id, offer_kind, original_invoice_id, contact_id, state, title,
+                     price_cents)
+                 VALUES ($1,$2,'bump',$3,$4,'accepted',$5,$6)
+                 ON CONFLICT (tenant_id, offer_id, original_invoice_id) DO NOTHING",
+            )
+            .bind(inv.tenant_id)
+            .bind(oid)
+            .bind(inv.id)
+            .bind(inv.contact_id)
+            .bind(name)
+            .bind(total)
+            .execute(&mut **tx)
+            .await
+            .map_err(AppError::Database)?;
+        }
+        let decisions: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+            "SELECT offer_id, price_cents, refunded_cents FROM checkout_offer_decisions
+              WHERE tenant_id = $1 AND original_invoice_id = $2 AND offer_kind = 'bump'
+                AND state = 'accepted'",
+        )
+        .bind(inv.tenant_id)
+        .bind(inv.id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(AppError::Database)?;
+        for (offer_id, price, refunded) in decisions {
+            bump_rows.push((offer_id, price, (price - refunded).max(0)));
+        }
+    }
+    let offers_net: i64 = bump_rows.iter().map(|(_, _, c)| *c).sum();
+    let base_net = (net - offers_net).max(0);
+    let status = if base_net > 0 { "paid" } else { "refunded" };
+
+    // An offer's OWN invoice (an upsell) points back at the purchase it was added to.
+    let (own_offer_id, parent_invoice_id): (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT checkout_offer_id, parent_invoice_id FROM invoices WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(inv.id)
+    .bind(inv.tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::Database)?
+    .unwrap_or((None, None));
+    let parent_purchase_id: Option<Uuid> = match parent_invoice_id {
+        Some(pid) => sqlx::query_scalar(
+            "SELECT id FROM purchases WHERE tenant_id = $1 AND source = 'invoice'
+                AND external_ref = $2",
+        )
+        .bind(inv.tenant_id)
+        .bind(pid.to_string())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::Database)?,
+        None => None,
+    };
+    let own_kind: Option<&str> = own_offer_id.map(|_| "upsell");
+
     // The discount as money: amount_cents above is what was actually taken (net of refunds),
     // pre_discount_cents is the list total before the code, discount_cents is the amount off and
     // coupon_code names the code (empty for a typed discount). The revenue report reads
@@ -734,10 +850,11 @@ async fn write_purchase_row(
         "INSERT INTO purchases
             (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
              interval, source, external_ref, paid_at, note, checkout_steps, payment_link_id,
-             coupon_id, coupon_code, discount_cents, pre_discount_cents)
+             coupon_id, coupon_code, discount_cents, pre_discount_cents,
+             parent_purchase_id, checkout_offer_id, offer_kind)
          VALUES ($1,$2,$3,$4,$5,$6,$7,'one_off','invoice',$8,
                  CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11,
-                 $12, $13, $14, $15)
+                 $12, $13, $14, $15, $16, $17, $18)
          ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL
          DO UPDATE SET amount_cents = EXCLUDED.amount_cents, status = EXCLUDED.status,
                        currency = EXCLUDED.currency,
@@ -748,13 +865,16 @@ async fn write_purchase_row(
                        coupon_code = EXCLUDED.coupon_code,
                        discount_cents = EXCLUDED.discount_cents,
                        pre_discount_cents = EXCLUDED.pre_discount_cents,
+                       parent_purchase_id = COALESCE(purchases.parent_purchase_id, EXCLUDED.parent_purchase_id),
+                       checkout_offer_id = EXCLUDED.checkout_offer_id,
+                       offer_kind = EXCLUDED.offer_kind,
                        updated_at = NOW()",
     )
     .bind(inv.tenant_id)
     .bind(inv.contact_id)
     .bind(product_id)
     .bind(&product_name)
-    .bind(net)
+    .bind(base_net)
     .bind(&inv.currency)
     .bind(status)
     .bind(inv.id.to_string())
@@ -765,15 +885,97 @@ async fn write_purchase_row(
     .bind(&inv.coupon_code)
     .bind(inv.discount_cents)
     .bind(inv.subtotal_cents)
+    .bind(parent_purchase_id)
+    .bind(own_offer_id)
+    .bind(own_kind)
     .execute(&mut **tx)
     .await
     .map_err(AppError::Database)?;
+
+    if bump_rows.is_empty() {
+        return Ok(());
+    }
+    let base_purchase_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM purchases WHERE tenant_id = $1 AND source = 'invoice' AND external_ref = $2",
+    )
+    .bind(inv.tenant_id)
+    .bind(inv.id.to_string())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::Database)?;
+
+    // Each accepted bump: its own purchase row, tied to the same buyer and to the original purchase.
+    for (offer_id, price, kept) in &bump_rows {
+        let offer: Option<(Option<Uuid>, String)> = sqlx::query_as(
+            "SELECT product_id, title FROM checkout_offers WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(offer_id)
+        .bind(inv.tenant_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::Database)?;
+        let (o_product, o_title) = offer.unwrap_or((None, "Added offer".to_string()));
+        let ext = format!("{}:bump:{}", inv.id, offer_id);
+        let b_status = if *kept > 0 { "paid" } else { "refunded" };
+        sqlx::query(
+            "INSERT INTO purchases
+                (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
+                 interval, source, external_ref, paid_at, note, checkout_steps, payment_link_id,
+                 discount_cents, pre_discount_cents, parent_purchase_id, checkout_offer_id,
+                 offer_kind)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,'one_off','invoice',$8,
+                     CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11,
+                     0, $12, $13, $14, 'bump')
+             ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL
+             DO UPDATE SET amount_cents = EXCLUDED.amount_cents, status = EXCLUDED.status,
+                           product_name = EXCLUDED.product_name,
+                           paid_at = COALESCE(purchases.paid_at, EXCLUDED.paid_at),
+                           parent_purchase_id = COALESCE(purchases.parent_purchase_id, EXCLUDED.parent_purchase_id),
+                           updated_at = NOW()",
+        )
+        .bind(inv.tenant_id)
+        .bind(inv.contact_id)
+        .bind(o_product)
+        .bind(&o_title)
+        .bind(*kept)
+        .bind(&inv.currency)
+        .bind(b_status)
+        .bind(&ext)
+        .bind(format!("Added offer on invoice {}", inv.invoice_number))
+        .bind(steps)
+        .bind(inv.payment_link_id)
+        .bind(*price)
+        .bind(base_purchase_id)
+        .bind(offer_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::Database)?;
+        let purchase_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM purchases WHERE tenant_id = $1 AND source = 'invoice' AND external_ref = $2",
+        )
+        .bind(inv.tenant_id)
+        .bind(&ext)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(AppError::Database)?;
+        sqlx::query(
+            "UPDATE checkout_offer_decisions SET purchase_id = $4, updated_at = NOW()
+              WHERE tenant_id = $1 AND offer_id = $2 AND original_invoice_id = $3",
+        )
+        .bind(inv.tenant_id)
+        .bind(offer_id)
+        .bind(inv.id)
+        .bind(purchase_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(AppError::Database)?;
+    }
     Ok(())
 }
 
 /// After the money transaction committed: triggers, timeline, stock-ups (a payment link's use
 /// count / attribution / product tag), the receipt email.
-async fn after_payment_committed(
+pub(crate) async fn after_payment_committed(
     state: &AppState,
     inv: &InvoiceRow,
     payment: &PaymentRow,
@@ -783,41 +985,61 @@ async fn after_payment_committed(
     let db = &state.db;
     let tenant = inv.tenant_id;
     let was_full = outcome.newly_paid;
+    // Is this an accepted offer's OWN invoice (a one-click upsell)? Its money is the offer's, not a
+    // second sale, so it fires its own trigger instead of a second InvoicePaid / PurchaseMade.
+    let is_offer_invoice: bool = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT checkout_offer_id FROM invoices WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(inv.id)
+    .bind(tenant)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .is_some();
 
     if was_full {
-        service::fire_trigger(db, tenant, inv.contact_id, "InvoicePaid").await;
-        // CouponRedeemed: the code on this invoice has just been redeemed — a follow-up can fire
-        // on the FIRST redemption (the entry ledger keeps it to one per contact per code).
-        if let Some(cid) = inv.coupon_id {
-            if let Some(c) = crate::invoices::coupons::find_by_id(db, tenant, cid).await {
-                crate::invoices::coupons::fire_coupon_redeemed(db, tenant, inv.contact_id, &c)
-                    .await;
+        if !is_offer_invoice {
+            service::fire_trigger(db, tenant, inv.contact_id, "InvoicePaid").await;
+            // CouponRedeemed: the code on this invoice has just been redeemed — a follow-up can fire
+            // on the FIRST redemption (the entry ledger keeps it to one per contact per code).
+            if let Some(cid) = inv.coupon_id {
+                if let Some(c) = crate::invoices::coupons::find_by_id(db, tenant, cid).await {
+                    crate::invoices::coupons::fire_coupon_redeemed(db, tenant, inv.contact_id, &c)
+                        .await;
+                }
             }
+            // Purchase means a deal is won or an invoice is paid: stop the sales follow-ups and start
+            // the after-sale flows (fires PurchaseMade).
+            crate::automation::stop_rules::on_purchase(
+                db,
+                tenant,
+                inv.contact_id,
+                &format!("invoice {} paid", inv.invoice_number),
+            )
+            .await;
+            // An overdue reminder waiting on this contact is closed now that the invoice is paid.
+            let _ = sqlx::query(
+                "UPDATE automation_entries ae
+                    SET exited_at = NOW(), exit_reason = 'invoice paid'
+                   FROM automation_rules r
+                  WHERE ae.rule_id = r.id AND ae.tenant_id = $1 AND ae.contact_id = $2
+                    AND ae.exited_at IS NULL
+                    AND r.trigger_type IN ('InvoiceOverdue', 'invoice.overdue')",
+            )
+            .bind(tenant)
+            .bind(inv.contact_id)
+            .execute(db)
+            .await;
         }
-        // Purchase means a deal is won or an invoice is paid: stop the sales follow-ups and start
-        // the after-sale flows (fires PurchaseMade).
-        crate::automation::stop_rules::on_purchase(
-            db,
-            tenant,
-            inv.contact_id,
-            &format!("invoice {} paid", inv.invoice_number),
-        )
-        .await;
-        // An overdue reminder waiting on this contact is closed now that the invoice is paid.
-        let _ = sqlx::query(
-            "UPDATE automation_entries ae
-                SET exited_at = NOW(), exit_reason = 'invoice paid'
-               FROM automation_rules r
-              WHERE ae.rule_id = r.id AND ae.tenant_id = $1 AND ae.contact_id = $2
-                AND ae.exited_at IS NULL
-                AND r.trigger_type IN ('InvoiceOverdue', 'invoice.overdue')",
-        )
-        .bind(tenant)
-        .bind(inv.contact_id)
-        .execute(db)
-        .await;
     } else if outcome.partly {
         service::fire_trigger(db, tenant, inv.contact_id, "InvoicePartlyPaid").await;
+    }
+    if was_full {
+        // The offer triggers this payment earned: BumpAccepted (a bump paid with the invoice) or
+        // UpsellAccepted (the offer's own invoice was paid).
+        crate::invoices::offers::on_invoice_paid(db, inv).await;
     }
 
     service::contact_event(

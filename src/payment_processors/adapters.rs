@@ -77,6 +77,11 @@ pub struct ChargeRequest {
     /// account was never referred: both fields then keep their previous meaning and nothing
     /// affiliate-shaped is invented — never an empty string.
     pub affiliate_id: Option<Uuid>,
+    /// Ask the processor to KEEP the card on its own side for a later charge (kanban t_2cfbb71f,
+    /// Card 6C). NMI: `customer_vault=add_customer` at step one, and the completed sale's answer
+    /// carries the vault id — a one-click upsell later charges that handle; no card ever reaches
+    /// this server. A processor that cannot keep a card ignores this.
+    pub store_card: bool,
     pub success_url: String,
     pub cancel_url: String,
 }
@@ -417,6 +422,11 @@ fn nmi_step_one_form(slot: &Slot, req: &ChargeRequest) -> Vec<(String, String)> 
             form.push(("username".into(), user.trim().to_string()));
         }
     }
+    // NMI Customer Vault: keep the card the buyer is about to enter on NMI's own page, so a
+    // one-click upsell can later charge it by its vault id (kanban t_2cfbb71f, Card 6C).
+    if req.store_card {
+        form.push(("customer_vault".into(), "add_customer".into()));
+    }
     form
 }
 
@@ -468,7 +478,7 @@ pub async fn complete_nmi(
     token_id: &str,
     amount_cents: i64,
     order_id: &str,
-) -> Result<String, AppError> {
+) -> Result<CompletedSale, AppError> {
     let url = format!("{}/api/transact.php", api_base(slot));
     let form = vec![
         ("security-key".to_string(), slot.api_key.clone()),
@@ -496,6 +506,96 @@ pub async fn complete_nmi(
             .unwrap_or_else(|| trim_message(&body));
         return Err(AppError::FailedDependency(format!(
             "NMI refused the card ({said}). Nothing was charged."
+        )));
+    }
+    // NMI answers `customer_vault_id` when the card was kept (step one asked
+    // `customer_vault=add_customer`): that handle is what a one-click upsell later charges.
+    let vault_id = field_from_pairs(&body, &["customer_vault_id", "vault_id", "vault-id"])
+        .filter(|v| !v.trim().is_empty());
+    Ok(CompletedSale {
+        txn_id: txn,
+        vault_id,
+    })
+}
+
+/// What a completed NMI sale answered: the transaction id, plus the processor's own handle for
+/// the card when it was kept in NMI's Customer Vault (None when this sale did not keep it).
+#[derive(Debug, Clone)]
+pub struct CompletedSale {
+    pub txn_id: String,
+    pub vault_id: Option<String>,
+}
+
+/// Can this processor charge a card the buyer already used, through the handle it kept?
+/// Only NMI's Customer Vault is wired here; every other rail answers "no", and the checkout then
+/// offers the upsell as a normal payment page instead of a one-click button (kanban t_2cfbb71f).
+pub fn supports_stored_charge(provider: &str) -> bool {
+    provider == "nmi"
+}
+
+/// Charge a card the buyer ALREADY used, by the processor's own handle — the one-click upsell
+/// (kanban t_2cfbb71f, Card 6C). No card number is involved: NMI's Customer Vault charges the
+/// stored card (`customer_vault_id`). Answers the processor's transaction id.
+///
+/// Refuses in a sentence when this rail cannot do it or the processor said no — the caller then
+/// leaves the original purchase untouched.
+pub async fn charge_stored(
+    slot: &Slot,
+    vault_id: &str,
+    amount_cents: i64,
+    currency: &str,
+    description: &str,
+    order_id: &str,
+) -> Result<String, AppError> {
+    if amount_cents <= 0 {
+        return Err(AppError::Conflict(
+            "There is nothing to charge for this offer.".to_string(),
+        ));
+    }
+    if vault_id.trim().is_empty() {
+        return Err(AppError::Conflict(
+            "This card cannot be charged again — the processor kept no handle for it.".to_string(),
+        ));
+    }
+    if !supports_stored_charge(&slot.provider) {
+        return Err(AppError::ServiceUnavailable(format!(
+            "{} cannot charge a card the buyer already used, so this offer is paid on its own \
+             secure page instead.",
+            rail_label(&slot.provider)
+        )));
+    }
+    // Only NMI implements it today; the match keeps the dispatch honest if another rail lands.
+    let url = format!("{}/api/transact.php", api_base(slot));
+    let form = vec![
+        ("security-key".to_string(), slot.api_key.clone()),
+        ("type".to_string(), "sale".to_string()),
+        ("amount".to_string(), dollars(amount_cents)),
+        ("currency".to_string(), currency.to_ascii_uppercase()),
+        ("customer_vault_id".to_string(), vault_id.to_string()),
+        ("order-id".to_string(), order_id.to_string()),
+        ("order-description".to_string(), description.to_string()),
+    ];
+    let resp = http_client()?
+        .post(&url)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| unreachable(&slot.provider, e))?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(refused(&slot.provider, status.as_u16(), &body));
+    }
+    let ok = field_from_pairs(&body, &["response"]).as_deref() == Some("1");
+    let txn = field_from_pairs(&body, &["transactionid", "transaction_id"]).unwrap_or_default();
+    if !ok || txn.trim().is_empty() {
+        let said = field_from_pairs(&body, &["responsetext", "error_response"])
+            .map(|s| trim_message(&s))
+            .unwrap_or_else(|| trim_message(&body));
+        return Err(AppError::FailedDependency(format!(
+            "{} refused the card for this offer: {said}. Nothing was charged for the offer, and \
+             your original order is complete.",
+            rail_label(&slot.provider)
         )));
     }
     Ok(txn)
@@ -955,6 +1055,7 @@ mod tests {
             reference: Uuid::from_u128(0xabc),
             reference_kind: "plan",
             affiliate_id: None,
+            store_card: false,
             success_url: "https://app.example/dashboard?checkout=success".into(),
             cancel_url: "https://app.example/dashboard?checkout=cancelled".into(),
         }

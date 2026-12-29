@@ -35,6 +35,7 @@
 pub mod coupons;
 pub mod handlers;
 pub mod links;
+pub mod offers;
 pub mod payments;
 pub mod service;
 
@@ -75,6 +76,21 @@ pub fn routes() -> Router<AppState> {
                 .put(handlers::update_coupon)
                 .delete(handlers::delete_coupon),
         )
+        // Order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C).
+        .route(
+            "/offers",
+            routing::get(handlers::list_offers).post(handlers::create_offer),
+        )
+        .route(
+            "/offers/:id",
+            routing::get(handlers::get_offer)
+                .put(handlers::update_offer)
+                .delete(handlers::delete_offer),
+        )
+        .route(
+            "/:id/offers/:offer_id/refund",
+            routing::post(handlers::refund_offer),
+        )
         .route("/:id/send", routing::post(handlers::send_invoice))
         .route("/:id/void", routing::post(handlers::void_invoice))
         .route("/:id/payments", routing::post(handlers::record_payment))
@@ -94,6 +110,15 @@ pub fn public_router() -> Router<AppState> {
     Router::new()
         .route("/:code", routing::get(handlers::public_invoice))
         .route("/:code/pay", routing::post(handlers::public_pay))
+        // The one-click upsell's own two buttons, after the invoice is paid (kanban t_2cfbb71f).
+        .route(
+            "/:code/upsell/:offer_id/accept",
+            routing::post(handlers::public_upsell_accept),
+        )
+        .route(
+            "/:code/upsell/:offer_id/decline",
+            routing::post(handlers::public_upsell_decline),
+        )
 }
 
 /// The buyer's anonymous payment-link arms (long random code; no account, no session).
