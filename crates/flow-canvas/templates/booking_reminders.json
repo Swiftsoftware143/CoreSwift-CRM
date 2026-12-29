@@ -1,0 +1,117 @@
+{
+ "key": "booking_reminders",
+ "name": "Booking confirmation and reminders",
+ "category": "reminder",
+ "description": "Confirms a booking, then reminds the contact a day before and two hours before.",
+ "outcome": "Show up to the appointment",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "calendar_id",
+  "uses_sms"
+ ],
+ "defaults": {
+  "uses_calendar": true
+ },
+ "settings": {
+  "allow_reentry": true,
+  "exit_on_tags": [
+   "booking cancelled"
+  ]
+ },
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "Booking made",
+   "config": {
+    "type": "booking",
+    "calendar_id": "[[calendar_id]]",
+    "event": "booked"
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Confirmation",
+   "config": {
+    "type": "send_email",
+    "subject": "You're booked with [[brand_name]]",
+    "body": "Hi {{first_name|there}},\n\nYou're all set. We'll send a reminder before your appointment. Need to change it? Use your booking link: {{calendar_link:[[calendar_id]]}}\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "w1",
+   "label": "Until 1 day before",
+   "config": {
+    "type": "wait_until",
+    "value_ref": "event.starts_at",
+    "offset_minutes": -1440
+   }
+  },
+  {
+   "id": "n2",
+   "label": "Reminder: tomorrow",
+   "config": {
+    "type": "send_email",
+    "subject": "Reminder: your appointment with [[brand_name]] is tomorrow",
+    "body": "Hi {{first_name|there}},\n\nJust a reminder that your appointment with [[brand_name]] is tomorrow. See you then!\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "w2",
+   "label": "Until 2 hours before",
+   "config": {
+    "type": "wait_until",
+    "value_ref": "event.starts_at",
+    "offset_minutes": -120
+   }
+  },
+  {
+   "id": "n3",
+   "label": "Text: 2 hours before",
+   "config": {
+    "type": "respondr_message",
+    "channel": "sms",
+    "message": "Hi {{first_name|there}}, see you in about 2 hours at [[brand_name]]. Reply if you're running late.",
+    "marketing": false
+   },
+   "requires": "uses_sms"
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "w1"
+  ],
+  [
+   "w1",
+   "next",
+   "n2"
+  ],
+  [
+   "n2",
+   "next",
+   "w2"
+  ],
+  [
+   "w2",
+   "next",
+   "n3"
+  ]
+ ],
+ "extra_questions": []
+}

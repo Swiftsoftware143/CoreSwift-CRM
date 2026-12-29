@@ -1,0 +1,147 @@
+{
+ "key": "welcome_series",
+ "name": "Welcome series",
+ "category": "nurture",
+ "description": "Three friendly emails over a week for new contacts: hello, how you help, then an invitation.",
+ "outcome": "Become a customer",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "redirect_link",
+  "uses_calendar",
+  "calendar_id",
+  "uses_incentive",
+  "incentive_campaign_id"
+ ],
+ "settings": {
+  "exit_on_tags": [
+   "customer"
+  ]
+ },
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "New contact",
+   "config": {
+    "type": "contact_created"
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Email 1: hello",
+   "config": {
+    "type": "send_email",
+    "subject": "Welcome to [[brand_name]]",
+    "body": "Hi {{first_name|there}},\n\nWelcome! I'm [[sender_name]] at [[brand_name]]. Over the next few days I'll send you a couple of short notes so you know what we do and how we can help.\n\nIf you have a question right now, just hit reply.\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "w1",
+   "label": "Wait 2 days",
+   "config": {
+    "type": "wait",
+    "amount": 2,
+    "unit": "days"
+   }
+  },
+  {
+   "id": "n2",
+   "label": "Email 2: how we help",
+   "config": {
+    "type": "send_email",
+    "subject": "How [[brand_name]] can help",
+    "body": "Hi {{first_name|there}},\n\nA quick note on how we help: [[desired_outcome]]. Here's where you can see more: [[redirect_link]]\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "w2",
+   "label": "Wait 3 days",
+   "config": {
+    "type": "wait",
+    "amount": 3,
+    "unit": "days"
+   }
+  },
+  {
+   "id": "n3",
+   "label": "Get the incentive link",
+   "config": {
+    "type": "incentive_link",
+    "campaign_id": "[[incentive_campaign_id]]",
+    "save_as": "incentive_link"
+   },
+   "requires": "uses_incentive"
+  },
+  {
+   "id": "n4",
+   "label": "Email 3: invitation",
+   "config": {
+    "type": "send_email",
+    "subject": "Ready when you are, {{first_name|there}}",
+    "body": "Hi {{first_name|there}},\n\nWhenever you're ready, here's the easiest next step: [[redirect_link]]\n{{incentive_link}}\n\nThanks for being here.\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": true
+   }
+  },
+  {
+   "id": "n5",
+   "label": "Email: book a time",
+   "config": {
+    "type": "send_email",
+    "subject": "Want to talk it through?",
+    "body": "Hi {{first_name|there}},\n\nIf a quick call would help, pick any time here: {{calendar_link:[[calendar_id]]}}\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   },
+   "requires": "uses_calendar"
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "w1"
+  ],
+  [
+   "w1",
+   "next",
+   "n2"
+  ],
+  [
+   "n2",
+   "next",
+   "w2"
+  ],
+  [
+   "w2",
+   "next",
+   "n3"
+  ],
+  [
+   "n3",
+   "next",
+   "n4"
+  ],
+  [
+   "n4",
+   "next",
+   "n5"
+  ]
+ ],
+ "extra_questions": [],
+ "defaults": {}
+}

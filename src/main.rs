@@ -44,6 +44,7 @@ pub mod calendar_sync;
 /// The daily call list (kanban t_60fb3c21): "Call today", up to 25 people ranked by reason.
 pub mod call_list;
 pub mod campaigns;
+pub mod canvas_host;
 pub mod checklists;
 pub mod client_portal;
 pub mod communications;
@@ -1311,7 +1312,7 @@ pub fn build_router(state: AppState) -> Router {
     let request_id_middleware = axum::middleware::from_fn(request_id_middleware_fn);
     let body_read_deadline =
         body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs);
-    Router::new()
+    let app = Router::new()
         // Health check (no auth required)
         .route("/api/health", get(health_check))
         .route("/api/ready", get(ready_check))
@@ -2321,5 +2322,41 @@ pub fn build_router(state: AppState) -> Router {
             crate::auth::db_scope::db_scope_middleware,
         ))
         .layer(CorsLayer::permissive())
-        .with_state(state)
+        .with_state(state.clone());
+    // CARD 22 — THE AUTOMATION CANVAS (flow-canvas), nested once the app router has its state: its
+    // API sits behind our own auth middleware, with `canvas_user_mw` inside it to put the verified
+    // workspace and person on the request (session only, never a body). The screen is served from
+    // this same origin and calls that API with the session cookie. The worker starts once, in
+    // `canvas_for`.
+    let canvas = crate::canvas_host::canvas_for(state.db.clone());
+    let auth_state = state.clone();
+    app.nest(
+        "/api/automations",
+        canvas
+            .api_router()
+            .layer(axum::middleware::from_fn(
+                crate::canvas_host::canvas_user_mw,
+            ))
+            .layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let st = auth_state.clone();
+                    async move {
+                        match crate::auth::middleware::auth_middleware(
+                            axum::extract::State(st),
+                            req,
+                            next,
+                        )
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => axum::response::IntoResponse::into_response(e),
+                        }
+                    }
+                },
+            )),
+    )
+    .nest(
+        "/automations/canvas",
+        canvas.ui_router("/api/automations", "/automations/canvas"),
+    )
 }

@@ -82,6 +82,10 @@ async-trait = "0.1"
 # refused when it called one — the tool list lied. The 0.4.0 line carries the same filter but needs
 # axum 0.8; this app is axum 0.7 (kanban t_46a81465).
 mcp-door = { git = "https://github.com/Swiftsoftware143/mcp-door", rev = "795033790d27c98d74f0e9bdf2ca7ef3b12e5d61" }
+# CARD 22 — the visual automation canvas (Claude, 2026-12-29): block-map builder, 30 block types,
+# 11 templates with AI setup, and the import path for today's rule-based automations. Vendored at
+# crates/flow-canvas and ported to this app's stack (axum 0.7 route syntax, sqlx 0.8).
+flow-canvas = { path = "crates/flow-canvas" }
 hmac = "0.12"
 hex = "0.4"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-native-tls", "builder", "smtp-transport"] }

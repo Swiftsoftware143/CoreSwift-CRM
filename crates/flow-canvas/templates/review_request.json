@@ -1,0 +1,164 @@
+{
+ "key": "review_request",
+ "name": "Review request",
+ "category": "after_sale",
+ "description": "After a job is done, asks for a review, then sends one friendly reminder if they haven't left one.",
+ "outcome": "Leave a review",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "uses_sms"
+ ],
+ "extra_questions": [
+  {
+   "key": "review_link",
+   "label": "Link to your review page",
+   "kind": "url",
+   "scope": "brand",
+   "required": true,
+   "help": ""
+  },
+  {
+   "key": "done_tag",
+   "label": "Tag you add when a job is finished",
+   "kind": "tag",
+   "scope": "flow",
+   "required": true,
+   "default": "job complete",
+   "help": ""
+  }
+ ],
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "Job complete",
+   "config": {
+    "type": "tag_added",
+    "tag": "[[done_tag]]"
+   }
+  },
+  {
+   "id": "w1",
+   "label": "Wait 1 days",
+   "config": {
+    "type": "wait",
+    "amount": 1,
+    "unit": "days"
+   }
+  },
+  {
+   "id": "tw",
+   "label": "Business hours",
+   "config": {
+    "type": "time_window",
+    "days": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "start": "10:00",
+    "end": "18:00"
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Email: how did we do?",
+   "config": {
+    "type": "send_email",
+    "subject": "How did we do, {{first_name|there}}?",
+    "body": "Hi {{first_name|there}},\n\nThank you for choosing [[brand_name]]. If you have a minute, a short review helps us a lot: [[review_link]]\n\nIf anything wasn't right, just reply and I'll fix it.\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "w2",
+   "label": "Wait 3 days",
+   "config": {
+    "type": "wait",
+    "amount": 3,
+    "unit": "days"
+   }
+  },
+  {
+   "id": "c1",
+   "label": "Reviewed?",
+   "config": {
+    "type": "if_else",
+    "mode": "all",
+    "conditions": [
+     {
+      "kind": "has_tag",
+      "tag": "reviewed"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n2",
+   "label": "Text: gentle reminder",
+   "config": {
+    "type": "respondr_message",
+    "channel": "sms",
+    "message": "Hi {{first_name|there}}, thanks again for choosing [[brand_name]]! If you have a moment, a quick review means a lot: [[review_link]]",
+    "marketing": false
+   },
+   "requires": "uses_sms"
+  },
+  {
+   "id": "n3",
+   "label": "End",
+   "config": {
+    "type": "end",
+    "reason": "Already reviewed"
+   }
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "w1"
+  ],
+  [
+   "w1",
+   "next",
+   "tw"
+  ],
+  [
+   "tw",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "w2"
+  ],
+  [
+   "w2",
+   "next",
+   "c1"
+  ],
+  [
+   "c1",
+   "no",
+   "n2"
+  ],
+  [
+   "c1",
+   "yes",
+   "n3"
+  ]
+ ],
+ "settings": {},
+ "defaults": {}
+}

@@ -1,0 +1,127 @@
+{
+ "key": "hot_lead_alert",
+ "name": "Hot lead alert",
+ "category": "alert",
+ "description": "When a lead's score turns hot, gives them an owner, alerts the team and creates a call task.",
+ "outcome": "Talk to a salesperson",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "uses_calendar",
+  "calendar_id",
+  "uses_sms"
+ ],
+ "extra_questions": [
+  {
+   "key": "owner_group_id",
+   "label": "Which team shares hot leads? (round robin, optional)",
+   "kind": "group",
+   "scope": "brand",
+   "required": false,
+   "help": ""
+  }
+ ],
+ "settings": {
+  "allow_reentry": true,
+  "reentry_cooldown_hours": 168
+ },
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "Score turned hot",
+   "config": {
+    "type": "score_band_changed",
+    "band": "hot"
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Assign an owner",
+   "config": {
+    "type": "assign_owner",
+    "mode": "round_robin",
+    "group_id": "[[owner_group_id]]",
+    "only_if_unassigned": true
+   },
+   "requires": "owner_group_id"
+  },
+  {
+   "id": "n2",
+   "label": "Alert the owner",
+   "config": {
+    "type": "notify_team",
+    "message": "Hot lead: {{first_name}} {{last_name}} (score {{score}}). Reach out today.",
+    "notify_owner": true
+   }
+  },
+  {
+   "id": "n3",
+   "label": "Task for the team",
+   "config": {
+    "type": "create_task",
+    "title": "Call hot lead {{first_name}} {{last_name}}",
+    "due_in_hours": 2
+   }
+  },
+  {
+   "id": "tw",
+   "label": "Business hours",
+   "config": {
+    "type": "time_window",
+    "days": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "start": "09:00",
+    "end": "18:00"
+   }
+  },
+  {
+   "id": "n4",
+   "label": "Text: personal hello",
+   "config": {
+    "type": "respondr_message",
+    "channel": "sms",
+    "message": "Hi {{first_name|there}}, it's [[sender_name]] at [[brand_name]]. Saw you were looking at a few things. Want to set up a quick call? {{calendar_link:[[calendar_id]]}}",
+    "marketing": false
+   },
+   "requires": "uses_sms"
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "n2"
+  ],
+  [
+   "n2",
+   "next",
+   "n3"
+  ],
+  [
+   "n3",
+   "next",
+   "tw"
+  ],
+  [
+   "tw",
+   "next",
+   "n4"
+  ]
+ ],
+ "defaults": {}
+}

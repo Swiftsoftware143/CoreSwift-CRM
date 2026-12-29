@@ -1,0 +1,145 @@
+{
+ "key": "no_show_rescue",
+ "name": "Missed appointment: rebook",
+ "category": "reminder",
+ "description": "When someone misses an appointment, check in kindly, offer a new time, and tell the team if they don't rebook.",
+ "outcome": "Rebook the appointment",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "calendar_id",
+  "uses_sms"
+ ],
+ "defaults": {
+  "uses_calendar": true
+ },
+ "settings": {
+  "allow_reentry": true,
+  "reentry_cooldown_hours": 24
+ },
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "No-show",
+   "config": {
+    "type": "booking",
+    "calendar_id": "[[calendar_id]]",
+    "event": "no_show"
+   }
+  },
+  {
+   "id": "w1",
+   "label": "Wait 15 minutes",
+   "config": {
+    "type": "wait",
+    "amount": 15,
+    "unit": "minutes"
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Text: we missed you",
+   "config": {
+    "type": "respondr_message",
+    "channel": "sms",
+    "message": "Hi {{first_name|there}}, we missed you today at [[brand_name]]. No problem, here's a link to pick a new time: {{calendar_link:[[calendar_id]]}}",
+    "marketing": false
+   },
+   "requires": "uses_sms"
+  },
+  {
+   "id": "n2",
+   "label": "Email: pick a new time",
+   "config": {
+    "type": "send_email",
+    "subject": "Let's find a new time",
+    "body": "Hi {{first_name|there}},\n\nWe missed you today. Life happens! Pick a new time that works for you here:\n{{calendar_link:[[calendar_id]]}}\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "w2",
+   "label": "Wait 2 days",
+   "config": {
+    "type": "wait",
+    "amount": 2,
+    "unit": "days"
+   }
+  },
+  {
+   "id": "c1",
+   "label": "Rebooked?",
+   "config": {
+    "type": "if_else",
+    "mode": "all",
+    "conditions": [
+     {
+      "kind": "has_tag",
+      "tag": "rebooked"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n3",
+   "label": "Task for the team",
+   "config": {
+    "type": "create_task",
+    "title": "Call to rebook a missed appointment",
+    "due_in_hours": 24
+   }
+  },
+  {
+   "id": "n4",
+   "label": "End",
+   "config": {
+    "type": "end",
+    "reason": "Rebooked"
+   }
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "w1"
+  ],
+  [
+   "w1",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "n2"
+  ],
+  [
+   "n2",
+   "next",
+   "w2"
+  ],
+  [
+   "w2",
+   "next",
+   "c1"
+  ],
+  [
+   "c1",
+   "no",
+   "n3"
+  ],
+  [
+   "c1",
+   "yes",
+   "n4"
+  ]
+ ],
+ "extra_questions": []
+}

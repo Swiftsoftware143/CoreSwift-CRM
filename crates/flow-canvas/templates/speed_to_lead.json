@@ -1,0 +1,242 @@
+{
+ "key": "speed_to_lead",
+ "name": "New form lead: answer fast",
+ "category": "lead_capture",
+ "description": "When someone fills in a form, assign an owner, reply right away, and send them down the right path based on what they wrote.",
+ "outcome": "Book a call or get their questions answered",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "redirect_link",
+  "uses_calendar",
+  "calendar_id",
+  "uses_sms"
+ ],
+ "extra_questions": [
+  {
+   "key": "form_id",
+   "label": "Which form starts this?",
+   "kind": "form",
+   "scope": "flow",
+   "required": false,
+   "help": ""
+  },
+  {
+   "key": "agent_id",
+   "label": "Which AI agent should answer questions? (optional)",
+   "kind": "agent",
+   "scope": "flow",
+   "required": false,
+   "help": ""
+  },
+  {
+   "key": "owner_group_id",
+   "label": "Which team shares new leads? (round robin, optional)",
+   "kind": "group",
+   "scope": "brand",
+   "required": false,
+   "help": ""
+  }
+ ],
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "Form submitted",
+   "config": {
+    "type": "form_submitted",
+    "form_id": "[[form_id]]"
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Assign an owner",
+   "config": {
+    "type": "assign_owner",
+    "mode": "round_robin",
+    "group_id": "[[owner_group_id]]",
+    "only_if_unassigned": true
+   },
+   "requires": "owner_group_id"
+  },
+  {
+   "id": "n2",
+   "label": "Text right away",
+   "config": {
+    "type": "respondr_message",
+    "channel": "sms",
+    "message": "Hi {{first_name|there}}, it's [[sender_name]] from [[brand_name]]. Thanks for reaching out! I'll get back to you shortly.",
+    "marketing": false
+   },
+   "requires": "uses_sms"
+  },
+  {
+   "id": "n3",
+   "label": "What do they want?",
+   "config": {
+    "type": "meaning",
+    "value_ref": "event.answers.message",
+    "question": "What does this person want?",
+    "labels": [
+     {
+      "port": "ready",
+      "label": "Ready to buy",
+      "description": "asks for a price, a quote, a booking or to get started"
+     },
+     {
+      "port": "questions",
+      "label": "Has questions",
+      "description": "asks how it works or wants more information"
+     },
+     {
+      "port": "not_fit",
+      "label": "Not a fit",
+      "description": "spam, job seekers, sellers or something we don't offer"
+     }
+    ]
+   }
+  },
+  {
+   "id": "n4",
+   "label": "Email: let's talk",
+   "config": {
+    "type": "send_email",
+    "subject": "Next step with [[brand_name]]",
+    "body": "Hi {{first_name|there}},\n\nThanks for your message. The quickest way to get this moving is a short call. Pick a time that suits you here:\n{{calendar_link:[[calendar_id]]}}\n\nOr reply to this email and I'll take it from there.\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   },
+   "requires": "uses_calendar"
+  },
+  {
+   "id": "n5",
+   "label": "Email: thanks",
+   "config": {
+    "type": "send_email",
+    "subject": "Thanks for contacting [[brand_name]]",
+    "body": "Hi {{first_name|there}},\n\nThanks for your message. You can see more here: [[redirect_link]]\n\nReply with any questions and I'll answer personally.\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "n6",
+   "label": "Task for the team",
+   "config": {
+    "type": "create_task",
+    "title": "Call this new lead now",
+    "due_in_hours": 1
+   }
+  },
+  {
+   "id": "n7",
+   "label": "Notify the owner",
+   "config": {
+    "type": "notify_team",
+    "message": "New form lead {{first_name}} {{last_name}} looks ready to buy. Call them now.",
+    "notify_owner": true
+   }
+  },
+  {
+   "id": "n8",
+   "label": "Email: answers",
+   "config": {
+    "type": "send_email",
+    "subject": "Your questions for [[brand_name]]",
+    "body": "Hi {{first_name|there}},\n\nThanks for asking. I'm putting the answers together for you now and will be in touch shortly. In the meantime you can read more here: [[redirect_link]]\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "n9",
+   "label": "Hand to AI agent",
+   "config": {
+    "type": "agent_handoff",
+    "agent_id": "[[agent_id]]",
+    "instructions": "Answer this person's questions about [[brand_name]] and offer to book a call. Their message: {{event.answers.message}}"
+   },
+   "requires": "agent_id"
+  },
+  {
+   "id": "n10",
+   "label": "Tag: not a fit",
+   "config": {
+    "type": "add_tag",
+    "tag": "not a fit"
+   }
+  },
+  {
+   "id": "n11",
+   "label": "Task for the team",
+   "config": {
+    "type": "create_task",
+    "title": "Look at this new lead (the AI couldn't tell what they want)",
+    "due_in_hours": 4
+   }
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "n2"
+  ],
+  [
+   "n2",
+   "next",
+   "n3"
+  ],
+  [
+   "n3",
+   "ready",
+   "n4"
+  ],
+  [
+   "n4",
+   "next",
+   "n5"
+  ],
+  [
+   "n5",
+   "next",
+   "n6"
+  ],
+  [
+   "n6",
+   "next",
+   "n7"
+  ],
+  [
+   "n3",
+   "questions",
+   "n8"
+  ],
+  [
+   "n8",
+   "next",
+   "n9"
+  ],
+  [
+   "n3",
+   "not_fit",
+   "n10"
+  ],
+  [
+   "n3",
+   "unsure",
+   "n11"
+  ]
+ ],
+ "settings": {},
+ "defaults": {}
+}

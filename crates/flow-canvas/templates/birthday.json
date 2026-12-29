@@ -1,0 +1,97 @@
+{
+ "key": "birthday",
+ "name": "Birthday wishes",
+ "category": "celebration",
+ "description": "Sends a birthday email every year, with an optional IncentiveSwift gift.",
+ "outcome": "Feel appreciated and come back",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "uses_incentive",
+  "incentive_campaign_id",
+  "uses_sms"
+ ],
+ "extra_questions": [
+  {
+   "key": "birthday_field",
+   "label": "Which date field holds their birthday?",
+   "kind": "date_field",
+   "scope": "brand",
+   "required": true,
+   "default": "birthday",
+   "help": ""
+  }
+ ],
+ "settings": {
+  "allow_reentry": true,
+  "reentry_cooldown_hours": 7200
+ },
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "Birthday",
+   "config": {
+    "type": "date_reached",
+    "field": "[[birthday_field]]",
+    "offset_days": 0,
+    "at_hour": 9,
+    "yearly": true
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Get the incentive link",
+   "config": {
+    "type": "incentive_link",
+    "campaign_id": "[[incentive_campaign_id]]",
+    "save_as": "incentive_link"
+   },
+   "requires": "uses_incentive"
+  },
+  {
+   "id": "n2",
+   "label": "Email: happy birthday",
+   "config": {
+    "type": "send_email",
+    "subject": "Happy birthday, {{first_name|there}}!",
+    "body": "Hi {{first_name|there}},\n\nEveryone at [[brand_name]] wishes you a very happy birthday!\n{{incentive_link}}\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": true
+   }
+  },
+  {
+   "id": "n3",
+   "label": "Text: happy birthday",
+   "config": {
+    "type": "respondr_message",
+    "channel": "sms",
+    "message": "Happy birthday {{first_name|there}}! From all of us at [[brand_name]].",
+    "marketing": true
+   },
+   "requires": "uses_sms"
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "n2"
+  ],
+  [
+   "n2",
+   "next",
+   "n3"
+  ]
+ ],
+ "defaults": {}
+}

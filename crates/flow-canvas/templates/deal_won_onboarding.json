@@ -1,0 +1,142 @@
+{
+ "key": "deal_won_onboarding",
+ "name": "New customer welcome",
+ "category": "after_sale",
+ "description": "When a deal is won: tag them as a customer, welcome them, set up a kickoff task, and check in a week later.",
+ "outcome": "Get started smoothly",
+ "questions": [
+  "brand_name",
+  "sender_name",
+  "tone",
+  "never_say",
+  "automation_name",
+  "campaign_name",
+  "desired_outcome",
+  "redirect_link",
+  "uses_calendar",
+  "calendar_id"
+ ],
+ "extra_questions": [
+  {
+   "key": "pipeline_id",
+   "label": "Which pipeline?",
+   "kind": "pipeline",
+   "scope": "flow",
+   "required": false,
+   "help": ""
+  },
+  {
+   "key": "won_stage",
+   "label": "Which stage means won?",
+   "kind": "stage",
+   "scope": "flow",
+   "required": false,
+   "help": ""
+  }
+ ],
+ "nodes": [
+  {
+   "id": "t1",
+   "label": "Deal won",
+   "config": {
+    "type": "deal_stage_changed",
+    "pipeline_id": "[[pipeline_id]]",
+    "to_stage": "[[won_stage]]"
+   }
+  },
+  {
+   "id": "n1",
+   "label": "Tag: customer",
+   "config": {
+    "type": "add_tag",
+    "tag": "customer"
+   }
+  },
+  {
+   "id": "n2",
+   "label": "Email: welcome aboard",
+   "config": {
+    "type": "send_email",
+    "subject": "Welcome aboard, {{first_name|there}}!",
+    "body": "Hi {{first_name|there}},\n\nThank you for choosing [[brand_name]]. Here's what happens next and where to find everything: [[redirect_link]]\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  },
+  {
+   "id": "n3",
+   "label": "Email: book the kickoff",
+   "config": {
+    "type": "send_email",
+    "subject": "Let's book your kickoff",
+    "body": "Hi {{first_name|there}},\n\nPick a time for a short kickoff call here: {{calendar_link:[[calendar_id]]}}\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   },
+   "requires": "uses_calendar"
+  },
+  {
+   "id": "n4",
+   "label": "Task for the team",
+   "config": {
+    "type": "create_task",
+    "title": "Kick off with the new customer",
+    "due_in_hours": 48
+   }
+  },
+  {
+   "id": "w1",
+   "label": "Wait 7 days",
+   "config": {
+    "type": "wait",
+    "amount": 7,
+    "unit": "days"
+   }
+  },
+  {
+   "id": "n5",
+   "label": "Email: one-week check-in",
+   "config": {
+    "type": "send_email",
+    "subject": "How's it going so far?",
+    "body": "Hi {{first_name|there}},\n\nIt's been a week. How is everything going? Just reply if anything needs attention.\n\n[[sender_name]]\n[[brand_name]]",
+    "from_name": "[[sender_name]]",
+    "marketing": false
+   }
+  }
+ ],
+ "edges": [
+  [
+   "t1",
+   "next",
+   "n1"
+  ],
+  [
+   "n1",
+   "next",
+   "n2"
+  ],
+  [
+   "n2",
+   "next",
+   "n3"
+  ],
+  [
+   "n3",
+   "next",
+   "n4"
+  ],
+  [
+   "n4",
+   "next",
+   "w1"
+  ],
+  [
+   "w1",
+   "next",
+   "n5"
+  ]
+ ],
+ "settings": {},
+ "defaults": {}
+}
