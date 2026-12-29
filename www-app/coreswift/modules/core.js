@@ -824,6 +824,9 @@ const MENU = [
   // The deal writer is its own job — pricing, stages, owned money — not a sub-page of pipeline setup,
   // so it gets its own entry that opens the deals workspace directly.
   { id:'deals', icon:'💰', label:'Deals' },
+  // QUOTES (kanban t_6adfc57b, Card 4): the product/service list, the quote book, and the branded
+  // page a customer accepts on their phone.
+  { id:'quotes', icon:'🧾', label:'Quotes' },
   // The thirteen growth tools (kanban t_95b5125d) in ONE place: next step, reply triggers,
   // enrichment, fit score, drafted outreach, the Q1–Q8 form, per-tag sync, city tags,
   // attribution, recurring checklists, forecast and the client report.

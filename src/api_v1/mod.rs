@@ -54,6 +54,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         // the report door a fleet app posts its marketing texts to. A read_only key reads; every
         // write (PUT settings, POST report) is refused it by the one role gate.
         .nest("/message-cap", crate::message_cap::routes())
+        // QUOTES (kanban t_6adfc57b, Card 4): the quote book over an issued workspace key or a
+        // session. Read-only keys may read; every write is refused them by the one role gate.
+        .nest("/quotes", crate::quotes::routes())
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
         .nest("/sequence-events", crate::sequence_events::routes())

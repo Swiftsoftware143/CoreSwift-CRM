@@ -531,3 +531,53 @@ pub async fn pre_send_block_reason(
     .flatten()
     .map(|r| format!("follow-up stopped: {}", r))
 }
+
+/// A QUOTE EVENT stops the automations whose stop rules name it (kanban t_6adfc57b): accepting a
+/// quote records stop rule `quote_accepted`, declining records `quote_declined`. Every active rule
+/// in this account that carries the named stop rule — on its snapshot or on the rule itself — has
+/// its waiting steps cancelled and its entries closed, and the stop is written on the ledger so a
+/// pre-send re-check still refuses anything that slips through. Returns how many rules stopped.
+pub async fn on_quote_event(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    stop_key: &str,
+    reason: &str,
+    source: &str,
+) -> usize {
+    let rules: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM automation_rules
+          WHERE tenant_id = $1 AND is_active IS NOT FALSE
+            AND (COALESCE(preset_snapshot->'stop_rules', '[]'::jsonb) ? $2
+                 OR COALESCE(stop_rules, '[]'::jsonb) ? $2)",
+    )
+    .bind(tenant_id)
+    .bind(stop_key)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    let mut stopped = 0usize;
+    for (rule_id,) in &rules {
+        let cancelled = cancel_waiting(db, tenant_id, *rule_id, contact_id, reason).await;
+        record_stop(
+            db,
+            tenant_id,
+            contact_id,
+            "rule",
+            reason,
+            source,
+            None,
+            Some(*rule_id),
+            json!({ "stop_rule": stop_key }),
+        )
+        .await;
+        close_entries(db, tenant_id, *rule_id, contact_id, reason).await;
+        if cancelled > 0 {
+            stopped += 1;
+        }
+    }
+    if stopped > 0 {
+        timeline_note(db, tenant_id, contact_id, reason, source).await;
+    }
+    stopped
+}

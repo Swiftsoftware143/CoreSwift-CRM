@@ -173,6 +173,19 @@ pub async fn start_worker(
     })?;
     sched.add(job_scan).await?;
 
+    // Job 2q: Every minute — QUOTES (kanban t_6adfc57b, Card 4): expire every quote whose date
+    // has passed (fires QuoteExpired once), then start the "not accepted after N days"
+    // follow-ups (the existing Quote follow-up type is one of these, default 3 days). Every
+    // minute so an expiry is seen promptly and the proof of the 3-day follow-up never waits long.
+    let dbquotes = db.clone();
+    let job_quotes = Job::new_async("50 * * * * *", move |_uuid, _lock| {
+        let db = dbquotes.clone();
+        svc(async move {
+            crate::quotes::service::run_scans(&db).await;
+        })
+    })?;
+    sched.add(job_quotes).await?;
+
     // Job 2d: Every 10 minutes — RECURRING TASK TEMPLATES (kanban t_95b5125d). A checklist with a
     // cadence writes its tasks when its date arrives. The generation key on each task makes a second
     // pass on the same date a no-op, so a restart cannot duplicate the week's work.

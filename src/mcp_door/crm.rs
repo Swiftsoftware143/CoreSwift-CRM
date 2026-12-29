@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 18] = [
+pub const OBJECT_READ_NAMES: [&str; 21] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -65,10 +65,14 @@ pub const OBJECT_READ_NAMES: [&str; 18] = [
     // Message cap (kanban t_3381e438): the account's four cap numbers and the waiting list.
     "coreswift_message_cap_settings",
     "coreswift_message_cap_held",
+    // Quotes (kanban t_6adfc57b, Card 4): the quote book and the products/services list.
+    "coreswift_list_quotes",
+    "coreswift_get_quote",
+    "coreswift_list_products",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 26] = [
+pub const OBJECT_WRITE_NAMES: [&str; 30] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -109,6 +113,12 @@ pub const OBJECT_WRITE_NAMES: [&str; 26] = [
     // fleet app sent so it counts here.
     "coreswift_update_message_cap_settings",
     "coreswift_report_marketing_text",
+    // Quotes (kanban t_6adfc57b, Card 4): create, edit (a sent quote becomes a new version), send
+    // (locks it and returns the customer link) and start a new version.
+    "coreswift_create_quote",
+    "coreswift_update_quote",
+    "coreswift_send_quote",
+    "coreswift_revise_quote",
 ];
 
 macro_rules! add_tool {
@@ -203,6 +213,14 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         update_message_cap_settings
     );
     let reg = add_tool!(reg, state, message_cap_held_spec(), message_cap_held);
+    // Quotes (kanban t_6adfc57b, Card 4).
+    let reg = add_tool!(reg, state, list_quotes_spec(), list_quotes);
+    let reg = add_tool!(reg, state, get_quote_spec(), get_quote);
+    let reg = add_tool!(reg, state, list_products_spec(), list_products);
+    let reg = add_tool!(reg, state, create_quote_spec(), create_quote);
+    let reg = add_tool!(reg, state, update_quote_spec(), update_quote);
+    let reg = add_tool!(reg, state, send_quote_spec(), send_quote);
+    let reg = add_tool!(reg, state, revise_quote_spec(), revise_quote);
     let reg = add_tool!(
         reg,
         state,
@@ -2022,4 +2040,253 @@ async fn report_marketing_text(st: &AppState, ctx: &Ctx, args: &Value) -> Result
         }
     }
     forward(st, ctx, "POST", "v1/message-cap/report", Value::Object(obj)).await
+}
+
+// ── QUOTES (kanban t_6adfc57b, Card 4) ────────────────────────────────────────────────────────
+
+fn list_quotes_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_quotes",
+        "READ. This workspace's quotes (newest version of each quote, newest first): number, \
+         customer, status (draft, sent, viewed, accepted, declined, expired), total in whole \
+         cents and its currency, the expiry date, and the customer link.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": {
+                "type": "string",
+                "enum": ["draft", "sent", "viewed", "accepted", "declined", "expired"],
+                "description": "Optional filter."
+            },
+            "contact_id": { "type": "string", "description": "Optional: one contact's quotes." },
+            "deal_id": { "type": "string", "description": "Optional: quotes on one deal." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_quotes(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut query: Vec<String> = Vec::new();
+    if let Some(v) = args.get("status").and_then(|v| v.as_str()) {
+        query.push(format!("status={v}"));
+    }
+    if let Some(v) = args.get("contact_id").and_then(|v| v.as_str()) {
+        query.push(format!("contact_id={v}"));
+    }
+    if let Some(v) = args.get("deal_id").and_then(|v| v.as_str()) {
+        query.push(format!("deal_id={v}"));
+    }
+    let path = if query.is_empty() {
+        "v1/quotes".to_string()
+    } else {
+        format!("v1/quotes?{}", query.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_quote_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_quote",
+        "READ. One quote version in full: line items (quantity, unit price, line total), subtotal, \
+         discount, tax rate the user entered (basis points), tax, total in whole cents, notes, \
+         terms, expiry, status, every version of the quote, its event history, and the customer \
+         link (the customer can accept, decline or ask a question on that page).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The quote id (a uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/quotes/{id}")).await
+}
+
+fn list_products_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_products",
+        "READ. This workspace's product and service list (name, description, price in whole cents, \
+         charge interval, active) — the same catalogue a quote's line items are picked from.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "q": { "type": "string", "description": "Optional case-insensitive search." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_products(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let lim = limit(ctx, args);
+    let search = like(args);
+    let rows = sqlx::query(
+        "SELECT id, name, note, price_cents, currency, interval, is_active, price_set
+           FROM products
+          WHERE tenant_id::text = ANY($1::text[])
+            AND ($2::text IS NULL OR name ILIKE $2 OR COALESCE(note, '') ILIKE $2)
+            AND ($3::bigint IS NULL OR price_cents <= $3)
+          ORDER BY is_active DESC, name
+          LIMIT $4",
+    )
+    .bind(scope(ctx))
+    .bind(search)
+    .bind(args.get("max_price_cents").and_then(|v| v.as_i64()))
+    .bind(lim)
+    .fetch_all(&st.db)
+    .await
+    .map_err(db)?;
+    let products: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let cents: i64 = r.get("price_cents");
+            json!({
+                "id": r.get::<uuid::Uuid, _>("id"),
+                "name": r.get::<String, _>("name"),
+                "description": r.try_get::<Option<String>, _>("note").ok().flatten(),
+                "price_cents": cents,
+                "price": crate::quotes::service::money(cents, &r.get::<String, _>("currency")),
+                "currency": r.get::<String, _>("currency"),
+                "interval": r.get::<String, _>("interval"),
+                "is_active": r.get::<bool, _>("is_active"),
+                "price_set": r.get::<bool, _>("price_set"),
+            })
+        })
+        .collect();
+    Ok(json!({ "products": products }))
+}
+
+fn create_quote_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_quote",
+        "WRITE. Create a DRAFT quote for a contact (and optionally a deal): line items (product_id \
+         or a name, quantity, unit price in whole cents), discount in cents, the tax rate the user \
+         entered as tax_rate_percent (never guessed), notes, terms, expiry in days (default 14) and \
+         the stage an accepted quote moves the deal to (accepted_stage_id). The server calculates \
+         every total. Nothing is sent — use coreswift_send_quote for that.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string" },
+            "deal_id": { "type": "string" },
+            "notes": { "type": "string" },
+            "terms": { "type": "string" },
+            "expires_in_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+            "currency": { "type": "string" },
+            "discount_cents": { "type": "integer", "minimum": 0 },
+            "tax_rate_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "accepted_stage_id": { "type": "string" },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "product_id": { "type": "string" },
+                        "name": { "type": "string" },
+                        "description": { "type": "string" },
+                        "quantity": { "type": "number", "minimum": 0.001 },
+                        "unit_price_cents": { "type": "integer", "minimum": 0 }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    id_arg(args, "contact_id")?;
+    forward(st, ctx, "POST", "v1/quotes", args.clone()).await
+}
+
+fn update_quote_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_quote",
+        "WRITE. Edit a quote. A DRAFT is changed in place. A SENT quote is LOCKED: this creates the \
+         next VERSION as a draft (same customer link) and the customer's link then shows the \
+         newest version once it is sent. Same fields as coreswift_create_quote; send only what \
+         changes.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The quote id (a uuid)." },
+            "contact_id": { "type": "string" },
+            "deal_id": { "type": "string" },
+            "notes": { "type": "string" },
+            "terms": { "type": "string" },
+            "expires_in_days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+            "currency": { "type": "string" },
+            "discount_cents": { "type": "integer", "minimum": 0 },
+            "tax_rate_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "accepted_stage_id": { "type": "string" },
+            "items": { "type": "array" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(obj) = body.as_object_mut() {
+        obj.remove("id");
+    }
+    forward(st, ctx, "PUT", &format!("v1/quotes/{id}"), body).await
+}
+
+fn send_quote_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_send_quote",
+        "WRITE. Send a draft quote: locks it, records the sent time, starts the QuoteSent trigger \
+         and returns the customer link (/q/<code>) the customer opens on their phone. Sending the \
+         same quote again changes nothing.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The quote id (a uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn send_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(st, ctx, "POST", &format!("v1/quotes/{id}/send"), json!({})).await
+}
+
+fn revise_quote_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_revise_quote",
+        "WRITE. Start the next VERSION of a quote as a new draft (same root, same customer link, \
+         same number): copies the items, discount, tax rate, notes, terms, deal and chosen stage; \
+         the expiry is 14 days from now. Nothing is sent.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The quote id (a uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn revise_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(st, ctx, "POST", &format!("v1/quotes/{id}/revise"), json!({})).await
 }

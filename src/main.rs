@@ -100,6 +100,10 @@ pub mod merge_tokens;
 // MESSAGE CAP (kanban t_3381e438): the per-contact count across channels, the waiting list and
 // the drop — 2 per 24 hours / 5 per 7 days, with the text sub-cap inside it.
 pub mod message_cap;
+// QUOTES (kanban t_6adfc57b, Card 4): the product/service list is the existing `products`
+// table; this module adds quote records with versions, the branded customer page, the statuses,
+// the triggers and the PDF.
+pub mod quotes;
 pub mod messages;
 pub mod module_registry;
 pub mod monitoring;
@@ -1831,6 +1835,9 @@ pub fn build_router(state: AppState) -> Router {
         // MESSAGE CAP (kanban t_3381e438): the cap settings, the waiting list, one contact's usage
         // and the report door MissedCall Respondr posts its marketing texts to. Nothing sends here.
         .nest("/api/message-cap", message_cap::router(state.clone()))
+        // QUOTES (kanban t_6adfc57b, Card 4): the console's quote book. The same handlers are the
+        // issued-key `/api/v1/quotes` door; the customer's own page is `/q/:code` + `/api/public/quotes`.
+        .nest("/api/quotes", quotes::router(state.clone()))
         // Email Templates CRUD (admin only)
         .nest(
             "/api/email-templates",
@@ -1994,6 +2001,23 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/s/subscribe/:token",
             axum::routing::get(newsletter_public::page),
+        )
+        // THE CUSTOMER'S QUOTE PAGE (kanban t_6adfc57b, Card 4): `/q/:code` is the branded page a
+        // customer opens on their phone (root level, anonymous by definition — the 64-hex code is
+        // the credential and answers ONE quote root), and the JSON arms live at
+        // `/api/public/quotes/:code[/accept|/decline|/question|/pdf]` (PUBLIC_ROUTES).
+        .route("/q/:code", axum::routing::get(quotes::handlers::public_page))
+        .nest(
+            "/api/public/quotes",
+            quotes::public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
         )
         .nest(
             "/api/public/newsletter",

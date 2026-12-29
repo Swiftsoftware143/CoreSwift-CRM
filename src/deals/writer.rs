@@ -252,10 +252,14 @@ pub(crate) async fn ensure_default_stages(
     for (name, position, probability, won, lost) in [
         ("Lead", 0, 10, false, false),
         ("Qualified", 1, 30, false, false),
-        ("Proposal", 2, 60, false, false),
-        ("Negotiation", 3, 80, false, false),
-        ("Won", 4, 100, true, false),
-        ("Lost", 5, 0, false, true),
+        // kanban t_6adfc57b (Card 4 QUOTES): a new pipeline starts with a "Quoted" stage between
+        // Qualified and Proposal. An existing pipeline is never reshaped here — the console's
+        // "Add Quoted stage" button adds it to one of those on request.
+        ("Quoted", 2, 50, false, false),
+        ("Proposal", 3, 60, false, false),
+        ("Negotiation", 4, 80, false, false),
+        ("Won", 5, 100, true, false),
+        ("Lost", 6, 0, false, true),
     ] {
         sqlx::query(
             "INSERT INTO pipeline_stages (id, pipeline_id, name, color, position, is_won, is_lost, probability, created_at, updated_at)

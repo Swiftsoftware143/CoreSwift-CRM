@@ -34,7 +34,15 @@ const RULE_TRIGGERS = [
   ['AppointmentBooked', 'Appointment booked'],
   ['PurchaseMade', 'Purchase made'],
   // kanban t_7b2f3629: the "Mark job done" button on a deal or a booking starts it.
-  ['JobDone', 'Job marked done']
+  ['JobDone', 'Job marked done'],
+  // kanban t_6adfc57b (Card 4 QUOTES): quote triggers — sent, viewed, accepted, declined,
+  // expired, and "not accepted after the chosen number of days".
+  ['QuoteSent', 'Quote sent'],
+  ['QuoteViewed', 'Quote viewed'],
+  ['QuoteAccepted', 'Quote accepted'],
+  ['QuoteDeclined', 'Quote declined'],
+  ['QuoteExpired', 'Quote expired'],
+  ['QuoteNotAccepted', 'Quote not accepted after N days']
 ];
 const RULE_ACTIONS = [
   ['send_email', 'Send an email template'],
@@ -85,6 +93,7 @@ function ruleConfigChanged() {
   show('ruleCfgScore', t === 'ScoreChanged');
   show('ruleCfgRenewal', t === 'date.renewal');
   show('ruleCfgInactive', t === 'contact.inactive');
+  show('ruleCfgQuoteDays', t === 'QuoteNotAccepted');
   show('ruleCfgTemplate', a === 'send_email' || a === 'send_sms');
   show('ruleCfgSignature', a === 'send_email');
   show('ruleCfgActionTag', a === 'AddTag' || a === 'RemoveTag');
@@ -160,6 +169,10 @@ function showAddRuleModal(){
       '<label style="margin-top:8px">Days before</label><input type="number" id="ruleRenewalDays" value="30" min="0"></div>' +
     '<div class="form-group" id="ruleCfgInactive" style="display:none"><label>Days without activity</label>' +
       '<input type="number" id="ruleInactiveDays" value="30" min="1"></div>' +
+    // kanban t_6adfc57b (Card 4 QUOTES): "not accepted after N days" — the chosen number of days.
+    '<div class="form-group" id="ruleCfgQuoteDays" style="display:none"><label>Days after the quote was sent</label>' +
+      '<input type="number" id="ruleQuoteDays" value="3" min="1">' +
+      '<small style="color:var(--text-secondary)">The rule starts when a quote is still not accepted this many days after it was sent. 3 days is the default for Quote follow-up.</small></div>' +
     // kanban t_30de16b1: Link clicked trigger — any tracked link, or one specific link.
     '<div class="form-group" id="ruleCfgLink" style="display:none"><label>Which link</label>' +
       '<select id="ruleLinkId"><option value="">Any tracked link</option></select>' +
@@ -286,6 +299,8 @@ async function createAutomationRule(saveAsDraft){
     trigger_config.days_before = parseInt(((document.getElementById('ruleRenewalDays')||{}).value||'30'), 10) || 0;
   } else if (trigger_type === 'contact.inactive') {
     trigger_config.days = parseInt(((document.getElementById('ruleInactiveDays')||{}).value||'30'), 10) || 30;
+  } else if (trigger_type === 'QuoteNotAccepted') {
+    trigger_config.days = parseInt(((document.getElementById('ruleQuoteDays')||{}).value||'3'), 10) || 3;
   } else if (trigger_type === 'LinkClicked') {
     const lid = ((document.getElementById('ruleLinkId')||{}).value||'').trim();
     if (lid) trigger_config.link_id = lid;

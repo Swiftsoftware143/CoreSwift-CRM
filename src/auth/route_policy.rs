@@ -714,6 +714,15 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // rate-limited by `newsletter_rate_limit_middleware` like its sibling arms.
     "/api/public/newsletter/:token/subscriptions",
     "/api/public/newsletter/:token/unsubscribe",
+    // THE CUSTOMER'S QUOTE DOOR (kanban t_6adfc57b, Card 4): the quote page at `/q/:code` (root
+    // level, not guarded) and its JSON arms here. Anonymous by necessity — a customer opening a
+    // quote on their phone has no session — and the 64-hex random code in the path is the ONLY
+    // credential: it resolves ONE quote root and never reveals another quote.
+    "/api/public/quotes/:code",
+    "/api/public/quotes/:code/accept",
+    "/api/public/quotes/:code/decline",
+    "/api/public/quotes/:code/question",
+    "/api/public/quotes/:code/pdf",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
     // provider has no session; the HMAC signature over timestamp+token is the credential, verified
     // before a row is written. It attributes an event only to the account this app itself logged as
@@ -1009,6 +1018,14 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/message-cap/held",
     "/api/v1/message-cap/report",
     "/api/v1/message-cap/contact/:id",
+    // QUOTES (kanban t_6adfc57b, Card 4): the quote book over an issued key or a session. A
+    // read_only key reads the list, one quote and its PDF; every write (create, edit, send,
+    // revise, delete) is refused by the one role gate.
+    "/api/v1/quotes",
+    "/api/v1/quotes/:id",
+    "/api/v1/quotes/:id/send",
+    "/api/v1/quotes/:id/revise",
+    "/api/v1/quotes/:id/pdf",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1124,6 +1141,11 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/message-cap/settings"),
     ("GET", "/api/v1/message-cap/held"),
     ("GET", "/api/v1/message-cap/contact/:id"),
+    // QUOTES (kanban t_6adfc57b, Card 4): reads for a read_only key; the writes on the same
+    // prefix (create, edit, send, revise, delete) are refused it.
+    ("GET", "/api/v1/quotes"),
+    ("GET", "/api/v1/quotes/:id"),
+    ("GET", "/api/v1/quotes/:id/pdf"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1660,6 +1682,23 @@ mod tests {
             prefix: "/api/v1/message-cap",
             src: include_str!("../message_cap/mod.rs"),
             func: "routes",
+        },
+        // QUOTES (kanban t_6adfc57b, Card 4): the console mount (session), the issued-key
+        // `/api/v1` nest and the customer's anonymous door — ONE handler set, three rows.
+        Nest {
+            prefix: "/api/quotes",
+            src: include_str!("../quotes/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/quotes",
+            src: include_str!("../quotes/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/public/quotes",
+            src: include_str!("../quotes/mod.rs"),
+            func: "public_router",
         },
         Nest {
             prefix: "/api/ai",

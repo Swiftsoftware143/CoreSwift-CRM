@@ -116,6 +116,13 @@ pub async fn create_rule(
         // the preset triggers the engine/booking door emits
         "AppointmentBooked",
         "QuoteSent",
+        // kanban t_6adfc57b: the quote triggers — viewed, accepted, declined, expired, and
+        // "not accepted after the chosen number of days" (trigger_config.days).
+        "QuoteViewed",
+        "QuoteAccepted",
+        "QuoteDeclined",
+        "QuoteExpired",
+        "QuoteNotAccepted",
         "InvoiceSent",
         "PurchaseMade",
         "JobDone",

@@ -66,6 +66,13 @@ const STOP: &[&str] = &[
     "stop when the person replies",
     "stop when the person unsubscribes or is suppressed",
 ];
+/// kanban t_6adfc57b: the quote follow-up also stops the moment the quote is accepted.
+const QUOTE_STOP: &[&str] = &[
+    "stop when the quote is accepted",
+    "stop when the person buys (purchase / order.completed)",
+    "stop when the person replies",
+    "stop when the person unsubscribes or is suppressed",
+];
 const VARIANTS_BASE: &[&str] = &[
     "shorter (one paragraph, one ask)",
     "warmer (first-person, no pitch)",
@@ -260,31 +267,31 @@ pub const TEMPLATES: &[SeedTemplate] = &[
         code: "MKT-03",
         name: "Quote follow-up",
         category: "Agency",
-        description: "Three touches after a quote: clarify, prove, then close the loop.",
+        description: "Starts 3 days after a quote is sent if it has not been accepted: clarify, prove, then close the loop.",
         goal: "a signed quote",
         min_rank: 1,
-        trigger_event: Some("quote.sent"),
+        trigger_event: Some("quote.not_accepted"),
         steps: &[
             st(
                 "check the quote landed",
                 "Did the quote land?",
                 "Hi {{contact.first_name}},\n\nJust checking the quote reached you — happy to walk through any line that looks off.\n\n— {{sender.name}}",
-                1,
+                0,
             ),
             st(
                 "proof and one question",
                 "The bit most people ask about",
                 "Hi {{contact.first_name}},\n\nMost people ask about the timeline. We can usually start within [AMBER: your lead time]. Worth a 15-minute call?\n\n— {{sender.name}}",
-                3,
+                2,
             ),
             st(
                 "close the loop",
                 "Should I close this out?",
                 "Hi {{contact.first_name}},\n\nI do not want to keep emailing if the timing is wrong. Should I close this out, or pick it up next quarter?\n\n— {{sender.name}}",
-                7,
+                5,
             ),
         ],
-        stop_conditions: STOP,
+        stop_conditions: QUOTE_STOP,
         variants: VARIANTS_BASE,
         learnings: LEARNINGS_BASE,
     },

@@ -28,6 +28,11 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/:pipeline_id/stages/:stage_id",
             axum::routing::delete(handlers::delete_stage),
         )
+        // kanban t_6adfc57b (Card 4 QUOTES): the "Add Quoted stage" button on existing pipelines.
+        .route(
+            "/:pipeline_id/quoted-stage",
+            axum::routing::post(handlers::add_quoted_stage),
+        )
         .route(
             "/:pipeline_id/stages/:stage_id/move/:opportunity_id",
             axum::routing::patch(handlers::move_opportunity),

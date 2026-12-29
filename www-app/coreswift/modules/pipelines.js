@@ -259,6 +259,8 @@ async function loadPipelinesTab() {
           '<span class="badge badge-muted">' + open + ' open</span> ' +
           '<span class="badge badge-error">' + lost + ' lost</span>' +
           '<button class="btn btn-secondary btn-xs" onclick="plAddStage(\'' + p.id + '\')">+ Stage</button> ' +
+          // kanban t_6adfc57b (Card 4 QUOTES): add a Quoted stage to an existing pipeline (idempotent).
+          '<button class="btn btn-secondary btn-xs" onclick="plAddQuotedStage(\'' + p.id + '\')">Add Quoted stage</button> ' +
           '<button class="btn btn-primary btn-xs" onclick="plAddDeal(\'' + p.id + '\')">+ Deal</button> ' +
           '<button class="btn btn-secondary btn-xs" onclick="plStageHooks(\'' + p.id + '\')">Stage hooks</button> ' +
           '<button class="btn btn-ghost btn-xs" onclick="plDeletePipeline(\'' + p.id + '\')">Delete pipeline</button>' +
@@ -801,6 +803,15 @@ function plDeletePipeline(id) {
       .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
   });
 }
+
+async function plAddQuotedStage(pid) {
+  try {
+    const d = await API.post('/pipelines/' + encodeURIComponent(pid) + '/quoted-stage', {});
+    toast(d && d.created ? 'Quoted stage added' : 'This pipeline already has a Quoted stage', 'success');
+    loadPipelinesTab();
+  } catch (e) { toast('Add Quoted stage failed: ' + e.message, 'error'); }
+}
+
 function plAddStage(pid) {
   showModal('Add Stage',
     '<div class="form-group"><label>Name</label><input type="text" id="stName" placeholder="Qualified"></div>' +

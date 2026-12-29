@@ -664,3 +664,78 @@ async fn money_by_currency(
     .await?;
     Ok(rows)
 }
+
+/// `POST /api/pipelines/:pipeline_id/quoted-stage` (kanban t_6adfc57b, Card 4) — add a "Quoted"
+/// stage to an EXISTING pipeline from the console's "Add Quoted stage" button. Idempotent: when
+/// the pipeline already has a stage named Quoted (any case) the existing stage is returned with
+/// `created: false`; otherwise the new stage sits after the last open stage and the closed stages
+/// move down one place. Nothing else on the pipeline changes.
+pub async fn add_quoted_stage(
+    State(state): State<AppState>,
+    Extension(claims): Extension<Claims>,
+    Path(pipeline_id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let tenant_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pipelines WHERE id = $1 AND tenant_id = $2)",
+    )
+    .bind(pipeline_id)
+    .bind(tenant_id)
+    .fetch_one(&state.db)
+    .await?;
+    if !exists {
+        return Err(AppError::NotFound(format!(
+            "Pipeline {} not found",
+            pipeline_id
+        )));
+    }
+    let existing: Option<PipelineStage> = sqlx::query_as(
+        "SELECT * FROM pipeline_stages
+          WHERE pipeline_id = $1 AND tenant_id = $2 AND lower(name) = 'quoted'
+          ORDER BY position LIMIT 1",
+    )
+    .bind(pipeline_id)
+    .bind(tenant_id)
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some(stage) = existing {
+        return Ok((StatusCode::OK, Json(json!({ "created": false, "stage": stage }))));
+    }
+    let mut tx = state.db.begin().await?;
+    // Insert after the last OPEN stage; a won/lost stage keeps its place at the end.
+    let last_open: Option<i32> = sqlx::query_scalar(
+        "SELECT MAX(position) FROM pipeline_stages
+          WHERE pipeline_id = $1 AND tenant_id = $2
+            AND is_won = false AND is_lost = false",
+    )
+    .bind(pipeline_id)
+    .bind(tenant_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let position = last_open.map(|p| p + 1).unwrap_or(0);
+    sqlx::query(
+        "UPDATE pipeline_stages SET position = position + 1, updated_at = NOW()
+          WHERE pipeline_id = $1 AND tenant_id = $2 AND position >= $3",
+    )
+    .bind(pipeline_id)
+    .bind(tenant_id)
+    .bind(position)
+    .execute(&mut *tx)
+    .await?;
+    let stage: PipelineStage = sqlx::query_as(
+        "INSERT INTO pipeline_stages
+            (id, pipeline_id, tenant_id, name, color, position, probability, is_won, is_lost)
+         VALUES ($1,$2,$3,'Quoted','#8b5cf6',$4,50,false,false) RETURNING *",
+    )
+    .bind(Uuid::new_v4())
+    .bind(pipeline_id)
+    .bind(tenant_id)
+    .bind(position)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "created": true, "stage": stage })),
+    ))
+}

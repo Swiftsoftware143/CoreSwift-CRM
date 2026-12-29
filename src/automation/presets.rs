@@ -77,9 +77,11 @@ pub fn seed() -> Vec<PresetRow> {
         step("trigger", 17280, "One last note", "Hi {{first_name}},\n\nI have not heard back, so I will leave this in your hands. Whenever you are ready, just reply.\n\n{{account_name}}")
     ]);
     let quote = json!([
-        step("trigger", 2880, "Following up on your quote", "Hi {{first_name}},\n\nI wanted to check that you received your quote and see if you had any questions.\n\n{{account_name}}"),
-        step("trigger", 7200, "Any questions about the quote?", "Hi {{first_name}},\n\nHappy to adjust anything in the quote so it works for you — just let me know.\n\n{{account_name}}"),
-        step("trigger", 14400, "Your quote is still open", "Hi {{first_name}},\n\nYour quote is still available whenever you are ready. Reply and I will take it from there.\n\n{{account_name}}")
+        // kanban t_6adfc57b: starts 3 days after a quote is sent if it is still not accepted — the
+        // steps land on days 3, 5 and 7 after the quote was sent.
+        step("trigger", 0, "Following up on your quote", "Hi {{first_name}},\n\nI wanted to check that you received your quote and see if you had any questions.\n\n{{account_name}}"),
+        step("trigger", 2880, "Any questions about the quote?", "Hi {{first_name}},\n\nHappy to adjust anything in the quote so it works for you — just let me know.\n\n{{account_name}}"),
+        step("trigger", 5760, "Your quote is still open", "Hi {{first_name}},\n\nYour quote is still available whenever you are ready. Reply and I will take it from there.\n\n{{account_name}}")
     ]);
     let winback = json!([
         step("trigger", 0, "Good to see you again, {{first_name}}", "Hi {{first_name}},\n\nIt has been a while. We would love to help you again — here is what is new at {{account_name}}.\n\n{{account_name}}"),
@@ -148,8 +150,8 @@ pub fn seed() -> Vec<PresetRow> {
             preset_key: "quote-follow-up".into(),
             name: "Quote follow-up".into(),
             grp: "sales".into(),
-            starts_when: json!({"trigger_type":"QuoteSent","label":"Quote sent"}),
-            send_schedule_text: "Days 2, 5 and 10".into(),
+            starts_when: json!({"trigger_type":"QuoteNotAccepted","label":"Quote not accepted after 3 days","trigger_config":{"days":3}}),
+            send_schedule_text: "Starts 3 days after a quote is sent if it is still not accepted — then 3 more days later, then 5 after that".into(),
             starter_messages: starter(&quote),
             steps: quote,
             stop_rules: json!(["quote_accepted", "quote_declined", "reply"]),
