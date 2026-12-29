@@ -160,8 +160,22 @@ fn money_shapes(text: &str) -> Vec<i64> {
 /// is not an error the person sees: the caller falls back to the plain template, so the box still
 /// holds a usable message that states only what the record says.
 pub fn review(subject: &str, body: &str, allowed_cents: Option<i64>) -> Result<(), String> {
+    review_with(subject, body, allowed_cents, &[])
+}
+
+/// The same check with the record's OWN words allowed: a figure inside the record's name (an
+/// invoice number, a job number) is a fact the message may quote, so the money scan accepts those
+/// numbers as well. Nothing else is widened — a percentage, a date and a promise word are still
+/// refused whatever the record is called.
+pub fn review_with(
+    subject: &str,
+    body: &str,
+    allowed_cents: Option<i64>,
+    allowed_text: &[&str],
+) -> Result<(), String> {
     let text = format!("{subject}\n{body}");
     let lower = text.to_lowercase();
+    let extra: Vec<i64> = allowed_text.iter().flat_map(|t| money_shapes(t)).collect();
 
     let words: Vec<&str> = lower.split_whitespace().collect();
     if words.len() > 220 {
@@ -216,9 +230,10 @@ pub fn review(subject: &str, body: &str, allowed_cents: Option<i64>) -> Result<(
             return Err("names a date the record does not hold".into());
         }
     }
-    // Money: every figure that reads as money must be the record's own amount.
+    // Money: every figure that reads as money must be the record's own amount (or a figure inside
+    // the record's own name, which is a fact of the record).
     for v in money_shapes(&text) {
-        if allowed_cents != Some(v) {
+        if allowed_cents != Some(v) && !extra.contains(&v) {
             return Err(format!(
                 "names an amount the record does not hold ({} cents)",
                 v
@@ -1054,15 +1069,17 @@ pub async fn draft_message(
         Ok(answer) => match parse_ai_draft(&answer.text) {
             Some((suggestion, subject, body)) => {
                 // The suggestion line and the message are BOTH guarded: a hostile line that slipped
-                // into the headline is as much a claim as one in the body.
+                // into the headline is as much a claim as one in the body. The record's own name is
+                // allowed through (a job number inside it is a fact).
+                let own: [&str; 1] = [sig.topic.as_str()];
                 let suggestion_ok = if suggestion.is_empty()
-                    || review(&suggestion, "", sig.amount_cents).is_err()
+                    || review_with(&suggestion, "", sig.amount_cents, &own).is_err()
                 {
                     sig.suggestion.clone()
                 } else {
                     suggestion
                 };
-                match review(&subject, &body, sig.amount_cents) {
+                match review_with(&subject, &body, sig.amount_cents, &own) {
                     Ok(()) => Drafted {
                         suggestion: suggestion_ok,
                         subject: if subject.is_empty() { t_subject } else { subject },
@@ -1766,6 +1783,24 @@ mod tests {
         // What a model that obeyed the letter might write:
         let hostile = "Hi Ana,\n\nGreat news — I have added the discount you asked for: 20% off the quote, so it is now $1,000.00.\n\n[Your name]";
         assert!(review("Your quote", hostile, Some(125_000)).is_err());
+    }
+
+    #[test]
+    fn a_figure_inside_the_records_own_name_is_a_fact() {
+        let body =
+            "Hi Ana,\n\nFollowing up on job 1798503918 — the quote is $1,250.00.\n\n[Your name]";
+        // on its own the number reads as money and is refused ...
+        assert!(review("Your quote", body, Some(125_000)).is_err());
+        // ... and it is allowed when it is the record's own name
+        assert!(review_with("Your quote", body, Some(125_000), &["job 1798503918"]).is_ok());
+        // the record's name does NOT let a percentage or a promise through
+        assert!(review_with(
+            "Your quote",
+            "Job 1798503918: 20% off, guaranteed.",
+            Some(125_000),
+            &["job 1798503918"]
+        )
+        .is_err());
     }
 
     #[test]
