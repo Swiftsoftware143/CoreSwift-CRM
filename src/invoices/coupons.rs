@@ -19,8 +19,10 @@
 //!     when the purchase is FULLY refunded ([`mark_redeemed`] flips a reservation to redeemed on
 //!     the paid-in-full step).
 //!   * **The triggers** — `CouponApplied` (the code was put on a checkout or an invoice) and
-//!     `CouponRedeemed` (the invoice holding it was paid in full). Both fire once per contact per
-//!     code through the automation entry ledger, so a follow-up fires on the FIRST redemption.
+//!     `CouponRedeemed` (the invoice holding it was paid in full). Each fires ONCE per contact for
+//!     a rule through the automation entry ledger (so a follow-up goes out on the first
+//!     redemption, never once per redemption). A rule may name the code it watches
+//!     (`trigger_config.code`).
 //!
 //! Every refusal is one plain sentence and moves no money.
 
@@ -413,6 +415,15 @@ fn evaluate(
     if discount <= 0 {
         return Err(AppError::Validation(format!(
             "The code {} gives nothing off this amount.",
+            c.code
+        )));
+    }
+    // A code never takes the whole price: there must be something left to charge, or the
+    // checkout could not take a payment at all.
+    if discount >= eligible {
+        return Err(AppError::Validation(format!(
+            "The code {} covers the whole amount, so there is nothing to pay. Use a smaller \
+             discount, or remove the code.",
             c.code
         )));
     }

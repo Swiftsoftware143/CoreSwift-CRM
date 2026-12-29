@@ -118,9 +118,11 @@ fn invoice_arm_moves_money(clean: &str) -> bool {
     let rest = clean.trim_start_matches("invoices").trim_matches('/');
     let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     match segs.as_slice() {
-        // collection (list / create draft), from-quote, the checkout links and one invoice (read /
-        // edit a draft / delete a draft) are setup, not money.
-        [] | ["from-quote"] | ["payment-links", ..] | [_] => false,
+        // collection (list / create draft), from-quote, the checkout links, the discount code book
+        // (kanban t_c90937c7 — a code is configuration like a plan's price: applying one to an
+        // invoice is setup, and nothing here charges anybody) and one invoice (read / edit a draft /
+        // delete a draft) are setup, not money.
+        [] | ["from-quote"] | ["payment-links", ..] | ["coupons", ..] | [_] => false,
         // ...and so is sending one (it emails the pay link; nothing is charged).
         [_, "send"] => false,
         // /:id/payments, /:id/refund (and anything new that is not listed above) stay closed.
@@ -450,6 +452,11 @@ mod money_route_tests {
             "invoices/6a1c3f",
             "invoices/6a1c3f/send",
             "invoices/payment-links",
+            // Card 6B: the discount code book is configuration (a code applied to an invoice moves
+            // no money) — the MCP door's coupon tools ride a workspace key.
+            "invoices/coupons",
+            "invoices/coupons/6a1c3f",
+            "v1/invoices/coupons/6a1c3f",
             "v1/invoices",
             "billing/plans/slug/professional",
             "billing/plans/6a1c3f",
