@@ -322,6 +322,11 @@ pub async fn on_confirmed(pool: &PgPool, order_id: Uuid) {
         }
     }
 
+    // CARD 19 — THE AD INSTRUCTIONS. After the confirmation goes out, an inventory calendar that has
+    // "how sponsors send their ad" set sends its own instruction email and marks every booking
+    // "waiting for ad". A calendar with nothing set sends nothing extra.
+    super::ad_mail::send_for_order(pool, ctx.tenant_id, order_id).await;
+
     let team = office_recipients(pool, &ctx, order_id, "booking_team_heads_up").await;
 
     for address in team {

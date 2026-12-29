@@ -1589,6 +1589,199 @@ pub async fn public_calendar(
     Ok(Json(body))
 }
 
+// ── CARD 19 — THE PRIVATE AD PAGE AND ITS UPLOAD ──────────────────────────────────────────────
+/// `GET /api/public/booking/ad/:token` — the sponsor's own page. Plain HTML so it needs no console
+/// session and no build step: what to send, by when, and the form that sends it.
+pub async fn public_ad_page(
+    State(pool): State<PgPool>,
+    Path(token): Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let Some(data) = super::ad_mail::page_data(&pool, &token).await else {
+        return (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::response::Html(
+                "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><h1>That link is not valid</h1><p>Ask for a new link.</p>".to_string(),
+            ),
+        )
+            .into_response();
+    };
+    let mut rows = String::new();
+    if let Some(lines) = data.get("lines").and_then(|v| v.as_array()) {
+        for l in lines {
+            rows.push_str(&format!(
+                "<li><b>{}</b> — {}<br><span>{}</span></li>",
+                esc(l.get("slot").and_then(|v| v.as_str()).unwrap_or("")),
+                esc(l.get("date").and_then(|v| v.as_str()).unwrap_or("")),
+                esc(l.get("what_to_send").and_then(|v| v.as_str()).unwrap_or(""))
+            ));
+        }
+    }
+    let mut sent = String::new();
+    if let Some(files) = data.get("files").and_then(|v| v.as_array()) {
+        for f in files {
+            sent.push_str(&format!(
+                "<li>{} <span>({} KB)</span></li>",
+                esc(f.get("filename").and_then(|v| v.as_str()).unwrap_or("")),
+                f.get("bytes").and_then(|v| v.as_i64()).unwrap_or(0) / 1024
+            ));
+        }
+    }
+    let can = data
+        .get("can_upload")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let form = if can {
+        format!(
+            "<form method='post' action='/api/public/booking/ad/{tok}/upload' enctype='multipart/form-data'>\
+             <label>Photo or logo<input type='file' name='file' multiple accept='image/png,image/jpeg,image/webp,application/pdf,text/plain'></label>\
+             <label>Your words<textarea name='words' rows='3'></textarea></label>\
+             <label>Your web link<input type='url' name='link'></label>\
+             <label class='ck'><input type='checkbox' name='design' value='1'> Please design it for me</label>\
+             <label class='ck'><input type='checkbox' name='permission' value='1'> I have permission to use these files</label>\
+             <button type='submit'>Send my ad</button>\
+             </form>",
+            tok = esc(&token)
+        )
+    } else {
+        "<p>This ad has already been approved, so the form is closed.</p>".to_string()
+    };
+    let html = format!(
+        "<!doctype html><html lang=en><meta name=viewport content='width=device-width,initial-scale=1'>\
+         <title>Send your ad</title>\
+         <style>body{{font:16px/1.5 system-ui,sans-serif;max-width:640px;margin:0 auto;padding:24px 16px;color:#17202E}}\
+         label{{display:block;font-weight:600;margin:14px 0 4px}}input,textarea{{width:100%;min-height:44px;border:1px solid #8A96A8;border-radius:8px;padding:0 12px;font:inherit;box-sizing:border-box}}\
+         textarea{{padding:10px}}.ck{{display:flex;gap:8px;align-items:center;font-weight:400}}.ck input{{width:20px;height:20px;min-height:0}}\
+         button{{width:100%;min-height:48px;margin-top:16px;border:0;border-radius:8px;background:#1F4FBF;color:#fff;font:inherit;font-weight:600}}\
+         li{{margin-bottom:8px}}span{{color:#4C586A;font-size:14px}}</style>\
+         <h1>Send your ad</h1>\
+         <p>Booking {num} — {name}</p>\
+         <h3>What we need</h3><ul>{rows}</ul>\
+         <h3>Already received</h3><ul>{sent}</ul>\
+         {form}</html>",
+        num = esc(data.get("booking_number").and_then(|v| v.as_str()).unwrap_or("")),
+        name = esc(data.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+    );
+    (axum::http::StatusCode::OK, axum::response::Html(html)).into_response()
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// `POST /api/public/booking/ad/:token/upload` — the sponsor's files. Sniffed by their BYTES (a
+/// renamed program file is refused even when it ends in .jpg), 25 MB each, stored in the database.
+pub async fn public_ad_upload(
+    State(pool): State<PgPool>,
+    Path(token): Path<String>,
+    mut multipart: axum::extract::Multipart,
+) -> Result<Json<Value>> {
+    const MAX_BYTES: usize = 25 * 1024 * 1024;
+    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT o.id, c.tenant_id FROM booking_orders o JOIN booking_calendars c ON c.id = o.calendar_id WHERE o.ad_form_token = $1",
+    )
+    .bind(&token)
+    .fetch_optional(&pool)
+    .await?;
+    let Some((order_id, tenant_id)) = row else {
+        return Err(BookingError::NotFound("booking"));
+    };
+
+    let mut saved = 0usize;
+    let mut words = String::new();
+    let mut link = String::new();
+    let mut design = false;
+    let mut permission = false;
+    let mut refused: Vec<String> = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| BookingError::invalid(format!("the upload could not be read: {e}")))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        let filename = field.file_name().map(|f| f.to_string());
+        match (name.as_str(), filename) {
+            ("file", Some(fname)) => {
+                let bytes = field.bytes().await.map_err(|e| {
+                    BookingError::invalid(format!("the file could not be read: {e}"))
+                })?;
+                if bytes.len() > MAX_BYTES {
+                    refused.push(format!("{fname} is larger than 25 MB"));
+                    continue;
+                }
+                match super::ad_mail::sniff_ad_file(&bytes, &fname) {
+                    Some(kind) => {
+                        sqlx::query(
+                            "INSERT INTO booking_ad_files (tenant_id, order_id, filename, content_type, bytes, data) VALUES ($1,$2,$3,$4,$5,$6)",
+                        )
+                        .bind(tenant_id)
+                        .bind(order_id)
+                        .bind(&fname)
+                        .bind(kind)
+                        .bind(bytes.len() as i64)
+                        .bind(bytes.as_ref())
+                        .execute(&pool)
+                        .await?;
+                        saved += 1;
+                    }
+                    None => refused.push(format!("{fname} is not a picture, a PDF or text")),
+                }
+            }
+            ("words", _) => {
+                words = field.text().await.unwrap_or_default();
+            }
+            ("link", _) => {
+                link = field.text().await.unwrap_or_default();
+            }
+            ("design", _) => {
+                design = field.text().await.map(|v| v == "1").unwrap_or(false);
+            }
+            ("permission", _) => {
+                permission = field.text().await.map(|v| v == "1").unwrap_or(false);
+            }
+            _ => {}
+        }
+    }
+
+    if saved == 0 && words.trim().is_empty() && !design {
+        return Err(BookingError::invalid(
+            "add a file or some words, or ask us to design it".to_string(),
+        ));
+    }
+    if saved > 0 && !permission {
+        return Err(BookingError::invalid(
+            "please confirm that you have permission to use these files".to_string(),
+        ));
+    }
+    let status = if saved > 0 || !words.trim().is_empty() {
+        "received"
+    } else {
+        "design_needed"
+    };
+    sqlx::query(
+        "UPDATE booking_bookings SET meta = coalesce(meta,'{}'::jsonb) || jsonb_build_object('ad_status', $2,
+            'ad_link', coalesce(nullif($3,''), meta->>'ad_link'), 'ad_words', coalesce(nullif($4,''), meta->>'ad_words'))
+          WHERE order_id = $1 AND status <> 'cancelled'",
+    )
+    .bind(order_id)
+    .bind(status)
+    .bind(link.trim())
+    .bind(words.trim())
+    .execute(&pool)
+    .await?;
+
+    Ok(Json(json!({
+        "saved_files": saved,
+        "status": status,
+        "refused": refused,
+        "design_needed": design,
+    })))
+}
+
 /// `GET /api/public/booking/c/:slug/limits` — what this page is showing, and why.
 ///
 /// The public page prints one line from this: when a horizon or a per-date cap is in force the visitor

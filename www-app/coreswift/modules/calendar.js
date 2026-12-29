@@ -1802,6 +1802,31 @@ function bkRulesPanel(cal) {
       '</select><span class="muted" style="font-weight:400">Applies to the booking page, its embeds and the quote.</span></label>' +
       // CARD 19: the websites allowed to show this calendar. One per line. Empty = any website.
       '<label>Websites allowed to show this calendar (optional)<textarea id="bkEmbedDomains" rows="2" placeholder="one per line, e.g. xridedrivers.com">' + escapeHtml(((cal.settings && cal.settings.embed_domains) || []).join('\n')) + '</textarea><span class="muted" style="font-weight:400">One address per line. Empty allows any website. Your own page and a direct link always work.</span></label>' +
+      // CARD 19 — WHAT A SPONSOR IS ASKED FOR AFTER PAYING. A placement (ad slot) calendar sends the
+      // instruction email itself; the wording, the address ads go to and the day the ad is due are
+      // this account's own choices. "Email or upload form" is the default; "Email only" never shows a
+      // form link, and "Upload form only" carries no reply instructions.
+      (cal.kind === 'inventory' ? (function () {
+        var ad = (cal.settings && cal.settings.ad_mail) || {};
+        var mode = ad.mode || 'both';
+        return '<div style="grid-column:1/-1;border-top:1px dashed #e2e8f0;padding-top:14px;margin-top:8px">' +
+          '<strong>After a sponsor pays: how they send their ad</strong>' +
+          '<div class="bk-form" style="margin-top:10px">' +
+            '<label>Sponsors can use<select id="bkAdMode">' +
+              [['both', 'Email or upload form'], ['email', 'Email only'], ['form', 'Upload form only']]
+                .map(function (o) { return '<option value="' + o[0] + '"' + (mode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+            '</select><span class="muted" style="font-weight:400">The instruction email changes to match this choice.</span></label>' +
+            '<label>Send ads to<input id="bkAdTo" type="email" placeholder="ads@yourbusiness.com" value="' + escapeHtml(ad.to || '') + '"></label>' +
+            '<label>Ad is due<select id="bkAdDue">' +
+              [['1', '1 day before'], ['2', '2 days before'], ['3', '3 days before'], ['5', '5 days before']]
+                .map(function (o) { return '<option value="' + o[0] + '"' + (String(ad.due_days || 2) === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+            '</select></label>' +
+            '<label style="grid-column:1/-1">Email subject<input id="bkAdSubject" type="text" value="' + escapeHtml(ad.subject || '') + '" placeholder="What to send for your [Slot] ad, booking [Booking number]"></label>' +
+            '<label style="grid-column:1/-1">Email message<textarea id="bkAdBody" rows="6" style="font:inherit" placeholder="Leave empty for the standard wording.">' + escapeHtml(ad.body || '') + '</textarea>' +
+              '<span class="muted" style="font-weight:400">Fields you can use: [First name] [Slot] [Date] [Due date] [What to send] [How to send it] [Ad email] [Booking number] [Your business]</span></label>' +
+            '<label style="grid-column:1/-1;display:flex;gap:8px;align-items:flex-start;font-weight:600"><input type="checkbox" id="bkAdOff" style="margin-top:3px"' + (!ad.mode ? ' checked' : '') + '><span>Do not ask for an ad<span class="muted" style="display:block;font-weight:400">Nobody is emailed and nothing is marked waiting for an ad.</span></span></label>' +
+          '</div></div>';
+      })() : '') +
     '</div>' +
     '<button class="btn btn-primary" onclick="bkSaveRules()">Save</button> ' +
     '<button class="btn btn-secondary" onclick="bkLoadBuyerPreview()">Preview as buyer</button>' +
@@ -1860,11 +1885,24 @@ async function bkSaveRules() {
     look_busy: parseInt(((document.getElementById('bkLimBusy') || {}).value || '0'), 10) || 0
   };
   var priceMode = ((document.getElementById('bkPriceMode') || {}).value || 'shown');
+  // CARD 19 — the ad-request settings, only present on a placement calendar.
+  var adMail = null;
+  var adOff = document.getElementById('bkAdOff');
+  if (document.getElementById('bkAdMode')) {
+    adMail = adOff && adOff.checked ? {} : {
+      mode: document.getElementById('bkAdMode').value,
+      to: (document.getElementById('bkAdTo').value || '').trim(),
+      due_days: parseInt(document.getElementById('bkAdDue').value, 10) || 2,
+      subject: (document.getElementById('bkAdSubject').value || '').trim(),
+      body: (document.getElementById('bkAdBody').value || '')
+    };
+  }
   var domains = (((document.getElementById('bkEmbedDomains') || {}).value || '')
     .split(/[\s,]+/).map(function (d) { return d.trim().toLowerCase(); }).filter(Boolean));
   try {
-    await bkCall('PATCH', '/calendars/' + BK.current, { settings: {
-      limits: limits, price_display: priceMode, embed_domains: domains } });
+    var payload = { limits: limits, price_display: priceMode, embed_domains: domains };
+    if (adMail !== null) payload.ad_mail = adMail;
+    await bkCall('PATCH', '/calendars/' + BK.current, { settings: payload });
     await bkOpenDetail(BK.current, true);
     bkRender();
     bkFlash('Saved — the booking page follows these rules.');

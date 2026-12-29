@@ -1019,7 +1019,8 @@ fn rules_specs() -> Vec<ToolSpec> {
                     "max_per_day": {"type": "integer", "minimum": 1, "description": "Most options a buyer is shown per day, per position."},
                     "max_advance_days": {"type": "integer", "minimum": 1, "description": "How far ahead a buyer may book."},
                     "price_display": {"type": "string", "enum": ["shown", "private", "hidden"], "description": "Who sees the price."},
-                    "embed_domains": {"type": "array", "items": {"type": "string"}, "description": "Hostnames allowed to embed this calendar. Empty = any website."}
+                    "embed_domains": {"type": "array", "items": {"type": "string"}, "description": "Hostnames allowed to embed this calendar. Empty = any website."},
+                    "ad_mail": {"type": "object", "description": "After a sponsor pays, how they send their ad: mode (both | email | form), to (the address ads go to), due_days (how many days before the issue), subject and body (with [Slot] [Date] [Due date] [What to send] [How to send it] [Ad email] [Booking number] [First name]). Send an empty object to stop asking for an ad.", "additionalProperties": true}
                 },
                 "required": ["calendar_id"],
                 "additionalProperties": false
@@ -1070,6 +1071,8 @@ fn rules_of(cal: &crate::booking::models::Calendar) -> Value {
         "max_per_day": limits.get("max_per_day").cloned().unwrap_or(Value::Null),
         "max_advance_days": limits.get("max_advance_days").cloned().unwrap_or(Value::Null),
         "price_display": crate::booking::handlers::price_display_of(cal),
+        // CARD 19 — how a sponsor sends their ad after paying, and who it goes to.
+        "ad_mail": cal.settings.get("ad_mail").cloned().unwrap_or_else(|| json!({})),
         "embed_domains": cal
             .settings
             .get("embed_domains")
@@ -1216,6 +1219,22 @@ async fn set_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<
             }
         }
         incoming.insert("embed_domains".to_string(), json!(cleaned));
+    }
+    if let Some(v) = args.get("ad_mail") {
+        let obj = v
+            .as_object()
+            .ok_or_else(|| ToolError::Invalid("ad_mail must be an object".to_string()))?;
+        if obj.is_empty() {
+            incoming.insert("ad_mail".to_string(), json!({}));
+        } else {
+            let mode = obj.get("mode").and_then(|m| m.as_str()).unwrap_or("both");
+            if !["both", "email", "form"].contains(&mode) {
+                return Err(ToolError::Invalid(
+                    "ad_mail.mode must be both, email or form".to_string(),
+                ));
+            }
+            incoming.insert("ad_mail".to_string(), Value::Object(obj.clone()));
+        }
     }
     if incoming.is_empty() {
         return Err(ToolError::Invalid(

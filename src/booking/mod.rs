@@ -9,6 +9,7 @@
 //!     .nest("/public/booking", booking::public_router(pool.clone()));
 //! ```
 
+pub mod ad_mail;
 pub mod availability;
 pub mod capture;
 pub mod error;
@@ -151,6 +152,10 @@ pub fn public_router(pool: PgPool) -> Router {
         // buyer holds no session; the order id is the handle the booking page already has, and the row
         // itself decides whether a charge already exists.
         .route("/orders/:id/deposit", post(h::public_deposit))
+        // CARD 19 — THE PRIVATE AD PAGE. One long random code per ORDER: it opens only that
+        // booking, needs no login, and shows no prices and nobody else's booking.
+        .route("/ad/:token", get(h::public_ad_page))
+        .route("/ad/:token/upload", post(h::public_ad_upload))
         // A payment provider reports a completed sale. Public by necessity (a provider holds no
         // session), guarded by the calendar's own key — see handlers::public_payment_notice.
         .route("/payments/:provider", post(h::public_payment_notice))

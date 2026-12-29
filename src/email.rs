@@ -535,6 +535,30 @@ async fn compose_body(
 }
 
 /// Queue a rendered email for async delivery
+/// CARD 19 — A PLAIN EMAIL WHOSE WORDS THE CUSTOMER WROTE.
+///
+/// The booking ad-instructions message is composed from the CALENDAR's own settings (subject, body,
+/// who to send to), not from a stored template, so there is no template row to look up: the caller
+/// hands over the finished subject and text and this queues it through the ONE queueing path every
+/// other transactional email uses.
+pub async fn send_plain_email(
+    db: &PgPool,
+    tenant_id: Uuid,
+    to: &str,
+    subject: &str,
+    text: &str,
+) -> Result<(), String> {
+    let rendered = RenderedEmail {
+        subject: subject.to_string(),
+        text: text.to_string(),
+        html: String::new(),
+        is_html: false,
+        branded: false,
+        own_logo: false,
+    };
+    queue_rendered(db, tenant_id, to, &rendered).await
+}
+
 async fn queue_rendered(
     db: &PgPool,
     tenant_id: Uuid,
