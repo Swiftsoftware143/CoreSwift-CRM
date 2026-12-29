@@ -1490,13 +1490,23 @@ pub async fn verify_bytes(
         return Err(AppError::Validation("No file was sent to check.".into()));
     }
     let actual = sha256_hex(&bytes);
-    let expected = doc
+    let locked = doc
         .fingerprint
         .clone()
         .unwrap_or_else(|| doc.original_sha256.clone());
+    // A supplied copy may be the locked ORIGINAL file or the finished SIGNED copy — each has its
+    // own recorded fingerprint. Anything else (one character changed) matches neither.
+    let matches_original = !locked.is_empty() && actual == locked;
+    let matches_signed = doc
+        .signed_sha256
+        .as_deref()
+        .map(|s| !s.is_empty() && s == actual)
+        .unwrap_or(false);
     Ok(json!({
-        "match": !expected.is_empty() && actual == expected,
-        "expected_fingerprint": expected,
+        "match": matches_original || matches_signed,
+        "matched": if matches_original { "original" } else if matches_signed { "signed_copy" } else { "none" },
+        "expected_fingerprint": locked,
+        "expected_signed_fingerprint": doc.signed_sha256,
         "actual_fingerprint": actual,
         "bytes_checked": bytes.len(),
     }))
