@@ -130,6 +130,11 @@ pub async fn create_rule(
         "EsignDeclined",
         "EsignNotSigned",
         "InvoiceSent",
+        // kanban t_b921e0e6 (Card 6): the invoice triggers — paid, partly paid, and overdue after
+        // the chosen number of days past the due date (trigger_config.days).
+        "InvoicePaid",
+        "InvoicePartlyPaid",
+        "InvoiceOverdue",
         "PurchaseMade",
         "JobDone",
     ];

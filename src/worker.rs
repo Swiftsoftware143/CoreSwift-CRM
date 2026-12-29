@@ -197,6 +197,18 @@ pub async fn start_worker(
     })?;
     sched.add(job_esign).await?;
 
+    // Job 2s: Every minute — INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the overdue
+    // scan (a sent/partly-paid invoice past its due date by the rule's chosen days becomes Overdue
+    // once and starts the rule; a paid invoice is never picked again).
+    let dbinv = db.clone();
+    let job_invoices = Job::new_async("26 * * * * *", move |_uuid, _lock| {
+        let db = dbinv.clone();
+        svc(async move {
+            crate::invoices::service::run_scans(&db).await;
+        })
+    })?;
+    sched.add(job_invoices).await?;
+
     // Job 2d: Every 10 minutes — RECURRING TASK TEMPLATES (kanban t_95b5125d). A checklist with a
     // cadence writes its tasks when its date arrives. The generation key on each task makes a second
     // pass on the same date a no-op, so a restart cannot duplicate the week's work.

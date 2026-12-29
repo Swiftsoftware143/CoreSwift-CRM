@@ -30,6 +30,7 @@ use uuid::Uuid;
 pub enum Outcome {
     PlanActivated,
     BookingPaid,
+    InvoicePaid,
     NoMoneyChange,
     NoMatch,
 }
@@ -39,6 +40,7 @@ impl Outcome {
         match self {
             Outcome::PlanActivated => "plan_activated",
             Outcome::BookingPaid => "booking_paid",
+            Outcome::InvoicePaid => "invoice_paid",
             Outcome::NoMoneyChange => "no_money_change",
             Outcome::NoMatch => "no_match",
         }
@@ -382,6 +384,21 @@ pub async fn after_verified(
                 "could not attempt to link the paid booking to a contact"),
         }
         return Ok(Outcome::BookingPaid);
+    }
+
+    // ── AN INVOICE PAYMENT (kanban t_b921e0e6, Card 6) ─────────────────────────────────────────
+    // The invoice connector's own row: the UPDATE is guarded on status = 'pending', so a repeated
+    // delivery matches nothing and a double press of Pay records one payment.
+    match crate::invoices::payments::apply_verified_payment(state, provider, &ids, txn.as_deref())
+        .await
+    {
+        Ok(true) => return Ok(Outcome::InvoicePaid),
+        Ok(false) => {}
+        Err(e) => {
+            tracing::error!(provider, error = %e,
+                "a verified payment could not be applied to its invoice — an operator must check this event");
+            return Err(e);
+        }
     }
 
     Ok(Outcome::NoMatch)

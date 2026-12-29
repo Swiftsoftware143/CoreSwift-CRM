@@ -1,0 +1,1013 @@
+//! ONE payment connector for invoices, whichever processor the workspace connected (NMI or
+//! Electronic Payments): charge on its hosted page, refund, and apply the signed payment update.
+//!
+//! THE CARD RULE, ONCE. No card number ever reaches this app: the buyer types the card on the
+//! processor's hosted page, and the pay-start arm here refuses a body that carries anything
+//! card-shaped. A charge becomes real money only when the processor's SIGNED webhook arrives
+//! (`payment_processors::webhooks` → `payment_processors::fulfil::after_verified` →
+//! `apply_verified_payment`) — the browser coming back from the hosted page is a claim, not proof.
+//!
+//! ONE CHARGE PER PRESS. `invoice_payments` holds at most one `pending` row per invoice (a partial
+//! unique index); a second press of Pay inside the reuse window answers the SAME hosted page and
+//! makes no second charge request. A repeated processor update matches the row only while it is
+//! still `pending`, so the second delivery records nothing.
+
+use crate::errors::AppError;
+use crate::invoices::service::{self, InvoiceRow, PaymentRow};
+use crate::payment_processors::adapters::{self, ChargeRequest};
+use crate::payment_processors::slots::{self, Slot};
+use crate::AppState;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+/// The two processors an invoice may use. Stripe and PayPal are NOT offered for invoices (David's
+/// rule; their code stays in `payment_processors` untouched until he confirms nothing uses it).
+pub const INVOICE_PROVIDERS: [&str; 2] = ["nmi", "epi"];
+/// What a "Record a payment" may be. A card payment comes through the Pay page, never here.
+pub const MANUAL_KINDS: [&str; 3] = ["cash", "cheque", "other"];
+
+pub struct InvoiceProcessor {
+    pub provider: String,
+    pub slot: Slot,
+}
+
+/// The workspace's OWN connected NMI or EPI slot (each account connects its own processor account;
+/// no platform fallback for an invoice).
+pub async fn resolve_processor(db: &PgPool, tenant: Uuid) -> Result<InvoiceProcessor, AppError> {
+    let active = slots::active_for(db, tenant)
+        .await
+        .map(|(p, _)| p)
+        .filter(|p| INVOICE_PROVIDERS.contains(&p.as_str()));
+    let mut order: Vec<&str> = Vec::new();
+    if let Some(a) = active.as_deref() {
+        order.push(a);
+    }
+    for p in INVOICE_PROVIDERS {
+        if !order.contains(&p) {
+            order.push(p);
+        }
+    }
+    for provider in order {
+        if let Some(slot) = slots::load(db, tenant, provider)
+            .await
+            .map_err(AppError::Database)?
+            .filter(Slot::configured)
+        {
+            return Ok(InvoiceProcessor {
+                provider: provider.to_string(),
+                slot,
+            });
+        }
+    }
+    Err(AppError::ServiceUnavailable(
+        "Invoices can be paid through NMI or Electronic Payments, and neither is connected on this \
+         workspace yet. Connect one under Integration Center → Payment processors, then choose it. \
+         Nothing was charged."
+            .to_string(),
+    ))
+}
+
+pub struct PaymentStart {
+    pub payment_id: Uuid,
+    pub redirect_url: String,
+    pub amount_cents: i64,
+    pub reused: bool,
+    pub provider: String,
+}
+
+/// Start (or reuse) the hosted charge for an invoice. Returns the processor's hosted page URL — the
+/// browser is sent there and the card never touches this app.
+pub async fn start_charge(
+    state: &AppState,
+    tenant: Uuid,
+    inv: &InvoiceRow,
+    amount_cents: i64,
+) -> Result<PaymentStart, AppError> {
+    let balance = service::balance_cents(inv);
+    match inv.status.as_str() {
+        "draft" => {
+            return Err(AppError::Conflict(
+                "This invoice has not been sent yet, so there is nothing to pay.".to_string(),
+            ))
+        }
+        "void" => {
+            return Err(AppError::Conflict(
+                "This invoice was voided, so there is nothing to pay.".to_string(),
+            ))
+        }
+        "paid" | "refunded" => {
+            return Err(AppError::Conflict(
+                "This invoice is already paid — thank you.".to_string(),
+            ))
+        }
+        _ => {}
+    }
+    if balance <= 0 {
+        return Err(AppError::Conflict(
+            "This invoice has no balance left to pay.".to_string(),
+        ));
+    }
+    if amount_cents <= 0 || amount_cents > balance {
+        return Err(AppError::Validation(format!(
+            "The amount must be between 1 cent and the {} still owed.",
+            service::money(balance, &inv.currency)
+        )));
+    }
+    let processor = resolve_processor(&state.db, tenant).await?;
+
+    // Serialize on the invoice row: two presses of Pay at once cannot both create a charge.
+    let mut tx = state.db.begin().await.map_err(AppError::Database)?;
+    sqlx::query("SELECT id FROM invoices WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
+        .bind(inv.id)
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::Database)?;
+
+    let pending: Option<PaymentRow> = sqlx::query_as(
+        "SELECT * FROM invoice_payments
+          WHERE invoice_id = $1 AND tenant_id = $2 AND status = 'pending'
+          ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(inv.id)
+    .bind(tenant)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+
+    if let Some(p) = pending {
+        let fresh =
+            p.created_at > Utc::now() - chrono::Duration::minutes(service::PENDING_REUSE_MINUTES);
+        if p.amount_cents == amount_cents
+            && p.provider.as_deref() == Some(processor.provider.as_str())
+            && p.hosted_url.is_some()
+            && fresh
+        {
+            tx.commit().await.map_err(AppError::Database)?;
+            return Ok(PaymentStart {
+                payment_id: p.id,
+                redirect_url: p.hosted_url.unwrap_or_default(),
+                amount_cents: p.amount_cents,
+                reused: true,
+                provider: processor.provider,
+            });
+        }
+        sqlx::query(
+            "UPDATE invoice_payments SET status = 'expired', updated_at = NOW() WHERE id = $1",
+        )
+        .bind(p.id)
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::Database)?;
+    }
+
+    let payment: PaymentRow = sqlx::query_as(
+        "INSERT INTO invoice_payments
+            (tenant_id, invoice_id, amount_cents, currency, kind, provider, status)
+         VALUES ($1,$2,$3,$4,'processor',$5,'pending') RETURNING *",
+    )
+    .bind(tenant)
+    .bind(inv.id)
+    .bind(amount_cents)
+    .bind(&inv.currency)
+    .bind(&processor.provider)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+    tx.commit().await.map_err(AppError::Database)?;
+
+    let success_url = format!(
+        "{}/api/payment-webhooks/invoice-return?s={}&aid={}",
+        service::PUBLIC_BASE_URL,
+        payment.id,
+        tenant
+    );
+    let cancel_url = format!(
+        "{}/i/{}?cancelled=1",
+        service::PUBLIC_BASE_URL,
+        inv.public_code
+    );
+    let req = ChargeRequest {
+        amount_cents,
+        currency: inv.currency.clone(),
+        description: format!("Invoice {}", inv.invoice_number),
+        reference: payment.id,
+        reference_kind: "invoice",
+        affiliate_id: None,
+        success_url,
+        cancel_url,
+    };
+    match adapters::create_charge(&processor.slot, &req).await {
+        Ok(charge) => {
+            sqlx::query(
+                "UPDATE invoice_payments
+                    SET provider_session_id = $2, hosted_url = $3, updated_at = NOW()
+                  WHERE id = $1",
+            )
+            .bind(payment.id)
+            .bind(&charge.session_id)
+            .bind(&charge.url)
+            .execute(&state.db)
+            .await
+            .map_err(AppError::Database)?;
+            tracing::info!(
+                tenant = %tenant,
+                invoice = %inv.invoice_number,
+                payment = %payment.id,
+                provider = %processor.provider,
+                amount_cents,
+                "invoice payment hosted page opened"
+            );
+            Ok(PaymentStart {
+                payment_id: payment.id,
+                redirect_url: charge.url,
+                amount_cents,
+                reused: false,
+                provider: processor.provider,
+            })
+        }
+        Err(e) => {
+            let _ = sqlx::query(
+                "UPDATE invoice_payments SET status = 'failed', updated_at = NOW() WHERE id = $1",
+            )
+            .bind(payment.id)
+            .execute(&state.db)
+            .await;
+            Err(e)
+        }
+    }
+}
+
+/// The buyer's browser came back through NMI's redirect: complete the tokenized sale. Never changes
+/// an invoice — the signed webhook is the confirmation (same rule as the plan checkout).
+pub async fn complete_nmi_return(
+    state: &AppState,
+    payment_id: Uuid,
+    token_id: &str,
+) -> Result<String, AppError> {
+    let payment: Option<PaymentRow> = sqlx::query_as(
+        "SELECT * FROM invoice_payments WHERE id = $1 AND provider = 'nmi' AND kind = 'processor'",
+    )
+    .bind(payment_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(AppError::Database)?;
+    let Some(payment) = payment else {
+        return Err(AppError::NotFound("That payment was not found.".into()));
+    };
+    if payment.status != "pending" {
+        return Err(AppError::Conflict(
+            "This payment was already handled — nothing more to do.".into(),
+        ));
+    }
+    let slot = slots::load(&state.db, payment.tenant_id, "nmi")
+        .await
+        .map_err(AppError::Database)?
+        .filter(Slot::configured)
+        .ok_or_else(|| {
+            AppError::ServiceUnavailable(
+                "NMI is not connected on this workspace, so the card could not be completed."
+                    .to_string(),
+            )
+        })?;
+    let order_id = payment.id.to_string();
+    adapters::complete_nmi(&slot, token_id, payment.amount_cents, &order_id).await
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ManualPaymentInput {
+    pub amount_cents: Option<i64>,
+    /// cash | cheque | other
+    pub kind: Option<String>,
+    pub note: Option<String>,
+    pub paid_at: Option<DateTime<Utc>>,
+}
+
+/// "Record a payment" — cash, cheque or other. Same money step as a card payment: the invoice moves
+/// to Partly paid or Paid, the revenue row is written once, and the triggers fire.
+pub async fn record_manual_payment(
+    state: &AppState,
+    tenant: Uuid,
+    actor: Option<Uuid>,
+    actor_name: Option<&str>,
+    invoice_id: Uuid,
+    input: ManualPaymentInput,
+) -> Result<(InvoiceRow, PaymentRow), AppError> {
+    let inv = service::get_invoice(&state.db, tenant, invoice_id).await?;
+    match inv.status.as_str() {
+        "draft" => {
+            return Err(AppError::Conflict(
+                "Send the invoice before recording a payment against it.".to_string(),
+            ))
+        }
+        "void" => {
+            return Err(AppError::Conflict(
+                "This invoice was voided — a voided invoice cannot take a payment.".to_string(),
+            ))
+        }
+        "paid" | "refunded" => {
+            return Err(AppError::Conflict(
+                "This invoice is already paid — record a refund instead of another payment."
+                    .to_string(),
+            ))
+        }
+        _ => {}
+    }
+    let kind = input
+        .kind
+        .as_deref()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "cash".to_string());
+    if !MANUAL_KINDS.contains(&kind.as_str()) {
+        return Err(AppError::Validation(
+            "Record a payment as cash, cheque or other — a card payment goes through the customer's \
+             Pay page."
+                .to_string(),
+        ));
+    }
+    let balance = service::balance_cents(&inv);
+    let amount = input.amount_cents.unwrap_or(balance);
+    if amount <= 0 {
+        return Err(AppError::Validation(
+            "The payment amount must be more than zero.".into(),
+        ));
+    }
+    if amount > balance {
+        return Err(AppError::Validation(format!(
+            "That is more than the {} still owed on {}.",
+            service::money(balance, &inv.currency),
+            inv.invoice_number
+        )));
+    }
+    let note = input
+        .note
+        .as_deref()
+        .map(|s| crate::security::free_text::strip_nul(s.trim()))
+        .filter(|s| !s.is_empty());
+    let paid_at = input.paid_at.unwrap_or_else(Utc::now);
+
+    let mut tx = state.db.begin().await.map_err(AppError::Database)?;
+    let payment: PaymentRow = sqlx::query_as(
+        "INSERT INTO invoice_payments
+            (tenant_id, invoice_id, amount_cents, currency, kind, status, paid_at, note, recorded_by)
+         VALUES ($1,$2,$3,$4,$5,'succeeded',$6,$7,$8) RETURNING *",
+    )
+    .bind(tenant)
+    .bind(inv.id)
+    .bind(amount)
+    .bind(&inv.currency)
+    .bind(&kind)
+    .bind(paid_at)
+    .bind(&note)
+    .bind(actor)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+    let (updated, outcome) = apply_succeeded_in_tx(&mut tx, &payment).await?;
+    tx.commit().await.map_err(AppError::Database)?;
+    after_payment_committed(state, &updated, &payment, &outcome, actor_name).await;
+    let fresh = service::get_invoice(&state.db, tenant, invoice_id).await?;
+    Ok((fresh, payment))
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RefundInput {
+    pub payment_id: Option<Uuid>,
+    pub amount_cents: Option<i64>,
+    pub reason: Option<String>,
+}
+
+/// Refund a payment: a card payment is refunded through the processor first, then the invoice and
+/// the revenue row are updated. Cash/cheque refunds are recorded directly. The refund lowers what
+/// was kept, so the invoice can drop back to Partly paid (or become Refunded) and the revenue
+/// report reads the new amount on its very next load.
+pub async fn refund_payment(
+    state: &AppState,
+    tenant: Uuid,
+    _actor: Option<Uuid>,
+    actor_name: Option<&str>,
+    invoice_id: Uuid,
+    input: RefundInput,
+) -> Result<InvoiceRow, AppError> {
+    let inv = service::get_invoice(&state.db, tenant, invoice_id).await?;
+    let payment: PaymentRow = match input.payment_id {
+        Some(pid) => sqlx::query_as::<_, PaymentRow>(
+            "SELECT * FROM invoice_payments WHERE id = $1 AND invoice_id = $2 AND tenant_id = $3",
+        )
+        .bind(pid)
+        .bind(inv.id)
+        .bind(tenant)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::Database)?
+        .ok_or_else(|| AppError::NotFound("That payment is not on this invoice.".into()))?,
+        None => sqlx::query_as::<_, PaymentRow>(
+            "SELECT * FROM invoice_payments
+              WHERE invoice_id = $1 AND tenant_id = $2 AND status = 'succeeded'
+                AND amount_cents > refunded_cents
+              ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(inv.id)
+        .bind(tenant)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::Database)?
+        .ok_or_else(|| AppError::NotFound("This invoice has no payment left to refund.".into()))?,
+    };
+    if payment.status != "succeeded" {
+        return Err(AppError::Conflict(format!(
+            "That payment is {} — only a completed payment can be refunded.",
+            payment.status
+        )));
+    }
+    let refundable = (payment.amount_cents - payment.refunded_cents).max(0);
+    if refundable <= 0 {
+        return Err(AppError::Conflict(
+            "That payment has already been fully refunded.".into(),
+        ));
+    }
+    let amount = input.amount_cents.unwrap_or(refundable);
+    if amount <= 0 || amount > refundable {
+        return Err(AppError::Validation(format!(
+            "The refund must be between 1 cent and the {} still refundable on that payment.",
+            service::money(refundable, &payment.currency)
+        )));
+    }
+    let reason = input
+        .reason
+        .as_deref()
+        .map(|s| crate::security::free_text::strip_nul(s.trim()))
+        .filter(|s| !s.is_empty());
+
+    // A card refund goes through the processor BEFORE any of our rows change.
+    let mut refund_ref: Option<String> = None;
+    if payment.kind == "processor" {
+        let provider = payment.provider.clone().unwrap_or_default();
+        if !INVOICE_PROVIDERS.contains(&provider.as_str()) {
+            return Err(AppError::ServiceUnavailable(format!(
+                "This payment was taken through {} — only NMI and Electronic Payments refunds are \
+                 connected for invoices here. Nothing was refunded.",
+                slots::provider_name(&provider)
+            )));
+        }
+        let slot = slots::load(&state.db, tenant, &provider)
+            .await
+            .map_err(AppError::Database)?
+            .filter(Slot::configured)
+            .ok_or_else(|| {
+                AppError::ServiceUnavailable(format!(
+                    "{} is not connected on this workspace, so the card refund could not be sent. \
+                     Nothing was refunded.",
+                    slots::provider_name(&provider)
+                ))
+            })?;
+        let txn = payment.provider_txn_id.clone().ok_or_else(|| {
+            AppError::Conflict(
+                "That payment carries no processor transaction id, so it cannot be refunded \
+                 through the processor."
+                    .to_string(),
+            )
+        })?;
+        let id = adapters::refund(&slot, &txn, amount, &payment.currency).await?;
+        refund_ref = Some(id);
+    }
+
+    let mut tx = state.db.begin().await.map_err(AppError::Database)?;
+    let updated_payment: PaymentRow = sqlx::query_as(
+        "UPDATE invoice_payments
+            SET refunded_cents = refunded_cents + $2,
+                status = CASE WHEN refunded_cents + $2 >= amount_cents THEN 'refunded' ELSE status END,
+                updated_at = NOW()
+          WHERE id = $1 AND tenant_id = $3 AND status = 'succeeded'
+            AND amount_cents - refunded_cents >= $2
+          RETURNING *",
+    )
+    .bind(payment.id)
+    .bind(amount)
+    .bind(tenant)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::Database)?
+    .ok_or_else(|| AppError::Conflict("That payment has already changed — nothing was refunded.".into()))?;
+    let _ = updated_payment;
+
+    // The invoice: refunded total up; status follows the money actually kept.
+    let inv_row: InvoiceRow = sqlx::query_as(
+        "UPDATE invoices
+            SET refunded_cents = refunded_cents + $3, updated_at = NOW()
+          WHERE id = $1 AND tenant_id = $2 RETURNING *",
+    )
+    .bind(inv.id)
+    .bind(tenant)
+    .bind(amount)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+    let net = service::net_paid_cents(&inv_row);
+    let new_status = if net <= 0 {
+        "refunded"
+    } else if net >= inv_row.total_cents {
+        "paid"
+    } else {
+        "partly_paid"
+    };
+    let inv_row: InvoiceRow = sqlx::query_as(
+        "UPDATE invoices SET status = $3, paid_at = CASE WHEN $3 = 'refunded' THEN NULL ELSE paid_at END,
+                              updated_at = NOW()
+          WHERE id = $1 AND tenant_id = $2 RETURNING *",
+    )
+    .bind(inv.id)
+    .bind(tenant)
+    .bind(new_status)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+
+    write_purchase_row(&mut tx, &inv_row, None).await?;
+
+    let _ = sqlx::query(
+        "INSERT INTO invoice_events (tenant_id, invoice_id, kind, message, actor_name, detail)
+         VALUES ($1,$2,'refund',$3,$4,$5) ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant)
+    .bind(inv.id)
+    .bind(format!(
+        "Refunded {} ({}){}",
+        service::money(amount, &inv_row.currency),
+        payment.kind,
+        reason
+            .as_deref()
+            .map(|r| format!(" — {r}"))
+            .unwrap_or_default()
+    ))
+    .bind(actor_name)
+    .bind(json!({ "payment_id": payment.id, "amount_cents": amount, "refund_ref": refund_ref }))
+    .execute(&mut *tx)
+    .await;
+    tx.commit().await.map_err(AppError::Database)?;
+
+    service::contact_event(
+        &state.db,
+        tenant,
+        inv_row.contact_id,
+        &format!(
+            "Invoice {} refunded {} — {}",
+            inv_row.invoice_number,
+            service::money(amount, &inv_row.currency),
+            service::status_label(&inv_row.status)
+        ),
+        "invoice_refunded",
+        json!({ "invoice_id": inv_row.id, "payment_id": payment.id, "amount_cents": amount }),
+    )
+    .await;
+    tracing::info!(
+        tenant = %tenant,
+        invoice = %inv_row.invoice_number,
+        payment = %payment.id,
+        amount_cents = amount,
+        status = %inv_row.status,
+        "invoice refund recorded"
+    );
+    Ok(inv_row)
+}
+
+/// What one succeeded payment did to the invoice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaymentOutcome {
+    pub newly_paid: bool,
+    pub partly: bool,
+}
+
+/// Apply one SUCCEEDED payment inside the caller's transaction: the invoice's paid total, the
+/// status (Partly paid / Paid), the ONE purchases row that carries the invoice's money into the
+/// revenue report, and the payment/paid events. Idempotent by the caller: a payment row can only
+/// flip to succeeded once.
+pub async fn apply_succeeded_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    payment: &PaymentRow,
+) -> Result<(InvoiceRow, PaymentOutcome), AppError> {
+    // Lock the invoice row: two payments landing at once add up, never overwrite each other.
+    let inv: InvoiceRow =
+        sqlx::query_as("SELECT * FROM invoices WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
+            .bind(payment.invoice_id)
+            .bind(payment.tenant_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(AppError::Database)?;
+
+    let new_paid = inv.paid_cents + payment.amount_cents;
+    let net = (new_paid - inv.refunded_cents).max(0);
+    let was_paid = inv.status == "paid";
+    let newly_paid = net >= inv.total_cents;
+    let partly = !newly_paid && net > 0;
+    let new_status = if newly_paid {
+        "paid"
+    } else if partly {
+        "partly_paid"
+    } else {
+        inv.status.as_str()
+    };
+    let updated: InvoiceRow = sqlx::query_as(
+        "UPDATE invoices
+            SET paid_cents = $3,
+                status = $4,
+                paid_at = CASE WHEN $4 = 'paid' THEN COALESCE(paid_at, NOW()) ELSE paid_at END,
+                updated_at = NOW()
+          WHERE id = $1 AND tenant_id = $2 RETURNING *",
+    )
+    .bind(inv.id)
+    .bind(inv.tenant_id)
+    .bind(new_paid)
+    .bind(new_status)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(AppError::Database)?;
+
+    // ONE purchases row per invoice (source='invoice', external_ref=invoice id): the amount is the
+    // money kept (paid − refunded) and the status is 'paid' while anything is kept, 'refunded' once
+    // everything was given back. The revenue report reads it, so a refund lowers it on next read.
+    write_purchase_row(tx, &updated, None).await?;
+
+    // Events: one 'payment' per payment row, one 'partly_paid', one 'paid'.
+    let _ = sqlx::query(
+        "INSERT INTO invoice_events (tenant_id, invoice_id, kind, message, detail)
+         VALUES ($1,$2,'payment',$3,$4) ON CONFLICT DO NOTHING",
+    )
+    .bind(payment.tenant_id)
+    .bind(inv.id)
+    .bind(format!(
+        "Payment received {} ({})",
+        service::money(payment.amount_cents, &payment.currency),
+        payment.kind
+    ))
+    .bind(json!({ "payment_id": payment.id, "amount_cents": payment.amount_cents }))
+    .execute(&mut **tx)
+    .await;
+    if partly {
+        let _ = sqlx::query(
+            "INSERT INTO invoice_events (tenant_id, invoice_id, kind, message, detail)
+             VALUES ($1,$2,'partly_paid',$3,$4) ON CONFLICT DO NOTHING",
+        )
+        .bind(payment.tenant_id)
+        .bind(inv.id)
+        .bind(format!(
+            "Partly paid — {} of {} received",
+            service::money(net, &updated.currency),
+            service::money(updated.total_cents, &updated.currency)
+        ))
+        .bind(json!({ "payment_id": payment.id }))
+        .execute(&mut **tx)
+        .await;
+    }
+    if newly_paid && !was_paid {
+        let _ = sqlx::query(
+            "INSERT INTO invoice_events (tenant_id, invoice_id, kind, message, detail)
+             VALUES ($1,$2,'paid',$3,$4) ON CONFLICT DO NOTHING",
+        )
+        .bind(payment.tenant_id)
+        .bind(inv.id)
+        .bind(format!(
+            "Paid in full — {}",
+            service::money(updated.total_cents, &updated.currency)
+        ))
+        .bind(json!({ "payment_id": payment.id }))
+        .execute(&mut **tx)
+        .await;
+    }
+    Ok((updated, PaymentOutcome { newly_paid, partly }))
+}
+
+/// The one row per invoice in the purchases ledger. `link_steps` / `link_id` are used by a payment
+/// link sale (the step count the buyer checked out through); the invoice already carries the link.
+async fn write_purchase_row(
+    tx: &mut Transaction<'_, Postgres>,
+    inv: &InvoiceRow,
+    link_steps: Option<i16>,
+) -> Result<(), AppError> {
+    let first: Option<(Option<Uuid>, String)> = sqlx::query_as(
+        "SELECT product_id, name FROM invoice_items
+          WHERE invoice_id = $1 AND tenant_id = $2 ORDER BY position ASC, id ASC LIMIT 1",
+    )
+    .bind(inv.id)
+    .bind(inv.tenant_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(AppError::Database)?;
+    let product_id = first.as_ref().and_then(|(pid, _)| *pid);
+    let product_name = first
+        .map(|(_, n)| n)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| format!("Invoice {}", inv.invoice_number));
+    let steps: Option<i16> = match link_steps {
+        Some(s) => Some(s),
+        None => match inv.payment_link_id {
+            Some(lid) => sqlx::query_scalar::<_, i16>(
+                "SELECT checkout_steps FROM payment_links WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(lid)
+            .bind(inv.tenant_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(AppError::Database)?,
+            None => None,
+        },
+    };
+    let net = service::net_paid_cents(inv);
+    let status = if net > 0 { "paid" } else { "refunded" };
+    sqlx::query(
+        "INSERT INTO purchases
+            (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
+             interval, source, external_ref, paid_at, note, checkout_steps, payment_link_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'one_off','invoice',$8,
+                 CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11)
+         ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL
+         DO UPDATE SET amount_cents = EXCLUDED.amount_cents, status = EXCLUDED.status,
+                       currency = EXCLUDED.currency,
+                       paid_at = COALESCE(purchases.paid_at, EXCLUDED.paid_at),
+                       checkout_steps = COALESCE(EXCLUDED.checkout_steps, purchases.checkout_steps),
+                       payment_link_id = COALESCE(purchases.payment_link_id, EXCLUDED.payment_link_id),
+                       updated_at = NOW()",
+    )
+    .bind(inv.tenant_id)
+    .bind(inv.contact_id)
+    .bind(product_id)
+    .bind(&product_name)
+    .bind(net)
+    .bind(&inv.currency)
+    .bind(status)
+    .bind(inv.id.to_string())
+    .bind(format!("Invoice {}", inv.invoice_number))
+    .bind(steps)
+    .bind(inv.payment_link_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(AppError::Database)?;
+    Ok(())
+}
+
+/// After the money transaction committed: triggers, timeline, stock-ups (a payment link's use
+/// count / attribution / product tag), the receipt email.
+async fn after_payment_committed(
+    state: &AppState,
+    inv: &InvoiceRow,
+    payment: &PaymentRow,
+    outcome: &PaymentOutcome,
+    actor_name: Option<&str>,
+) {
+    let db = &state.db;
+    let tenant = inv.tenant_id;
+    let was_full = outcome.newly_paid;
+
+    if was_full {
+        service::fire_trigger(db, tenant, inv.contact_id, "InvoicePaid").await;
+        // Purchase means a deal is won or an invoice is paid: stop the sales follow-ups and start
+        // the after-sale flows (fires PurchaseMade).
+        crate::automation::stop_rules::on_purchase(
+            db,
+            tenant,
+            inv.contact_id,
+            &format!("invoice {} paid", inv.invoice_number),
+        )
+        .await;
+        // An overdue reminder waiting on this contact is closed now that the invoice is paid.
+        let _ = sqlx::query(
+            "UPDATE automation_entries ae
+                SET exited_at = NOW(), exit_reason = 'invoice paid'
+               FROM automation_rules r
+              WHERE ae.rule_id = r.id AND ae.tenant_id = $1 AND ae.contact_id = $2
+                AND ae.exited_at IS NULL
+                AND r.trigger_type IN ('InvoiceOverdue', 'invoice.overdue')",
+        )
+        .bind(tenant)
+        .bind(inv.contact_id)
+        .execute(db)
+        .await;
+    } else if outcome.partly {
+        service::fire_trigger(db, tenant, inv.contact_id, "InvoicePartlyPaid").await;
+    }
+
+    service::contact_event(
+        db,
+        tenant,
+        inv.contact_id,
+        &format!(
+            "Invoice {} — {} {} ({})",
+            inv.invoice_number,
+            service::money(payment.amount_cents, &payment.currency),
+            payment.kind,
+            service::status_label(&inv.status)
+        ),
+        "invoice_payment",
+        json!({
+            "invoice_id": inv.id,
+            "payment_id": payment.id,
+            "amount_cents": payment.amount_cents,
+            "status": inv.status
+        }),
+    )
+    .await;
+
+    // A payment link sale: count the use, record the link's attribution, apply the product tag.
+    if let Some(link_id) = inv.payment_link_id {
+        let _ = sqlx::query(
+            "UPDATE payment_links SET uses_count = uses_count + 1, updated_at = NOW()
+              WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(link_id)
+        .bind(tenant)
+        .execute(db)
+        .await;
+        crate::invoices::links::after_link_sale(db, tenant, link_id, inv.contact_id, inv).await;
+    }
+
+    email_receipt(db, inv, payment, actor_name).await;
+}
+
+/// The signed-webhook arm (`payment_processors::fulfil::after_verified`): a verified payment update
+/// from NMI or EPI. The UPDATE is guarded on `status = 'pending'`, so a repeated delivery matches
+/// nothing and records nothing twice. Returns true when it applied an invoice payment.
+pub async fn apply_verified_payment(
+    state: &AppState,
+    provider: &str,
+    ids: &[String],
+    txn: Option<&str>,
+) -> Result<bool, AppError> {
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    let mut tx = state.db.begin().await.map_err(AppError::Database)?;
+    let paid: Option<PaymentRow> = sqlx::query_as(
+        "UPDATE invoice_payments
+            SET status = 'succeeded',
+                provider_txn_id = COALESCE($3, provider_txn_id),
+                paid_at = COALESCE(paid_at, NOW()),
+                updated_at = NOW()
+          WHERE provider = $1 AND kind = 'processor' AND status = 'pending'
+            AND (id::text = ANY($2) OR provider_session_id = ANY($2))
+          RETURNING *",
+    )
+    .bind(provider)
+    .bind(ids)
+    .bind(txn)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+    let Some(payment) = paid else {
+        tx.rollback().await.ok();
+        return Ok(false);
+    };
+    let (inv, outcome) = apply_succeeded_in_tx(&mut tx, &payment).await?;
+    tx.commit().await.map_err(AppError::Database)?;
+    tracing::info!(
+        tenant = %inv.tenant_id,
+        invoice = %inv.invoice_number,
+        payment = %payment.id,
+        amount_cents = payment.amount_cents,
+        status = %inv.status,
+        provider,
+        txn = txn.unwrap_or("(none)"),
+        "verified payment applied to an invoice"
+    );
+    after_payment_committed(state, &inv, &payment, &outcome, None).await;
+    Ok(true)
+}
+
+// ── Email ───────────────────────────────────────────────────────────────────────────────────────
+
+async fn tenant_name(db: &PgPool, tenant: Uuid) -> String {
+    sqlx::query_scalar::<_, String>("SELECT name FROM tenants WHERE id = $1")
+        .bind(tenant)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "CoreSwift CRM".to_string())
+}
+
+async fn contact_email(db: &PgPool, tenant: Uuid, contact_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT email FROM contacts WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(contact_id)
+    .bind(tenant)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .map(|e| e.trim().to_string())
+    .filter(|e| e.contains('@'))
+}
+
+/// The "your invoice is ready" email — plain text, one link to the customer page.
+pub async fn email_customer_invoice(db: &PgPool, inv: &InvoiceRow) {
+    let Some(email) = contact_email(db, inv.tenant_id, inv.contact_id).await else {
+        return;
+    };
+    let business = tenant_name(db, inv.tenant_id).await;
+    let subject = format!("Invoice {} from {}", inv.invoice_number, business);
+    let balance = service::balance_cents(inv);
+    let mut body = format!(
+        "Hello,\n\n{} sent you invoice {} for {} — due {}.\n\nOpen it and pay: {}\n",
+        business,
+        inv.invoice_number,
+        service::money(inv.total_cents, &inv.currency),
+        service::date_label(inv.due_date),
+        service::public_url(inv)
+    );
+    if inv.deposit_cents > 0 && inv.deposit_cents < inv.total_cents {
+        body.push_str(&format!(
+            "A deposit of {} is requested now; the balance of {} is due by the date above.\n",
+            service::money(inv.deposit_cents, &inv.currency),
+            service::money(inv.total_cents - inv.deposit_cents, &inv.currency)
+        ));
+    }
+    if let Some(terms) = inv.terms.as_deref().filter(|t| !t.trim().is_empty()) {
+        body.push_str(&format!("\nTerms: {}\n", terms.trim()));
+    }
+    body.push_str("\nThank you.\n");
+    if let Err(e) = crate::email::send_plain_email(db, inv.tenant_id, &email, &subject, &body).await
+    {
+        tracing::warn!(to = %email, error = %e, "invoice email could not be queued");
+    }
+    let _ = balance;
+}
+
+/// The receipt email after a payment lands.
+pub async fn email_receipt(
+    db: &PgPool,
+    inv: &InvoiceRow,
+    payment: &PaymentRow,
+    _actor_name: Option<&str>,
+) {
+    let Some(email) = contact_email(db, inv.tenant_id, inv.contact_id).await else {
+        return;
+    };
+    let business = tenant_name(db, inv.tenant_id).await;
+    let subject = format!(
+        "Receipt for invoice {} — {}",
+        inv.invoice_number,
+        service::status_label(&inv.status)
+    );
+    let body = format!(
+        "Hello,\n\nWe received {} ({}) against invoice {} from {}.\n\n{}\nView the invoice: {}\n\nThank you.\n",
+        service::money(payment.amount_cents, &payment.currency),
+        payment.kind,
+        inv.invoice_number,
+        business,
+        if inv.status == "paid" {
+            format!("Invoice {} is paid in full.", inv.invoice_number)
+        } else {
+            format!(
+                "{} is still owed.",
+                service::money(service::balance_cents(inv), &inv.currency)
+            )
+        },
+        service::public_url(inv)
+    );
+    if let Err(e) = crate::email::send_plain_email(db, inv.tenant_id, &email, &subject, &body).await
+    {
+        tracing::warn!(to = %email, error = %e, "invoice receipt email could not be queued");
+    }
+}
+
+/// The pay-start guard: a body for the public pay arm must never carry a card field. Refused in
+/// words before anything else is read (CoreSwift never receives, stores or logs a card number).
+pub fn refuses_card_fields(body: &Value) -> Option<String> {
+    const CARD_KEYS: [&str; 12] = [
+        "card",
+        "card_number",
+        "cardnumber",
+        "number",
+        "cc_number",
+        "cvv",
+        "cvc",
+        "cvv2",
+        "expiry",
+        "expiry_month",
+        "exp_month",
+        "pan",
+    ];
+    let obj = body.as_object()?;
+    for k in obj.keys() {
+        let lower = k.to_ascii_lowercase();
+        if CARD_KEYS.contains(&lower.as_str()) {
+            return Some(format!(
+                "Card details go straight to the payment processor's own page — this form must not \
+                 send '{k}'. Nothing was charged."
+            ));
+        }
+    }
+    if obj.contains_key("cardNumber") {
+        return Some(
+            "Card details go straight to the payment processor's own page — this form must not \
+             send cardNumber. Nothing was charged."
+                .to_string(),
+        );
+    }
+    None
+}

@@ -275,6 +275,50 @@ SELECT p.external_ref, p.currency,
  GROUP BY p.external_ref, p.currency
 "#;
 
+/// Invoice payments linked to a WON deal (kanban t_b921e0e6, Card 6): the money ACTUALLY PAID on
+/// that deal's invoices (refunds removed). When a deal has invoice money it replaces the deal's
+/// own ledger row / value — never added to it, so the sale still counts once.
+const INVOICE_MONEY_SQL: &str = r#"
+SELECT i.deal_id::text AS deal_ref, p.currency,
+       COALESCE(SUM(CASE WHEN p.status IN ('paid', 'cancelled') THEN p.amount_cents ELSE 0 END), 0)::bigint AS paid_cents,
+       COUNT(*) FILTER (WHERE p.status = 'refunded')::bigint AS refunded_n
+  FROM purchases p
+  JOIN invoices i ON i.id::text = p.external_ref AND i.tenant_id = p.tenant_id
+ WHERE p.tenant_id = $1 AND p.source = 'invoice' AND i.deal_id = ANY($2::uuid[])
+ GROUP BY i.deal_id, p.currency
+"#;
+
+/// The invoice revenue that is NOT on a won deal (card 6): every paid invoice that has no won deal
+/// yet — so it counts in `invoices.currencies` here, once, and moves onto its deal's row when that
+/// deal is won. A refund lowers the amount on the very next read.
+const INVOICE_SECTION_SQL: &str = r#"
+SELECT p.currency,
+       count(DISTINCT i.id)::bigint AS invoice_count,
+       COALESCE(SUM(CASE WHEN p.status IN ('paid', 'cancelled') THEN p.amount_cents ELSE 0 END), 0)::bigint AS revenue_cents,
+       COALESCE(SUM(i.refunded_cents), 0)::bigint AS refunded_cents
+  FROM purchases p
+  JOIN invoices i ON i.id::text = p.external_ref AND i.tenant_id = p.tenant_id
+  LEFT JOIN opportunities o ON o.id = i.deal_id AND o.tenant_id = i.tenant_id AND o.is_won = true
+ WHERE p.tenant_id = $1 AND p.source = 'invoice' AND o.id IS NULL
+ GROUP BY p.currency
+ ORDER BY 3 DESC
+"#;
+
+const INVOICE_SALES_SQL: &str = r#"
+SELECT i.invoice_number, i.contact_id, i.status, i.total_cents, i.paid_cents, i.refunded_cents,
+       i.currency, i.source, p.amount_cents, p.checkout_steps, p.payment_link_id,
+       pl.label AS link_label, pl.utm_campaign, pl.utm_source, pl.utm_medium, pl.page_label,
+       COALESCE(NULLIF(btrim(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')), ''),
+                c.email) AS contact_name
+  FROM purchases p
+  JOIN invoices i ON i.id::text = p.external_ref AND i.tenant_id = p.tenant_id
+  LEFT JOIN opportunities o ON o.id = i.deal_id AND o.tenant_id = i.tenant_id AND o.is_won = true
+  LEFT JOIN payment_links pl ON pl.id = p.payment_link_id AND pl.tenant_id = p.tenant_id
+  LEFT JOIN contacts c ON c.id = i.contact_id AND c.tenant_id = i.tenant_id
+ WHERE p.tenant_id = $1 AND p.source = 'invoice' AND o.id IS NULL
+ ORDER BY p.updated_at DESC LIMIT 200
+"#;
+
 const TOUCH_SQL: &str = r#"
 SELECT ck.contact_id, ck.id, ck.clicked_at, ck.tracked_link_id,
        COALESCE(NULLIF(tl.label, ''), tl.slug) AS link_label,
@@ -602,13 +646,38 @@ async fn build_report(db: &PgPool, tenant_id: Uuid, view: &str) -> Result<Value,
         }
     }
 
+    // Invoice payments on a won deal: money actually paid replaces the deal's ledger row / value.
+    let mut invoice_linked: BTreeMap<String, Vec<(String, i64, i64)>> = BTreeMap::new();
+    let deal_ids: Vec<Uuid> = sales.iter().map(|s| s.opportunity_id).collect();
+    if !deal_ids.is_empty() {
+        let rows = sqlx::query(INVOICE_MONEY_SQL)
+            .bind(tenant_id)
+            .bind(&deal_ids)
+            .fetch_all(db)
+            .await?;
+        for r in rows {
+            let ext: String = r.try_get("deal_ref")?;
+            let cur: String = r.try_get("currency")?;
+            let paid: i64 = r.try_get("paid_cents")?;
+            let refunded: i64 = r.try_get("refunded_n")?;
+            invoice_linked
+                .entry(ext)
+                .or_default()
+                .push((cur, paid, refunded));
+        }
+    }
+
     let mut per_currency: BTreeMap<String, Vec<Bucket>> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
 
     for s in &sales {
         let touch_list = touches_for(&touches, s);
-        let groups = linked
-            .get(&s.opportunity_id.to_string())
+        let id = s.opportunity_id.to_string();
+        // Invoice money wins when there is any (the money actually paid); otherwise the deal's own
+        // ledger row; otherwise the deal value. Never the two added together.
+        let groups = invoice_linked
+            .get(&id)
+            .or_else(|| linked.get(&id))
             .map(|v| v.as_slice());
         for (currency, revenue_cents, refunded) in sale_lines(s, groups) {
             let detail = sale_json(s, &currency, revenue_cents, refunded, touch_list.clone());
@@ -715,6 +784,7 @@ async fn build_report(db: &PgPool, tenant_id: Uuid, view: &str) -> Result<Value,
         "SELECT p.currency, count(*)::bigint, COALESCE(SUM(p.amount_cents), 0)::bigint
            FROM purchases p
           WHERE p.tenant_id = $1 AND p.status IN ('paid', 'cancelled')
+            AND p.source <> 'invoice'
             AND NOT EXISTS (SELECT 1 FROM opportunities o
                              WHERE o.tenant_id = p.tenant_id AND o.is_won = true
                                AND o.id::text = p.external_ref AND p.source = 'deal')
@@ -729,15 +799,73 @@ async fn build_report(db: &PgPool, tenant_id: Uuid, view: &str) -> Result<Value,
         .map(|(cur, n, cents)| json!({ "currency": cur, "purchases": n, "revenue": money(cents) }))
         .collect();
 
+    // INVOICE REVENUE (card 6): the paid invoices that are not on a won deal yet. Each invoice's
+    // one purchases row carries its money kept (paid − refunded), so a refund lowers this figure
+    // the next time anybody looks. An invoice on a won deal is counted in that deal's row above
+    // instead — never in both.
+    let inv_rows = sqlx::query(INVOICE_SECTION_SQL)
+        .bind(tenant_id)
+        .fetch_all(db)
+        .await?;
+    let mut inv_currencies: Vec<Value> = Vec::new();
+    for r in inv_rows {
+        let cur: String = r.try_get("currency")?;
+        let n: i64 = r.try_get("invoice_count")?;
+        let cents: i64 = r.try_get("revenue_cents")?;
+        let refunded: i64 = r.try_get("refunded_cents")?;
+        inv_currencies.push(json!({
+            "currency": cur,
+            "invoice_count": n,
+            "revenue": money(cents),
+            "revenue_cents": cents,
+            "refunded": money(refunded),
+            "refunded_cents": refunded,
+        }));
+    }
+    let sale_rows = sqlx::query(INVOICE_SALES_SQL)
+        .bind(tenant_id)
+        .fetch_all(db)
+        .await?;
+    let mut inv_sales: Vec<Value> = Vec::new();
+    for r in sale_rows {
+        let cur: String = r.try_get("currency")?;
+        let cents: i64 = r.try_get("amount_cents")?;
+        let steps: Option<i16> = r.try_get("checkout_steps").ok().flatten();
+        inv_sales.push(json!({
+            "invoice_number": r.try_get::<String, _>("invoice_number")?,
+            "contact_id": r.try_get::<Uuid, _>("contact_id")?,
+            "contact_name": r.try_get::<Option<String>, _>("contact_name")?,
+            "status": r.try_get::<String, _>("status")?,
+            "currency": cur,
+            "revenue": money(cents),
+            "revenue_cents": cents,
+            "total_cents": r.try_get::<i64, _>("total_cents")?,
+            "paid_cents": r.try_get::<i64, _>("paid_cents")?,
+            "refunded_cents": r.try_get::<i64, _>("refunded_cents")?,
+            "source": r.try_get::<String, _>("source")?,
+            "checkout_steps": steps,
+            "payment_link_id": r.try_get::<Option<Uuid>, _>("payment_link_id")?,
+            "link_label": r.try_get::<Option<String>, _>("link_label")?,
+            "utm_source": r.try_get::<Option<String>, _>("utm_source")?,
+            "utm_medium": r.try_get::<Option<String>, _>("utm_medium")?,
+            "utm_campaign": r.try_get::<Option<String>, _>("utm_campaign")?,
+            "page_label": r.try_get::<Option<String>, _>("page_label")?,
+        }));
+    }
+
     let days = window_days(db, tenant_id).await?;
     Ok(json!({
         "view": view,
         "views": VIEWS,
         "window_days": days,
         "window_default_days": DEFAULT_WINDOW_DAYS,
-        "scope": "Won deals. A deal's revenue is the money paid on its own purchase records (refunds removed); a deal with none counts its value.",
+        "scope": "Won deals. A deal's revenue is the money paid on its own purchase records or invoices (refunds removed); a deal with none counts its value. Paid invoices not on a won deal are counted once in `invoices`.",
         "billing_note": "Currencies are never added together: every total is per currency.",
         "currencies": currencies,
+        "invoices": {
+            "currencies": inv_currencies,
+            "sales": inv_sales,
+        },
         "paid_without_a_deal": outside_rows,
         "generated_at": Utc::now(),
     }))

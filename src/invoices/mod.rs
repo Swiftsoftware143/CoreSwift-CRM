@@ -1,0 +1,87 @@
+//! Invoices and payments (kanban t_b921e0e6, Card 6).
+//!
+//! WHAT THIS MODULE OWNS
+//!   * **Invoices** — a record with a number (INV-1001), line items, discount, tax, due date and an
+//!     optional deposit. Made from scratch or from an accepted quote. Statuses: draft → sent → viewed
+//!     → partly_paid → paid, with overdue, void and refunded. The server calculates every total in
+//!     cents from the stored lines; the console, the customer page and the receipt all read the same
+//!     numbers.
+//!   * **The customer page** — `/i/<code>` (root level, anonymous: the 64-hex code is the credential)
+//!     with a Pay button. Card details go straight to the processor's hosted page — CoreSwift never
+//!     receives, stores or logs a card number, and the public pay arm refuses any card-shaped field.
+//!   * **ONE payment connector** — `payments.rs`: charge (hosted page on NMI or Electronic Payments),
+//!     refund, and payment updates (the signed receiver in `payment_processors::webhooks` calls
+//!     `payments::apply_verified_payment`). Stripe and PayPal are NOT offered for new invoices; their
+//!     code in `payment_processors` is untouched until David confirms nothing uses it.
+//!   * **Record a payment** — cash, cheque or other, with the same money step as a card payment.
+//!   * **Triggers** — InvoiceSent, InvoicePaid, InvoicePartlyPaid and InvoiceOverdue (after the
+//!     chosen number of days past the due date).
+//!   * **Payment links** — `links.rs`: a shareable checkout link (product or custom label + amount),
+//!     one/two/three step checkout, optional/required address collection, expiry, use limit and its
+//!     own attribution. A paid link creates the contact (when absent), the invoice, the payment and
+//!     the purchase row so revenue is counted once.
+//!
+//! Two mounts share ONE handler set: [`routes`] carries no credential layer and is nested under
+//! `/api/v1/invoices` (issued key or console session) and under `/api/invoices` behind the session
+//! middleware. The customer doors are [`public_router`] and [`pay_links_public_router`] plus the
+//! branded HTML pages at `/i/:code` and `/buy/:code`.
+
+pub mod handlers;
+pub mod links;
+pub mod payments;
+pub mod service;
+
+use crate::AppState;
+use axum::{middleware, routing, Router};
+
+/// The console / issued-key arms, without a credential layer.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/",
+            routing::get(handlers::list_invoices).post(handlers::create_invoice),
+        )
+        .route("/from-quote", routing::post(handlers::create_from_quote))
+        .route(
+            "/payment-links",
+            routing::get(handlers::list_links).post(handlers::create_link),
+        )
+        .route(
+            "/payment-links/:id",
+            routing::get(handlers::get_link)
+                .put(handlers::update_link)
+                .delete(handlers::delete_link),
+        )
+        .route(
+            "/:id",
+            routing::get(handlers::get_invoice)
+                .put(handlers::update_invoice)
+                .delete(handlers::delete_invoice),
+        )
+        .route("/:id/send", routing::post(handlers::send_invoice))
+        .route("/:id/void", routing::post(handlers::void_invoice))
+        .route("/:id/payments", routing::post(handlers::record_payment))
+        .route("/:id/refund", routing::post(handlers::refund_payment))
+}
+
+/// The console mount: a signed-in session.
+pub fn router(state: AppState) -> Router<AppState> {
+    routes().layer(middleware::from_fn_with_state(
+        state.clone(),
+        crate::auth::middleware::auth_middleware,
+    ))
+}
+
+/// The customer's anonymous invoice arms (long random code; no account, no session).
+pub fn public_router() -> Router<AppState> {
+    Router::new()
+        .route("/:code", routing::get(handlers::public_invoice))
+        .route("/:code/pay", routing::post(handlers::public_pay))
+}
+
+/// The buyer's anonymous payment-link arms (long random code; no account, no session).
+pub fn pay_links_public_router() -> Router<AppState> {
+    Router::new()
+        .route("/:code", routing::get(handlers::public_link))
+        .route("/:code/start", routing::post(handlers::public_link_start))
+}

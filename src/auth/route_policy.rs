@@ -729,6 +729,17 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/esign/:code/sign",
     "/api/public/esign/:code/decline",
     "/api/public/esign/:code/pdf",
+    // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the customer's invoice door at
+    // `/i/:code` (root level) and the payment link checkout at `/buy/:code` (root level), with their
+    // JSON arms here. Anonymous by necessity — a customer paying on their phone has no session — and
+    // the 64-hex code in the path is the credential: it answers ONE invoice or ONE link of ONE
+    // workspace. The NMI return hop carries the payment id, completes the tokenized sale and
+    // redirects back; the signed receiver is what confirms the money.
+    "/api/public/invoices/:code",
+    "/api/public/invoices/:code/pay",
+    "/api/public/pay-links/:code",
+    "/api/public/pay-links/:code/start",
+    "/api/payment-webhooks/invoice-return",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
     // provider has no session; the HMAC signature over timestamp+token is the credential, verified
     // before a row is written. It attributes an event only to the account this app itself logged as
@@ -1043,6 +1054,18 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/esign/:id/pdf",
     "/api/v1/esign/:id/download-link",
     "/api/v1/esign/:id/verify",
+    // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the invoice book and the shareable
+    // checkout links over an issued key or a session. A read_only key reads the lists and one
+    // invoice/link; every write is refused it by the one role gate.
+    "/api/v1/invoices",
+    "/api/v1/invoices/from-quote",
+    "/api/v1/invoices/payment-links",
+    "/api/v1/invoices/payment-links/:id",
+    "/api/v1/invoices/:id",
+    "/api/v1/invoices/:id/send",
+    "/api/v1/invoices/:id/void",
+    "/api/v1/invoices/:id/payments",
+    "/api/v1/invoices/:id/refund",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1170,6 +1193,11 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/esign/:id/pdf"),
     ("GET", "/api/v1/esign/:id/download-link"),
     ("GET", "/api/v1/esign/:id/verify"),
+    // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the reads a read_only key may make.
+    ("GET", "/api/v1/invoices"),
+    ("GET", "/api/v1/invoices/:id"),
+    ("GET", "/api/v1/invoices/payment-links"),
+    ("GET", "/api/v1/invoices/payment-links/:id"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1740,6 +1768,28 @@ mod tests {
             prefix: "/api/public/esign",
             src: include_str!("../esign/mod.rs"),
             func: "public_router",
+        },
+        // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the console mount, the issued-key
+        // `/api/v1` nest, the customer's invoice door and the payment-link checkout door.
+        Nest {
+            prefix: "/api/invoices",
+            src: include_str!("../invoices/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/invoices",
+            src: include_str!("../invoices/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/public/invoices",
+            src: include_str!("../invoices/mod.rs"),
+            func: "public_router",
+        },
+        Nest {
+            prefix: "/api/public/pay-links",
+            src: include_str!("../invoices/mod.rs"),
+            func: "pay_links_public_router",
         },
         Nest {
             prefix: "/api/ai",
@@ -3015,17 +3065,24 @@ mod tests {
     /// `/api/public/esign`) and the root-level signing page `GET /sign/:code` (+1, outside `/api`).
     /// Re-measured from the router: 926 mounted `.route(..)` calls / 899 on `/api**`
     /// (926 = 899 + 27 root-level).
+    /// +16 mounts (2026-12-29, kanban t_b921e0e6 — card 6 invoices and payments): `invoices::routes`
+    /// (9 `.route(..)` calls, read once under the `/api/v1/invoices` nest; the console `/api/invoices`
+    /// row's `router` body only calls `routes()`), `invoices::public_router` (2 under
+    /// `/api/public/invoices`), `invoices::pay_links_public_router` (2 under `/api/public/pay-links`),
+    /// the NMI return hop `GET /api/payment-webhooks/invoice-return` (+1) and the two root-level
+    /// customer pages `GET /i/:code` and `GET /buy/:code` (+2, outside `/api`). Re-measured from the
+    /// router: 942 mounted `.route(..)` calls / 913 on `/api**` (942 = 913 + 29 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            926,
+            942,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 899,
+            api, 913,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
@@ -3033,7 +3090,7 @@ mod tests {
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
         // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 27);
+        assert_eq!(mounted.len() - api, 29);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

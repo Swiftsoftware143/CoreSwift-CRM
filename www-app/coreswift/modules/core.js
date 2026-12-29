@@ -804,6 +804,9 @@ const MENU = [
     { id:'deals', icon:'💰', label:'Deals' },
     { id:'quotes', icon:'🧾', label:'Quotes' },
     { id:'esign', icon:'✍️', label:'E-signatures' },
+    // INVOICES AND PAYMENTS (kanban t_b921e0e6, Card 6): invoice records, the customer pay page,
+    // recorded cash/cheque payments and shareable payment links.
+    { id:'invoices', icon:'💵', label:'Invoices' },
     { id:'products', icon:'💳', label:'Products & Lifetime Value' },
     { id:'growth', icon:'🚀', label:'Growth' },
   ]},

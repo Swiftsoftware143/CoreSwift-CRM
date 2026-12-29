@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 24] = [
+pub const OBJECT_READ_NAMES: [&str; 28] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -74,10 +74,15 @@ pub const OBJECT_READ_NAMES: [&str; 24] = [
     "coreswift_list_esign_documents",
     "coreswift_get_esign_document",
     "coreswift_verify_esign_document",
+    // Invoices and payment links (kanban t_b921e0e6, Card 6).
+    "coreswift_list_invoices",
+    "coreswift_get_invoice",
+    "coreswift_list_payment_links",
+    "coreswift_get_payment_link",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 34] = [
+pub const OBJECT_WRITE_NAMES: [&str; 42] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -130,6 +135,18 @@ pub const OBJECT_WRITE_NAMES: [&str; 34] = [
     "coreswift_create_quote_signature_request",
     "coreswift_send_esign_request",
     "coreswift_void_esign_request",
+    // Invoices and payment links (kanban t_b921e0e6, Card 6): create an invoice (or from an
+    // accepted quote), send it, void it, record a cash/cheque payment, refund a payment, and the
+    // shareable checkout links. Nothing charges a card: a card payment is the customer's own press
+    // on the hosted page.
+    "coreswift_create_invoice",
+    "coreswift_create_invoice_from_quote",
+    "coreswift_send_invoice",
+    "coreswift_void_invoice",
+    "coreswift_record_invoice_payment",
+    "coreswift_refund_invoice_payment",
+    "coreswift_create_payment_link",
+    "coreswift_update_payment_link",
 ];
 
 macro_rules! add_tool {
@@ -240,6 +257,34 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     let reg = add_tool!(reg, state, create_esign_quote_spec(), create_esign_quote);
     let reg = add_tool!(reg, state, send_esign_spec(), send_esign);
     let reg = add_tool!(reg, state, void_esign_spec(), void_esign);
+    // Invoices and payment links (kanban t_b921e0e6, Card 6).
+    let reg = add_tool!(reg, state, list_invoices_spec(), list_invoices);
+    let reg = add_tool!(reg, state, get_invoice_spec(), get_invoice);
+    let reg = add_tool!(reg, state, list_payment_links_spec(), list_payment_links);
+    let reg = add_tool!(reg, state, get_payment_link_spec(), get_payment_link);
+    let reg = add_tool!(reg, state, create_invoice_spec(), create_invoice);
+    let reg = add_tool!(
+        reg,
+        state,
+        create_invoice_from_quote_spec(),
+        create_invoice_from_quote
+    );
+    let reg = add_tool!(reg, state, send_invoice_spec(), send_invoice);
+    let reg = add_tool!(reg, state, void_invoice_spec(), void_invoice);
+    let reg = add_tool!(
+        reg,
+        state,
+        record_invoice_payment_spec(),
+        record_invoice_payment
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        refund_invoice_payment_spec(),
+        refund_invoice_payment
+    );
+    let reg = add_tool!(reg, state, create_payment_link_spec(), create_payment_link);
+    let reg = add_tool!(reg, state, update_payment_link_spec(), update_payment_link);
     let reg = add_tool!(
         reg,
         state,
@@ -2496,4 +2541,365 @@ fn void_esign_spec() -> ToolSpec {
 async fn void_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     let id = id_arg(args, "id")?;
     forward(st, ctx, "POST", &format!("v1/esign/{id}/void"), json!({})).await
+}
+
+// ── Invoices and payment links (kanban t_b921e0e6, Card 6) ──────────────────────────────────────
+
+fn list_invoices_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_invoices",
+        "READ. This workspace's invoices (newest first): invoice number, status (draft/sent/viewed/\
+         partly_paid/paid/overdue/void/refunded), total, paid, balance, due date, the customer page \
+         link and the contact. Optional filters: status, contact_id.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["draft", "sent", "viewed", "partly_paid", "paid", "overdue", "void", "refunded"] },
+            "contact_id": { "type": "string", "description": "Optional: one contact's invoices." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_invoices(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    if let Some(c) = args.get("status").and_then(|v| v.as_str()) {
+        q.push(format!("status={c}"));
+    }
+    if let Some(c) = args.get("contact_id").and_then(|v| v.as_str()) {
+        q.push(format!("contact_id={c}"));
+    }
+    let path = if q.is_empty() {
+        "v1/invoices".to_string()
+    } else {
+        format!("v1/invoices?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_invoice_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_invoice",
+        "READ. One invoice in full: status, line items, totals, deposit, paid and refunded amounts, \
+         balance, the customer pay page link, every payment (processor, cash, cheque), every event \
+         and the contact.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The invoice id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_invoice(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/invoices/{id}")).await
+}
+
+fn list_payment_links_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_payment_links",
+        "READ. This workspace's shareable payment links: label, amount, checkout steps (1-3), \
+         address collection (off/optional/required), expiry, use limit and count, the public URL \
+         and whether the link is open or closed.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_payment_links(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/invoices/payment-links").await
+}
+
+fn get_payment_link_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_payment_link",
+        "READ. One payment link in full, with its public URL and whether it is open or closed.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The payment link id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_payment_link(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/invoices/payment-links/{id}")).await
+}
+
+fn create_invoice_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_invoice",
+        "WRITE. Create a DRAFT invoice for a contact: line items (name + unit_price_cents or a \
+         product_id, optional quantity), optional discount, tax percent, due date (or due_in_days, \
+         default 14) and an optional deposit (deposit_cents or deposit_percent). The server \
+         calculates every total. Nothing is emailed until coreswift_send_invoice.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string" },
+            "deal_id": { "type": "string" },
+            "currency": { "type": "string" },
+            "discount_cents": { "type": "integer", "minimum": 0 },
+            "tax_rate_percent": { "type": "number", "minimum": 0 },
+            "deposit_cents": { "type": "integer", "minimum": 0 },
+            "deposit_percent": { "type": "number", "minimum": 0, "maximum": 100 },
+            "due_in_days": { "type": "integer", "minimum": 0 },
+            "due_date": { "type": "string", "description": "YYYY-MM-DD" },
+            "notes": { "type": "string" },
+            "terms": { "type": "string" },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "product_id": { "type": "string" },
+                        "name": { "type": "string" },
+                        "description": { "type": "string" },
+                        "quantity": { "type": "number" },
+                        "unit_price_cents": { "type": "integer", "minimum": 0 }
+                    }
+                }
+            }
+        },
+        "required": ["contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_invoice(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/invoices", args.clone()).await
+}
+
+fn create_invoice_from_quote_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_invoice_from_quote",
+        "WRITE. Create a DRAFT invoice from an ACCEPTED quote (same contact, deal, lines, discount, \
+         tax and totals). One quote gets one live invoice.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "quote_id": { "type": "string" } },
+        "required": ["quote_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_invoice_from_quote(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    id_arg(args, "quote_id")?;
+    forward(st, ctx, "POST", "v1/invoices/from-quote", args.clone()).await
+}
+
+fn send_invoice_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_send_invoice",
+        "WRITE. Send a draft invoice: locks it, opens the customer pay page (/i/<code>), emails the \
+         customer the link and fires InvoiceSent. A sent invoice is locked — void it and create a \
+         new one instead of editing it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn send_invoice(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/invoices/{id}/send"),
+        json!({}),
+    )
+    .await
+}
+
+fn void_invoice_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_void_invoice",
+        "WRITE. Void a sent invoice instead of deleting it (an open hosted charge is expired). An \
+         invoice with money against it cannot be voided — record a refund instead.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "reason": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn void_invoice(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let body = json!({ "reason": args.get("reason").cloned().unwrap_or(Value::Null) });
+    forward(st, ctx, "POST", &format!("v1/invoices/{id}/void"), body).await
+}
+
+fn record_invoice_payment_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_record_invoice_payment",
+        "WRITE. Record a cash, cheque or other payment against a sent invoice (amount defaults to \
+         the balance). The invoice moves to Partly paid or Paid, the revenue row is written once \
+         and InvoicePaid / InvoicePartlyPaid fire. Card payments are never recorded here — the \
+         customer enters their card on the processor's hosted page.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "amount_cents": { "type": "integer", "minimum": 1 },
+            "kind": { "type": "string", "enum": ["cash", "cheque", "other"] },
+            "note": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn record_invoice_payment(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("id");
+    }
+    forward(st, ctx, "POST", &format!("v1/invoices/{id}/payments"), body).await
+}
+
+fn refund_invoice_payment_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_refund_invoice_payment",
+        "WRITE. Refund a payment on an invoice (the latest completed payment when payment_id is \
+         omitted; the full refundable amount when amount_cents is omitted). A card refund is sent \
+         to the processor first, then the invoice and the revenue report drop.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "payment_id": { "type": "string" },
+            "amount_cents": { "type": "integer", "minimum": 1 },
+            "reason": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn refund_invoice_payment(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("id");
+    }
+    forward(st, ctx, "POST", &format!("v1/invoices/{id}/refund"), body).await
+}
+
+fn create_payment_link_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_payment_link",
+        "WRITE. Create a shareable checkout link: a product (product_id) or a custom label + \
+         amount_cents, checkout_steps 1-3, address_mode off/optional/required, optional expiry \
+         (expires_in_days) and use limit, and the link's own attribution (utm_source/utm_medium/\
+         utm_campaign/page_label). Answers the public URL.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "label": { "type": "string" },
+            "description": { "type": "string" },
+            "product_id": { "type": "string" },
+            "amount_cents": { "type": "integer", "minimum": 1 },
+            "currency": { "type": "string" },
+            "checkout_steps": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "address_mode": { "type": "string", "enum": ["off", "optional", "required"] },
+            "expires_in_days": { "type": "integer", "minimum": 1 },
+            "max_uses": { "type": "integer", "minimum": 1 },
+            "utm_source": { "type": "string" },
+            "utm_medium": { "type": "string" },
+            "utm_campaign": { "type": "string" },
+            "page_label": { "type": "string" }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_payment_link(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/invoices/payment-links", args.clone()).await
+}
+
+fn update_payment_link_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_payment_link",
+        "WRITE. Change a payment link: label, description, steps, address_mode, expiry, use limit, \
+         the active switch (is_active false closes the link) and its attribution. A link that has \
+         already been paid keeps its amount.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "label": { "type": "string" },
+            "description": { "type": "string" },
+            "checkout_steps": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "address_mode": { "type": "string", "enum": ["off", "optional", "required"] },
+            "expires_in_days": { "type": "integer", "minimum": 1 },
+            "max_uses": { "type": "integer", "minimum": 1 },
+            "is_active": { "type": "boolean" },
+            "utm_source": { "type": "string" },
+            "utm_medium": { "type": "string" },
+            "utm_campaign": { "type": "string" },
+            "page_label": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_payment_link(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("id");
+    }
+    forward(
+        st,
+        ctx,
+        "PUT",
+        &format!("v1/invoices/payment-links/{id}"),
+        body,
+    )
+    .await
 }

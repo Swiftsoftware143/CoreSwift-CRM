@@ -1,0 +1,1005 @@
+//! HTTP arms: the console/issued-key surface, the customer invoice page (`/i/:code`), the payment
+//! link checkout page (`/buy/:code`) and their anonymous JSON doors.
+
+use crate::auth::models::Claims;
+use crate::errors::{ApiResult, AppError};
+use crate::invoices::links::{self, LinkBuyer, LinkInput, LinkRow};
+use crate::invoices::payments::{self, ManualPaymentInput, RefundInput};
+use crate::invoices::service::{self, InvoiceInput, InvoiceRow};
+use crate::AppState;
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+fn tenant(c: &Claims) -> Result<Uuid, AppError> {
+    Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)
+}
+
+fn actor(c: &Claims) -> Option<Uuid> {
+    Uuid::parse_str(&c.sub).ok()
+}
+
+async fn actor_name(db: &sqlx::PgPool, user: Option<Uuid>) -> Option<String> {
+    let Some(uid) = user else { return None };
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT NULLIF(btrim(COALESCE(first_name, '') || ' ' || COALESCE(last_name, '')), '') FROM users WHERE id = $1",
+    )
+    .bind(uid)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+}
+
+async fn contact_of(db: &sqlx::PgPool, tenant: Uuid, contact_id: Uuid) -> (String, Option<String>) {
+    let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT first_name, last_name, email FROM contacts WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(contact_id)
+    .bind(tenant)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some((f, l, e)) => {
+            let name = format!("{} {}", f.unwrap_or_default(), l.unwrap_or_default())
+                .trim()
+                .to_string();
+            (
+                if name.is_empty() {
+                    "Customer".into()
+                } else {
+                    name
+                },
+                e,
+            )
+        }
+        None => ("Customer".to_string(), None),
+    }
+}
+
+async fn branding_of(db: &sqlx::PgPool, tenant: Uuid) -> (String, String, Option<String>) {
+    let b = crate::branding::booking_branding(db, tenant, &json!({})).await;
+    let get_s = |k: &str| -> Option<String> {
+        b.as_ref()
+            .and_then(|v| v.get(k))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let name = get_s("name").unwrap_or_else(|| "Your invoice".to_string());
+    let primary = get_s("primary")
+        .filter(|c| c.starts_with('#') && (c.len() == 7 || c.len() == 4))
+        .unwrap_or_else(|| "#2563eb".to_string());
+    let logo = get_s("logo_url");
+    (name, primary, logo)
+}
+
+fn fmt_date(d: chrono::NaiveDate) -> String {
+    d.format("%B %-d, %Y").to_string()
+}
+
+fn fmt_datetime(dt: DateTime<Utc>) -> String {
+    dt.format("%B %-d, %Y at %-I:%M %p UTC").to_string()
+}
+
+// ── Console / issued-key arms ───────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct ListQuery {
+    pub status: Option<String>,
+    pub contact_id: Option<Uuid>,
+}
+
+/// `GET /api/invoices` — the invoice list (filter by status / contact).
+pub async fn list_invoices(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let rows = service::list_invoices(&s.db, t, q.status.as_deref(), q.contact_id).await?;
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.contact_id).collect();
+    let names: std::collections::HashMap<Uuid, (String, Option<String>)> =
+        sqlx::query_as::<_, (Uuid, Option<String>, Option<String>, Option<String>)>(
+            "SELECT id, first_name, last_name, email FROM contacts
+          WHERE tenant_id = $1 AND id = ANY($2)",
+        )
+        .bind(t)
+        .bind(&ids)
+        .fetch_all(&s.db)
+        .await
+        .map_err(AppError::Database)?
+        .into_iter()
+        .map(|(id, f, l, e)| {
+            (
+                id,
+                (
+                    format!("{} {}", f.unwrap_or_default(), l.unwrap_or_default())
+                        .trim()
+                        .to_string(),
+                    e,
+                ),
+            )
+        })
+        .collect();
+    let out: Vec<Value> = rows
+        .iter()
+        .map(|inv| {
+            let mut v = service::invoice_json(inv);
+            let (name, email) = names.get(&inv.contact_id).cloned().unwrap_or_default();
+            v["contact_name"] = json!(name);
+            v["contact_email"] = json!(email);
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "invoices": out, "count": out.len() })))
+}
+
+async fn detail_json(db: &sqlx::PgPool, tenant: Uuid, inv: &InvoiceRow) -> Result<Value, AppError> {
+    let items = service::get_items(db, tenant, inv.id).await?;
+    let payments = service::payments_of(db, tenant, inv.id).await?;
+    let events = service::events_of(db, tenant, inv.id).await?;
+    let (name, email) = contact_of(db, tenant, inv.contact_id).await;
+    let mut v = service::invoice_json(inv);
+    v["items"] = json!(items.iter().map(service::item_json).collect::<Vec<_>>());
+    v["payments"] = json!(payments
+        .iter()
+        .map(service::payment_json)
+        .collect::<Vec<_>>());
+    v["events"] = json!(events);
+    v["contact_name"] = json!(name);
+    v["contact_email"] = json!(email);
+    Ok(json!({ "invoice": v }))
+}
+
+/// `POST /api/invoices`
+pub async fn create_invoice(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(input): Json<InvoiceInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let inv = service::create_invoice(&s.db, t, actor(&c), input).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(detail_json(&s.db, t, &inv).await?),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FromQuoteBody {
+    pub quote_id: Uuid,
+}
+
+/// `POST /api/invoices/from-quote` — an accepted quote becomes a draft invoice.
+pub async fn create_from_quote(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(body): Json<FromQuoteBody>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let inv = service::create_invoice_from_quote(&s.db, t, actor(&c), body.quote_id).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(detail_json(&s.db, t, &inv).await?),
+    ))
+}
+
+/// `GET /api/invoices/:id`
+pub async fn get_invoice(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let inv = service::get_invoice(&s.db, t, id).await?;
+    Ok(Json(detail_json(&s.db, t, &inv).await?))
+}
+
+/// `PUT /api/invoices/:id` — a draft only.
+pub async fn update_invoice(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<InvoiceInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let inv = service::update_invoice(&s.db, t, actor(&c), id, input).await?;
+    Ok(Json(detail_json(&s.db, t, &inv).await?))
+}
+
+/// `DELETE /api/invoices/:id` — a draft only; a sent invoice is voided.
+pub async fn delete_invoice(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    service::delete_invoice(&s.db, t, id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+/// `POST /api/invoices/:id/send`
+pub async fn send_invoice(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let inv = service::send_invoice(&s.db, t, id).await?;
+    Ok(Json(detail_json(&s.db, t, &inv).await?))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct VoidBody {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /api/invoices/:id/void`
+pub async fn void_invoice(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    body: Option<Json<VoidBody>>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let reason = body.and_then(|b| b.0.reason);
+    let name = actor_name(&s.db, actor(&c)).await;
+    let inv = service::void_invoice(&s.db, t, name.as_deref(), id, reason.as_deref()).await?;
+    Ok(Json(detail_json(&s.db, t, &inv).await?))
+}
+
+/// `POST /api/invoices/:id/payments` — record a cash / cheque / other payment.
+pub async fn record_payment(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<ManualPaymentInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let name = actor_name(&s.db, actor(&c)).await;
+    let (inv, _payment) =
+        payments::record_manual_payment(&s, t, actor(&c), name.as_deref(), id, input).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(detail_json(&s.db, t, &inv).await?),
+    ))
+}
+
+/// `POST /api/invoices/:id/refund`
+pub async fn refund_payment(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<RefundInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let name = actor_name(&s.db, actor(&c)).await;
+    let inv = payments::refund_payment(&s, t, actor(&c), name.as_deref(), id, input).await?;
+    Ok(Json(detail_json(&s.db, t, &inv).await?))
+}
+
+// ── Payment links (console) ─────────────────────────────────────────────────────────────────────
+
+/// `GET /api/invoices/payment-links`
+pub async fn list_links(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let rows = links::list_links(&s.db, t).await?;
+    let out: Vec<Value> = rows.iter().map(links::link_json).collect();
+    Ok(Json(json!({ "links": out, "count": out.len() })))
+}
+
+/// `POST /api/invoices/payment-links`
+pub async fn create_link(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Json(input): Json<LinkInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = links::create_link(&s.db, t, actor(&c), input).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "link": links::link_json(&row) })),
+    ))
+}
+
+/// `GET /api/invoices/payment-links/:id`
+pub async fn get_link(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = links::get_link(&s.db, t, id).await?;
+    Ok(Json(json!({ "link": links::link_json(&row) })))
+}
+
+/// `PUT /api/invoices/payment-links/:id`
+pub async fn update_link(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<LinkInput>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    let row = links::update_link(&s.db, t, id, input).await?;
+    Ok(Json(json!({ "link": links::link_json(&row) })))
+}
+
+/// `DELETE /api/invoices/payment-links/:id`
+pub async fn delete_link(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    let t = tenant(&c)?;
+    links::delete_link(&s.db, t, id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+// ── The customer's invoice door ─────────────────────────────────────────────────────────────────
+
+fn public_invoice_json(
+    inv: &InvoiceRow,
+    business: &str,
+    items: &[service::InvItemRow],
+    customer: &str,
+) -> Value {
+    let balance = service::balance_cents(inv);
+    let can_pay = matches!(
+        inv.status.as_str(),
+        "sent" | "viewed" | "partly_paid" | "overdue"
+    ) && balance > 0;
+    let due_now = service::amount_due_now(inv);
+    let deposit_phase = inv.paid_cents == 0 && inv.deposit_cents > 0 && inv.deposit_cents < balance;
+    json!({
+        "business": business,
+        "invoice_number": inv.invoice_number,
+        "status": inv.status,
+        "status_label": service::status_label(&inv.status),
+        "currency": inv.currency,
+        "customer": customer,
+        "due_date": inv.due_date,
+        "due_date_label": fmt_date(inv.due_date),
+        "items": items.iter().map(|it| json!({
+            "name": it.name,
+            "description": it.description,
+            "quantity": service::quantity_display(it.quantity_milli),
+            "unit_price_cents": it.unit_price_cents,
+            "line_total_cents": it.line_total_cents,
+        })).collect::<Vec<_>>(),
+        "subtotal_cents": inv.subtotal_cents,
+        "discount_cents": inv.discount_cents,
+        "tax_rate_bp": inv.tax_rate_bp,
+        "tax_cents": inv.tax_cents,
+        "total_cents": inv.total_cents,
+        "paid_cents": inv.paid_cents,
+        "refunded_cents": inv.refunded_cents,
+        "balance_cents": balance,
+        "deposit_cents": inv.deposit_cents,
+        "amount_due_now_cents": due_now,
+        "deposit_phase": deposit_phase,
+        "can_pay": can_pay,
+        "notes": inv.notes,
+        "terms": inv.terms,
+        "pay_path": format!("/api/public/invoices/{}/pay", inv.public_code),
+    })
+}
+
+/// `GET /api/public/invoices/:code`
+pub async fn public_invoice(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let inv = service::find_by_code(&s.db, &code)
+        .await?
+        .ok_or_else(|| AppError::NotFound("That invoice link is not active.".into()))?;
+    let inv = service::record_view(&s.db, inv).await?;
+    let items = service::get_items(&s.db, inv.tenant_id, inv.id).await?;
+    let (customer, _) = contact_of(&s.db, inv.tenant_id, inv.contact_id).await;
+    let (business, _, _) = branding_of(&s.db, inv.tenant_id).await;
+    Ok(Json(json!({
+        "invoice": public_invoice_json(&inv, &business, &items, &customer),
+        "page": format!("/i/{}", inv.public_code),
+    })))
+}
+
+/// `POST /api/public/invoices/:code/pay` — start the processor's hosted page for the amount due.
+/// No card field is accepted here: a card number never reaches this app.
+pub async fn public_pay(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    if let Some(msg) = payments::refuses_card_fields(&body) {
+        return Err(AppError::Validation(msg));
+    }
+    let inv = service::find_by_code(&s.db, &code)
+        .await?
+        .ok_or_else(|| AppError::NotFound("That invoice link is not active.".into()))?;
+    let allowed = ["amount_cents", "step"];
+    if let Some(obj) = body.as_object() {
+        for k in obj.keys() {
+            if !allowed.contains(&k.as_str()) {
+                return Err(AppError::Validation(format!(
+                    "This form only accepts the amount — '{k}' is not part of paying an invoice. \
+                     Nothing was charged."
+                )));
+            }
+        }
+    }
+    let amount = body
+        .get("amount_cents")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| service::amount_due_now(&inv));
+    let started = payments::start_charge(&s, inv.tenant_id, &inv, amount).await?;
+    Ok(Json(json!({
+        "payment_id": started.payment_id,
+        "amount_cents": started.amount_cents,
+        "redirect_url": started.redirect_url,
+        "reused": started.reused,
+    })))
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn not_active_page(title: &str, line: &str) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Html(format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+             <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+             <title>{}</title></head>\
+             <body style=\"font-family:-apple-system,Segoe UI,Roboto,sans-serif;padding:40px 20px;text-align:center\">\
+             <h1 style=\"font-size:20px\">{}</h1><p>{}</p></body></html>",
+            esc(title),
+            esc(title),
+            esc(line)
+        )),
+    )
+        .into_response()
+}
+
+/// `GET /i/:code` — the branded customer invoice page with a Pay button.
+pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) -> Response {
+    let inv = match service::find_by_code(&s.db, &code).await {
+        Ok(Some(inv)) => match service::record_view(&s.db, inv).await {
+            Ok(inv) => inv,
+            Err(_) => {
+                return not_active_page("Invoice not available", "Please try the link again.")
+            }
+        },
+        _ => {
+            return not_active_page(
+                "Invoice not available",
+                "Check the link in your message, or reply to the person who sent it.",
+            )
+        }
+    };
+    let items = match service::get_items(&s.db, inv.tenant_id, inv.id).await {
+        Ok(i) => i,
+        Err(_) => return not_active_page("Invoice not available", "Please try the link again."),
+    };
+    let (customer, _) = contact_of(&s.db, inv.tenant_id, inv.contact_id).await;
+    let (business, primary, logo) = branding_of(&s.db, inv.tenant_id).await;
+    Html(invoice_page_html(
+        &inv,
+        &items,
+        &customer,
+        &business,
+        &primary,
+        logo.as_deref(),
+        &code,
+    ))
+    .into_response()
+}
+
+fn invoice_page_html(
+    inv: &InvoiceRow,
+    items: &[service::InvItemRow],
+    customer: &str,
+    business: &str,
+    primary: &str,
+    logo: Option<&str>,
+    code: &str,
+) -> String {
+    let balance = service::balance_cents(inv);
+    let due_now = service::amount_due_now(inv);
+    let cur = &inv.currency;
+    let mut rows = String::new();
+    for it in items {
+        rows.push_str(&format!(
+            "<tr><td><strong>{}</strong>{}</td><td class=\"qty\">{} &times; {}</td><td class=\"num\">{}</td></tr>",
+            esc(&it.name),
+            it.description.as_deref().filter(|d| !d.trim().is_empty()).map(|d| format!("<div class=\"desc\">{}</div>", esc(d))).unwrap_or_default(),
+            esc(&service::quantity_display(it.quantity_milli)),
+            esc(&service::money(it.unit_price_cents, cur)),
+            esc(&service::money(it.line_total_cents, cur)),
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str(
+            "<tr><td colspan=\"3\" class=\"desc\">This invoice has no line items.</td></tr>",
+        );
+    }
+    let logo_html = match logo {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") || u.starts_with('/') => {
+            format!(
+                "<img src=\"{}\" alt=\"{}\" class=\"logo\">",
+                esc(u),
+                esc(business)
+            )
+        }
+        _ => String::new(),
+    };
+    let status_label = service::status_label(&inv.status);
+    let state_box = if inv.status == "paid" {
+        format!(
+            "<div class=\"state ok\"><strong>Paid — thank you.</strong> Recorded {}.</div>",
+            esc(&inv.paid_at.map(fmt_datetime).unwrap_or_default())
+        )
+    } else if inv.status == "void" {
+        "<div class=\"state void\"><strong>This invoice was voided.</strong> Nothing is due.</div>"
+            .to_string()
+    } else if inv.status == "refunded" {
+        format!(
+            "<div class=\"state void\"><strong>This invoice was refunded.</strong> {} was returned.</div>",
+            esc(&service::money(inv.refunded_cents, cur))
+        )
+    } else if inv.status == "draft" {
+        "<div class=\"state void\"><strong>This invoice is not ready yet.</strong> The sender has not sent it.</div>".to_string()
+    } else if inv.status == "overdue" {
+        format!(
+            "<div class=\"state due\"><strong>Overdue</strong> — {} was due {}. {} is still owed.</div>",
+            esc(&service::money(inv.total_cents, cur)),
+            esc(&fmt_date(inv.due_date)),
+            esc(&service::money(balance, cur))
+        )
+    } else {
+        format!(
+            "<div class=\"state due\"><strong>{}</strong> — {} due {}. {} still owed.</div>",
+            esc(status_label),
+            esc(&service::money(inv.total_cents, cur)),
+            esc(&fmt_date(inv.due_date)),
+            esc(&service::money(balance, cur))
+        )
+    };
+
+    let pay_box = if matches!(
+        inv.status.as_str(),
+        "sent" | "viewed" | "partly_paid" | "overdue"
+    ) && balance > 0
+    {
+        let deposit_phase =
+            inv.paid_cents == 0 && inv.deposit_cents > 0 && inv.deposit_cents < balance;
+        let main_amount = due_now;
+        let main_label = if deposit_phase {
+            format!("Pay deposit {}", service::money(due_now, cur))
+        } else if inv.paid_cents > 0 && inv.paid_cents < inv.total_cents {
+            format!("Pay balance {}", service::money(due_now, cur))
+        } else {
+            format!("Pay {}", service::money(due_now, cur))
+        };
+        let second = if deposit_phase {
+            format!(
+                "<button class=\"btn secondary\" onclick=\"payInvoice({}, this)\">Pay full amount {}</button>",
+                balance,
+                esc(&service::money(balance, cur))
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "<div class=\"paybox\"><button class=\"btn\" id=\"payBtn\" onclick=\"payInvoice({}, this)\">{}</button>{}\
+             <div class=\"fine\">Your card is entered on our payment processor's own secure page. \
+             This page never sees or stores a card number.</div>\
+             <div class=\"err\" id=\"payErr\"></div></div>",
+            main_amount,
+            esc(&main_label),
+            second
+        )
+    } else {
+        String::new()
+    };
+
+    let discount_row = if inv.discount_cents > 0 {
+        format!(
+            "<tr><td>Discount</td><td class=\"num\">-{}</td></tr>",
+            esc(&service::money(inv.discount_cents, cur))
+        )
+    } else {
+        String::new()
+    };
+    let tax_row = if inv.tax_cents > 0 || inv.tax_rate_bp > 0 {
+        format!(
+            "<tr><td>Tax ({})</td><td class=\"num\">{}</td></tr>",
+            esc(&service::tax_label(inv.tax_rate_bp)),
+            esc(&service::money(inv.tax_cents, cur))
+        )
+    } else {
+        String::new()
+    };
+    let paid_row = if inv.paid_cents > 0 {
+        format!(
+            "<tr><td>Paid</td><td class=\"num\">-{}</td></tr>",
+            esc(&service::money(inv.paid_cents, cur))
+        )
+    } else {
+        String::new()
+    };
+    let refund_row = if inv.refunded_cents > 0 {
+        format!(
+            "<tr><td>Refunded</td><td class=\"num\">+{}</td></tr>",
+            esc(&service::money(inv.refunded_cents, cur))
+        )
+    } else {
+        String::new()
+    };
+    let notes = inv
+        .notes
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| format!("<div class=\"note\">{}</div>", esc(n).replace('\n', "<br>")))
+        .unwrap_or_default();
+    let terms = inv
+        .terms
+        .as_deref()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| {
+            format!(
+                "<div class=\"note small\"><strong>Terms</strong><br>{}</div>",
+                esc(n).replace('\n', "<br>")
+            )
+        })
+        .unwrap_or_default();
+
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<title>Invoice {num} — {biz}</title>\
+<meta name=\"robots\" content=\"noindex\">\
+<style>\
+*{{box-sizing:border-box}}body{{margin:0;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:#f4f5f7;color:#111827}}\
+.wrap{{max-width:640px;margin:0 auto;padding:20px 16px 48px}}\
+.top{{display:flex;align-items:center;gap:12px;margin-bottom:14px}}.logo{{max-height:44px;max-width:180px}}\
+.card{{background:#fff;border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.08);margin-bottom:14px}}\
+h1{{font-size:20px;margin:0 0 2px}}h2{{font-size:15px;margin:0 0 10px}}\
+.sub{{color:#6b7280;font-size:13px}}\
+table{{width:100%;border-collapse:collapse;font-size:14px}}td{{padding:8px 0;border-bottom:1px solid #eef0f3;vertical-align:top}}\
+tr:last-child td{{border-bottom:none}}.num{{text-align:right;white-space:nowrap}}.qty{{color:#6b7280;white-space:nowrap;padding-left:8px}}\
+.desc{{color:#6b7280;font-size:12px;margin-top:2px}}\
+.totals td{{border:none;padding:4px 0}}.totals .big{{font-weight:700;font-size:16px}}\
+.state{{padding:12px 14px;border-radius:10px;font-size:14px;margin-bottom:14px}}\
+.ok{{background:#ecfdf5;color:#065f46}}.due{{background:#fff7ed;color:#9a3412}}.void{{background:#f3f4f6;color:#374151}}\
+.btn{{display:inline-block;border:none;border-radius:10px;background:{primary};color:#fff;font-size:16px;font-weight:600;padding:13px 22px;cursor:pointer;margin:4px 6px 4px 0}}\
+.btn.secondary{{background:#fff;color:{primary};border:1px solid {primary}}}.btn:disabled{{opacity:.6;cursor:default}}\
+.fine{{color:#6b7280;font-size:12px;margin-top:8px}}.err{{color:#b91c1c;font-size:13px;margin-top:8px;white-space:pre-line}}\
+.note{{white-space:normal;font-size:13px;color:#374151;margin-top:8px}}.small{{font-size:12px;color:#6b7280}}\
+</style></head><body><div class=\"wrap\">\
+<div class=\"top\">{logo}<div><h1>Invoice {num}</h1><div class=\"sub\">from {biz}</div></div></div>\
+{state_box}\
+<div class=\"card\"><h2>Billed to</h2><div>{customer}</div>\
+<div class=\"sub\" style=\"margin-top:4px\">Due {due} · Invoice {num}</div></div>\
+<div class=\"card\"><h2>Items</h2><table>{rows}</table>\
+<table class=\"totals\" style=\"margin-top:12px\">\
+<tr><td>Subtotal</td><td class=\"num\">{subtotal}</td></tr>{discount}{tax}{paid}{refund}\
+<tr><td class=\"big\">{balLabel}</td><td class=\"num big\">{balance}</td></tr></table>\
+{notes}{terms}</div>\
+{pay_box}\
+</div>\
+<script>\
+async function payInvoice(amount, btn){{\
+  var err=document.getElementById('payErr'); if(err) err.textContent='';\
+  var all=document.querySelectorAll('.btn'); all.forEach(function(b){{b.disabled=true;}});\
+  try{{\
+    var r=await fetch('/api/public/invoices/{code}/pay',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{amount_cents:amount}})}});\
+    var j=await r.json();\
+    if(!r.ok){{ throw new Error(j.error||j.message||'The payment could not be started.'); }}\
+    window.location=j.redirect_url;\
+  }}catch(e){{ if(err) err.textContent=e.message; all.forEach(function(b){{b.disabled=false;}}); }}\
+}}\
+</script></body></html>",
+        num = esc(&inv.invoice_number),
+        biz = esc(business),
+        logo = logo_html,
+        state_box = state_box,
+        customer = esc(customer),
+        due = esc(&fmt_date(inv.due_date)),
+        rows = rows,
+        subtotal = esc(&service::money(inv.subtotal_cents, cur)),
+        discount = discount_row,
+        tax = tax_row,
+        paid = paid_row,
+        refund = refund_row,
+        balLabel = if inv.paid_cents > 0 && balance > 0 { "Balance due" } else { "Total" },
+        balance = esc(&service::money(balance, cur)),
+        notes = notes,
+        terms = terms,
+        pay_box = pay_box,
+        code = esc(code),
+        primary = esc(primary),
+    )
+}
+
+// ── The buyer's payment link door ───────────────────────────────────────────────────────────────
+
+/// `GET /api/public/pay-links/:code`
+pub async fn public_link(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+) -> ApiResult<impl IntoResponse> {
+    let link = links::find_by_code(&s.db, &code)
+        .await?
+        .ok_or_else(|| AppError::NotFound("That payment link was not found.".into()))?;
+    let (business, _, _) = branding_of(&s.db, link.tenant_id).await;
+    Ok(Json(
+        json!({ "link": links::public_link_json(&link, &business) }),
+    ))
+}
+
+/// `POST /api/public/pay-links/:code/start` — the final step of the checkout: contact, invoice,
+/// one charge, hosted page URL. Refuses a card-shaped field before anything else.
+pub async fn public_link_start(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    if let Some(msg) = payments::refuses_card_fields(&body) {
+        return Err(AppError::Validation(msg));
+    }
+    let link = links::find_by_code(&s.db, &code)
+        .await?
+        .ok_or_else(|| AppError::NotFound("That payment link was not found.".into()))?;
+    let buyer: LinkBuyer = serde_json::from_value(body).map_err(|e| {
+        AppError::Validation(format!(
+            "That checkout form could not be read ({}). Nothing was charged.",
+            e.to_string()
+                .split(' ')
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ))
+    })?;
+    let out = links::start_link_checkout(&s, &link, &buyer).await?;
+    Ok(Json(json!({
+        "redirect_url": out.redirect_url,
+        "payment_id": out.payment_id,
+        "invoice_number": out.invoice.invoice_number,
+        "invoice_code": out.invoice.public_code,
+        "amount_cents": link.amount_cents,
+        "reused": out.reused,
+    })))
+}
+
+/// `GET /buy/:code` — the branded, phone-ready checkout page (1, 2 or 3 steps).
+pub async fn public_link_page(State(s): State<AppState>, Path(code): Path<String>) -> Response {
+    let link = match links::find_by_code(&s.db, &code).await {
+        Ok(Some(l)) => l,
+        _ => {
+            return not_active_page(
+                "Payment link not found",
+                "Check the link you were sent, or contact the person who sent it.",
+            )
+        }
+    };
+    let (business, primary, logo) = branding_of(&s.db, link.tenant_id).await;
+    Html(link_page_html(&link, &business, &primary, logo.as_deref())).into_response()
+}
+
+fn link_page_html(link: &LinkRow, business: &str, primary: &str, logo: Option<&str>) -> String {
+    let (state, closed) = links::link_state(link);
+    let logo_html = match logo {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") || u.starts_with('/') => {
+            format!(
+                "<img src=\"{}\" alt=\"{}\" class=\"logo\">",
+                esc(u),
+                esc(business)
+            )
+        }
+        _ => String::new(),
+    };
+    if state != "open" {
+        return format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{biz}</title>\
+<meta name=\"robots\" content=\"noindex\">\
+<style>body{{margin:0;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:#f4f5f7}}\
+.box{{max-width:520px;margin:60px auto;background:#fff;border-radius:14px;padding:28px;text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.08)}}\
+img.logo{{max-height:44px;max-width:180px;margin-bottom:14px}}h1{{font-size:19px;margin:0 0 8px}}p{{color:#4b5563}}\
+</style></head><body><div class=\"box\">{logo}<h1>{label}</h1><p>{msg}</p></div></body></html>",
+            biz = esc(business),
+            logo = logo_html,
+            label = esc(&link.label),
+            msg = esc(closed.as_deref().unwrap_or("This payment link is closed.")),
+        );
+    }
+    let amount_label = service::money(link.amount_cents, &link.currency);
+    let steps = link.checkout_steps;
+    let address_mode = &link.address_mode;
+    let desc = link
+        .description
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+        .map(|d| format!("<div class=\"desc\">{}</div>", esc(d).replace('\n', "<br>")))
+        .unwrap_or_default();
+    format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+<title>{label} — {biz}</title><meta name=\"robots\" content=\"noindex\">\
+<style>\
+*{{box-sizing:border-box}}body{{margin:0;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;background:#f4f5f7;color:#111827}}\
+.wrap{{max-width:560px;margin:0 auto;padding:20px 16px 48px}}\
+.top{{display:flex;align-items:center;gap:12px;margin-bottom:14px}}img.logo{{max-height:44px;max-width:180px}}\
+.card{{background:#fff;border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(0,0,0,.08);margin-bottom:14px}}\
+h1{{font-size:20px;margin:0 0 4px}}.desc{{color:#6b7280;font-size:14px;margin-top:4px}}\
+.price{{font-size:26px;font-weight:700;margin-top:10px}}\
+.steps{{display:flex;gap:8px;margin:14px 0 4px;font-size:12px;color:#6b7280}}\
+.steps span{{flex:1;text-align:center;padding:6px 4px;border-radius:8px;background:#e5e7eb}}\
+.steps span.on{{background:{primary};color:#fff;font-weight:600}}.steps span.done{{background:#d1fae5;color:#065f46}}\
+label{{display:block;font-size:13px;font-weight:600;margin:12px 0 4px}}\
+input{{width:100%;padding:11px 12px;border:1px solid #d1d5db;border-radius:9px;font-size:16px}}\
+.row{{display:flex;gap:10px}}.row>div{{flex:1}}\
+.btn{{display:block;width:100%;border:none;border-radius:10px;background:{primary};color:#fff;font-size:16px;font-weight:600;padding:14px;cursor:pointer;margin-top:16px}}\
+.btn.secondary{{background:#fff;color:#374151;border:1px solid #d1d5db}}\
+.btn:disabled{{opacity:.6}}.err{{color:#b91c1c;font-size:13px;margin-top:10px;white-space:pre-line}}\
+.fine{{color:#6b7280;font-size:12px;margin-top:10px}}.amountline{{font-size:14px;color:#374151;margin-top:6px}}\
+</style></head><body><div class=\"wrap\">\
+<div class=\"top\">{logo}<div><h1>{label}</h1><div class=\"desc\">{biz}</div></div></div>\
+<div class=\"card\"><div class=\"amountline\">Amount due</div><div class=\"price\">{amount}</div>{desc}</div>\
+<div class=\"steps\" id=\"stepLine\"></div>\
+<div class=\"card\">\
+<div id=\"stepFields\"></div>\
+<div class=\"amountline\">Amount: <strong>{amount}</strong></div>\
+<button class=\"btn secondary\" id=\"backBtn\" style=\"display:none\" onclick=\"backStep()\">Back</button>\
+<button class=\"btn\" id=\"payBtn\" onclick=\"submitStep()\">Continue</button>\
+<div class=\"fine\">Your card is entered on our payment processor's own secure page. This page never sees or stores a card number.</div>\
+<div class=\"err\" id=\"err\"></div></div>\
+</div>\
+<script>\
+var LINK_CODE={code_json};\
+var STEPS={steps};\
+var ADDRESS_MODE={address_json};\
+var step=1;\
+var draft={{}};\
+var KEY='cs_paylink_'+LINK_CODE;\
+try{{ draft=JSON.parse(localStorage.getItem(KEY)||'{{}}')||{{}}; }}catch(e){{ draft={{}}; }}\
+function save(){{ try{{ localStorage.setItem(KEY, JSON.stringify(draft)); }}catch(e){{}} }}\
+function val(id){{ var el=document.getElementById(id); return el?el.value.trim():''; }}\
+function fieldsFor(s){{\
+  var html='';\
+  if(s===1){{\
+    html+='<label for=\"f_name\">Your name</label><input id=\"f_name\" autocomplete=\"name\" value=\"'+attr(draft.name)+'\">';\
+    html+='<label for=\"f_email\">Email (for your receipt)</label><input id=\"f_email\" type=\"email\" autocomplete=\"email\" value=\"'+attr(draft.email)+'\">';\
+    html+='<label for=\"f_phone\">Phone (optional)</label><input id=\"f_phone\" type=\"tel\" autocomplete=\"tel\" value=\"'+attr(draft.phone)+'\">';\
+  }} else {{\
+    html+='<label for=\"f_name\">Your name</label><input id=\"f_name\" autocomplete=\"name\" value=\"'+attr(draft.name)+'\">';\
+    html+='<label for=\"f_email\">Email (for your receipt)</label><input id=\"f_email\" type=\"email\" autocomplete=\"email\" value=\"'+attr(draft.email)+'\">';\
+    html+='<label for=\"f_phone\">Phone (optional)</label><input id=\"f_phone\" type=\"tel\" autocomplete=\"tel\" value=\"'+attr(draft.phone)+'\">';\
+  }}\
+  if(STEPS===3 && s===2){{\
+    addressFields(html);\
+  }} else if(STEPS===2 && s===2 && ADDRESS_MODE!=='off'){{\
+    addressFields(html);\
+  }}\
+  return html;\
+}}\
+function addressFields(base){{\
+  var need=ADDRESS_MODE==='required';\
+  var html=base;\
+  html+='<label for=\"f_address_line1\">Address line 1'+(need?'':' (optional)')+'</label><input id=\"f_address_line1\" autocomplete=\"address-line1\" value=\"'+attr(draft.address_line1)+'\">';\
+  html+='<label for=\"f_address_line2\">Address line 2 (optional)</label><input id=\"f_address_line2\" autocomplete=\"address-line2\" value=\"'+attr(draft.address_line2)+'\">';\
+  html+='<div class=\"row\"><div><label for=\"f_city\">City'+(need?'':' (optional)')+'</label><input id=\"f_city\" autocomplete=\"address-level2\" value=\"'+attr(draft.city)+'\"></div>';\
+  html+='<div><label for=\"f_state\">State / region'+(need?'':' (optional)')+'</label><input id=\"f_state\" autocomplete=\"address-level1\" value=\"'+attr(draft.state)+'\"></div></div>';\
+  html+='<div class=\"row\"><div><label for=\"f_postal_code\">Postal code'+(need?'':' (optional)')+'</label><input id=\"f_postal_code\" autocomplete=\"postal-code\" value=\"'+attr(draft.postal_code)+'\"></div>';\
+  html+='<div><label for=\"f_country\">Country'+(need?'':' (optional)')+'</label><input id=\"f_country\" autocomplete=\"country\" value=\"'+attr(draft.country)+'\"></div></div>';\
+  return html;\
+}}\
+function attr(v){{ return String(v||'').replace(/&/g,'&amp;').replace(/\"/g,'&quot;').replace(/</g,'&lt;'); }}\
+function collect(){{\
+  ['name','email','phone','address_line1','address_line2','city','state','postal_code','country'].forEach(function(k){{\
+    var v=val('f_'+k); if(v) draft[k]=v;\
+  }}); save();\
+}}\
+function render(){{\
+  var line='';\
+  for(var i=1;i<=STEPS;i++){{ line+='<span class=\"'+(i===step?'on':(i<step?'done':''))+'\" data-step=\"'+i+'\">Step '+i+' of '+STEPS+'</span>'; }}\
+  document.getElementById('stepLine').innerHTML=line;\
+  var target=document.getElementById('stepFields');\
+  target.innerHTML=(step===1?fieldsFor(1):(STEPS===3&&step===2?fieldsFor(2):fieldsFor(1)));\
+  if(STEPS===2 && step===2 && ADDRESS_MODE!=='off'){{ target.innerHTML=fieldsFor(1)+addressFields(''); }}\
+  document.getElementById('backBtn').style.display=step>1?'block':'none';\
+  document.getElementById('payBtn').textContent=(step<STEPS)?'Continue':'Pay {amount_js}';\
+  document.getElementById('err').textContent='';\
+}}\
+function backStep(){{ collect(); if(step>1){{ step--; render(); }} }}\
+function submitStep(){{\
+  collect();\
+  var err=document.getElementById('err'); err.textContent='';\
+  if(step<STEPS){{ step++; render(); return; }}\
+  var btn=document.getElementById('payBtn'); btn.disabled=true;\
+  fetch('/api/public/pay-links/'+LINK_CODE+'/start',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{\
+    name:draft.name||'', email:draft.email||'', phone:draft.phone||'',\
+    address_line1:draft.address_line1||'', address_line2:draft.address_line2||'',\
+    city:draft.city||'', state:draft.state||'', postal_code:draft.postal_code||'',\
+    country:draft.country||'', step:step\
+  }})}}).then(function(r){{ return r.json().then(function(j){{ return {{ok:r.ok,j:j}}; }}); }}).then(function(x){{\
+    if(!x.ok){{ err.textContent=(x.j.error||x.j.message||'The checkout could not be started.'); btn.disabled=false; return; }}\
+    window.location=x.j.redirect_url;\
+  }}).catch(function(){{ err.textContent='Network problem — please try again.'; btn.disabled=false; }});\
+}}\
+render();\
+</script></body></html>",
+        label = esc(&link.label),
+        biz = esc(business),
+        logo = logo_html,
+        amount = esc(&amount_label),
+        primary = esc(primary),
+        code_json = json!(link.code),
+        steps = steps,
+        address_json = json!(address_mode),
+        amount_js = esc(&amount_label.replace('"', "")),
+    )
+}
+
+// ── The processor's browser return hop (NMI) ────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+pub struct ReturnQuery {
+    pub s: Option<String>,
+    #[serde(rename = "token-id", alias = "token_id")]
+    pub token_id: Option<String>,
+    pub token: Option<String>,
+    pub aid: Option<String>,
+}
+
+/// `GET /api/payment-webhooks/invoice-return?s=<payment>&token-id=<token>` — NMI's browser return:
+/// completes the tokenized sale, then sends the buyer back to the invoice page. Confirmation stays
+/// the signed webhook's job (the page says "received — confirming…" until then).
+pub async fn public_return_hop(
+    State(s): State<AppState>,
+    Query(q): Query<ReturnQuery>,
+) -> Response {
+    let Some(pid) = q.s.as_deref().and_then(|v| Uuid::parse_str(v).ok()) else {
+        return (StatusCode::BAD_REQUEST, "Missing payment reference.").into_response();
+    };
+    let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT p.tenant_id, i.public_code, p.status, COALESCE(p.provider, '') FROM invoice_payments p
+           JOIN invoices i ON i.id = p.invoice_id AND i.tenant_id = p.tenant_id
+          WHERE p.id = $1",
+    )
+    .bind(pid)
+    .fetch_optional(&s.db)
+    .await
+    .ok()
+    .flatten();
+    let Some((_tenant, code, _status, provider)) = row else {
+        return (StatusCode::NOT_FOUND, "That payment was not found.").into_response();
+    };
+    if provider == "nmi" {
+        if let Some(token) = q.token_id.as_deref().or(q.token.as_deref()) {
+            if let Err(e) = payments::complete_nmi_return(&s, pid, token).await {
+                tracing::warn!(payment = %pid, error = %e, "NMI invoice return could not complete the card");
+            }
+        }
+    }
+    let target = format!("/i/{}?paid=1", code);
+    (StatusCode::SEE_OTHER, [(header::LOCATION, target)]).into_response()
+}

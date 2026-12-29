@@ -50,6 +50,12 @@ pub fn router(state: AppState) -> axum::Router<AppState> {
             "/checkout-return",
             axum::routing::get(crate::billing::checkout::nmi_return),
         )
+        // AN INVOICE PAYMENT'S NMI RETURN (kanban t_b921e0e6, Card 6): completes the tokenized card
+        // and sends the buyer back to the invoice page; the signed receiver above confirms it.
+        .route(
+            "/invoice-return",
+            axum::routing::get(crate::invoices::handlers::public_return_hop),
+        )
         .layer(middleware::from_fn_with_state(
             crate::body_deadline::BodyReadDeadline::from_secs(state.config.body_read_deadline_secs),
             crate::body_deadline::body_read_deadline_middleware,

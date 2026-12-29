@@ -48,7 +48,13 @@ const RULE_TRIGGERS = [
   ['EsignSent', 'Signature request sent'],
   ['EsignSigned', 'Document signed'],
   ['EsignDeclined', 'Document declined to sign'],
-  ['EsignNotSigned', 'Document not signed after the chosen days']
+  ['EsignNotSigned', 'Document not signed after the chosen days'],
+  // kanban t_b921e0e6 (Card 6 INVOICES AND PAYMENTS): sent, paid, partly paid, and overdue by
+  // the chosen number of days past the due date (days in the trigger settings).
+  ['InvoiceSent', 'Invoice sent'],
+  ['InvoicePaid', 'Invoice paid'],
+  ['InvoicePartlyPaid', 'Invoice partly paid'],
+  ['InvoiceOverdue', 'Invoice overdue after N days']
 ];
 const RULE_ACTIONS = [
   ['send_email', 'Send an email template'],

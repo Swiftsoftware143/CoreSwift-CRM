@@ -829,6 +829,118 @@ pub async fn create_charge(slot: &Slot, req: &ChargeRequest) -> Result<Charge, A
     }
 }
 
+/// Refund part or all of a completed charge. Answers the processor's own refund id.
+///
+/// NMI: `type=refund` on the same transact endpoint; EPI: `POST /payments/{id}/refund`;
+/// Stripe: `POST /v1/refunds` on the payment intent. PayPal refunds are not part of the invoice
+/// connector (David's rule: Stripe and PayPal are hidden from new invoices).
+pub async fn refund(
+    slot: &Slot,
+    txn_id: &str,
+    amount_cents: i64,
+    currency: &str,
+) -> Result<String, AppError> {
+    if amount_cents <= 0 {
+        return Err(AppError::Validation(
+            "The refund amount must be more than zero.".into(),
+        ));
+    }
+    if txn_id.trim().is_empty() {
+        return Err(AppError::Conflict(
+            "That payment carries no processor transaction id, so it cannot be refunded.".into(),
+        ));
+    }
+    match slot.provider.as_str() {
+        "nmi" => {
+            let url = format!("{}/api/transact.php", api_base(slot));
+            let form = vec![
+                ("security-key".to_string(), slot.api_key.clone()),
+                ("type".to_string(), "refund".to_string()),
+                ("transactionid".to_string(), txn_id.to_string()),
+                ("amount".to_string(), dollars(amount_cents)),
+            ];
+            let resp = http_client()?
+                .post(&url)
+                .form(&form)
+                .send()
+                .await
+                .map_err(|e| unreachable("nmi", e))?;
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(refused("nmi", status.as_u16(), &body));
+            }
+            let ok = field_from_pairs(&body, &["response"]).as_deref() == Some("1");
+            let id = field_from_pairs(&body, &["transactionid", "transaction_id"]);
+            if !ok {
+                let said = field_from_pairs(&body, &["responsetext", "error_response"])
+                    .map(|s| trim_message(&s))
+                    .unwrap_or_else(|| trim_message(&body));
+                return Err(AppError::FailedDependency(format!(
+                    "NMI refused the refund: {said}. Nothing was refunded."
+                )));
+            }
+            Ok(id.unwrap_or_else(|| format!("nmi-refund-{txn_id}-{amount_cents}")))
+        }
+        "epi" => {
+            let url = format!("{}/payments/{}/refund", api_base(slot), txn_id);
+            let resp = http_client()?
+                .post(&url)
+                .bearer_auth(&slot.api_key)
+                .json(&json!({
+                    "amount": amount_cents,
+                    "currency": currency.to_ascii_lowercase(),
+                    "reference": txn_id,
+                }))
+                .send()
+                .await
+                .map_err(|e| unreachable("epi", e))?;
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(refused("epi", status.as_u16(), &body));
+            }
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let obj = v.get("refund").unwrap_or(&v);
+            let id = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    obj.get("refund_id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                });
+            Ok(id.unwrap_or_else(|| format!("epi-refund-{txn_id}-{amount_cents}")))
+        }
+        "stripe" => {
+            let url = format!("{}/v1/refunds", api_base(slot));
+            let resp = http_client()?
+                .post(&url)
+                .bearer_auth(&slot.api_key)
+                .form(&[
+                    ("payment_intent", txn_id.to_string()),
+                    ("amount", amount_cents.to_string()),
+                ])
+                .send()
+                .await
+                .map_err(|e| unreachable("stripe", e))?;
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(refused("stripe", status.as_u16(), &body));
+            }
+            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let id = v.get("id").and_then(Value::as_str).map(str::to_string);
+            Ok(id.unwrap_or_else(|| format!("stripe-refund-{txn_id}-{amount_cents}")))
+        }
+        other => Err(AppError::ServiceUnavailable(format!(
+            "{} is not a processor invoices refund through. Nothing was refunded.",
+            rail_label(other)
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

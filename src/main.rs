@@ -108,6 +108,9 @@ pub mod messages;
 pub mod module_registry;
 pub mod monitoring;
 pub mod quotes;
+// INVOICES AND PAYMENTS (kanban t_b921e0e6, Card 6): invoice records, the customer pay page, ONE
+// payment connector (NMI or Electronic Payments), recorded cash/cheque payments and payment links.
+pub mod invoices;
 // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the four groups of people this account is
 // leaving money on — one screen, one report, one draft door.
 pub mod money_left;
@@ -1839,6 +1842,11 @@ pub fn build_router(state: AppState) -> Router {
         // QUOTES (kanban t_6adfc57b, Card 4): the console's quote book. The same handlers are the
         // issued-key `/api/v1/quotes` door; the customer's own page is `/q/:code` + `/api/public/quotes`.
         .nest("/api/quotes", quotes::router(state.clone()))
+        // INVOICES AND PAYMENTS (kanban t_b921e0e6, Card 6): the console's invoice book and payment
+        // links. The same handlers are the issued-key `/api/v1/invoices` door; the customer's pay
+        // page is `/i/:code`, the checkout link `/buy/:code`, and their JSON doors are under
+        // `/api/public/invoices` and `/api/public/pay-links` (PUBLIC_ROUTES).
+        .nest("/api/invoices", invoices::router(state.clone()))
         // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
         // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
         // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.
@@ -2027,9 +2035,46 @@ pub fn build_router(state: AppState) -> Router {
             "/sign/:code",
             axum::routing::get(esign::handlers::public_page),
         )
+        // THE CUSTOMER'S INVOICE PAGE (kanban t_b921e0e6, Card 6): `/i/<code>` — branded, phone-ready
+        // invoice with the Pay button (the card is entered on the processor's hosted page). The JSON
+        // arms live at `/api/public/invoices/:code[/pay]` (PUBLIC_ROUTES).
+        .route(
+            "/i/:code",
+            axum::routing::get(invoices::handlers::public_page),
+        )
+        // THE PAYMENT LINK CHECKOUT (kanban t_b921e0e6, Card 6): `/buy/<code>` — the 1/2/3 step
+        // checkout page for a shareable link; JSON arms at `/api/public/pay-links/:code[/start]`.
+        .route(
+            "/buy/:code",
+            axum::routing::get(invoices::handlers::public_link_page),
+        )
         .nest(
             "/api/public/esign",
             esign::public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
+        )
+        .nest(
+            "/api/public/invoices",
+            invoices::public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
+        )
+        .nest(
+            "/api/public/pay-links",
+            invoices::pay_links_public_router()
                 .layer(axum::middleware::from_fn_with_state(
                     body_read_deadline,
                     body_deadline::body_read_deadline_middleware,
