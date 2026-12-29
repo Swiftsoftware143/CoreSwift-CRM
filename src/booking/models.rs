@@ -417,6 +417,13 @@ pub struct NewOrder {
     /// suggestion, and an order missing a mandatory answer is refused by name.
     #[serde(default)]
     pub answers: Option<serde_json::Value>,
+    // CARD 19 — PICKUPS AND DELIVERIES. A collection calendar asks for the two addresses as ZIP
+    // codes before it shows times, and refuses one it does not serve. Optional at the door so every
+    // existing caller (and every appointments/inventory calendar) is untouched.
+    #[serde(default)]
+    pub pickup_zip: Option<String>,
+    #[serde(default)]
+    pub dropoff_zip: Option<String>,
     pub items: Vec<OrderItemInput>,
 }
 

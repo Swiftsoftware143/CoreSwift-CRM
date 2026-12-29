@@ -1698,6 +1698,52 @@ pub async fn create_order(
     input: NewOrder,
 ) -> Result<OrderWithBookings> {
     validate_items(&input.items)?;
+    // CARD 19 — THE SERVICE AREA, CHECKED BEFORE A TIME IS OFFERED OR TAKEN.
+    // `settings.pickup = { enabled, area_zips: ["32901", ...] }`. A pickup calendar asks for both
+    // ZIP codes and refuses one it does not serve, in words, on the SERVER: a check that lives only
+    // in the booking page is a suggestion. Empty `area_zips` means "anywhere" (the default, and what
+    // every calendar that is not a pickup calendar does).
+    if let Some(cfg) = cal.settings.get("pickup").filter(|v| v.is_object()) {
+        let enabled = cfg
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let area: Vec<String> = cfg
+            .get("area_zips")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|z| z.as_str())
+                    .map(|z| z.trim().to_string())
+                    .filter(|z| !z.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if enabled {
+            let clean = |z: &Option<String>| -> Option<String> {
+                z.as_deref()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| s.chars().all(|c| c.is_ascii_digit()) && s.len() == 5)
+            };
+            let pickup = clean(&input.pickup_zip);
+            let dropoff = clean(&input.dropoff_zip);
+            if pickup.is_none() || dropoff.is_none() {
+                return Err(BookingError::invalid(
+                    "This calendar needs a 5-digit pickup ZIP code and drop-off ZIP code."
+                        .to_string(),
+                ));
+            }
+            if !area.is_empty() {
+                for zip in [pickup.unwrap(), dropoff.unwrap()] {
+                    if !area.contains(&zip) {
+                        return Err(BookingError::invalid(format!(
+                            "We do not collect or deliver to {zip} yet."
+                        )));
+                    }
+                }
+            }
+        }
+    }
     // ONE SLOT PER BOOKING when the owner says so (David, 2026-12-28: "I shouldn't have the ability
     // to book more than one slot") — `settings.limits.max_per_order`. Enforced HERE, not only in
     // the page: the cart is a form, this is the rule.
@@ -3163,6 +3209,8 @@ pub async fn admin_create_booking(
             sms_opt_in: None,
             // An operator sale has no inbound link to attribute — the operator IS the source.
             tracking_url: None,
+            pickup_zip: None,
+            dropoff_zip: None,
             items: vec![item],
         },
     )

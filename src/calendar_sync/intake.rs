@@ -362,6 +362,8 @@ async fn create_locked(
             sms_opt_in: None,
             tracking_url: None,
             answers: None,
+            pickup_zip: None,
+            dropoff_zip: None,
             items: vec![OrderItemInput {
                 resource_id,
                 slot_id: None,
