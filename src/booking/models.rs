@@ -215,6 +215,12 @@ pub struct OrderWithBookings {
     #[serde(flatten)]
     pub order: Order,
     pub bookings: Vec<Booking>,
+    /// CARD 19 — REPEAT PICKUPS. Present only when the caller asked to repeat the booking: how many
+    /// extra collections were asked for, how many were placed, and the days that could not be
+    /// (full, or no slot on that day). A repeat that silently booked fewer times than asked would be
+    /// a promise the calendar did not keep.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<serde_json::Value>,
 }
 
 /// One bookable opening returned by the availability endpoint (all calendar kinds).
@@ -424,6 +430,12 @@ pub struct NewOrder {
     pub pickup_zip: Option<String>,
     #[serde(default)]
     pub dropoff_zip: Option<String>,
+    /// CARD 19 — REPEAT PICKUPS: book the same collection again every day or every week, `repeat_count`
+    /// extra times. Offered on a calendar with dated slots (settings.pickup), refused elsewhere.
+    #[serde(default)]
+    pub repeat_every: Option<String>,
+    #[serde(default)]
+    pub repeat_count: Option<u32>,
     pub items: Vec<OrderItemInput>,
 }
 

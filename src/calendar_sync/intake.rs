@@ -364,6 +364,8 @@ async fn create_locked(
             answers: None,
             pickup_zip: None,
             dropoff_zip: None,
+            repeat_every: None,
+            repeat_count: None,
             items: vec![OrderItemInput {
                 resource_id,
                 slot_id: None,

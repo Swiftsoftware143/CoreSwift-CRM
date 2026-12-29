@@ -914,7 +914,13 @@
         var area = (pu.area_zips || []).join(', ');
         return '<label class="field">Pickup ZIP code<input id="buyerPickupZip" inputmode="numeric" maxlength="5" placeholder="e.g. 32901"></label>' +
           '<label class="field">Drop-off ZIP code<input id="buyerDropoffZip" inputmode="numeric" maxlength="5" placeholder="e.g. 32904"></label>' +
-          (area ? '<span class="field" style="font-size:11.5px;opacity:.75;font-weight:400">We collect and deliver in ' + esc(area) + '.</span>' : '');
+          (area ? '<span class="field" style="font-size:11.5px;opacity:.75;font-weight:400">We collect and deliver in ' + esc(area) + '.</span>' : '') +
+          // REPEAT PICKUPS (Card 19): a standing collection, booked on every open day or week in one
+          // go. The server books each one for real and tells us which days it could not place.
+          '<label class="field">Repeat this collection<select id="buyerRepeat">' +
+            '<option value="">Just once</option><option value="week">Every week</option><option value="day">Every day</option>' +
+          '</select></label>' +
+          '<label class="field">How many more times?<input id="buyerRepeatCount" type="number" min="1" max="10" value="4"></label>';
       })() +
       '<button class="cta" id="payBtn"' + (picked.length ? '' : ' disabled') + ' onclick="BKUI.reserve()">' +
         (picked.length ? ((q.total_cents || 0) > 0 ? 'Reserve & pay' : 'Reserve') : 'Pick a slot to continue') + '</button>' +
@@ -1045,6 +1051,9 @@
           // Shown only on a pickup calendar; harmless (null) everywhere else.
           pickup_zip: pzip || null,
           dropoff_zip: dzip || null,
+          // Only when the pickup block is on and the visitor picked a repeat.
+          repeat_every: (puCfg.enabled && (el('buyerRepeat') || {}).value) || null,
+          repeat_count: (puCfg.enabled && (el('buyerRepeat') || {}).value) ? (parseInt((el('buyerRepeatCount') || {}).value, 10) || 4) : null,
           // Optional, and the consent travels with the order as the buyer gave it.
           phone: phone.trim() || null,
           sms_opt_in: !!smsOk,
@@ -1055,6 +1064,13 @@
           notes: (el('buyerNote') || {}).value || '', items: items
         })
       }).then(function (order) {
+        // A repeat that could not book every time says so, by name — never a silent short booking.
+        if (order && order.repeat) {
+          var rp = order.repeat;
+          var missed = (rp.could_not_place || []).join(', ');
+          setNote('Booked ' + ((rp.placed || 0) + 1) + ' collection' + (((rp.placed || 0) + 1) === 1 ? '' : 's') +
+            '.' + (missed ? ' Could not book: ' + esc(missed) + '.' : ' Every one was placed.'), !missed);
+        }
         // THE PAYMENT HAPPENS IN THIS PAGE (David, 2026-11-24). It used to be a jump to the owner's
         // checkout, which loses the buyer and looks like leaving a form half-filled. Now the checkout is
         // embedded and slides up, and WHERE it sits depends on what was bought:

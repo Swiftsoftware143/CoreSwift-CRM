@@ -1695,9 +1695,98 @@ async fn release_date_exclusivity(
 pub async fn create_order(
     pool: &PgPool,
     cal: &Calendar,
-    input: NewOrder,
+    mut input: NewOrder,
 ) -> Result<OrderWithBookings> {
     validate_items(&input.items)?;
+    // CARD 19 — REPEAT PICKUPS. A standing collection ("every week, six more times") is the SAME
+    // booking written again on the days that exist, never a promise: each extra collection is a real
+    // slot booked through the same code as the first, and any day that is full or has no slot is
+    // reported back by name instead of being quietly dropped.
+    let mut repeat_report: Option<serde_json::Value> = None;
+    if let Some(every_raw) = input.repeat_every.clone() {
+        let every = every_raw.trim().to_lowercase();
+        if every != "day" && every != "week" {
+            return Err(BookingError::invalid(
+                "repeat_every is either day or week".to_string(),
+            ));
+        }
+        let count = input.repeat_count.unwrap_or(0);
+        if !(1..=10).contains(&count) {
+            return Err(BookingError::invalid(
+                "repeat_count is how many EXTRA collections to book: 1 to 10".to_string(),
+            ));
+        }
+        if input.items.len() != 1 {
+            return Err(BookingError::invalid(
+                "a repeating collection books one time — remove the extra slots".to_string(),
+            ));
+        }
+        if cal.kind != CalendarKind::Inventory {
+            return Err(BookingError::invalid(
+                "a repeating collection needs a calendar with dated slots".to_string(),
+            ));
+        }
+        let (resource_id, quantity, meta, first_slot) = {
+            let f = &input.items[0];
+            (
+                f.resource_id,
+                f.quantity,
+                f.meta.clone(),
+                f.slot_id
+                    .ok_or_else(|| BookingError::invalid("slot_id is required".to_string()))?,
+            )
+        };
+        let first_start: Option<(DateTime<Utc>,)> = sqlx::query_as(
+            "SELECT starts_at FROM booking_slots WHERE id = $1 AND resource_id = $2",
+        )
+        .bind(first_slot)
+        .bind(resource_id)
+        .fetch_optional(&mut *pool.acquire().await?)
+        .await?;
+        let Some((starts_at,)) = first_start else {
+            return Err(BookingError::NotFound("slot"));
+        };
+        let step_days: i64 = if every == "week" { 7 } else { 1 };
+        let tz_rep = tz_of(cal)?;
+        let mut missed: Vec<String> = Vec::new();
+        let mut placed: u32 = 0;
+        for k in 1..=count {
+            let target = starts_at + Duration::days(step_days * k as i64);
+            let found: Option<(Uuid, Option<i32>)> = sqlx::query_as(
+                "SELECT s.id, (s.capacity - coalesce((SELECT sum(b.quantity) FROM booking_bookings b                     WHERE b.slot_id = s.id AND b.status IN ('held','confirmed')), 0))::int                    FROM booking_slots s                   WHERE s.resource_id = $1 AND s.starts_at = $2 AND s.status = 'open'",
+            )
+            .bind(resource_id)
+            .bind(target)
+            .fetch_optional(&mut *pool.acquire().await?)
+            .await?;
+            match found {
+                Some((sid, Some(rem))) if rem > 0 => {
+                    input.items.push(OrderItemInput {
+                        resource_id,
+                        slot_id: Some(sid),
+                        starts_at: None,
+                        start_date: None,
+                        end_date: None,
+                        quantity,
+                        meta: meta.clone(),
+                    });
+                    placed += 1;
+                }
+                _ => missed.push(
+                    target
+                        .with_timezone(&tz_rep)
+                        .format("%a %b %-d")
+                        .to_string(),
+                ),
+            }
+        }
+        repeat_report = Some(serde_json::json!({
+            "every": every,
+            "asked": count,
+            "placed": placed,
+            "could_not_place": missed,
+        }));
+    }
     // CARD 19 — THE SERVICE AREA, CHECKED BEFORE A TIME IS OFFERED OR TAKEN.
     // `settings.pickup = { enabled, area_zips: ["32901", ...] }`. A pickup calendar asks for both
     // ZIP codes and refuses one it does not serve, in words, on the SERVER: a check that lives only
@@ -2172,7 +2261,11 @@ pub async fn create_order(
         crate::booking::capture::apply_all(pool, cal, cid, &ctx).await;
     }
 
-    Ok(OrderWithBookings { order, bookings })
+    Ok(OrderWithBookings {
+        order,
+        bookings,
+        repeat: repeat_report,
+    })
 }
 
 async fn bookings_of(conn: &mut PgConnection, order_id: Uuid) -> Result<Vec<Booking>> {
@@ -2203,7 +2296,11 @@ pub async fn get_order(
     .await?
     .ok_or(BookingError::NotFound("order"))?;
     let bookings = bookings_of(conn, order.id).await?;
-    Ok(OrderWithBookings { order, bookings })
+    Ok(OrderWithBookings {
+        order,
+        bookings,
+        repeat: None,
+    })
 }
 
 pub async fn list_orders(conn: &mut PgConnection, calendar_id: Uuid) -> Result<Vec<Order>> {
@@ -2237,7 +2334,11 @@ pub async fn confirm_order(
     match order.status.as_str() {
         "confirmed" => {
             let bookings = bookings_of(&mut tx, order.id).await?;
-            return Ok(OrderWithBookings { order, bookings });
+            return Ok(OrderWithBookings {
+                order,
+                bookings,
+                repeat: None,
+            });
         }
         "cancelled" => return Err(BookingError::conflict("order was cancelled")),
         _ => {}
@@ -2323,7 +2424,11 @@ pub async fn confirm_order(
     crate::lists::evaluator::refresh_dynamic_lists(pool, order.tenant_id).await;
     // A confirmation is what puts a real event in the connected calendar.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
-    Ok(OrderWithBookings { order, bookings })
+    Ok(OrderWithBookings {
+        order,
+        bookings,
+        repeat: None,
+    })
 }
 
 /// Cancel an order and free its slots immediately.
@@ -2372,7 +2477,11 @@ pub async fn cancel_order(
     }
     // A cancelled booking's event leaves the connected calendar with it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
-    Ok(OrderWithBookings { order, bookings })
+    Ok(OrderWithBookings {
+        order,
+        bookings,
+        repeat: None,
+    })
 }
 
 // ---------- ad creative ----------
@@ -2664,7 +2773,11 @@ pub async fn manage_reschedule(
     // A reschedule MOVES the mirrored event instead of writing a second one: the bookings row keeps
     // its external event id, and `push` sees the new start/end and PATCHes it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
-    Ok(OrderWithBookings { order, bookings })
+    Ok(OrderWithBookings {
+        order,
+        bookings,
+        repeat: None,
+    })
 }
 
 /// Rebook: the same placement on the next position still open, as a NEW order so the original
@@ -2781,6 +2894,7 @@ pub async fn manage_rebook(pool: &PgPool, token: &str) -> Result<OrderWithBookin
     Ok(OrderWithBookings {
         order: new_order,
         bookings: vec![booking],
+        repeat: None,
     })
 }
 
@@ -3211,6 +3325,8 @@ pub async fn admin_create_booking(
             tracking_url: None,
             pickup_zip: None,
             dropoff_zip: None,
+            repeat_every: None,
+            repeat_count: None,
             items: vec![item],
         },
     )
