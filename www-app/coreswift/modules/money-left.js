@@ -155,8 +155,7 @@ async function moneyLeftFollowUp(contactId, group, btn) {
     }
     return '';
   })();
-  const body = '<div class="config-desc" style="margin-bottom:10px">' + escapeHtml(r.sentence || '') +
-      (r.created === false ? ' Nothing new was made.' : '') + '</div>' +
+  const body = '<div class="config-desc" style="margin-bottom:10px">' + escapeHtml(r.sentence || '') + '</div>' +
     '<div class="form-group"><label>To</label><input type="text" readonly value="' +
       escapeHtmlAttr(to || (d.audience_to || '')) + '"></div>' +
     '<div class="form-group"><label>Subject</label><input type="text" readonly value="' +

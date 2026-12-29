@@ -592,7 +592,7 @@ async fn deal_candidates(
             "Deal “{}” is open in {} — no activity for {} — deal value {}",
             d.name,
             d.stage_name,
-            ago(days),
+            days_word(days),
             money_label(cents, &d.currency)
         );
         out.push(Candidate {
@@ -877,6 +877,15 @@ const MONTHS: [&str; 12] = [
 fn day_label(d: NaiveDate) -> String {
     let m = MONTHS[(d.month() - 1) as usize];
     format!("{m} {}, {}", d.day(), d.year())
+}
+
+/// "1 day" / "12 days" — for a sentence that already says "for": "no activity for 12 days".
+fn days_word(days: i64) -> String {
+    match days {
+        d if d <= 0 => "less than a day".to_string(),
+        1 => "1 day".to_string(),
+        d => format!("{d} days"),
+    }
 }
 
 fn ago(days: i64) -> String {
@@ -1480,6 +1489,14 @@ mod tests {
         assert_eq!(subject, "Checking in");
         assert!(body.contains("Hi Ann,"));
         assert!(!body.contains('$'));
+    }
+
+    #[test]
+    fn the_stalled_detail_reads_for_n_days_not_n_days_ago() {
+        assert_eq!(days_word(0), "less than a day");
+        assert_eq!(days_word(1), "1 day");
+        assert_eq!(days_word(40), "40 days");
+        assert_eq!(ago(40), "40 days ago");
     }
 
     #[test]
