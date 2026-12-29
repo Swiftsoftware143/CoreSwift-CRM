@@ -844,14 +844,12 @@ const MENU = [
   ]},
 ];
 
-// THE BOTTOM SLOT (owner, 2026-11-21): "the MCP tab must be in the USER's left-hand menu, at the
-// BOTTOM of it — reachable by every signed-in user, not only the operator, and not buried in
-// settings." It renders after SETTINGS and after the platform-only ADMIN group, so its position is
-// the same for a customer and for an operator. Every tool CoreSwift exposes is a SELECT: there is no
-// write door and no free-form SQL tool.
-const BOTTOM_MENU = [
-  { id:'mcp', icon:'🔌', label:'MCP' }
-];
+// MCP MOVED INTO SETTINGS (David, 2026-12-29): the bottom slot is gone. It sits inside the Settings
+// group right after the Integration Center — same screen, same address, same access for every
+// signed-in user. Every tool CoreSwift exposes is still a SELECT: there is no write door and no
+// free-form SQL tool. The array is kept (empty) because the renderer, getTabLabel and the nav index
+// all read it, and an empty list costs nothing.
+const BOTTOM_MENU = [];
 
 const SETTINGS_MENU = [
   { id:'profile', icon:'👤', label:'Profile' },
@@ -867,6 +865,7 @@ const SETTINGS_MENU = [
   // base URL for a custom endpoint, a Test that makes one real call, and the usage line.
   { id:'ai-settings', icon:'🧠', label:'AI' },
   { id:'integrations', icon:'🔌', label:'Integration Center' },
+  { id:'mcp', icon:'🔌', label:'MCP' },
   // The visual field mapper (spec: docs/coreswift-data-mapping-spec-2026-11-13.md).
   // It sits with the Integration Center because it consumes the same per-app connections.
   { id:'data-mapping', icon:'🧩', label:'Data mapping' },
@@ -1157,6 +1156,10 @@ function csPhoneMenu(open) {
   if (!sb) return;
   const on = (open === undefined) ? !sb.classList.contains('phone-open') : !!open;
   sb.classList.toggle('phone-open', on);
+  // The floating Support bubble and the Guide pill sit above everything (z-index 99999) and would
+  // paint on top of the open menu; the body class hides them while the menu is up and brings them
+  // back the moment it closes.
+  document.body.classList.toggle('phone-menu-open', on);
   if (sc) sc.classList.toggle('show', on);
   if (btn) btn.setAttribute('aria-expanded', on ? 'true' : 'false');
 }

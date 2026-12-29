@@ -464,3 +464,11 @@ tr:hover td{background:var(--bg-hover)}
 .nav-item .nav-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nav-item .nav-star,.nav-item .nav-plan,.nav-item .nav-count{flex:none}
 .nav-group-items.expanded{max-height:3000px}
+
+/* THE FLOATING BUTTONS STEP ASIDE FOR THE PHONE MENU (David, 2026-12-29): the Support bubble and the
+   Guide pill are z-index 99999 and painted over the open drawer. csPhoneMenu() puts
+   body.phone-menu-open on while the drawer is up and the class comes off the moment it closes. */
+@media(max-width:768px){
+  body.phone-menu-open .csb-fab,
+  body.phone-menu-open #inline-guide-widget{display:none!important}
+}
