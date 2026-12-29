@@ -681,6 +681,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/booking/manage/:token/cancel",
     "/api/public/booking/manage/:token/reschedule",
     "/api/public/booking/manage/:token/rebook",
+    // CARD 19 — THE SPONSOR'S PRIVATE AD PAGE AND ITS UPLOAD (kanban t_1064fdee). Anonymous BY
+    // NECESSITY: a sponsor who has just paid holds no session, and the long random code in the path
+    // is the whole credential. It opens ONE order — never a list, never another booking — and shows
+    // no prices; the upload arm accepts only pictures, PDF and text, sniffed by their bytes.
+    "/api/public/booking/ad/:token",
+    "/api/public/booking/ad/:token/upload",
     "/inbound/v3/:key_prefix/:event_type",
     // The opt-out itself (2026-11-19). Anonymous BY NECESSITY and the token in the path is the whole
     // credential: the person clicking it has no session, and the mailbox provider's one-click arm
