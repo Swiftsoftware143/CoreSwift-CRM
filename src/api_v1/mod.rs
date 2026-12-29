@@ -50,6 +50,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/next-steps", crate::next_step::routes())
         // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the report and its "Create follow-up" draft.
         .nest("/money-left", crate::money_left::routes())
+        // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the four-step setup (creates a
+        // NORMAL automation in draft), the preview count and the report — over a key or a session.
+        .nest("/win-back", crate::win_back::routes())
         // MESSAGE CAP (kanban t_3381e438): the settings, the waiting list, one contact's usage and
         // the report door a fleet app posts its marketing texts to. A read_only key reads; every
         // write (PUT settings, POST report) is refused it by the one role gate.

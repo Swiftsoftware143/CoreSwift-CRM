@@ -35,7 +35,9 @@ pub async fn run_scan_triggers(db: &PgPool) {
         "SELECT ",
         rule_columns!(),
         " FROM automation_rules WHERE trigger_type IN ('date.renewal', 'contact.inactive') \
-         AND is_active IS NOT FALSE ORDER BY tenant_id"
+         AND is_active IS NOT FALSE \
+         AND COALESCE(trigger_config->>'winback', 'false') <> 'true' \
+         ORDER BY tenant_id"
     ))
     .fetch_all(db)
     .await

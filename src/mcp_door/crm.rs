@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 28] = [
+pub const OBJECT_READ_NAMES: [&str; 32] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -79,10 +79,15 @@ pub const OBJECT_READ_NAMES: [&str; 28] = [
     "coreswift_get_invoice",
     "coreswift_list_payment_links",
     "coreswift_get_payment_link",
+    // Win-back builder and report (kanban t_8b82d1c2, Card 9).
+    "coreswift_win_back_options",
+    "coreswift_win_back_preview",
+    "coreswift_win_back_list",
+    "coreswift_win_back_report",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 42] = [
+pub const OBJECT_WRITE_NAMES: [&str; 44] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -147,6 +152,10 @@ pub const OBJECT_WRITE_NAMES: [&str; 42] = [
     "coreswift_refund_invoice_payment",
     "coreswift_create_payment_link",
     "coreswift_update_payment_link",
+    // Win-back builder and report (kanban t_8b82d1c2, Card 9): create a win-back as a NORMAL
+    // automation in draft, and run one win-back's scan now. Nothing sends until it is turned on.
+    "coreswift_win_back_create",
+    "coreswift_win_back_run",
 ];
 
 macro_rules! add_tool {
@@ -227,6 +236,13 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         money_left_follow_up_spec(),
         money_left_follow_up
     );
+    // Win-back builder and report (kanban t_8b82d1c2, Card 9).
+    let reg = add_tool!(reg, state, win_back_options_spec(), win_back_options);
+    let reg = add_tool!(reg, state, win_back_preview_spec(), win_back_preview);
+    let reg = add_tool!(reg, state, win_back_list_spec(), win_back_list);
+    let reg = add_tool!(reg, state, win_back_report_spec(), win_back_report);
+    let reg = add_tool!(reg, state, win_back_create_spec(), win_back_create);
+    let reg = add_tool!(reg, state, win_back_run_spec(), win_back_run);
     // Message cap (kanban t_3381e438).
     let reg = add_tool!(
         reg,
@@ -1956,6 +1972,201 @@ async fn money_left_follow_up(st: &AppState, ctx: &Ctx, args: &Value) -> Result<
         "POST",
         "v1/money-left/follow-up",
         Value::Object(obj),
+    )
+    .await
+}
+
+// ── WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9) ─────────────────────────────────
+
+fn win_back_options_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_win_back_options",
+        "READ. Step 3 and step 4 of the win-back builder: this account's win-back message templates \
+         (id, code, name, editable steps with subject, body and wait days) and its live \
+         IncentiveSwift offer campaigns (connected true/false, campaigns with id, name, url). \
+         Nothing is written.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn win_back_options(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/win-back/options").await
+}
+
+fn win_back_preview_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_win_back_preview",
+        "READ. How many people match a win-back BEFORE it is saved. `audience` is past_customers \
+         (bought before) or old_leads (never bought); `days` is the quiet period (30, 60, 90 or a \
+         custom number). Quiet means no reply, click, booking, call or purchase in that period — \
+         email opens do NOT count. Do-not-contact people, contacts with no email, and anyone with \
+         an open deal, open ticket or upcoming booking are left out. `rule_id` (optional) also \
+         applies the 180-day re-entry gap for that win-back.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "audience": { "type": "string", "enum": ["past_customers", "old_leads"] },
+            "days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+            "rule_id": { "type": "string", "description": "Optional win-back rule id — applies its 180-day re-entry gap." }
+        },
+        "required": ["audience", "days"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn win_back_preview(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let audience = required(args, "audience")?;
+    if !(audience == "past_customers" || audience == "old_leads") {
+        return Err(ToolError::Invalid(
+            "audience must be past_customers or old_leads".into(),
+        ));
+    }
+    let days = args
+        .get("days")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| ToolError::Invalid("days must be a whole number".into()))?;
+    let mut path = format!("v1/win-back/preview?audience={audience}&days={days}");
+    if let Some(rule_id) = args.get("rule_id").and_then(|v| v.as_str()) {
+        let id = uuid::Uuid::parse_str(rule_id)
+            .map_err(|_| ToolError::Invalid("rule_id must be a uuid".into()))?;
+        path.push_str(&format!("&rule_id={id}"));
+    }
+    forward_get(st, ctx, &path).await
+}
+
+fn win_back_list_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_win_back_list",
+        "READ. This account's win-back automations (draft or on): name, whether it is on, who it \
+         is for, the quiet period, the offer (if any) and how many people have entered each.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn win_back_list(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/win-back/rules").await
+}
+
+fn win_back_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_win_back_report",
+        "READ. One win-back's report: people entered, replied, booked, bought and revenue (per \
+         currency and per person), measured from the moment each person entered. Revenue counts \
+         the same money the revenue report counts (a won deal's paid money or value, and a paid \
+         invoice not on a won deal).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "rule_id": { "type": "string", "description": "The win-back automation id." }
+        },
+        "required": ["rule_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn win_back_report(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rule_id = id_arg(args, "rule_id")?;
+    forward_get(st, ctx, &format!("v1/win-back/rules/{rule_id}/report")).await
+}
+
+fn win_back_create_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_win_back_create",
+        "WRITE. Build a win-back in four steps and save it as a NORMAL automation in DRAFT — \
+         nothing sends until it is turned on in Rules. audience: past_customers or old_leads. days: \
+         quiet period (30/60/90 or custom). offer_campaign_id: optional IncentiveSwift campaign id \
+         (omit or 'none' for no offer). template_id: a win-back template from \
+         coreswift_win_back_options; steps: optional edited messages [{subject, body, delay_days}] \
+         — send steps to use your own edited copy instead of the template's. The preview count \
+         comes from coreswift_win_back_preview. A person enters the same win-back at most once \
+         every 180 days.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "audience": { "type": "string", "enum": ["past_customers", "old_leads"] },
+            "days": { "type": "integer", "minimum": 1, "maximum": 3650 },
+            "offer_campaign_id": { "type": "string", "description": "Optional IncentiveSwift campaign id, or 'none'." },
+            "template_id": { "type": "string", "description": "A win-back template id from coreswift_win_back_options." },
+            "steps": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "subject": { "type": "string" },
+                        "body": { "type": "string" },
+                        "delay_days": { "type": "integer", "minimum": 0, "maximum": 365 }
+                    },
+                    "required": ["subject", "body"]
+                },
+                "description": "Edited messages. Omit to use the template's steps unchanged."
+            },
+            "name": { "type": "string", "description": "Optional name; default names the audience and the quiet period." }
+        },
+        "required": ["audience", "days"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn win_back_create(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut obj = serde_json::Map::new();
+    for key in ["audience", "offer_campaign_id", "template_id", "name"] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            obj.insert(key.to_string(), json!(v));
+        }
+    }
+    if let Some(d) = args.get("days").and_then(|v| v.as_i64()) {
+        obj.insert("days".to_string(), json!(d));
+    }
+    if let Some(steps) = args.get("steps").filter(|v| v.is_array()) {
+        obj.insert("steps".to_string(), steps.clone());
+    }
+    forward(st, ctx, "POST", "v1/win-back/rules", Value::Object(obj)).await
+}
+
+fn win_back_run_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_win_back_run",
+        "WRITE. Run one ACTIVE win-back's scan now: match its audience (same quiet definition and \
+         exclusions as the preview), enter each not-yet-entered person and queue the messages \
+         through the normal automation engine (stop rules and message cap apply). A draft is \
+         refused — turn it on first. A person who entered the same win-back in the last 180 days \
+         is skipped.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "rule_id": { "type": "string", "description": "The win-back automation id." }
+        },
+        "required": ["rule_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn win_back_run(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rule_id = id_arg(args, "rule_id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/win-back/rules/{rule_id}/run"),
+        json!({}),
     )
     .await
 }

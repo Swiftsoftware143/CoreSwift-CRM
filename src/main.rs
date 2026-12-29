@@ -114,6 +114,8 @@ pub mod invoices;
 // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the four groups of people this account is
 // leaving money on — one screen, one report, one draft door.
 pub mod money_left;
+// WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): four-step setup that creates a NORMAL
+// automation in draft, the preview count, the quiet definition and the report.
 pub mod native_apps;
 /// Public newsletter subscribe door (kanban t_b6748c6a) — the per-list anonymous page and JSON
 /// arms Letterman's contact-sync posts a city subscriber to.
@@ -165,6 +167,7 @@ pub mod tracked_links;
 pub mod training;
 pub mod webhook;
 pub mod webhooks;
+pub mod win_back;
 pub mod worker;
 pub mod workspaces;
 
@@ -1836,6 +1839,10 @@ pub fn build_router(state: AppState) -> Router {
         // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the console's report screen. The same two
         // handlers the `/api/v1/money-left` door serves with an issued key; nothing sends here.
         .nest("/api/money-left", money_left::router(state.clone()))
+        // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the four-step setup, the
+        // preview count and the report. The same handlers the `/api/v1/win-back` door serves with
+        // an issued key; nothing sends until the operator turns the draft automation on.
+        .nest("/api/win-back", win_back::router(state.clone()))
         // MESSAGE CAP (kanban t_3381e438): the cap settings, the waiting list, one contact's usage
         // and the report door MissedCall Respondr posts its marketing texts to. Nothing sends here.
         .nest("/api/message-cap", message_cap::router(state.clone()))

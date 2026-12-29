@@ -1066,6 +1066,16 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/invoices/:id/void",
     "/api/v1/invoices/:id/payments",
     "/api/v1/invoices/:id/refund",
+    // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the four-step setup that creates a
+    // NORMAL automation in draft, the preview count and the report, over an issued key or a
+    // session. A read_only key reads the options, preview, list and report; every write on the
+    // same prefix is refused it by the one role gate.
+    "/api/v1/win-back/options",
+    "/api/v1/win-back/preview",
+    "/api/v1/win-back/rules",
+    "/api/v1/win-back/rules/:id",
+    "/api/v1/win-back/rules/:id/report",
+    "/api/v1/win-back/rules/:id/run",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1198,6 +1208,11 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
     ("GET", "/api/v1/invoices/payment-links/:id"),
+    // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the reads a read_only key may make.
+    ("GET", "/api/v1/win-back/options"),
+    ("GET", "/api/v1/win-back/preview"),
+    ("GET", "/api/v1/win-back/rules"),
+    ("GET", "/api/v1/win-back/rules/:id/report"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1790,6 +1805,18 @@ mod tests {
             prefix: "/api/public/pay-links",
             src: include_str!("../invoices/mod.rs"),
             func: "pay_links_public_router",
+        },
+        // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the console mount (session) and
+        // the issued-key `/api/v1` nest — ONE handler set, two rows.
+        Nest {
+            prefix: "/api/win-back",
+            src: include_str!("../win_back/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/win-back",
+            src: include_str!("../win_back/mod.rs"),
+            func: "routes",
         },
         Nest {
             prefix: "/api/ai",
@@ -3072,17 +3099,21 @@ mod tests {
     /// the NMI return hop `GET /api/payment-webhooks/invoice-return` (+1) and the two root-level
     /// customer pages `GET /i/:code` and `GET /buy/:code` (+2, outside `/api`). Re-measured from the
     /// router: 942 mounted `.route(..)` calls / 913 on `/api**` (942 = 913 + 29 root-level).
+    /// +6 mounts (2026-12-29, kanban t_8b82d1c2 — card 9 win-back builder and report):
+    /// `win_back::routes` (6 `.route(..)` calls, read once under the `/api/v1/win-back` nest; the
+    /// console `/api/win-back` row's `router` body only calls `routes()`). Re-measured from the
+    /// router: 948 mounted `.route(..)` calls / 919 on `/api**` (948 = 919 + 29 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            942,
+            948,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 913,
+            api, 919,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus

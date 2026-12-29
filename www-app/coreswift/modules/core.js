@@ -813,6 +813,8 @@ const MENU = [
   { type:'group', icon:'🤝', label:'Customers', children:[
     { id:'call-list', icon:'📞', label:'Call today' },
     { id:'money-left', icon:'💸', label:'Money left on the table' },
+    // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9).
+    { id:'win-back', icon:'💤', label:'Win-back' },
     { id:'referrals', icon:'🎁', label:'Referrals' },
     { id:'companies', icon:'🏢', label:'Companies' },
   ]},

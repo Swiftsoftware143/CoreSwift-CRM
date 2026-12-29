@@ -74,6 +74,18 @@ pub async fn create_rule(
     Extension(c): Extension<Claims>,
     Json(r): Json<CreateRuleRequest>,
 ) -> ApiResult<impl IntoResponse> {
+    let body = create_rule_inner(&s, &c, r).await?;
+    Ok((StatusCode::CREATED, Json(body)))
+}
+
+/// The ONE creation path, shared by the console/API handler above and the win-back builder
+/// (kanban t_8b82d1c2), which creates a NORMAL automation in draft through this same validation,
+/// preset resolution and snapshot — never a second rule writer.
+pub async fn create_rule_inner(
+    s: &AppState,
+    c: &Claims,
+    r: CreateRuleRequest,
+) -> Result<serde_json::Value, AppError> {
     let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     if r.name.is_empty() {
         return Err(AppError::Validation("Name required".into()));
@@ -299,7 +311,7 @@ pub async fn create_rule(
         obj.insert("warnings".to_string(), json!(warnings));
         obj.insert("automation_group".to_string(), json!(group));
     }
-    Ok((StatusCode::CREATED, Json(body)))
+    Ok(body)
 }
 
 /// A type that does NOT count toward the message cap must not carry a sales offer. Returns the

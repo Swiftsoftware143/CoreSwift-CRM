@@ -135,6 +135,21 @@ pub async fn start_worker(
     })?;
     sched.add(job_mc).await?;
 
+    // Job 1f: every 5 minutes — the WIN-BACK scan (kanban t_8b82d1c2, Card 9). Every ACTIVE
+    // win-back automation matches its audience (past customers / old leads), the quiet definition
+    // (no reply, click, booking, call or purchase — email opens do not count), leaves out
+    // do-not-contact people and anyone with an open deal, open ticket or upcoming booking, and
+    // enters a person at most once every 180 days. The entered contact's messages queue through the
+    // ONE automation engine (stop rules + message cap apply). Drafts are never matched.
+    let db_wb = db.clone();
+    let job_wb = Job::new_async("37 0/5 * * * *", move |_uuid, _lock| {
+        let db = db_wb.clone();
+        svc(async move {
+            crate::win_back::service::run_scans(&db).await;
+        })
+    })?;
+    sched.add(job_wb).await?;
+
     // Job 2: Every 5 minutes — check for inactive trials and mark health
     let db2 = db.clone();
     // ── EXPIRED HOLDS ARE RELEASED (ZaarHub CEO, 2026-11-25) ─────────────────────────────────────

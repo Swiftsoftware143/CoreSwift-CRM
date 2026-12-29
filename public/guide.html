@@ -3055,6 +3055,18 @@ hover, instead of failing when you press it.</li>
 <li><strong>The API and the MCP door.</strong> <code>GET /api/v1/money-left/report</code> and <code>POST /api/v1/money-left/follow-up</code> are the same two handlers the screen calls, and the MCP tools are <code>coreswift_money_left_report</code> and <code>coreswift_money_left_follow_up</code>.</li>
 <li><strong>Quotes and invoices today.</strong> Quotes (Card 4) and invoices (Card 6) are not part of this CRM yet, so those two groups are empty and the screen says so &mdash; nothing is invented. They fill in by themselves when those features arrive.</li>
 </ul></section>
+<section id="win-back"><h2>Win-back &mdash; four steps, a draft automation, and a report</h2>
+<p>Customers &rarr; <strong>Win-back</strong> builds a win-back in four steps and saves it as a NORMAL automation in DRAFT &mdash; nothing is sent until you turn it on.</p>
+<ul>
+<li><strong>The four steps.</strong> <strong>1</strong> <em>Who</em> &mdash; past customers (bought before) or old leads (never bought). <strong>2</strong> <em>Quiet for</em> &mdash; 30, 60 or 90 days, or a custom number. <strong>3</strong> <em>Offer</em> &mdash; no offer, or one of your connected IncentiveSwift campaigns (the campaign link rides on the first message). <strong>4</strong> <em>Messages</em> &mdash; choose a win-back template, then edit the subject, wait and body of each message.</li>
+<li><strong>The preview count.</strong> Shown before you save, using the same server rule the scan uses &mdash; the count that enters is the count the preview showed.</li>
+<li><strong>Quiet means no reply, click, booking, call or purchase in the chosen period. Email opens do not count.</strong> A contact with no activity at all is quiet from the day they were created.</li>
+<li><strong>Who is left out.</strong> Do-not-contact people (an email suppression or a revoked consent), contacts with no email address, and anyone with an open deal, an open ticket or an upcoming booking.</li>
+<li><strong>180-day re-entry.</strong> A person can enter the same win-back at most once every 180 days; a second pass skips them.</li>
+<li><strong>Stop rules and the message cap.</strong> Entering a win-back queues its messages through the normal automation engine, so a reply, booking or purchase stops them and the message cap (2 in 24 hours, 5 in 7 days) applies exactly as on every other automation.</li>
+<li><strong>The report.</strong> People entered, replied, booked, bought and revenue. Revenue is the same money the revenue report counts: a won deal (money paid on its invoices or its own purchase rows, else its value) and a paid invoice not on a won deal. A person can enter again after 180 days, so the counts are per entry.</li>
+<li><strong>The API and the MCP door.</strong> <code>GET /api/v1/win-back/options</code>, <code>GET /api/v1/win-back/preview</code>, <code>GET/POST /api/v1/win-back/rules</code>, <code>GET /api/v1/win-back/rules/:id/report</code>, <code>PATCH /api/v1/win-back/rules/:id</code> and <code>POST /api/v1/win-back/rules/:id/run</code> are the same handlers the screen calls; the MCP tools are <code>coreswift_win_back_options</code>, <code>coreswift_win_back_preview</code>, <code>coreswift_win_back_list</code>, <code>coreswift_win_back_report</code>, <code>coreswift_win_back_create</code> and <code>coreswift_win_back_run</code>.</li>
+</ul></section>
 <section id="message-cap"><h2>Message cap &mdash; 2 messages in 24 hours, 5 in 7 days, per person</h2>
 <p>Automation &rarr; <strong>Message cap</strong> is how many automated messages ONE person can receive across every channel, and what happens to a message that arrives when the cap is full. Nothing on this screen sends a message.</p>
 <ul>
