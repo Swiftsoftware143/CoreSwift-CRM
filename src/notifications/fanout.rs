@@ -235,6 +235,19 @@ pub fn deal_created(db: PgPool, tenant_id: Uuid, deal_id: Uuid, actor: Option<Uu
     });
 }
 
+/// Is this an automatic DMARC aggregate report (RFC 7489)? The subject begins `Report Domain:` —
+/// both cases are seen live (`Report Domain:` from Yahoo, `Report domain:` from Google) — and names a
+/// `Submitter:`, and the sender carries `dmarc` in the address. Machine mail, never a customer.
+pub fn is_dmarc_report(subject: &str, from: &str) -> bool {
+    let s = subject.trim().to_ascii_lowercase();
+    let f = from.to_ascii_lowercase();
+    let domain = s.contains("report domain:");
+    let submitter = s.contains("submitter:");
+    (domain && submitter)
+        || (domain && f.contains("dmarc"))
+        || (f.contains("dmarc") && s.contains("report"))
+}
+
 /// A message arrived or was written (`cs_messages` manual/webhook doors and the private-email
 /// inbound door). `from` is a human-readable sender; `channel` is "manual" / "webhook" / "email".
 pub fn message_received(
@@ -267,7 +280,17 @@ pub fn message_received(
             format!("{subject} — via {channel}.")
         };
         let metadata = json!({ "channel": channel });
-        fanout_users(&db, tenant_id, "message", &title, &body, &metadata, actor).await;
+        // AN AUTOMATIC DMARC REPORT IS NOT A PERSON WRITING IN (David, 2026-12-29). Yahoo and Google
+        // send an aggregate report every day — subject "Report Domain: … Submitter: …" from a
+        // noreply-dmarc address — and they were landing in Notices and on the phone's home screen
+        // with the real messages. They are filed as `email_health` instead: out of Notices, and
+        // where the Email health surface reads them.
+        let kind = if is_dmarc_report(&subject, &from) {
+            "email_health"
+        } else {
+            "message"
+        };
+        fanout_users(&db, tenant_id, kind, &title, &body, &metadata, actor).await;
     });
 }
 
