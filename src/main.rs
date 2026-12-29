@@ -24,6 +24,8 @@ mod api_proxy;
 /// The `/api/v1` product surface (kanban t_21b29b36): tags, assignment and analytics over an issued
 /// key OR a console session, on the console's own handlers. See `src/api_v1/mod.rs`.
 pub mod api_v1;
+/// The daily call list (kanban t_60fb3c21): "Call today", up to 25 people ranked by reason.
+pub mod app_cards;
 pub mod audit;
 pub mod auth;
 pub mod automation;
@@ -41,7 +43,6 @@ pub mod business_profile;
 pub mod cadence;
 pub mod calendar_host;
 pub mod calendar_sync;
-/// The daily call list (kanban t_60fb3c21): "Call today", up to 25 people ranked by reason.
 pub mod call_list;
 pub mod campaigns;
 pub mod canvas_host;
@@ -1614,6 +1615,7 @@ pub fn build_router(state: AppState) -> Router {
         // THE DAILY CALL LIST (kanban t_60fb3c21): the console's "Call today" screen. Same three
         // handlers the `/api/v1/call-list` door serves with an issued key.
         .nest("/api/call-list", call_list::router(state.clone()))
+        .nest("/api/app-cards", app_cards::router(state.clone()))
         // "MARK JOB DONE" and REFERRALS (kanban t_7b2f3629): the console's own mounts; the same
         // handlers are reachable with a workspace key under /api/v1.
         .nest("/api/job-done", job_done::router(state.clone()))
