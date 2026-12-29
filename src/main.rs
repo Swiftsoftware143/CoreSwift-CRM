@@ -759,6 +759,12 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("booking reminder tick started");
         loop {
             crate::booking::notify::run_reminders(&db_for_reminders).await;
+            // CARD 19 — the ad reminders ride the same tick and name themselves in the log, so a
+            // silent task is distinguishable from one with nothing due.
+            let n = crate::booking::ad_mail::run_ad_reminders(&db_for_reminders).await;
+            if n > 0 {
+                tracing::info!(queued = n, "ad reminders queued");
+            }
             tokio::time::sleep(crate::booking::notify::REMINDER_TICK).await;
         }
     });

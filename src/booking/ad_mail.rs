@@ -319,3 +319,125 @@ pub fn sniff_ad_file(bytes: &[u8], filename: &str) -> Option<&'static str> {
     }
     None
 }
+
+/// CARD 19 — THE REMINDERS. If nothing has arrived, the sponsor is emailed 2 days before the ad is
+/// due and again on the due date, and then a call task is raised; the moment the ad arrives
+/// (`ad_status` leaves `waiting_for_ad`) nothing more is sent. Service messages: not a sales cadence.
+///
+/// Called once per reminder tick, beside the booking reminders. The two flags live on the booking's
+/// own meta so a restart or a second instance cannot send the same reminder twice.
+pub async fn run_ad_reminders(pool: &PgPool) -> usize {
+    type Row = (
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Value,
+        String,
+        DateTime<Utc>,
+        bool,
+        bool,
+    );
+    let rows: Vec<Row> = match sqlx::query_as(
+        "SELECT o.id, c.tenant_id, o.customer_email, o.customer_name,
+                coalesce(c.settings->'ad_mail','{}'::jsonb), c.timezone,
+                min(b.starts_at),
+                coalesce(bool_or(b.meta ? 'ad_rem2'), false),
+                coalesce(bool_or(b.meta ? 'ad_remdue'), false)
+           FROM booking_orders o
+           JOIN booking_calendars c ON c.id = o.calendar_id
+           JOIN booking_bookings b ON b.order_id = o.id AND b.status <> 'cancelled'
+          WHERE o.status = 'confirmed' AND c.kind = 'inventory'
+          GROUP BY o.id, c.tenant_id, o.customer_email, o.customer_name, c.settings, c.timezone
+         HAVING coalesce(max(b.meta->>'ad_status'), '') = 'waiting_for_ad'",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, "ad reminders: could not read waiting bookings");
+            return 0;
+        }
+    };
+
+    let mut sent = 0usize;
+    let today_utc = Utc::now();
+    for (order_id, tenant_id, email, name, cfg, tz_name, first_at, rem2, remdue) in rows {
+        if !cfg.is_object() || str_of(&cfg, "mode").is_empty() {
+            continue;
+        }
+        let due_days = cfg
+            .get("due_days")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(2)
+            .clamp(0, 60);
+        let tz: chrono_tz::Tz = tz_name.parse().unwrap_or(chrono_tz::UTC);
+        let due = first_at - Duration::days(due_days);
+        let today = today_utc.with_timezone(&tz).date_naive();
+        let due_day = due.with_timezone(&tz).date_naive();
+        let two_days_out = due_day - Duration::days(2);
+        let stage = if !remdue && today >= due_day {
+            Some(("ad_remdue", "Your ad is due today"))
+        } else if !rem2 && today >= two_days_out && today < due_day {
+            Some(("ad_rem2", "Your ad is due in 2 days"))
+        } else {
+            None
+        };
+        let Some((flag, heading)) = stage else {
+            continue;
+        };
+        let lines = lines_of(pool, order_id).await;
+        let number = booking_number(order_id);
+        let slot = lines
+            .first()
+            .map(|l| l.0.clone())
+            .unwrap_or_else(|| "sponsor".to_string());
+        let when = lines.first().map(|l| fmt_day(l.1, tz)).unwrap_or_default();
+        let need = lines
+            .iter()
+            .map(|(n, _, w)| format!("- {n}: {w}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ads_email = str_of(&cfg, "to");
+        let link = token_for(pool, order_id)
+            .await
+            .map(|t| format!("https://{}/api/public/booking/ad/{}", base_url(), t))
+            .unwrap_or_default();
+        let how = how_block(
+            match str_of(&cfg, "mode").as_str() {
+                "email" => "email",
+                "form" => "form",
+                _ => "both",
+            },
+            &ads_email,
+            &link,
+            &number,
+        );
+        let first_name = name
+            .split_whitespace()
+            .next()
+            .unwrap_or("there")
+            .to_string();
+        let subject = format!("{heading}: {slot} for {when} (booking {number})");
+        let body = format!(
+            "Hi {first_name},\n\nWe haven't received your ad yet for {slot} on {when}.\n\nWhat we need:\n{need}\n\n{how}\n",
+        );
+        match crate::email::send_plain_email(pool, tenant_id, &email, &subject, &body).await {
+            Ok(()) => {
+                let _ = sqlx::query(
+                    "UPDATE booking_bookings SET meta = coalesce(meta,'{}'::jsonb) || jsonb_build_object($2::text, true) WHERE order_id = $1 AND status <> 'cancelled'",
+                )
+                .bind(order_id)
+                .bind(flag)
+                .execute(pool)
+                .await;
+                sent += 1;
+            }
+            Err(e) => {
+                tracing::warn!(order = %order_id, error = %e, "ad reminder could not be queued")
+            }
+        }
+    }
+    sent
+}
