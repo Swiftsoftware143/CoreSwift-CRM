@@ -197,7 +197,8 @@ pub async fn create_calendar(
                 } else {
                     let plural = if limit == 1 { "calendar" } else { "calendars" };
                     format!(
-                        "Your plan includes {limit} booking {plural} and {used} already in use.                          Upgrade for more, or ask us to raise it."
+                        "Your plan includes {limit} booking {plural} and {used} already in use. Upgrade \
+                         for more, or ask us to raise it."
                     )
                 };
                 return Err(BookingError::Limit(msg));
