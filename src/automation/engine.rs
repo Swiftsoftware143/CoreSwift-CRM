@@ -254,6 +254,11 @@ pub async fn fire_tag_trigger(
     {
         tracing::error!("Tag trigger eval error: {e:?}");
     }
+    // The canvas hears the same tag (Card 22, INSTALL.md step 5) — only for a contact, and only on
+    // an ADD (a tag coming off is not the `tag_added` block).
+    if entity_type == "contact" && trigger_type != "tag_removed" {
+        crate::canvas_host::fire_tag_added(db, tenant_id, entity_id, tag_id).await;
+    }
 
     // A TAG ASSIGNMENT ALSO STARTS THE CAMPAIGNS THAT NAME THE TAG (kanban t_e4e903cf).
     //

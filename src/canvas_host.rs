@@ -695,6 +695,57 @@ pub async fn fire(tenant: Uuid, event: flow_canvas::TriggerEvent) {
     }
 }
 
+/// Fire the canvas from CoreSwift's OWN rule events (INSTALL.md step 5). `dispatch_rule_event` is the
+/// one choke point every contact writer already calls, so a canvas flow starts wherever a rule
+/// would have — no second event system, and no writer left out.
+pub async fn fire_from_rule_event(
+    tenant: Uuid,
+    event_type: &str,
+    entity_type: Option<&str>,
+    entity_id: Option<Uuid>,
+) {
+    if entity_type != Some("contact") {
+        return;
+    }
+    let Some(contact_id) = entity_id else { return };
+    match event_type {
+        "contact.created" | "ContactCreated" | "contact_created" => {
+            fire(
+                tenant,
+                flow_canvas::TriggerEvent::ContactCreated {
+                    contact_id: contact_id.to_string(),
+                    source: None,
+                },
+            )
+            .await;
+        }
+        _ => {}
+    }
+}
+
+/// A tag landed on a contact: the canvas' `tag_added` start block. The tag's own name is read from
+/// the row so a flow configured for a named tag matches; an unreadable name fires nothing rather
+/// than firing with an empty tag that could match a flow configured for nothing.
+pub async fn fire_tag_added(db: &PgPool, tenant: Uuid, contact_id: Uuid, tag_id: Uuid) {
+    let Ok(Some(name)) =
+        sqlx::query_scalar::<_, String>("SELECT name FROM tags WHERE id = $1 AND tenant_id = $2")
+            .bind(tag_id)
+            .bind(tenant)
+            .fetch_optional(db)
+            .await
+    else {
+        return;
+    };
+    fire(
+        tenant,
+        flow_canvas::TriggerEvent::TagAdded {
+            contact_id: contact_id.to_string(),
+            tag: name,
+        },
+    )
+    .await;
+}
+
 /// Put the caller in the request as the canvas wants them: the workspace and the person, taken from
 /// the session the app's own auth middleware already verified — never from a request body.
 pub async fn canvas_user_mw(

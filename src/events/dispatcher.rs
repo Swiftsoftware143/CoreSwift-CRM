@@ -124,6 +124,10 @@ pub async fn dispatch_automation(
 ) {
     dispatch_rule_event(db, tenant_id, event_type, entity_type, entity_id).await;
 
+    // THE CANVAS HEARS THE SAME EVENT (Card 22, INSTALL.md step 5): one choke point, so a flow
+    // starts wherever a rule would have and no contact writer can be left out.
+    crate::canvas_host::fire_from_rule_event(tenant_id, event_type, entity_type, entity_id).await;
+
     // Also trigger onboarding checklists for matching events
     match event_type {
         "contact.created" | "signup" | "trial.started" | "payment.received" => {
