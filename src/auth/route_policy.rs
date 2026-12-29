@@ -2920,17 +2920,20 @@ mod tests {
     /// the calendar's inbound reply door (`POST /api/public/booking/ad-reply/:key`), both in
     /// `booking::public_router`. Re-measured from the router: 895 mounted `.route(..)` calls / 870 on
     /// `/api**` (895 = 870 + 25 root-level).
+    /// Re-measured on the combined tree after card 2 (message cap: 4 `.route(..)` calls in
+    /// `message_cap::routes`) and card 19 (booking ad sorting) both landed: 901 mounted `.route(..)`
+    /// calls / 876 on `/api**` (901 = 876 + 25 root-level). THIS is the number the walk reports.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            895,
+            901,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 870,
+            api, 876,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
