@@ -792,28 +792,40 @@ const MENU = [
     { id:'industries', icon:'🏭', label:'Industries' },
     { id:'agency', icon:'🤝', label:'Agency', agencyOnly:true },
   ]},
-  { type:'group', icon:'💰', label:'Sell', children:[
+  // Sell and Market split in two (David, 2026-12-29, on Duet's reading): nine screens in one group
+  // was a list to scroll, not a menu to scan. DEALS holds the money you are working (pipeline, the
+  // deals themselves, the quotes, the products and the growth screen that feeds them); CUSTOMERS
+  // holds the people you go after (the daily call list, the money left on the table, referrals and
+  // the companies). CAMPAIGNS holds what you send out (the campaigns, the broadcast, the lists and
+  // the analytics that measure them); SENDING holds the pipe those messages go through (messages,
+  // notifications, the texting line, the tracked links and the sending domains).
+  { type:'group', icon:'💰', label:'Deals', children:[
     { id:'pipelines', icon:'📈', label:'Pipelines & Deals' },
-    { id:'call-list', icon:'📞', label:'Call today' },
-    { id:'money-left', icon:'💸', label:'Money left on the table' },
-    { id:'referrals', icon:'🎁', label:'Referrals' },
-    { id:'companies', icon:'🏢', label:'Companies' },
     { id:'deals', icon:'💰', label:'Deals' },
     { id:'quotes', icon:'🧾', label:'Quotes' },
     { id:'products', icon:'💳', label:'Products & Lifetime Value' },
     { id:'growth', icon:'🚀', label:'Growth' },
   ]},
-  { type:'group', icon:'📣', label:'Market', children:[
+  { type:'group', icon:'🤝', label:'Customers', children:[
+    { id:'call-list', icon:'📞', label:'Call today' },
+    { id:'money-left', icon:'💸', label:'Money left on the table' },
+    { id:'referrals', icon:'🎁', label:'Referrals' },
+    { id:'companies', icon:'🏢', label:'Companies' },
+  ]},
+  { type:'group', icon:'📣', label:'Campaigns', children:[
     { id:'campaigns', icon:'📢', label:'Campaigns' },
     { id:'broadcast', icon:'📨', label:'Broadcast' },
     { id:'lists', icon:'📋', label:'Lists' },
     { id:'analytics', icon:'📊', label:'Analytics' },
+  ]},
+  { type:'group', icon:'📡', label:'Sending', children:[
     { id:'messages', icon:'💬', label:'Messages' },
     { id:'notifications', icon:'🔔', label:'Notifications' },
     { id:'telnyx', icon:'📱', label:'Telnyx SMS/Voice' },
     { id:'tracked-links', icon:'🔗', label:'Tracked Links' },
     { id:'email-settings', icon:'🌐', label:'Email Domains & Sending', roles:['owner','account_owner','admin','agency_admin'] },
   ]},
+
   { type:'group', icon:'⚡', label:'Automate', children:[
     { id:'rules', icon:'⚙️', label:'Rules' },
     { id:'message-cap', icon:'🚦', label:'Message cap' },
