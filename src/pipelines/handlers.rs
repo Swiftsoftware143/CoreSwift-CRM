@@ -699,7 +699,10 @@ pub async fn add_quoted_stage(
     .fetch_optional(&state.db)
     .await?;
     if let Some(stage) = existing {
-        return Ok((StatusCode::OK, Json(json!({ "created": false, "stage": stage }))));
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "created": false, "stage": stage })),
+        ));
     }
     let mut tx = state.db.begin().await?;
     // Insert after the last OPEN stage; a won/lost stage keeps its place at the end.

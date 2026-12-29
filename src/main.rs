@@ -103,10 +103,10 @@ pub mod message_cap;
 // QUOTES (kanban t_6adfc57b, Card 4): the product/service list is the existing `products`
 // table; this module adds quote records with versions, the branded customer page, the statuses,
 // the triggers and the PDF.
-pub mod quotes;
 pub mod messages;
 pub mod module_registry;
 pub mod monitoring;
+pub mod quotes;
 // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the four groups of people this account is
 // leaving money on — one screen, one report, one draft door.
 pub mod money_left;
@@ -2006,7 +2006,10 @@ pub fn build_router(state: AppState) -> Router {
         // customer opens on their phone (root level, anonymous by definition — the 64-hex code is
         // the credential and answers ONE quote root), and the JSON arms live at
         // `/api/public/quotes/:code[/accept|/decline|/question|/pdf]` (PUBLIC_ROUTES).
-        .route("/q/:code", axum::routing::get(quotes::handlers::public_page))
+        .route(
+            "/q/:code",
+            axum::routing::get(quotes::handlers::public_page),
+        )
         .nest(
             "/api/public/quotes",
             quotes::public_router()

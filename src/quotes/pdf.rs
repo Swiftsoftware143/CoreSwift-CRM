@@ -147,12 +147,30 @@ pub fn render(q: &QuotePdf) -> Vec<u8> {
         bold: false,
         indent: 0.0,
     });
-    push_line(&mut lines, format!("Prepared for: {}", q.customer_name), 10.0, false, 0.0);
+    push_line(
+        &mut lines,
+        format!("Prepared for: {}", q.customer_name),
+        10.0,
+        false,
+        0.0,
+    );
     if let Some(e) = q.customer_email.as_deref().filter(|s| !s.is_empty()) {
         push_line(&mut lines, format!("Email: {}", e), 10.0, false, 0.0);
     }
-    push_line(&mut lines, format!("Issued: {}", q.issued_at), 10.0, false, 0.0);
-    push_line(&mut lines, format!("Valid until: {}", q.expires_at), 10.0, false, 0.0);
+    push_line(
+        &mut lines,
+        format!("Issued: {}", q.issued_at),
+        10.0,
+        false,
+        0.0,
+    );
+    push_line(
+        &mut lines,
+        format!("Valid until: {}", q.expires_at),
+        10.0,
+        false,
+        0.0,
+    );
     lines.push(Line {
         text: String::new(),
         size: 6.0,
@@ -161,7 +179,13 @@ pub fn render(q: &QuotePdf) -> Vec<u8> {
     });
 
     if q.items.is_empty() {
-        push_line(&mut lines, "No line items on this quote.".to_string(), 10.0, false, 0.0);
+        push_line(
+            &mut lines,
+            "No line items on this quote.".to_string(),
+            10.0,
+            false,
+            0.0,
+        );
     }
     for (i, it) in q.items.iter().enumerate() {
         let prefix = format!("{}. ", i + 1);
@@ -172,15 +196,17 @@ pub fn render(q: &QuotePdf) -> Vec<u8> {
             true,
             0.0,
         );
-        if let Some(d) = it.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(d) = it
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             push_para(&mut lines, None, &format!("   {}", d), 9.0);
         }
         push_line(
             &mut lines,
-            format!(
-                "   {} x {} = {}",
-                it.quantity, it.unit_price, it.line_total
-            ),
+            format!("   {} x {} = {}", it.quantity, it.unit_price, it.line_total),
             9.0,
             false,
             0.0,
@@ -192,8 +218,20 @@ pub fn render(q: &QuotePdf) -> Vec<u8> {
         bold: false,
         indent: 0.0,
     });
-    push_line(&mut lines, format!("Subtotal: {}", q.subtotal), 10.0, false, 0.0);
-    push_line(&mut lines, format!("Discount: -{}", q.discount), 10.0, false, 0.0);
+    push_line(
+        &mut lines,
+        format!("Subtotal: {}", q.subtotal),
+        10.0,
+        false,
+        0.0,
+    );
+    push_line(
+        &mut lines,
+        format!("Discount: -{}", q.discount),
+        10.0,
+        false,
+        0.0,
+    );
     push_line(
         &mut lines,
         format!("Tax ({}): {}", q.tax_rate, q.tax),
@@ -260,15 +298,23 @@ pub fn render(q: &QuotePdf) -> Vec<u8> {
     for i in 0..pages.len() {
         kids.push(format!("{} 0 R", first_page_obj + i * 2));
     }
+    objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     objects.push(
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        )
+        .into_bytes(),
     );
     objects.push(
-        format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len())
-            .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
     );
-    objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec());
-    objects.push(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>".to_vec());
+    objects.push(
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+    );
 
     for page in &pages {
         let mut stream = String::new();

@@ -169,20 +169,19 @@ async fn detail_json(db: &sqlx::PgPool, tenant: Uuid, q: QuoteRow) -> Result<Val
             "deal_stage_name".into(),
             json!(deal.as_ref().and_then(|d| d.2.clone())),
         );
-        obj.insert(
-            "pdf_url".into(),
-            json!(format!("/api/quotes/{}/pdf", q.id)),
-        );
+        obj.insert("pdf_url".into(), json!(format!("/api/quotes/{}/pdf", q.id)));
         obj.insert(
             "versions".into(),
             json!(versions
                 .iter()
-                .map(|(id, version, status, total_cents, sent_at, accepted_at)| json!({
-                    "id": id, "version": version, "status": status,
-                    "total_cents": total_cents,
-                    "total": service::money(*total_cents, &q.currency),
-                    "sent_at": sent_at, "accepted_at": accepted_at,
-                }))
+                .map(
+                    |(id, version, status, total_cents, sent_at, accepted_at)| json!({
+                        "id": id, "version": version, "status": status,
+                        "total_cents": total_cents,
+                        "total": service::money(*total_cents, &q.currency),
+                        "sent_at": sent_at, "accepted_at": accepted_at,
+                    })
+                )
                 .collect::<Vec<_>>()),
         );
         obj.insert(
@@ -362,7 +361,8 @@ pub async fn delete_quote(
     let q = service::get_quote(&s.db, t, id).await?;
     if q.status != "draft" {
         return Err(AppError::Conflict(
-            "A sent quote cannot be deleted — it is the record of what the customer was shown.".into(),
+            "A sent quote cannot be deleted — it is the record of what the customer was shown."
+                .into(),
         ));
     }
     sqlx::query("DELETE FROM quotes WHERE id = $1 AND tenant_id = $2 AND status = 'draft'")
@@ -538,17 +538,17 @@ pub async fn public_accept(
     Path(code): Path<String>,
     Json(body): Json<AcceptBody>,
 ) -> ApiResult<impl IntoResponse> {
-    let (outcome, q, items) =
-        service::accept_by_code(&s, &code, body.name.as_deref()).await?;
+    let (outcome, q, items) = service::accept_by_code(&s, &code, body.name.as_deref()).await?;
     let (customer, _) = contact_of(&s.db, q.tenant_id, q.contact_id).await;
     let (business, _p, _l) = branding_of(&s.db, q.tenant_id).await;
     let already = matches!(outcome, AcceptOutcome::AlreadyAccepted(_));
     let mut payload = public_payload(&q, &items, &customer, &business);
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("already_accepted".into(), json!(already));
-        obj.insert("accepted_time".into(), json!(
-            q.accepted_at.map(fmt_datetime)
-        ));
+        obj.insert(
+            "accepted_time".into(),
+            json!(q.accepted_at.map(fmt_datetime)),
+        );
     }
     Ok(Json(payload))
 }
@@ -586,7 +586,9 @@ pub async fn public_question(
     Json(body): Json<QuestionBody>,
 ) -> ApiResult<impl IntoResponse> {
     service::ask_question(&s.db, &code, &body.message, body.name.as_deref()).await?;
-    Ok(Json(json!({ "ok": true, "message": "Thanks — your question was sent. We will reply to you shortly." })))
+    Ok(Json(
+        json!({ "ok": true, "message": "Thanks — your question was sent. We will reply to you shortly." }),
+    ))
 }
 
 /// `GET /api/public/quotes/:code/pdf` — the customer's PDF.
@@ -624,8 +626,16 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
     };
     let (customer, _) = contact_of(&s.db, q.tenant_id, q.contact_id).await;
     let (business, primary, logo) = branding_of(&s.db, q.tenant_id).await;
-    Html(page_html(&q, &items, &customer, &business, &primary, logo.as_deref(), &code))
-        .into_response()
+    Html(page_html(
+        &q,
+        &items,
+        &customer,
+        &business,
+        &primary,
+        logo.as_deref(),
+        &code,
+    ))
+    .into_response()
 }
 
 fn not_active_page() -> Response {
@@ -676,11 +686,17 @@ fn page_html(
         ));
     }
     if rows.is_empty() {
-        rows.push_str("<tr><td colspan=\"3\" class=\"desc\">This quote has no line items.</td></tr>");
+        rows.push_str(
+            "<tr><td colspan=\"3\" class=\"desc\">This quote has no line items.</td></tr>",
+        );
     }
     let logo_html = match logo {
         Some(u) if u.starts_with("http://") || u.starts_with("https://") || u.starts_with('/') => {
-            format!("<img src=\"{}\" alt=\"{}\" class=\"logo\">", esc(u), esc(business))
+            format!(
+                "<img src=\"{}\" alt=\"{}\" class=\"logo\">",
+                esc(u),
+                esc(business)
+            )
         }
         _ => String::new(),
     };

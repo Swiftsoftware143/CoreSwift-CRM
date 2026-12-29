@@ -2288,5 +2288,12 @@ fn revise_quote_spec() -> ToolSpec {
 
 async fn revise_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
     let id = id_arg(args, "id")?;
-    forward(st, ctx, "POST", &format!("v1/quotes/{id}/revise"), json!({})).await
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/quotes/{id}/revise"),
+        json!({}),
+    )
+    .await
 }

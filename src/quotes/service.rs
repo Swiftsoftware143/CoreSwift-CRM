@@ -136,10 +136,16 @@ pub fn parse_quantity_milli(v: Option<&Value>) -> Result<i64, AppError> {
             .parse::<f64>()
             .map_err(|_| AppError::Validation("The quantity must be a number.".into()))?,
         Value::Null => return Ok(1000),
-        _ => return Err(AppError::Validation("The quantity must be a number.".into())),
+        _ => {
+            return Err(AppError::Validation(
+                "The quantity must be a number.".into(),
+            ))
+        }
     };
     if !n.is_finite() || n <= 0.0 {
-        return Err(AppError::Validation("The quantity must be more than zero.".into()));
+        return Err(AppError::Validation(
+            "The quantity must be more than zero.".into(),
+        ));
     }
     if n > 1_000_000.0 {
         return Err(AppError::Validation("The quantity is too large.".into()));
@@ -157,19 +163,29 @@ pub fn parse_tax_rate_bp(v: Option<&Value>) -> Result<i32, AppError> {
         Value::String(s) => {
             let s = s.trim().trim_end_matches('%').trim();
             if s.is_empty() {
-                return Err(AppError::Validation("The tax rate must be a number.".into()));
+                return Err(AppError::Validation(
+                    "The tax rate must be a number.".into(),
+                ));
             }
             s.parse::<f64>()
                 .map_err(|_| AppError::Validation("The tax rate must be a number.".into()))?
         }
         Value::Null => return Ok(0),
-        _ => return Err(AppError::Validation("The tax rate must be a number.".into())),
+        _ => {
+            return Err(AppError::Validation(
+                "The tax rate must be a number.".into(),
+            ))
+        }
     };
     if !n.is_finite() || n < 0.0 {
-        return Err(AppError::Validation("The tax rate cannot be negative.".into()));
+        return Err(AppError::Validation(
+            "The tax rate cannot be negative.".into(),
+        ));
     }
     if n > 100.0 {
-        return Err(AppError::Validation("The tax rate cannot be more than 100%.".into()));
+        return Err(AppError::Validation(
+            "The tax rate cannot be more than 100%.".into(),
+        ));
     }
     Ok((n * 100.0).round() as i32)
 }
@@ -192,7 +208,9 @@ pub fn compute_totals(
         subtotal = subtotal.saturating_add(line_total_cents(*unit, *qty_milli));
     }
     if discount_cents < 0 {
-        return Err(AppError::Validation("The discount cannot be negative.".into()));
+        return Err(AppError::Validation(
+            "The discount cannot be negative.".into(),
+        ));
     }
     if discount_cents > subtotal {
         return Err(AppError::Validation(
@@ -256,11 +274,7 @@ pub fn quantity_display(milli: i64) -> String {
 }
 
 fn random_code() -> String {
-    format!(
-        "{}{}",
-        Uuid::new_v4().simple(),
-        Uuid::new_v4().simple()
-    )
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 async fn resolve_items(
@@ -701,7 +715,9 @@ async fn clone_to_next_version(
         .expires_at
         .unwrap_or_else(|| Utc::now() + Duration::days(days));
     if expires_at <= Utc::now() {
-        return Err(AppError::Validation("The expiry date is in the past.".into()));
+        return Err(AppError::Validation(
+            "The expiry date is in the past.".into(),
+        ));
     }
 
     let new_id = Uuid::new_v4();
@@ -847,7 +863,9 @@ pub async fn update_quote(
         current.expires_at
     };
     if expires_at <= Utc::now() {
-        return Err(AppError::Validation("The expiry date is in the past.".into()));
+        return Err(AppError::Validation(
+            "The expiry date is in the past.".into(),
+        ));
     }
     let mut tx = db.begin().await.map_err(AppError::Database)?;
     let row: QuoteRow = sqlx::query_as(
@@ -875,7 +893,10 @@ pub async fn update_quote(
     .await
     .map_err(AppError::Database)?
     .ok_or_else(|| {
-        AppError::Conflict("This quote was sent while you were editing it — save again to create a new version.".into())
+        AppError::Conflict(
+            "This quote was sent while you were editing it — save again to create a new version."
+                .into(),
+        )
     })?;
     sqlx::query("DELETE FROM quote_items WHERE quote_id = $1 AND tenant_id = $2")
         .bind(id)
@@ -916,20 +937,16 @@ pub async fn revise_quote(
 
 /// Send a draft quote: locks it and returns the customer link. Sending the same quote twice is a
 /// no-op that returns the same link (one `sent` event, one trigger).
-pub async fn send_quote(
-    db: &PgPool,
-    tenant: Uuid,
-    id: Uuid,
-) -> Result<QuoteRow, AppError> {
+pub async fn send_quote(db: &PgPool, tenant: Uuid, id: Uuid) -> Result<QuoteRow, AppError> {
     let q = get_quote(db, tenant, id).await?;
     match q.status.as_str() {
         "draft" => {}
         "sent" | "viewed" => return Ok(q),
         other => {
             return Err(AppError::Conflict(format!(
-                "This quote is {} — a sent quote cannot be sent again. Start a new version instead.",
-                other
-            )))
+            "This quote is {} — a sent quote cannot be sent again. Start a new version instead.",
+            other
+        )))
         }
     }
     if q.expires_at <= Utc::now() {
@@ -1127,7 +1144,10 @@ pub async fn accept_by_code(
             "This quote can no longer be accepted.".into(),
         ));
     };
-    let first = matches!(add_event(db, &row, "accepted", None, name_clean.as_deref(), json!({})).await, Ok(true));
+    let first = matches!(
+        add_event(db, &row, "accepted", None, name_clean.as_deref(), json!({})).await,
+        Ok(true)
+    );
     if first {
         let title = format!(
             "Quote {} accepted — {}",
@@ -1211,8 +1231,9 @@ async fn apply_acceptance_to_deal(
             .map_err(AppError::Database)?;
             if belongs {
                 let actor = crate::deals::writer::Actor::system("accepted quote");
-                let _ = crate::deals::writer::move_stage(state, q.tenant_id, deal_id, stage_id, &actor)
-                    .await?;
+                let _ =
+                    crate::deals::writer::move_stage(state, q.tenant_id, deal_id, stage_id, &actor)
+                        .await?;
             }
         }
     }
@@ -1273,7 +1294,16 @@ pub async fn decline_by_code(
             "This quote can no longer be declined.".into(),
         ));
     };
-    if let Ok(true) = add_event(db, &row, "declined", reason_clean.as_deref(), None, json!({})).await {
+    if let Ok(true) = add_event(
+        db,
+        &row,
+        "declined",
+        reason_clean.as_deref(),
+        None,
+        json!({}),
+    )
+    .await
+    {
         let title = format!("Quote {} declined", row.quote_number);
         contact_event(
             db,
@@ -1318,16 +1348,9 @@ pub async fn ask_question(
         .map(|s| crate::security::free_text::single_line(s, "Your name", 120))
         .transpose()?
         .filter(|s| !s.trim().is_empty());
-    let _ = add_event(
-        db,
-        &q,
-        "question",
-        Some(&msg),
-        who.as_deref(),
-        json!({}),
-    )
-    .await
-    .map_err(AppError::Database)?;
+    let _ = add_event(db, &q, "question", Some(&msg), who.as_deref(), json!({}))
+        .await
+        .map_err(AppError::Database)?;
     let title = format!("Question about quote {}", q.quote_number);
     contact_event(
         db,
@@ -1498,7 +1521,17 @@ pub async fn versions_of(
     db: &PgPool,
     tenant: Uuid,
     root_id: Uuid,
-) -> Result<Vec<(Uuid, i32, String, i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>)>, AppError> {
+) -> Result<
+    Vec<(
+        Uuid,
+        i32,
+        String,
+        i64,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+    )>,
+    AppError,
+> {
     sqlx::query_as(
         "SELECT id, version, status, total_cents, sent_at, accepted_at
            FROM quotes WHERE tenant_id = $1 AND root_id = $2 ORDER BY version DESC",
