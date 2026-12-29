@@ -569,7 +569,7 @@ fn list_automation_rules_spec() -> ToolSpec {
 
 /// The trigger/action vocabulary, documented here because this is the one place an agent can see
 /// it before writing a rule — the handler's own validation is the enforcement (automation/handlers.rs).
-const TRIGGER_TYPES_DOC: &str = "TagAdded ({{tag_id}}), TagRemoved, StageChanged, ScoreChanged, ListAdded, ListRemoved, LinkClicked ({{link_id}} optional, or {{}} for any tracked link), ContactCreated, date.renewal, contact.inactive, email.opened, EmailReplied, TextReplied, AppointmentBooked, PurchaseMade, QuoteSent, QuoteViewed, QuoteAccepted, QuoteDeclined, QuoteExpired, QuoteNotAccepted (not accepted after {{days}} days), InvoiceSent, JobDone";
+const TRIGGER_TYPES_DOC: &str = "TagAdded ({{tag_id}}), TagRemoved, StageChanged, ScoreChanged, ListAdded, ListRemoved, LinkClicked ({{link_id}} optional, or {{}} for any tracked link), ContactCreated, date.renewal, contact.inactive, email.opened, EmailReplied, TextReplied, AppointmentBooked, PurchaseMade, QuoteSent, QuoteViewed, QuoteAccepted, QuoteDeclined, QuoteExpired, QuoteNotAccepted (not accepted after {{days}} days), EsignSent, EsignSigned, EsignDeclined, EsignNotSigned (not signed after the number of days chosen on the document), InvoiceSent, JobDone";
 const ACTION_TYPES_DOC: &str = "AddTag ({{tag_id}}), RemoveTag ({{tag_id}}), MovePipeline, AddToList, RemoveFromList, Webhook, NotifyUser, CreateTask, StartAutomation ({{rule_id}}), StopAutomation ({{rule_id}})";
 
 fn create_automation_rule_spec() -> ToolSpec {

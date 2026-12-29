@@ -42,7 +42,13 @@ const RULE_TRIGGERS = [
   ['QuoteAccepted', 'Quote accepted'],
   ['QuoteDeclined', 'Quote declined'],
   ['QuoteExpired', 'Quote expired'],
-  ['QuoteNotAccepted', 'Quote not accepted after N days']
+  ['QuoteNotAccepted', 'Quote not accepted after N days'],
+  // kanban t_f606caf8 (Card 5 E-SIGNATURES): sent, signed, declined, and not signed after the
+  // number of days chosen on the document.
+  ['EsignSent', 'Signature request sent'],
+  ['EsignSigned', 'Document signed'],
+  ['EsignDeclined', 'Document declined to sign'],
+  ['EsignNotSigned', 'Document not signed after the chosen days']
 ];
 const RULE_ACTIONS = [
   ['send_email', 'Send an email template'],

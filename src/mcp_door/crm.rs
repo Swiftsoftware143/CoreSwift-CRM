@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 21] = [
+pub const OBJECT_READ_NAMES: [&str; 24] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -69,10 +69,15 @@ pub const OBJECT_READ_NAMES: [&str; 21] = [
     "coreswift_list_quotes",
     "coreswift_get_quote",
     "coreswift_list_products",
+    // E-signatures (kanban t_f606caf8, Card 5): the signature requests and one request's
+    // fingerprint check.
+    "coreswift_list_esign_documents",
+    "coreswift_get_esign_document",
+    "coreswift_verify_esign_document",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 30] = [
+pub const OBJECT_WRITE_NAMES: [&str; 34] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -119,6 +124,12 @@ pub const OBJECT_WRITE_NAMES: [&str; 30] = [
     "coreswift_update_quote",
     "coreswift_send_quote",
     "coreswift_revise_quote",
+    // E-signatures (kanban t_f606caf8, Card 5): request a signature on an uploaded PDF or a sent
+    // quote, send it (locks the document), and withdraw it. Nothing signs on the account's behalf.
+    "coreswift_create_esign_request",
+    "coreswift_create_quote_signature_request",
+    "coreswift_send_esign_request",
+    "coreswift_void_esign_request",
 ];
 
 macro_rules! add_tool {
@@ -221,6 +232,14 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     let reg = add_tool!(reg, state, update_quote_spec(), update_quote);
     let reg = add_tool!(reg, state, send_quote_spec(), send_quote);
     let reg = add_tool!(reg, state, revise_quote_spec(), revise_quote);
+    // E-signatures (kanban t_f606caf8, Card 5).
+    let reg = add_tool!(reg, state, list_esign_spec(), list_esign);
+    let reg = add_tool!(reg, state, get_esign_spec(), get_esign);
+    let reg = add_tool!(reg, state, verify_esign_spec(), verify_esign);
+    let reg = add_tool!(reg, state, create_esign_spec(), create_esign);
+    let reg = add_tool!(reg, state, create_esign_quote_spec(), create_esign_quote);
+    let reg = add_tool!(reg, state, send_esign_spec(), send_esign);
+    let reg = add_tool!(reg, state, void_esign_spec(), void_esign);
     let reg = add_tool!(
         reg,
         state,
@@ -2296,4 +2315,182 @@ async fn revise_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, T
         json!({}),
     )
     .await
+}
+
+// ── E-signatures (kanban t_f606caf8, Card 5) ────────────────────────────────────────────────────
+
+fn list_esign_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_esign_documents",
+        "READ. This workspace's signature requests (newest first): title, source (quote or \
+         upload), status (draft/sent/signed/declined/void), signer name and email, the copy-to \
+         address, due days, the signing link and the fingerprints. Optional filters: contact_id, \
+         status.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string", "description": "Optional: one contact's requests." },
+            "status": { "type": "string", "enum": ["draft", "sent", "signed", "declined", "void"] },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+        },
+        "additionalProperties": false
+    }))
+}
+
+async fn list_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    if let Some(c) = args.get("contact_id").and_then(|v| v.as_str()) {
+        q.push(format!("contact_id={c}"));
+    }
+    if let Some(s) = args.get("status").and_then(|v| v.as_str()) {
+        q.push(format!("status={s}"));
+    }
+    if let Some(l) = args.get("limit").and_then(|v| v.as_i64()) {
+        q.push(format!("limit={l}"));
+    }
+    let path = if q.is_empty() {
+        "v1/esign".to_string()
+    } else {
+        format!("v1/esign?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_esign_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_esign_document",
+        "READ. One signature request in full: status, the signing record (signer name and email, \
+         time, IP address, browser, document fingerprint, the consent wording that was shown), \
+         the expiring download link, the signing link for the signer, and the quote it belongs to.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The signature request id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+}
+
+async fn get_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/esign/{id}")).await
+}
+
+fn verify_esign_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_verify_esign_document",
+        "READ. Re-fingerprint the stored document (and the finished signed PDF) and compare with \
+         the locked fingerprint and the signing record. `ok: false` means a stored file no longer \
+         matches what was locked or signed.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The signature request id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+}
+
+async fn verify_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/esign/{id}/verify")).await
+}
+
+fn create_esign_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_esign_request",
+        "WRITE. Create a DRAFT signature request for an uploaded PDF (base64 in pdf_base64, up \
+         to 6 MB). Nothing is emailed until coreswift_send_esign_request. The PDF is stored \
+         privately (R2) and fingerprinted once the request is sent.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string" },
+            "contact_id": { "type": "string" },
+            "signer_name": { "type": "string" },
+            "signer_email": { "type": "string" },
+            "copy_to_email": { "type": "string", "description": "The other side's copy address." },
+            "message": { "type": "string" },
+            "due_days": { "type": "integer", "minimum": 1, "maximum": 365 },
+            "filename": { "type": "string" },
+            "pdf_base64": { "type": "string", "description": "The PDF bytes, base64-encoded." }
+        },
+        "required": ["title", "signer_email", "pdf_base64"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/esign", args.clone()).await
+}
+
+fn create_esign_quote_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_quote_signature_request",
+        "WRITE. Create AND send the signature request for a SENT quote (locks the quote's PDF, \
+         fingerprints it, emails the signer the /sign link). A second call answers the same live \
+         request. The quote is accepted when the signer signs.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "quote_id": { "type": "string" },
+            "signer_email": { "type": "string" },
+            "copy_to_email": { "type": "string" },
+            "message": { "type": "string" },
+            "due_days": { "type": "integer", "minimum": 1, "maximum": 365 }
+        },
+        "required": ["quote_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_esign_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    id_arg(args, "quote_id")?;
+    forward(st, ctx, "POST", "v1/esign/from-quote", args.clone()).await
+}
+
+fn send_esign_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_send_esign_request",
+        "WRITE. Send a draft signature request: locks the document (its SHA-256 fingerprint is \
+         frozen), emails the signer the signing link and fires EsignSent. A locked request can \
+         never be edited — any change needs a new request.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn send_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(st, ctx, "POST", &format!("v1/esign/{id}/send"), json!({})).await
+}
+
+fn void_esign_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_void_esign_request",
+        "WRITE. Withdraw a signature request. A SIGNED document cannot be withdrawn — its signing \
+         record stays.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string" } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn void_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(st, ctx, "POST", &format!("v1/esign/{id}/void"), json!({})).await
 }

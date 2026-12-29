@@ -289,6 +289,7 @@ function qOpenForm(detail) {
     tax_rate_percent: isEdit ? (detail.tax_rate_percent || 0) : 0,
     expires_in_days: 14,
     accepted_stage_id: isEdit ? detail.accepted_stage_id : null,
+    require_signature: isEdit ? !!detail.require_signature : false,
     items: isEdit ? (detail.items || []).map(function (i) {
       return { product_id: i.product_id || null, name: i.name || '', description: i.description || '',
         quantity: Number(i.quantity) || 1, unit_price_cents: Number(i.unit_price_cents) || 0 };
@@ -338,6 +339,10 @@ function qFormHtml(isEdit) {
     '<div id="qPreviewTotals" class="config-desc" style="margin:4px 0 10px"></div>' +
     '<div class="form-group"><label>Notes (shown to the customer)</label><textarea id="qNotes" rows="2">' + escapeHtml(Q_STATE.form.notes || '') + '</textarea></div>' +
     '<div class="form-group"><label>Terms</label><textarea id="qTerms" rows="2">' + escapeHtml(Q_STATE.form.terms || '') + '</textarea></div>' +
+    // kanban t_f606caf8 (Card 5): "Require signature" — sending then emails the signer a signing
+    // page (type or draw a name, tick the consent box); the plain Accept button is refused.
+    '<div class="form-group"><label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="qRequireSig"' + (Q_STATE.form.require_signature ? ' checked' : '') + ' style="width:auto"> Require signature before this quote can be accepted</label>' +
+      '<small style="color:var(--text-secondary)">When ticked, sending the quote emails the customer a signing link. They type or draw their name and tick the box agreeing to sign electronically; signing accepts the quote and records the signing record. Leave it off to keep the plain Accept button.</small></div>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
       '<button class="btn btn-primary btn-sm" id="qSaveBtn" onclick="qSaveQuote()">' + (isEdit ? 'Save changes' : 'Save draft') + '</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="qCloseForm()">Cancel</button>' +
@@ -484,6 +489,7 @@ async function qSaveQuote() {
     discount_cents: Math.round((parseFloat(((document.getElementById('qDiscount') || {}).value) || '0') || 0) * 100),
     tax_rate_percent: parseFloat(((document.getElementById('qTaxRate') || {}).value) || '0') || 0,
     accepted_stage_id: ((document.getElementById('qAcceptedStageId') || {}).value) || null,
+    require_signature: !!((document.getElementById('qRequireSig') || {}).checked),
     items: f.items.map(function (it) {
       return { product_id: it.product_id || null, name: (it.name || '').trim(), description: (it.description || '').trim(),
         quantity: Number(it.quantity) || 1, unit_price_cents: Number(it.unit_price_cents) || 0 };
@@ -563,6 +569,7 @@ function qRenderDetail() {
       (d.customer_name ? '<span class="config-desc">For ' + escapeHtml(d.customer_name) + '</span>' : '') +
       (d.deal_name ? '<span class="config-desc">Deal: ' + escapeHtml(d.deal_name) + (d.deal_stage_name ? ' (' + escapeHtml(d.deal_stage_name) + ')' : '') + '</span>' : '') +
       '<span class="config-desc">Valid until ' + escapeHtml(d.expires_date || '') + '</span>' +
+      (d.require_signature ? '<span class="config-desc"><strong>Signature required</strong>' + (d.signing ? ' — ' + escapeHtml(d.signing.status) : '') + (d.signing && d.signing.sign_url ? ' · <a href="' + escapeHtmlAttr(d.signing.sign_url) + '" target="_blank" rel="noopener">Signing page</a>' : '') + '</span>' : '') +
     '</div>' +
     '<table class="data-table"><tbody>' + items + '</tbody></table>' +
     '<div style="max-width:320px;margin-left:auto;margin-top:8px">' +

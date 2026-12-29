@@ -803,6 +803,7 @@ const MENU = [
     { id:'pipelines', icon:'📈', label:'Pipelines & Deals' },
     { id:'deals', icon:'💰', label:'Deals' },
     { id:'quotes', icon:'🧾', label:'Quotes' },
+    { id:'esign', icon:'✍️', label:'E-signatures' },
     { id:'products', icon:'💳', label:'Products & Lifetime Value' },
     { id:'growth', icon:'🚀', label:'Growth' },
   ]},

@@ -55,6 +55,9 @@ pub struct QuoteRow {
     pub declined_at: Option<DateTime<Utc>>,
     pub decline_reason: Option<String>,
     pub accepted_name: Option<String>,
+    /// "Require signature" on this quote (Card 5): the customer signs on /sign/:code and the
+    /// plain Accept button is refused.
+    pub require_signature: bool,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -98,6 +101,8 @@ pub struct QuoteInput {
     /// The percent the user typed, e.g. 8.25. Never guessed — absent = the stored rate (0 on new).
     pub tax_rate_percent: Option<Value>,
     pub accepted_stage_id: Option<Uuid>,
+    /// "Require signature" on this quote: accepting needs an electronic signature.
+    pub require_signature: Option<bool>,
     pub items: Option<Vec<ItemInput>>,
 }
 
@@ -570,6 +575,7 @@ pub async fn create_quote(
     let id = Uuid::new_v4();
     let root_id = Uuid::new_v4();
     let code = random_code();
+    let require_signature = input.require_signature.unwrap_or(false);
     let mut tx = db.begin().await.map_err(AppError::Database)?;
     let quote_number = next_quote_number(&mut tx, tenant)
         .await
@@ -578,8 +584,8 @@ pub async fn create_quote(
         "INSERT INTO quotes
             (id, tenant_id, contact_id, deal_id, root_id, version, quote_number, status, currency,
              discount_cents, tax_rate_bp, subtotal_cents, tax_cents, total_cents, notes, terms,
-             public_code, accepted_stage_id, expires_at, created_by)
-         VALUES ($1,$2,$3,$4,$5,1,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+             public_code, accepted_stage_id, expires_at, created_by, require_signature)
+         VALUES ($1,$2,$3,$4,$5,1,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
          RETURNING *",
     )
     .bind(id)
@@ -600,6 +606,7 @@ pub async fn create_quote(
     .bind(input.accepted_stage_id)
     .bind(expires_at)
     .bind(actor)
+    .bind(require_signature)
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::Database)?;
@@ -720,6 +727,7 @@ async fn clone_to_next_version(
         ));
     }
 
+    let require_signature = input.require_signature.unwrap_or(source.require_signature);
     let new_id = Uuid::new_v4();
     let mut tx = db.begin().await.map_err(AppError::Database)?;
     let max_version: i32 = sqlx::query_scalar(
@@ -735,8 +743,8 @@ async fn clone_to_next_version(
         "INSERT INTO quotes
             (id, tenant_id, contact_id, deal_id, root_id, version, parent_quote_id, quote_number,
              status, currency, discount_cents, tax_rate_bp, subtotal_cents, tax_cents, total_cents,
-             notes, terms, public_code, accepted_stage_id, expires_at, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'draft',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+             notes, terms, public_code, accepted_stage_id, expires_at, created_by, require_signature)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'draft',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
          RETURNING *",
     )
     .bind(new_id)
@@ -759,6 +767,7 @@ async fn clone_to_next_version(
     .bind(stage_id)
     .bind(expires_at)
     .bind(actor)
+    .bind(require_signature)
     .fetch_one(&mut *tx)
     .await
     .map_err(AppError::Database)?;
@@ -871,7 +880,8 @@ pub async fn update_quote(
     let row: QuoteRow = sqlx::query_as(
         "UPDATE quotes SET contact_id=$3, deal_id=$4, currency=$5, discount_cents=$6,
                 tax_rate_bp=$7, subtotal_cents=$8, tax_cents=$9, total_cents=$10, notes=$11,
-                terms=$12, accepted_stage_id=$13, expires_at=$14, updated_at=now()
+                terms=$12, accepted_stage_id=$13, expires_at=$14,
+                require_signature=$15, updated_at=now()
           WHERE id=$1 AND tenant_id=$2 AND status='draft'
           RETURNING *",
     )
@@ -889,6 +899,7 @@ pub async fn update_quote(
     .bind(&terms)
     .bind(stage_id)
     .bind(expires_at)
+    .bind(input.require_signature.unwrap_or(current.require_signature))
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::Database)?
@@ -930,6 +941,7 @@ pub async fn revise_quote(
         discount_cents: None,
         tax_rate_percent: None,
         accepted_stage_id: None,
+        require_signature: None,
         items: None,
     };
     clone_to_next_version(db, tenant, &current, &empty, actor).await
@@ -1088,6 +1100,50 @@ pub enum AcceptOutcome {
 /// Accept a quote from the customer page. Refuses an expired or declined quote. Updates the deal's
 /// value and moves it to the chosen stage; stops the quote follow-up; fires QuoteAccepted once.
 pub async fn accept_by_code(
+    state: &crate::AppState,
+    code: &str,
+    name: Option<&str>,
+) -> Result<(AcceptOutcome, QuoteRow, Vec<ItemRow>), AppError> {
+    // "Require signature" (Card 5): the plain Accept button is refused — the quote is accepted
+    // when the signer signs on /sign/:code (which calls `accept_signed_by_code`).
+    if let Some(d) = find_by_code_any(&state.db, code).await? {
+        if d.require_signature && d.status != "accepted" {
+            return Err(AppError::Conflict(
+                "This quote needs a signature before it can be accepted. Open the signing link \
+                 that was emailed to you, sign, and it will be accepted for you."
+                    .into(),
+            ));
+        }
+    }
+    accept_inner(state, code, name).await
+}
+
+/// The signature door accepts a quote whose row says "Require signature".
+pub async fn accept_signed_by_code(
+    state: &crate::AppState,
+    code: &str,
+    name: Option<&str>,
+) -> Result<(AcceptOutcome, QuoteRow, Vec<ItemRow>), AppError> {
+    accept_inner(state, code, name).await
+}
+
+/// The newest version behind a code INCLUDING a draft (the signature gate reads the row before
+/// the customer-door lookup, which hides drafts).
+async fn find_by_code_any(db: &PgPool, code: &str) -> Result<Option<QuoteRow>, AppError> {
+    let code = code.trim();
+    if code.len() < 16 {
+        return Ok(None);
+    }
+    sqlx::query_as::<_, QuoteRow>(
+        "SELECT * FROM quotes WHERE public_code = $1 ORDER BY version DESC LIMIT 1",
+    )
+    .bind(code)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)
+}
+
+async fn accept_inner(
     state: &crate::AppState,
     code: &str,
     name: Option<&str>,

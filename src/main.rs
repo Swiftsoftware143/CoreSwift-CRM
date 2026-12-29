@@ -65,6 +65,7 @@ pub mod domain_redirects;
 pub mod email;
 pub mod email_templates;
 mod errors;
+pub mod esign;
 pub mod events;
 pub mod external_api;
 mod features;
@@ -1838,6 +1839,14 @@ pub fn build_router(state: AppState) -> Router {
         // QUOTES (kanban t_6adfc57b, Card 4): the console's quote book. The same handlers are the
         // issued-key `/api/v1/quotes` door; the customer's own page is `/q/:code` + `/api/public/quotes`.
         .nest("/api/quotes", quotes::router(state.clone()))
+        // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
+        // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
+        // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.
+        .nest(
+            "/api/esign",
+            esign::router(state.clone())
+                .layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
         // Email Templates CRUD (admin only)
         .nest(
             "/api/email-templates",
@@ -2009,6 +2018,26 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/q/:code",
             axum::routing::get(quotes::handlers::public_page),
+        )
+        // THE SIGNER'S PAGE (kanban t_f606caf8, Card 5): `/sign/:code` is the branded page a
+        // signer opens on their phone (root level, anonymous by definition — the 64-hex code is
+        // the credential and answers ONE signature request), and the JSON arms live at
+        // `/api/public/esign/:code[/sign|/decline|/pdf]` (PUBLIC_ROUTES).
+        .route(
+            "/sign/:code",
+            axum::routing::get(esign::handlers::public_page),
+        )
+        .nest(
+            "/api/public/esign",
+            esign::public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
         )
         .nest(
             "/api/public/quotes",

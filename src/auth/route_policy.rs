@@ -723,6 +723,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/quotes/:code/decline",
     "/api/public/quotes/:code/question",
     "/api/public/quotes/:code/pdf",
+    // E-SIGNATURES (kanban t_f606caf8, Card 5): the signer's anonymous door — the 64-hex code in
+    // the path IS the credential and answers ONE signature request.
+    "/api/public/esign/:code",
+    "/api/public/esign/:code/sign",
+    "/api/public/esign/:code/decline",
+    "/api/public/esign/:code/pdf",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
     // provider has no session; the HMAC signature over timestamp+token is the credential, verified
     // before a row is written. It attributes an event only to the account this app itself logged as
@@ -1026,6 +1032,17 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/quotes/:id/send",
     "/api/v1/quotes/:id/revise",
     "/api/v1/quotes/:id/pdf",
+    // E-SIGNATURES (kanban t_f606caf8, Card 5): the signature requests over an issued key or a
+    // session. A read_only key reads the list, one request and its verify result; every write is
+    // refused by the one role gate.
+    "/api/v1/esign",
+    "/api/v1/esign/from-quote",
+    "/api/v1/esign/:id",
+    "/api/v1/esign/:id/send",
+    "/api/v1/esign/:id/void",
+    "/api/v1/esign/:id/pdf",
+    "/api/v1/esign/:id/download-link",
+    "/api/v1/esign/:id/verify",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1146,6 +1163,13 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/quotes"),
     ("GET", "/api/v1/quotes/:id"),
     ("GET", "/api/v1/quotes/:id/pdf"),
+    // E-SIGNATURES (kanban t_f606caf8, Card 5): the reads a read_only key may make; the writes on
+    // the same prefix are refused it.
+    ("GET", "/api/v1/esign"),
+    ("GET", "/api/v1/esign/:id"),
+    ("GET", "/api/v1/esign/:id/pdf"),
+    ("GET", "/api/v1/esign/:id/download-link"),
+    ("GET", "/api/v1/esign/:id/verify"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1698,6 +1722,23 @@ mod tests {
         Nest {
             prefix: "/api/public/quotes",
             src: include_str!("../quotes/mod.rs"),
+            func: "public_router",
+        },
+        // E-SIGNATURES (kanban t_f606caf8, Card 5): the console mount (session), the issued-key
+        // `/api/v1` nest and the signer's anonymous door — ONE handler set, three rows.
+        Nest {
+            prefix: "/api/esign",
+            src: include_str!("../esign/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/esign",
+            src: include_str!("../esign/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/public/esign",
+            src: include_str!("../esign/mod.rs"),
             func: "public_router",
         },
         Nest {
@@ -2968,24 +3009,31 @@ mod tests {
     /// `/api/public/quotes`), the `POST /api/pipelines/:id/quoted-stage` arm (+1), and the root-level
     /// customer page `GET /q/:code` (+1, outside `/api`). Re-measured from the router: 913 mounted
     /// `.route(..)` calls / 887 on `/api**` (913 = 887 + 26 root-level).
+    /// +13 mounts (2026-12-29, kanban t_f606caf8 — card 5 e-signatures): `esign::routes` (8
+    /// `.route(..)` calls, read once under the `/api/v1/esign` nest; the console `/api/esign` row's
+    /// `router` body only calls `routes()`), `esign::public_router` (4 `.route(..)` calls under
+    /// `/api/public/esign`) and the root-level signing page `GET /sign/:code` (+1, outside `/api`).
+    /// Re-measured from the router: 926 mounted `.route(..)` calls / 899 on `/api**`
+    /// (926 = 899 + 27 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            913,
+            926,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 887,
+            api, 899,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
+        // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
         // the DAV tree (`/portal/logo`, the three `/dav…` mounts and the two
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
-        // kind `/legal/:doc_key` (kanban t_f8e502b0).
-        assert_eq!(mounted.len() - api, 26);
+        // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
+        // signing page `/sign/:code`.
+        assert_eq!(mounted.len() - api, 27);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

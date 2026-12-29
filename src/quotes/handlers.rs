@@ -135,6 +135,7 @@ fn quote_json(q: &QuoteRow, items: &[ItemRow], customer: &str, email: &Option<St
         "declined_at": q.declined_at,
         "decline_reason": q.decline_reason,
         "accepted_name": q.accepted_name,
+        "require_signature": q.require_signature,
         "created_at": q.created_at,
         "updated_at": q.updated_at,
         "public_code": q.public_code,
@@ -170,6 +171,40 @@ async fn detail_json(db: &sqlx::PgPool, tenant: Uuid, q: QuoteRow) -> Result<Val
             json!(deal.as_ref().and_then(|d| d.2.clone())),
         );
         obj.insert("pdf_url".into(), json!(format!("/api/quotes/{}/pdf", q.id)));
+        // Card 5: the signature request for this quote version, when one exists.
+        let sig: Option<(
+            Uuid,
+            String,
+            Option<String>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            Option<String>,
+            String,
+        )> = sqlx::query_as(
+            "SELECT id, status, signer_email, signed_at, fingerprint, public_code
+                   FROM esign_documents
+                  WHERE quote_id = $1 AND tenant_id = $2 AND status <> 'void'
+                  ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(q.id)
+        .bind(tenant)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+        obj.insert(
+            "signing".into(),
+            match sig {
+                Some((id, status, signer_email, signed_at, fingerprint, code)) => json!({
+                    "id": id,
+                    "status": status,
+                    "signer_email": signer_email,
+                    "signed_at": signed_at,
+                    "fingerprint": fingerprint,
+                    "sign_url": format!("{}/sign/{}", crate::esign::service::PUBLIC_BASE_URL, code),
+                }),
+                None => Value::Null,
+            },
+        );
         obj.insert(
             "versions".into(),
             json!(versions
@@ -382,6 +417,22 @@ pub async fn send_quote(
 ) -> ApiResult<impl IntoResponse> {
     let t = tenant(&c)?;
     let row = service::send_quote(&s.db, t, id).await?;
+    if row.require_signature {
+        // "Require signature" (Card 5): sending also starts the signature request (locks the quote
+        // PDF, fingerprints it, emails the signer the /sign link). Idempotent on repeat sends.
+        let doc = crate::esign::service::ensure_quote_request(
+            &s,
+            t,
+            actor(&c),
+            &row,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        tracing::info!(quote = %row.id, document = %doc.id, "quote sent with a signature request");
+    }
     Ok(Json(detail_json(&s.db, t, row).await?))
 }
 
@@ -421,7 +472,10 @@ fn pdf_response(bytes: Vec<u8>, q: &QuoteRow) -> Response {
     (StatusCode::OK, headers, bytes).into_response()
 }
 
-async fn build_pdf(db: &sqlx::PgPool, q: &QuoteRow) -> Result<Vec<u8>, AppError> {
+pub(crate) async fn quote_pdf_lines(
+    db: &sqlx::PgPool,
+    q: &QuoteRow,
+) -> Result<Vec<pdf::Line>, AppError> {
     let items = service::get_items(db, q.tenant_id, q.id).await?;
     let (customer, email) = contact_of(db, q.tenant_id, q.contact_id).await;
     let (business, _primary, _logo) = branding_of(db, q.tenant_id).await;
@@ -464,7 +518,17 @@ async fn build_pdf(db: &sqlx::PgPool, q: &QuoteRow) -> Result<Vec<u8>, AppError>
             service::money(q.total_cents, &q.currency)
         ),
     };
-    Ok(pdf::render(&doc))
+    Ok(pdf::quote_lines(&doc))
+}
+
+/// The quote's own PDF bytes (the same renderer the console and customer doors serve).
+pub(crate) async fn quote_pdf_bytes(db: &sqlx::PgPool, q: &QuoteRow) -> Result<Vec<u8>, AppError> {
+    let lines = quote_pdf_lines(db, q).await?;
+    Ok(pdf::render_lines(&lines, None))
+}
+
+async fn build_pdf(db: &sqlx::PgPool, q: &QuoteRow) -> Result<Vec<u8>, AppError> {
+    quote_pdf_bytes(db, q).await
 }
 
 // ── The customer's public door (long random code, no account needed) ────────────────────────────
@@ -505,9 +569,42 @@ fn public_payload(q: &QuoteRow, items: &[ItemRow], customer: &str, business: &st
         "total": service::money(q.total_cents, &q.currency),
         "notes": q.notes,
         "terms": q.terms,
-        "can_accept": can_accept,
+        "can_accept": can_accept && !q.require_signature,
+        "require_signature": q.require_signature,
         "pdf_url": format!("/api/public/quotes/{}/pdf", q.public_code),
     })
+}
+
+/// The signing link for a quote that says "Require signature" (None when there is no live request).
+pub(crate) async fn esign_sign_url(
+    db: &sqlx::PgPool,
+    tenant: Uuid,
+    quote_id: Uuid,
+) -> Option<String> {
+    let code: Option<String> = sqlx::query_scalar(
+        "SELECT public_code FROM esign_documents
+          WHERE quote_id = $1 AND tenant_id = $2 AND status <> 'void'
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(quote_id)
+    .bind(tenant)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    code.map(|c| format!("{}/sign/{}", crate::esign::service::PUBLIC_BASE_URL, c))
+}
+
+async fn with_sign_url(db: &sqlx::PgPool, q: &QuoteRow, mut payload: Value) -> Value {
+    if let Some(obj) = payload.as_object_mut() {
+        let url = if q.require_signature {
+            esign_sign_url(db, q.tenant_id, q.id).await
+        } else {
+            None
+        };
+        obj.insert("sign_url".into(), json!(url));
+    }
+    payload
 }
 
 /// `GET /api/public/quotes/:code` — the quote on the customer's page (marks it viewed).
@@ -522,7 +619,8 @@ pub async fn public_quote(
     let items = service::get_items(&s.db, q.tenant_id, q.id).await?;
     let (customer, _) = contact_of(&s.db, q.tenant_id, q.contact_id).await;
     let (business, _p, _l) = branding_of(&s.db, q.tenant_id).await;
-    Ok(Json(public_payload(&q, &items, &customer, &business)))
+    let payload = public_payload(&q, &items, &customer, &business);
+    Ok(Json(with_sign_url(&s.db, &q, payload).await))
 }
 
 #[derive(Debug, Deserialize)]
@@ -550,6 +648,7 @@ pub async fn public_accept(
             json!(q.accepted_at.map(fmt_datetime)),
         );
     }
+    let payload = with_sign_url(&s.db, &q, payload).await;
     Ok(Json(payload))
 }
 
@@ -569,7 +668,8 @@ pub async fn public_decline(
     let items = service::get_items(&s.db, q.tenant_id, q.id).await?;
     let (customer, _) = contact_of(&s.db, q.tenant_id, q.contact_id).await;
     let (business, _p, _l) = branding_of(&s.db, q.tenant_id).await;
-    Ok(Json(public_payload(&q, &items, &customer, &business)))
+    let payload = public_payload(&q, &items, &customer, &business);
+    Ok(Json(with_sign_url(&s.db, &q, payload).await))
 }
 
 #[derive(Debug, Deserialize)]
@@ -626,6 +726,11 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
     };
     let (customer, _) = contact_of(&s.db, q.tenant_id, q.contact_id).await;
     let (business, primary, logo) = branding_of(&s.db, q.tenant_id).await;
+    let sign_url = if q.require_signature {
+        esign_sign_url(&s.db, q.tenant_id, q.id).await
+    } else {
+        None
+    };
     Html(page_html(
         &q,
         &items,
@@ -634,6 +739,7 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
         &primary,
         logo.as_deref(),
         &code,
+        sign_url.as_deref(),
     ))
     .into_response()
 }
@@ -661,6 +767,7 @@ fn page_html(
     primary: &str,
     logo: Option<&str>,
     code: &str,
+    sign_url: Option<&str>,
 ) -> String {
     let open = matches!(q.status.as_str(), "sent" | "viewed") && q.expires_at > Utc::now();
     let status_label = match q.status.as_str() {
@@ -723,11 +830,34 @@ fn page_html(
         String::new()
     };
     let actions = if open {
-        format!(
-            r#"<div class="actions">
+        // "Require signature" (Card 5): the plain Accept button is replaced by the signing door.
+        if q.require_signature {
+            match sign_url {
+                Some(u) => format!(
+                    r#"<div class="card"><h3>This quote needs your signature</h3>
+<p class="desc">Open the signing page, type or draw your name and tick the box agreeing to sign electronically. Signing accepts this quote for you.</p>
+<div class="actions">
+  <a class="btn primary" style="text-align:center;text-decoration:none" href="{}">Review and sign this quote</a>
+</div>
+</div>"#,
+                    esc(u)
+                ),
+                None => "<div class=\"state no\"><strong>A signature is needed.</strong> Ask a question below and we will send you the signing link again.</div>".to_string(),
+            }
+        } else {
+            format!(
+                r#"<div class="actions">
   <button class="btn primary" id="acceptBtn" onclick="acceptQuote()">Accept this quote</button>
   <button class="btn ghost" id="declineBtn" onclick="declineQuote()">Decline</button>
-</div>
+</div>"#
+            )
+        }
+    } else {
+        String::new()
+    };
+    let actions = if !actions.is_empty() {
+        format!(
+            r#"{actions}
 <div id="askBox" class="card">
   <h3>Ask a question</h3>
   <textarea id="questionText" rows="3" placeholder="What would you like to know?"></textarea>

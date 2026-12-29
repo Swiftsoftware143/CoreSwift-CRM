@@ -186,6 +186,17 @@ pub async fn start_worker(
     })?;
     sched.add(job_quotes).await?;
 
+    // Job 2r: Every minute — E-SIGNATURES (kanban t_f606caf8, Card 5): the "not signed after the
+    // chosen number of days" scan. One record and one EsignNotSigned trigger per document.
+    let dbesign = db.clone();
+    let job_esign = Job::new_async("38 * * * * *", move |_uuid, _lock| {
+        let db = dbesign.clone();
+        svc(async move {
+            crate::esign::service::run_scans(&db).await;
+        })
+    })?;
+    sched.add(job_esign).await?;
+
     // Job 2d: Every 10 minutes — RECURRING TASK TEMPLATES (kanban t_95b5125d). A checklist with a
     // cadence writes its tasks when its date arrives. The generation key on each task makes a second
     // pass on the same date a no-op, so a restart cannot duplicate the week's work.

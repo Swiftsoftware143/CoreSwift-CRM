@@ -123,6 +123,12 @@ pub async fn create_rule(
         "QuoteDeclined",
         "QuoteExpired",
         "QuoteNotAccepted",
+        // kanban t_f606caf8 (Card 5): the e-signature triggers — sent, signed, declined, and
+        // "not signed after the number of days chosen on the document" (due_days).
+        "EsignSent",
+        "EsignSigned",
+        "EsignDeclined",
+        "EsignNotSigned",
         "InvoiceSent",
         "PurchaseMade",
         "JobDone",
