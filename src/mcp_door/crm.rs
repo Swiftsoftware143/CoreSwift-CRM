@@ -2336,6 +2336,7 @@ fn list_esign_spec() -> ToolSpec {
         },
         "additionalProperties": false
     }))
+    .min_role(Role::ReadOnly)
 }
 
 async fn list_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
@@ -2370,6 +2371,7 @@ fn get_esign_spec() -> ToolSpec {
         "required": ["id"],
         "additionalProperties": false
     }))
+    .min_role(Role::ReadOnly)
 }
 
 async fn get_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
@@ -2390,6 +2392,7 @@ fn verify_esign_spec() -> ToolSpec {
         "required": ["id"],
         "additionalProperties": false
     }))
+    .min_role(Role::ReadOnly)
 }
 
 async fn verify_esign(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
