@@ -802,8 +802,8 @@ pub async fn start_link_checkout(
         "INSERT INTO invoices
             (id, tenant_id, contact_id, payment_link_id, invoice_number, status, source, currency,
              discount_cents, subtotal_cents, tax_cents, total_cents, deposit_cents, coupon_id,
-             coupon_code, public_code, due_date, sent_at)
-         VALUES ($1,$2,$3,$4,$5,'sent','payment_link',$6,$7,$8,0,$9,0,$10,$11,$12,CURRENT_DATE,NOW())
+             coupon_code, affiliate_id, affiliate_code, public_code, due_date, sent_at)
+         VALUES ($1,$2,$3,$4,$5,'sent','payment_link',$6,$7,$8,0,$9,0,$10,$11,$12,$13,$14,CURRENT_DATE,NOW())
          RETURNING *",
     )
     .bind(Uuid::new_v4())
