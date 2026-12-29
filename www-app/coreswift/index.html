@@ -78,36 +78,9 @@
     </nav>
     <div class="sidebar-search-empty" id="sidebarSearchEmpty" style="display:none">No screen matches that.</div>
     <div class="sidebar-footer">
-      <!-- The user guide, on THIS origin (fleet guide-path standard, kanban t_d767f3f8): the app
-           surface serves /guide.html; the shell links it in the sidebar footer beside Collapse. -->
-      <a class="nav-item" id="user-guide-link" href="#" onclick="csOpenDoc('guide');return false" style="text-decoration:none">
-        <span class="nav-icon">📖</span>
-        <span class="nav-text">User Guide</span>
-      </a>
-      <!-- The self-hosted API reference (kanban t_08235e4a): generated from this app's own router by
-           /opt/swift/scripts/api-docs-build.py, served from this origin, no CDN and no third party.
-           Opens in a new tab because it is a document, not a console screen. -->
-      <a class="nav-item" id="api-reference-link" href="/api-docs.html" target="_blank" rel="noopener" style="text-decoration:none">
-        <span class="nav-icon">🔌</span>
-        <span class="nav-text">API Reference</span>
-      </a>
-      <!-- kanban-class: the guide tells the reader to "choose The setup order that works" but no
-           screen offered it; the document has always been served at /api/docs/onboarding. -->
-      <a class="nav-item" id="setup-order-link" href="#" onclick="csOpenDoc('onboarding');return false" style="text-decoration:none">
-        <span class="nav-icon">🚀</span>
-        <span class="nav-text">Setup order</span>
-      </a>
-      <!-- cron 2026-11-20 (kanban B209): the public Roadmap and What's new pages, beside the guide.
-           /roadmap and /updates are exact-match locations in sites/coreswift.conf; before that they
-           answered the 829 KB app shell for a visitor who typed them. -->
-      <a class="nav-item" id="roadmap-link" href="/roadmap.html" style="text-decoration:none">
-        <span class="nav-icon">🗺</span>
-        <span class="nav-text">Roadmap</span>
-      </a>
-      <a class="nav-item" id="updates-link" href="/updates.html" style="text-decoration:none">
-        <span class="nav-icon">✨</span>
-        <span class="nav-text">What's new</span>
-      </a>
+      <!-- The user guide, the API reference, the setup order, the roadmap and what's new moved off
+           the sidebar and under one ? button in the header (David, 2026-12-29). The link ids are
+           kept so anything that addresses them still finds them. -->
       <button class="collapse-btn" onclick="themeToggle()" title="Switch day / night mode">
         <span class="nav-icon" id="themeToggleSide">🌙</span>
         <span class="nav-text">Day / night</span>
@@ -136,6 +109,16 @@
       </div>
       <div class="header-right">
         <button id="themeToggle" class="btn btn-ghost btn-sm" onclick="themeToggle()" title="Switch day / night mode" style="margin-right:6px">🌙</button>
+        <div class="dropdown">
+          <button class="user-btn" id="helpBtn" onclick="toggleHelpMenu()" title="Help and reference" aria-label="Help and reference" aria-haspopup="true">?</button>
+          <div class="dropdown-menu" id="helpMenu">
+            <a class="dropdown-item" id="user-guide-link" href="#" onclick="csOpenDoc('guide');return false">📖 User Guide</a>
+            <a class="dropdown-item" id="api-reference-link" href="/api-docs.html" target="_blank" rel="noopener">🔌 API Reference</a>
+            <a class="dropdown-item" id="setup-order-link" href="#" onclick="csOpenDoc('onboarding');return false">🚀 Setup order</a>
+            <a class="dropdown-item" id="roadmap-link" href="/roadmap.html">🗺 Roadmap</a>
+            <a class="dropdown-item" id="updates-link" href="/updates.html">✨ What's new</a>
+          </div>
+        </div>
         <button class="user-btn" id="notifBell" onclick="switchTab('notifications')" title="Notifications">
           <span style="font-size:1rem">🔔</span>
           <span id="notifBadge" style="display:none;margin-left:2px;background:var(--error,#e5484d);color:#fff;border-radius:9px;padding:1px 6px;font-size:.68rem;font-weight:600">0</span>
@@ -197,7 +180,7 @@
 <!-- MODAL CONTAINER -->
 <div id="modalContainer"></div>
 
-<script src="/modules/core.min.js?v=3c9c99c155"></script>
+<script src="/modules/core.min.js?v=3a41e0557d"></script>
 <script src="/modules/support-chat.min.js?v=5de295b461"></script>
 <script src="/modules/feedback.min.js?v=7df9f09d5d"></script>
 <script src="/modules/billing.min.js?v=080acf8a27"></script>

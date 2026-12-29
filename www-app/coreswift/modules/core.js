@@ -756,126 +756,80 @@ function toggleSidebar() {
 function toggleUserMenu() {
   document.getElementById('userMenu').classList.toggle('show');
 }
+// THE ? HELP MENU (David, 2026-12-29): the guide, the API reference, the setup order, the roadmap
+// and what's new moved off the sidebar and under one button in the header.
+function toggleHelpMenu() {
+  const menu = document.getElementById('helpMenu');
+  if (!menu) return;
+  ['userMenu', 'wsMenu'].forEach(function (id) { const m = document.getElementById(id); if (m) m.classList.remove('show'); });
+  menu.classList.toggle('show');
+}
 document.addEventListener('click', e => {
   if (!e.target.closest('.dropdown')) {
     document.getElementById('userMenu').classList.remove('show');
     document.getElementById('wsMenu').classList.remove('show');
+    const hm = document.getElementById('helpMenu'); if (hm) hm.classList.remove('show');
   }
 });
 
 // ===== SIDEBAR MENU DEFINITION =====
+// SIX COLLAPSIBLE GROUPS (David, 2026-12-29): Home, People, Sell, Market, Automate, Setup, in
+// that order. Every screen that was here before is still here under its own name — nothing was
+// removed or renamed and every link still opens what it opened. The old flat lines (Deals, Quotes,
+// Products, Library...) and the old groups (Sales, Marketing, Automation, Communication, Inbox,
+// Workflow) now sit INSIDE one of the six.
 const MENU = [
-  { id:'dashboard', icon:'📊', label:'Dashboard' },
-  { id:'contacts', icon:'👥', label:'Contacts' },
-  // Duplicate detection (kanban 2026-11-01). GET /api/account-match/duplicates has existed since
-  // migration 113 and is granted to every paid plan, but nothing in this console ever called it —
-  // the report an operator needs to keep the pipeline clean was reachable only by hand with a token.
-  // It is a top-level entry next to Contacts because that is the screen it reports on.
-  // CLIENTS & PORTAL (David, 2026-11-30): the tenant's own client-facing product. The API could
-  // invite, revoke and list files; nothing on any screen called it, so a tenant had no way to give
-  // a client a sign-in. It sits beside Contacts because that is the list it acts on.
-  { id:'client-portal', icon:'🗂️', label:'Clients & portal' },
-  // AGENCY (kanban t_000d7e38): SwiftImpact Solutions' OWN client roster, INSIDE that account
-  // only. `agencyOnly` hides the line unless the signed-in workspace is the agency account
-  // (tenants.is_agency on the auth payload); the server refuses every other workspace anyway.
-  { id:'agency', icon:'🤝', label:'Agency', agencyOnly:true },
-  { id:'duplicates', icon:'🧬', label:'Duplicates' },
-  { id:'industries', icon:'🏭', label:'Industries' },
-  { type:'group', icon:'💰', label:'Sales', children:[
-    { id:'pipelines', icon:'📈', label:'Pipelines & Deals' },
-    // THE DAILY CALL LIST (kanban t_60fb3c21): sits beside the pipeline because that is the work
-    // it feeds — up to 25 people to call today, ranked by why each one matters.
-    { id:'call-list', icon:'📞', label:'Call today' },
-    // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the four groups of people the account is
-    // leaving money on — unpaid invoices, open quotes, stalled deals, quiet leads.
-    { id:'money-left', icon:'💸', label:'Money left on the table' },
-    // REFERRALS (kanban t_7b2f3629): personal referral links, the one reward a referral earns, and
-    // the ready-made review + referral request automation.
-    { id:'referrals', icon:'🎁', label:'Referrals' },
-    { id:'companies', icon:'🏢', label:'Companies' }
+  { type:'group', icon:'🏠', label:'Home', children:[
+    { id:'dashboard', icon:'📊', label:'Dashboard' },
+    { id:'inbox', icon:'📬', label:'Shared Inbox' },
+    { id:'tasks', icon:'✅', label:'Tasks' },
+    { id:'approvals', icon:'📥', label:'Approvals' },
   ]},
-  { type:'group', icon:'📣', label:'Marketing', children:[
+  { type:'group', icon:'👥', label:'People', children:[
+    { id:'contacts', icon:'👥', label:'Contacts' },
+    { id:'client-portal', icon:'🗂️', label:'Clients & portal' },
+    { id:'duplicates', icon:'🧬', label:'Duplicates' },
+    { id:'industries', icon:'🏭', label:'Industries' },
+    { id:'agency', icon:'🤝', label:'Agency', agencyOnly:true },
+  ]},
+  { type:'group', icon:'💰', label:'Sell', children:[
+    { id:'pipelines', icon:'📈', label:'Pipelines & Deals' },
+    { id:'call-list', icon:'📞', label:'Call today' },
+    { id:'money-left', icon:'💸', label:'Money left on the table' },
+    { id:'referrals', icon:'🎁', label:'Referrals' },
+    { id:'companies', icon:'🏢', label:'Companies' },
+    { id:'deals', icon:'💰', label:'Deals' },
+    { id:'quotes', icon:'🧾', label:'Quotes' },
+    { id:'products', icon:'💳', label:'Products & Lifetime Value' },
+    { id:'growth', icon:'🚀', label:'Growth' },
+  ]},
+  { type:'group', icon:'📣', label:'Market', children:[
     { id:'campaigns', icon:'📢', label:'Campaigns' },
-    // TEMPLATES (Message templates) and PLAYBOOKS moved into the LIBRARY module's tabs
-    // (David, 2026-12-15): they are typed-once content, so their standalone sidebar lines are
-    // gone — one entry per screen, no duplicate nav.
-    // The entry MUST carry an icon: the sidebar paints `<span class="nav-icon">${it.icon}</span>`
-    // for every entry, so a child without one rendered the literal word `undefined` beside
-    // "Broadcast" on every customer's console (measured live 2026-11-27).
     { id:'broadcast', icon:'📨', label:'Broadcast' },
     { id:'lists', icon:'📋', label:'Lists' },
-    { id:'analytics', icon:'📊', label:'Analytics' }
-  ]},
-  { type:'group', icon:'⚡', label:'Automation', children:[
-    { id:'rules', icon:'⚙️', label:'Rules' },
-    // MESSAGE CAP (kanban t_3381e438): the per-person cap across channels, the waiting list and the
-    // priority that decides the order waiting messages go in.
-    { id:'message-cap', icon:'🚦', label:'Message cap' },
-    { id:'tags', icon:'🏷️', label:'Tags' },
-    { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' }
-  ]},
-  { type:'group', icon:'💬', label:'Communication', children:[
-    // Email Templates is the LIBRARY module's "Email templates" tab now (David, 2026-12-15).
+    { id:'analytics', icon:'📊', label:'Analytics' },
     { id:'messages', icon:'💬', label:'Messages' },
     { id:'notifications', icon:'🔔', label:'Notifications' },
     { id:'telnyx', icon:'📱', label:'Telnyx SMS/Voice' },
+    { id:'tracked-links', icon:'🔗', label:'Tracked Links' },
+    { id:'email-settings', icon:'🌐', label:'Email Domains & Sending', roles:['owner','account_owner','admin','agency_admin'] },
   ]},
-  // A TOP-LEVEL DEALS TAB (David, 2026-11-20): "they should be a whole separate tab that says deals".
-  // The deal writer is its own job — pricing, stages, owned money — not a sub-page of pipeline setup,
-  // so it gets its own entry that opens the deals workspace directly.
-  { id:'deals', icon:'💰', label:'Deals' },
-  // QUOTES (kanban t_6adfc57b, Card 4): the product/service list, the quote book, and the branded
-  // page a customer accepts on their phone.
-  { id:'quotes', icon:'🧾', label:'Quotes' },
-  // The thirteen growth tools (kanban t_95b5125d) in ONE place: next step, reply triggers,
-  // enrichment, fit score, drafted outreach, the Q1–Q8 form, per-tag sync, city tags,
-  // attribution, recurring checklists, forecast and the client report.
-  { id:'growth', icon:'🚀', label:'Growth' },
-  // The workspace task list (kanban t_97689541): where a hot lead's follow-up lands, and where a
-  // person can put work by hand. The bar that raises them is editable on this same screen.
-  { id:'tasks', icon:'✅', label:'Tasks' },
-  { id:'tickets', icon:'🎫', label:'Support Tickets' },
-  // THE ACTION AGENT (ticketing suite item 1). Its own screen because what it does — acting on a
-  // customer's record — deserves to be visible, with its limits and its waiting list in one place.
-  { id:'agent', icon:'🤖', label:'Agent' },
-  // THE OPERATOR AGENTS' QUEUE (kanban t_ab92eb5a). Sits next to Agent because it is the other half
-  // of the same story: Agent acts on a record inside its limits, Approvals is where a HUMAN decides
-  // whether what an agent wrote ever leaves the building.
-  { id:'approvals', icon:'📥', label:'Approvals' },
-  // Knowledge Base and Training are the LIBRARY module's "Knowledge base" and "Training" tabs now
-  // (David, 2026-12-15). The Content screen keeps its own plan gate inside the tab.
-  { type:'group', icon:'📬', label:'Inbox', children:[
-    { id:'inbox', icon:'📬', label:'Shared Inbox' },
-    // The settings half of private email: the domains you send from (with their catch-all switch,
-    // provider credential and inbound signing key), mailboxes, auto-replies and the send form. It
-    // used to be the 'inbox' tab, which the mail client now owns — see the TAB_RENDERERS note below.
-    // Owner/admin only: this screen manages the account's sending infrastructure (domains,
-    // inboxes, the provider sending key, the support address) — the same class as the
-    // credential screens. A member reads and sends mail in Shared Inbox, which stays visible.
-    { id:'email-settings', icon:'🌐', label:'Email Domains & Sending', roles:['owner','account_owner','admin','agency_admin'] }
+  { type:'group', icon:'⚡', label:'Automate', children:[
+    { id:'rules', icon:'⚙️', label:'Rules' },
+    { id:'message-cap', icon:'🚦', label:'Message cap' },
+    { id:'tags', icon:'🏷️', label:'Tags' },
+    { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' },
+    { id:'round-robin', icon:'🔄', label:'Round Robin' },
+    { id:'agent', icon:'🤖', label:'Agent' },
+    { id:'ai-assistant', icon:'🤖', label:'AI Assistant' },
   ]},
-  { id:'ai-assistant', icon:'🤖', label:'AI Assistant' },
-  { id:'tracked-links', icon:'🔗', label:'Tracked Links' },
-  // PRODUCTS & LIFETIME VALUE (kanban C8, David 2026-12-01): the catalogue, the purchases per
-  // contact, and the computed lifetime value. A tag can say someone bought something; only a
-  // product knows what it was worth.
-  { id:'products', icon:'💳', label:'Products & Lifetime Value' },
-  // CUSTOM OBJECTS (the no-code backend): /api/objects/** shipped with no screen on either
-  // console, so objects, fields and records were reachable only with a hand-made token or an agent.
-  { id:'custom-objects', icon:'🧱', label:'Custom Objects' },
-  { type:'group', icon:'🔄', label:'Workflow', children:[
-    // Checklists is the LIBRARY module's "Checklists" tab now (David, 2026-12-15).
-    { id:'round-robin', icon:'🔄', label:'Round Robin' }
+  { type:'group', icon:'⚙️', label:'Setup', children:[
+    { id:'tickets', icon:'🎫', label:'Support Tickets' },
+    { id:'custom-objects', icon:'🧱', label:'Custom Objects' },
+    { id:'library', icon:'📚', label:'Library' },
+    { id:'booking', icon:'📅', label:'Booking' },
+    { id:'bookings', icon:'🗂', label:'Bookings taken' },
   ]},
-  // LIBRARY — ONE module and ONE sidebar entry (David, 2026-12-15): the nav says "Library", the
-  // page header says "Library", and Legal is the FIRST tab of the row across the top — not the
-  // name of the module. The seven content screens this app already had (Email templates, Message
-  // templates, Signatures, Knowledge base, Training, Playbooks, Checklists) are tabs of this same
-  // module, and their old standalone sidebar lines are removed (one entry per screen). See
-  // modules/library.js for the tab strip and the per-tab screens.
-  { id:'library', icon:'📚', label:'Library' },
-  // (MCP used to sit here, directly above Settings. Owner ruling 2026-11-21 moved it to the BOTTOM
-  // of the user's own menu — see BOTTOM_MENU below and docs/fleet-mcp-screen-design-spec.md.)
 ];
 
 // THE BOTTOM SLOT (owner, 2026-11-21): "the MCP tab must be in the USER's left-hand menu, at the
@@ -906,11 +860,9 @@ const SETTINGS_MENU = [
   { id:'data-mapping', icon:'🧩', label:'Data mapping' },
   // Booking engine (one model, three calendar types). Sits under Settings because it is
   // workspace configuration, not something a member touches.
-  { id:'booking', icon:'📅', label:'Booking' },
   // TAB_RENDERERS['bookings'] and TAB_LOADERS['bookings'] have existed since the slot engine
   // landed, but no MENU entry ever pointed at them, so the bookings a customer actually made
   // (and the only Cancel control) were unreachable from the console (measured 2026-11-21).
-  { id:'bookings', icon:'🗂', label:'Bookings taken' },
   // Tenant-side team management. roles[] hides the nav entry from a 'member': the API
   // answers 403 for any non-owner/admin token, so offering it would only dead-end.
   // The SAME four workspace-admin roles the API's `is_account_admin` accepts — a bare
@@ -968,6 +920,54 @@ const ADMIN_MENU = [
   ]}
 ];
 
+
+// ── PINNED SCREENS + REMEMBERED GROUPS (David, 2026-12-29) ────────────────────────────────
+// A star on every screen puts it in a Pinned group at the top of the sidebar; clicking the star
+// again takes it out. Which groups are open is remembered in this browser (like the day/night
+// choice): it is a personal shortcut, not workspace data, so it never leaves the machine.
+const NAV_BY_ID = {};
+function csBuildNavIndex() {
+  [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU, ...BOTTOM_MENU].forEach(function (it) {
+    if (it.type === 'group' && it.children) it.children.forEach(function (c) { NAV_BY_ID[c.id] = c; });
+    else if (it.id) NAV_BY_ID[it.id] = it;
+  });
+}
+csBuildNavIndex();
+
+function csPins() {
+  try { const a = JSON.parse(localStorage.getItem('crm_pinned_screens') || '[]'); return Array.isArray(a) ? a : []; }
+  catch (e) { return []; }
+}
+function csTogglePin(id, ev) {
+  if (ev && ev.stopPropagation) ev.stopPropagation();
+  const a = csPins();
+  const i = a.indexOf(id);
+  if (i < 0) a.push(id); else a.splice(i, 1);
+  try { localStorage.setItem('crm_pinned_screens', JSON.stringify(a)); } catch (e) {}
+  if (a.length) { if (!STATE.expandedGroups) STATE.expandedGroups = {}; STATE.expandedGroups['group-pinned'] = true; csSaveGroup('group-pinned', true); }
+  const box = document.getElementById('sidebarSearch');
+  const q = box ? box.value : '';
+  renderSidebar();
+  if (q) filterSidebar(q);
+}
+function csSavedGroups() {
+  try { const o = JSON.parse(localStorage.getItem('crm_nav_groups') || '{}'); return (o && typeof o === 'object') ? o : {}; }
+  catch (e) { return {}; }
+}
+function csSaveGroup(gid, open) {
+  const o = csSavedGroups();
+  o[gid] = !!open;
+  try { localStorage.setItem('crm_nav_groups', JSON.stringify(o)); } catch (e) {}
+}
+// The group that actually holds this screen — the Pinned group does not count, or a pinned screen
+// would leave its own group shut for ever.
+function csGroupOfTab(tabId) {
+  const sel = '#sidebarNav .nav-group-items:not(#group-pinned) .nav-item[data-tab="' + tabId + '"]';
+  const el = document.querySelector(sel);
+  const g = el ? el.closest('.nav-group-items') : null;
+  return g ? g.id : '';
+}
+
 function renderSidebar() {
   const nav = document.getElementById('sidebarNav');
   let h = '';
@@ -990,10 +990,28 @@ function renderSidebar() {
       // badge comes from GET /billing/entitlements, which resolves the same module registry the
       // gate itself uses; when no read happened the map is empty and no badge is painted.
       const lockedName = (STATE.planLocked && STATE.planLocked[it.id]) || '';
+      // THE STAR: pins this screen to the Pinned group at the top. It is a span with a role, not a
+      // <button>, because a button inside a button is invalid and browsers swallow the inner click.
+      const ps = csPins();
+      const pinned = ps.indexOf(it.id) >= 0;
+      const star = `<span class="nav-star${pinned ? ' pinned' : ''}" role="button" tabindex="-1" aria-label="${pinned ? 'Unpin' : 'Pin'} ${it.label}" aria-pressed="${pinned}" title="${pinned ? 'Unpin from the top' : 'Pin to the top'}" style="margin-left:auto;flex:none;font-size:.85rem;line-height:1;opacity:${pinned ? 1 : .5};cursor:pointer" onclick="csTogglePin('${it.id}', event)">${pinned ? '\u2605' : '\u2606'}</span>`;
       h += `<button type="button" class="nav-item${STATE.activeTab===it.id?' active':''}" onclick="switchTab('${it.id}')" data-tab="${it.id}" aria-label="${it.label}">
         <span class="nav-icon">${it.icon}</span>
-        <span class="nav-text">${it.label}</span>${it.id === 'tasks' ? '<span id="navFollowupCount" class="nav-count" style="margin-left:auto;font-size:.66rem;font-weight:700;line-height:1.4;padding:0 6px;border-radius:9px;color:#fff;background:#dc2626;flex:none;display:none" title="Open follow-ups"></span>' : ''}${lockedName ? `<span class="nav-plan" style="margin-left:auto;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:9px;color:#c2a14a;background:rgba(194,161,74,.14);border:1px solid rgba(194,161,74,.35);flex:none" title="${lockedName} is not included in your ${STATE.planName || 'current'} plan">Upgrade</span>` : ''}
+        <span class="nav-text">${it.label}</span>${it.id === 'tasks' ? '<span id="navFollowupCount" class="nav-count" style="margin-left:auto;font-size:.66rem;font-weight:700;line-height:1.4;padding:0 6px;border-radius:9px;color:#fff;background:#dc2626;flex:none;display:none" title="Open follow-ups"></span>' : ''}${lockedName ? `<span class="nav-plan" style="margin-left:auto;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:9px;color:#c2a14a;background:rgba(194,161,74,.14);border:1px solid rgba(194,161,74,.35);flex:none" title="${lockedName} is not included in your ${STATE.planName || 'current'} plan">Upgrade</span>` : ''}${star}
       </button>`;
+    }
+  }
+  // THE PINNED GROUP sits above everything, and only exists once at least one screen is starred.
+  {
+    const pins = csPins().filter(id => !!NAV_BY_ID[id]);
+    if (pins.length) {
+      h += `<button type="button" class="nav-item" onclick="toggleGroup('group-pinned')" data-group="group-pinned" aria-label="Pinned">
+        <span class="nav-icon">\u2b50</span>
+        <span class="nav-text">Pinned</span>
+        <span class="nav-arrow">\u25b6</span>
+      </button><div class="nav-group-items" id="group-pinned">`;
+      pins.forEach(id => item(NAV_BY_ID[id], true));
+      h += '</div>';
     }
   }
   MENU.forEach(it => item(it, false));
@@ -1023,12 +1041,18 @@ function renderSidebar() {
   nav.innerHTML = h;
 
   // Restore expanded groups
+  // WHICH GROUPS ARE OPEN: the group holding the page you are on, plus any group you opened
+  // yourself (remembered in this browser). Everything else starts closed, so the sidebar is six
+  // lines instead of forty.
+  const saved = csSavedGroups();
+  const activeGroup = csGroupOfTab(STATE.activeTab);
   document.querySelectorAll('.nav-group-items').forEach(g => {
-    if (STATE.expandedGroups && STATE.expandedGroups[g.id]) {
-      g.classList.add('expanded');
-      const btn = g.previousElementSibling;
-      if (btn) btn.classList.add('group-expanded');
-    }
+    const open = Object.prototype.hasOwnProperty.call(saved, g.id)
+      ? !!saved[g.id]
+      : (g.id === activeGroup);
+    g.classList.toggle('expanded', open);
+    const btn = document.querySelector('[data-group="' + g.id + '"]');
+    if (btn) btn.classList.toggle('group-expanded', open);
   });
 }
 
@@ -1109,6 +1133,7 @@ function toggleGroup(gid) {
   if (btn) btn.classList.toggle('group-expanded', isExpanded);
   if (!STATE.expandedGroups) STATE.expandedGroups = {};
   STATE.expandedGroups[gid] = isExpanded;
+  csSaveGroup(gid, isExpanded);   // remembered next time this browser opens the console
 }
 
 function switchTab(tabId) {
@@ -1120,6 +1145,20 @@ function switchTab(tabId) {
     if (libTab) { STATE.libraryTab = libTab; tabId = 'library'; }
   }
   STATE.activeTab = tabId;
+  // Opening a screen whose group is shut opens that group (and that choice is remembered like any
+  // other), so the sidebar never hides the page you are looking at.
+  if (typeof csGroupOfTab === 'function') {
+    const gid = csGroupOfTab(tabId);
+    if (gid) {
+      const g = document.getElementById(gid);
+      if (g && !g.classList.contains('expanded')) {
+        g.classList.add('expanded');
+        const b = document.querySelector('[data-group="' + gid + '"]');
+        if (b) b.classList.add('group-expanded');
+        csSaveGroup(gid, true);
+      }
+    }
+  }
   const tabLabel = getTabLabel(tabId);
   document.getElementById('pageTitle').textContent = tabLabel;
   document.title = tabLabel + ' · CoreSwift CRM';
