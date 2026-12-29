@@ -12,7 +12,7 @@
 //! signed-in session, never from a request body.
 
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{NaiveDate, Utc};
 use flow_canvas::host::*;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
@@ -204,24 +204,24 @@ impl CrmHost for CoreSwiftHost {
     ) -> HostResult<()> {
         let (tenant_id, contact) = (tid(tenant)?, cid(contact_id)?);
         // A standard column is written as a column; anything else is a custom field by key,
-        // created if the account has not used it yet.
-        let standard = matches!(
-            field,
-            "first_name"
-                | "last_name"
-                | "email"
-                | "phone"
-                | "company"
-                | "job_title"
-                | "city"
-                | "state"
-                | "country"
-                | "postal_code"
-                | "notes"
-        );
-        if standard {
-            let sql = format!("UPDATE contacts SET {field} = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3");
-            sqlx::query(&sql)
+        // created if the account has not used it yet. Each whitelisted column has its OWN static
+        // statement (gate rule 5d: SQL is never built at run time).
+        let standard_sql: Option<&'static str> = match field {
+            "first_name" => Some("UPDATE contacts SET first_name = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "last_name" => Some("UPDATE contacts SET last_name = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "email" => Some("UPDATE contacts SET email = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "phone" => Some("UPDATE contacts SET phone = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "company" => Some("UPDATE contacts SET company = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "job_title" => Some("UPDATE contacts SET job_title = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "city" => Some("UPDATE contacts SET city = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "state" => Some("UPDATE contacts SET state = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "country" => Some("UPDATE contacts SET country = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "postal_code" => Some("UPDATE contacts SET postal_code = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            "notes" => Some("UPDATE contacts SET notes = $1, updated_at = now() WHERE id = $2 AND tenant_id = $3"),
+            _ => None,
+        };
+        if let Some(sql) = standard_sql {
+            sqlx::query(sql)
                 .bind(value)
                 .bind(contact)
                 .bind(tenant_id)
