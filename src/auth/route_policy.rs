@@ -747,6 +747,10 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // (kanban t_c90937c7, Card 6B).
     "/api/public/pay-links/:code/coupon",
     "/api/public/pay-links/:code/start",
+    // THE AFFILIATE'S OWN STATEMENT (kanban t_7ed58583, Card 6E): the unguessable portal token in
+    // the path is the credential and answers ONE affiliate's statement of ONE workspace. The
+    // tracked link `/a/<code>` and the statement page `/affiliate/<token>` are root-level pages.
+    "/api/public/affiliates/:token",
     "/api/payment-webhooks/invoice-return",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
     // provider has no session; the HMAC signature over timestamp+token is the credential, verified
@@ -1818,6 +1822,13 @@ mod tests {
             prefix: "/api/public/pay-links",
             src: include_str!("../invoices/mod.rs"),
             func: "pay_links_public_router",
+        },
+        // The affiliate's own statement (kanban t_7ed58583, Card 6E): one anonymous read behind the
+        // unguessable portal token.
+        Nest {
+            prefix: "/api/public/affiliates",
+            src: include_str!("../invoices/mod.rs"),
+            func: "affiliates_public_router",
         },
         // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the console mount (session) and
         // the issued-key `/api/v1` nest — ONE handler set, two rows.
@@ -3137,17 +3148,26 @@ mod tests {
     /// `/api/public/invoices`), and `/offers` (GET+POST), `/offers/:id` (GET+PUT+DELETE) and
     /// `/:id/offers/:offer_id/refund` (POST) inside `invoices::routes()` (+3, read once under the
     /// `/api/v1/invoices` nest) → 958 / 929 (958 = 929 + 29 root-level).
+    ///
+    /// CARD 6E (kanban t_7ed58583) adds nine: `/affiliates` (GET+POST), `/affiliates/settings`
+    /// (GET+PUT), `/affiliates/payouts` (GET+POST), `/affiliates/commissions` (GET),
+    /// `/affiliates/commissions/:id/approve` (POST) and `/affiliates/:id` (GET+PUT) inside
+    /// `invoices::routes()` (+6, read once under the `/api/v1/invoices` nest),
+    /// `invoices::affiliates_public_router` `GET /:token` (+1 under `/api/public/affiliates`) and
+    /// the two root-level pages `GET /a/:code` (the tracked affiliate link) and
+    /// `GET /affiliate/:token` (the affiliate's statement) (+2, outside `/api`) → 967 / 936
+    /// (967 = 936 + 31 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            958,
+            967,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 929,
+            api, 936,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
@@ -3155,7 +3175,7 @@ mod tests {
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
         // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 29);
+        assert_eq!(mounted.len() - api, 31);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

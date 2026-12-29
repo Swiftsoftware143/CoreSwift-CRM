@@ -156,6 +156,10 @@ pub async fn create_rule_inner(
         "BumpAccepted",
         "UpsellAccepted",
         "UpsellDeclined",
+        // kanban t_7ed58583 (Card 6E): the affiliate program — a sale just earned a commission,
+        // and a payout was marked paid.
+        "AffiliateCommissionEarned",
+        "AffiliatePayoutPaid",
         "PurchaseMade",
         "JobDone",
     ];

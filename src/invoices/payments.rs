@@ -598,6 +598,10 @@ pub async fn refund_payment(
         json!({ "invoice_id": inv_row.id, "payment_id": payment.id, "amount_cents": amount }),
     )
     .await;
+    // The refund lowers the affiliate's earning to the money actually kept (kanban t_7ed58583).
+    if let Err(e) = crate::invoices::affiliates::sync_invoice(&state.db, tenant, inv_row.id).await {
+        tracing::warn!(error = %e, invoice = %inv_row.id, "affiliate commission sync after refund failed");
+    }
     tracing::info!(
         tenant = %tenant,
         invoice = %inv_row.invoice_number,
@@ -1079,6 +1083,16 @@ pub(crate) async fn after_payment_committed(
         .execute(db)
         .await;
         crate::invoices::links::after_link_sale(db, tenant, link_id, inv.contact_id, inv).await;
+    }
+
+    // The affiliate program (kanban t_7ed58583, Card 6E): the commission follows the invoice's
+    // money actually collected — written once per invoice (unique index), lowered by refunds.
+    if inv.affiliate_id.is_some() || inv.affiliate_code.is_some() {
+        let inv_now = service::get_invoice(db, tenant, inv.id).await.ok();
+        let id_for_sync = inv_now.as_ref().map(|i| i.id).unwrap_or(inv.id);
+        if let Err(e) = crate::invoices::affiliates::sync_invoice(db, tenant, id_for_sync).await {
+            tracing::warn!(error = %e, invoice = %inv.id, "affiliate commission sync failed");
+        }
     }
 
     email_receipt(db, inv, payment, actor_name).await;

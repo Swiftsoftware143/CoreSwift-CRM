@@ -53,6 +53,10 @@ pub struct InvoiceRow {
     pub refunded_cents: i64,
     pub coupon_id: Option<Uuid>,
     pub coupon_code: Option<String>,
+    /// The affiliate the checkout carried (kanban t_7ed58583, Card 6E): the credit is decided
+    /// from the invoice, so a later touch by another affiliate never rewrites a credited sale.
+    pub affiliate_id: Option<Uuid>,
+    pub affiliate_code: Option<String>,
     pub notes: Option<String>,
     pub terms: Option<String>,
     pub public_code: String,
@@ -1451,6 +1455,26 @@ pub async fn fire_trigger(db: &PgPool, tenant: Uuid, contact_id: Uuid, event: &s
         event,
         Some("contact"),
         Some(contact_id),
+    )
+    .await;
+}
+
+/// Fire a workspace's automations for an event about something other than a contact (kanban
+/// t_7ed58583: an affiliate payout has no contact — the subject is the affiliate). The entry
+/// ledger keeps each rule to one run per subject.
+pub async fn fire_trigger_entity(
+    db: &PgPool,
+    tenant: Uuid,
+    event: &str,
+    entity_type: &str,
+    entity_id: Uuid,
+) {
+    crate::events::dispatcher::dispatch_rule_event(
+        db,
+        tenant,
+        event,
+        Some(entity_type),
+        Some(entity_id),
     )
     .await;
 }

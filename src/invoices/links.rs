@@ -478,6 +478,13 @@ pub struct LinkBuyer {
     /// checks each one belongs to this link and prices it from the offer row (kanban t_2cfbb71f).
     #[serde(default)]
     pub bump_ids: Vec<Uuid>,
+    /// The affiliate code the buyer carried to the checkout (kanban t_7ed58583, Card 6E): the
+    /// tracked link `/a/<code>` puts it on the page and the page sends it with the form. Only
+    /// the CODE travels: the server resolves it to this workspace's affiliate and records the
+    /// attribution on the invoice — an unknown or switched-off code is no attribution, never a
+    /// refused sale.
+    #[serde(default)]
+    pub affiliate_code: Option<String>,
 }
 
 fn non_empty(v: &Option<String>) -> Option<String> {
@@ -704,7 +711,22 @@ pub async fn start_link_checkout(
         .filter(|s| !s.is_empty())
         .map(|s| s.to_uppercase());
 
-    // A pending capture for this link and buyer inside the reuse window: same hosted page.
+    // The affiliate code the buyer carried: resolved here, inside the checkout's transaction, to an
+    // active affiliate of THIS workspace (the code itself is a touch when none was clicked inside
+    // the window). No code / unknown code = no attribution and the checkout runs as normal.
+    let attribution: Option<(Uuid, String)> = crate::invoices::affiliates::resolve_checkout_code(
+        &mut tx,
+        link.tenant_id,
+        buyer.affiliate_code.as_deref(),
+        link.id,
+        &link_url(&link.code),
+    )
+    .await?;
+    let want_affiliate: Option<String> = attribution.as_ref().map(|(_, c)| c.clone());
+
+    // A pending capture for this link and buyer inside the reuse window: same hosted page. The
+    // affiliate code is part of the match: a press without a code and a press with one are two
+    // different checkouts (one carries an affiliate, the other does not).
     let pending: Option<(Uuid, String, Uuid)> = sqlx::query_as(
         "SELECT p.id, p.hosted_url, i.id FROM invoice_payments p
            JOIN invoices i ON i.id = p.invoice_id AND i.tenant_id = p.tenant_id
@@ -719,6 +741,7 @@ pub async fn start_link_checkout(
                   WHERE ii.invoice_id = i.id AND ii.tenant_id = i.tenant_id
                     AND ii.checkout_offer_id IS NOT NULL
                     AND NOT (ii.checkout_offer_id = ANY($7)))
+            AND i.affiliate_code IS NOT DISTINCT FROM $8
           ORDER BY p.created_at DESC LIMIT 1",
     )
     .bind(link.tenant_id)
@@ -728,6 +751,7 @@ pub async fn start_link_checkout(
     .bind(&want_coupon)
     .bind(bump_ids.len() as i64)
     .bind(&bump_ids)
+    .bind(&want_affiliate)
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::Database)?;
@@ -793,6 +817,8 @@ pub async fn start_link_checkout(
     .bind(total_cents)
     .bind(coupon_use.as_ref().map(|u| u.coupon.id))
     .bind(coupon_use.as_ref().map(|u| u.coupon.code.clone()))
+    .bind(attribution.as_ref().map(|(id, _)| *id))
+    .bind(attribution.as_ref().map(|(_, c)| c.clone()))
     .bind(&code)
     .fetch_one(&mut *tx)
     .await

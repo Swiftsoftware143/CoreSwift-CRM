@@ -1277,6 +1277,9 @@ try{{ draft=JSON.parse(localStorage.getItem(KEY)||'{{}}')||{{}}; }}catch(e){{ dr
 function save(){{ try{{ localStorage.setItem(KEY, JSON.stringify(draft)); }}catch(e){{}} }}\
 function val(id){{ var el=document.getElementById(id); return el?el.value.trim():''; }}\
 var COUPON=null;\
+var AFF=(new URLSearchParams(location.search).get('aff')||'');\
+if(!AFF){{ try{{ var m=document.cookie.match(/(?:^|; )sw_aff=([^;]+)/); if(m) AFF=decodeURIComponent(m[1]); }}catch(e){{}} }}\
+AFF=AFF.trim().toUpperCase();\
 var LIST_CENTS={list_cents_json};\
 var LIST_LABEL={amount_json};\
 var TOTAL_LABEL=LIST_LABEL;\
@@ -1382,7 +1385,7 @@ function submitStep(){{\
     address_line1:draft.address_line1||'', address_line2:draft.address_line2||'',\
     city:draft.city||'', state:draft.state||'', postal_code:draft.postal_code||'',\
     country:draft.country||'', step:step, coupon_code:(COUPON?COUPON.code:(draft.coupon_code||'')),\
-    bump_ids:bumpIds()\
+    bump_ids:bumpIds(), affiliate_code:AFF\
   }})}}).then(function(r){{ return r.json().then(function(j){{ return {{ok:r.ok,j:j}}; }}); }}).then(function(x){{\
     if(!x.ok){{ err.textContent=(x.j.error||x.j.message||'The checkout could not be started.'); btn.disabled=false; return; }}\
     window.location=x.j.redirect_url;\

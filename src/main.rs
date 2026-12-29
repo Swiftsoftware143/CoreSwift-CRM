@@ -2058,6 +2058,30 @@ pub fn build_router(state: AppState) -> Router {
             "/buy/:code",
             axum::routing::get(invoices::handlers::public_link_page),
         )
+        // THE AFFILIATE PROGRAM (kanban t_7ed58583, Card 6E): `/a/<code>` is an affiliate's tracked
+        // link — it records the touch, sets the attribution cookie for the workspace's window and
+        // sends the visitor on to the page it carries. `/affiliate/<token>` is that affiliate's own
+        // statement (the unguessable token is the credential). JSON: `/api/public/affiliates/:token`.
+        .route(
+            "/a/:code",
+            axum::routing::get(invoices::affiliates::public_affiliate_link),
+        )
+        .route(
+            "/affiliate/:token",
+            axum::routing::get(invoices::affiliates::public_statement_page),
+        )
+        .nest(
+            "/api/public/affiliates",
+            invoices::affiliates_public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
+        )
         .nest(
             "/api/public/esign",
             esign::public_router()

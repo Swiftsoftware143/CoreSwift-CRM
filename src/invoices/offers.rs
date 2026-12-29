@@ -1387,6 +1387,11 @@ pub async fn refund_offer(
         json!({ "invoice_id": inv_row.id, "decision_id": d.id, "amount_cents": amount }),
     )
     .await;
+    // The refund lowered the invoice's money kept: the affiliate's earning follows it
+    // (kanban t_7ed58583, Card 6E).
+    if let Err(e) = crate::invoices::affiliates::sync_invoice(db, tenant, inv_row.id).await {
+        tracing::warn!(error = %e, invoice = %inv_row.id, "affiliate commission sync after offer refund failed");
+    }
     Ok(json!({
         "refunded_cents": amount,
         "offer": d.title,

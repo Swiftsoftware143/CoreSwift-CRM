@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 36] = [
+pub const OBJECT_READ_NAMES: [&str; 39] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -85,6 +85,10 @@ pub const OBJECT_READ_NAMES: [&str; 36] = [
     // Order bumps and one-click upsells (kanban t_2cfbb71f, Card 6C): the offer book.
     "coreswift_list_checkout_offers",
     "coreswift_get_checkout_offer",
+    // The affiliate program (kanban t_7ed58583, Card 6E): the affiliate book and the payout view.
+    "coreswift_list_affiliates",
+    "coreswift_get_affiliate",
+    "coreswift_list_affiliate_payouts",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9).
     "coreswift_win_back_options",
     "coreswift_win_back_preview",
@@ -93,7 +97,7 @@ pub const OBJECT_READ_NAMES: [&str; 36] = [
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 48] = [
+pub const OBJECT_WRITE_NAMES: [&str; 52] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -167,6 +171,12 @@ pub const OBJECT_WRITE_NAMES: [&str; 48] = [
     // (switch it off instead of deleting one a buyer already saw).
     "coreswift_create_checkout_offer",
     "coreswift_update_checkout_offer",
+    // The affiliate program (kanban t_7ed58583, Card 6E): partners, approving a commission, and
+    // marking approved commissions paid with a reference.
+    "coreswift_create_affiliate",
+    "coreswift_update_affiliate",
+    "coreswift_approve_affiliate_commission",
+    "coreswift_mark_affiliate_payout_paid",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9): create a win-back as a NORMAL
     // automation in draft, and run one win-back's scan now. Nothing sends until it is turned on.
     "coreswift_win_back_create",
@@ -326,6 +336,29 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     let reg = add_tool!(reg, state, get_offer_spec(), get_offer);
     let reg = add_tool!(reg, state, create_offer_spec(), create_offer);
     let reg = add_tool!(reg, state, update_offer_spec(), update_offer);
+    // The affiliate program (kanban t_7ed58583, Card 6E).
+    let reg = add_tool!(reg, state, list_affiliates_spec(), list_affiliates);
+    let reg = add_tool!(reg, state, get_affiliate_spec(), get_affiliate);
+    let reg = add_tool!(reg, state, create_affiliate_spec(), create_affiliate);
+    let reg = add_tool!(reg, state, update_affiliate_spec(), update_affiliate);
+    let reg = add_tool!(
+        reg,
+        state,
+        list_affiliate_payouts_spec(),
+        list_affiliate_payouts
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        approve_affiliate_commission_spec(),
+        approve_affiliate_commission
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        mark_affiliate_payout_paid_spec(),
+        mark_affiliate_payout_paid
+    );
     let reg = add_tool!(
         reg,
         state,
@@ -3363,4 +3396,201 @@ async fn update_offer(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, T
         o.remove("id");
     }
     forward(st, ctx, "PUT", &format!("v1/invoices/offers/{id}"), body).await
+}
+
+// ── The affiliate program (kanban t_7ed58583, Card 6E) ──────────────────────────────────────────
+
+fn list_affiliates_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_affiliates",
+        "READ. This workspace's affiliates: each partner's code, tracked link, rate (percent of \
+         the money collected or a fixed amount per sale), clicks, credited sales and what is owed.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_affiliates(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/invoices/affiliates").await
+}
+
+fn get_affiliate_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_affiliate",
+        "READ. One affiliate in full: code, link, rate, contact address, switch, and the totals \
+         owed, pending and paid.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The affiliate's id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_affiliate(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/invoices/affiliates/{id}")).await
+}
+
+fn create_affiliate_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_affiliate",
+        "WRITE. Add an affiliate to this workspace: name, optional code (a short uppercase code \
+         for /a/<CODE>; one is minted when absent), email and phone (used to refuse a self-purchase), \
+         the rate — commission_kind 'percent' with commission_bp (2000 = 20%) or 'amount' with \
+         commission_amount_cents per sale — and an optional target_url the link sends visitors to.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "code": { "type": "string" },
+            "email": { "type": "string" },
+            "phone": { "type": "string" },
+            "commission_kind": { "type": "string", "enum": ["percent", "amount"] },
+            "commission_bp": { "type": "integer" },
+            "commission_amount_cents": { "type": "integer" },
+            "currency": { "type": "string" },
+            "target_url": { "type": "string" },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_affiliate(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/invoices/affiliates", args.clone()).await
+}
+
+fn update_affiliate_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_affiliate",
+        "WRITE. Change an affiliate: name, code, email, phone, rate (commission_kind plus \
+         commission_bp or commission_amount_cents), target_url and the on/off switch (is_active \
+         false stops new attributions; credited sales stand).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "code": { "type": "string" },
+            "email": { "type": "string" },
+            "phone": { "type": "string" },
+            "commission_kind": { "type": "string", "enum": ["percent", "amount"] },
+            "commission_bp": { "type": "integer" },
+            "commission_amount_cents": { "type": "integer" },
+            "target_url": { "type": "string" },
+            "is_active": { "type": "boolean" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_affiliate(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("id");
+    }
+    forward(
+        st,
+        ctx,
+        "PUT",
+        &format!("v1/invoices/affiliates/{id}"),
+        body,
+    )
+    .await
+}
+
+fn list_affiliate_payouts_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_affiliate_payouts",
+        "READ. The payout view: what is owed to each affiliate (the sum of approved commissions, \
+         net of refunds), the minimum payout threshold, the ledger's approved total, and every \
+         payout already recorded with its reference.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_affiliate_payouts(
+    st: &AppState,
+    ctx: &Ctx,
+    _args: &Value,
+) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/invoices/affiliates/payouts").await
+}
+
+fn approve_affiliate_commission_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_approve_affiliate_commission",
+        "WRITE. Approve one pending affiliate commission so it becomes payable (pending -> \
+         approved). A refunded or self-purchase row cannot be approved.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The commission's id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn approve_affiliate_commission(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/invoices/affiliates/commissions/{id}/approve"),
+        json!({}),
+    )
+    .await
+}
+
+fn mark_affiliate_payout_paid_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_mark_affiliate_payout_paid",
+        "WRITE. Record that an affiliate was paid: every APPROVED commission of that affiliate \
+         (net of refunds) becomes paid under one payout with the reference the money was sent by. \
+         Refused when the approved total is zero or below the workspace's minimum payout. \
+         CoreSwift records the payout; it does not move the money.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "affiliate_id": { "type": "string" },
+            "reference": { "type": "string", "description": "Bank transfer, check number or payment id." },
+            "note": { "type": "string" }
+        },
+        "required": ["affiliate_id", "reference"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn mark_affiliate_payout_paid(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    forward(
+        st,
+        ctx,
+        "POST",
+        "v1/invoices/affiliates/payouts",
+        args.clone(),
+    )
+    .await
 }

@@ -32,6 +32,7 @@
 //! middleware. The customer doors are [`public_router`] and [`pay_links_public_router`] plus the
 //! branded HTML pages at `/i/:code` and `/buy/:code`.
 
+pub mod affiliates;
 pub mod coupons;
 pub mod handlers;
 pub mod links;
@@ -91,6 +92,35 @@ pub fn routes() -> Router<AppState> {
             "/:id/offers/:decision_id/refund",
             routing::post(handlers::refund_offer),
         )
+        // The affiliate program (kanban t_7ed58583, Card 6E): the affiliate book and its link,
+        // the program settings (window, minimum payout), the commission ledger and approvals,
+        // and the payout view + mark-paid.
+        .route(
+            "/affiliates",
+            routing::get(affiliates::list_affiliates_handler)
+                .post(affiliates::create_affiliate_handler),
+        )
+        .route(
+            "/affiliates/settings",
+            routing::get(affiliates::get_settings_handler).put(affiliates::put_settings_handler),
+        )
+        .route(
+            "/affiliates/payouts",
+            routing::get(affiliates::payout_view_handler).post(affiliates::mark_paid_handler),
+        )
+        .route(
+            "/affiliates/commissions",
+            routing::get(affiliates::list_commissions_handler),
+        )
+        .route(
+            "/affiliates/commissions/:id/approve",
+            routing::post(affiliates::approve_commission_handler),
+        )
+        .route(
+            "/affiliates/:id",
+            routing::get(affiliates::get_affiliate_handler)
+                .put(affiliates::update_affiliate_handler),
+        )
         .route("/:id/send", routing::post(handlers::send_invoice))
         .route("/:id/void", routing::post(handlers::void_invoice))
         .route("/:id/payments", routing::post(handlers::record_payment))
@@ -119,6 +149,11 @@ pub fn public_router() -> Router<AppState> {
             "/:code/upsell/:offer_id/decline",
             routing::post(handlers::public_upsell_decline),
         )
+}
+
+/// The affiliate's own statement (kanban t_7ed58583): the token is the credential.
+pub fn affiliates_public_router() -> Router<AppState> {
+    Router::new().route("/:token", routing::get(affiliates::public_statement))
 }
 
 /// The buyer's anonymous payment-link arms (long random code; no account, no session).

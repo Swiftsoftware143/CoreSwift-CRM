@@ -61,7 +61,9 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       'The server works out the discount and the revenue report counts the money actually taken. ' +
       'Checkout offers add an extra item to a payment link: an order bump is a tick-box on the checkout that joins the SAME charge, ' +
       'and a one-click upsell is offered after the payment and charged to the card the buyer already used \u2014 each accepted offer ' +
-      'is its own purchase (and its own refund) tied to the original sale.' +
+      'is its own purchase (and its own refund) tied to the original sale. ' +
+      'Affiliates: give a partner a tracked link \u2014 a sale through it earns a percent (or a fixed amount) of the money actually collected, ' +
+      'you approve it, and Mark paid records the payout with its reference.' +
     '</div>' +
     '<div id="invFormBox">' + invFormHtml() + '</div>' +
     '<div id="invDetailBox"></div>' +
@@ -92,13 +94,32 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       '<div style="margin-bottom:8px"><button class="btn btn-primary btn-sm" onclick="invCouponOpenForm(null)">+ New discount code</button></div>' +
       '<div id="invCouponFormBox"></div>' +
       '<div id="invCouponList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Affiliates</h3>' +
+      '<div class="config-desc" style="margin-bottom:8px">Each affiliate has their own tracked link (<code>/a/CODE</code>) you can put behind any page. ' +
+      'A click records the touch; a purchase through a payment link credits the affiliate whose code the buyer carried (the last touch within the window wins). ' +
+      'The rate is a percent of the money actually collected or a fixed amount per sale. An affiliate never earns on their own purchase.</div>' +
+      '<div id="invAffSettings" style="margin-bottom:8px"></div>' +
+      '<div style="margin-bottom:8px"><button class="btn btn-primary btn-sm" onclick="invAffOpenForm(null)">+ New affiliate</button></div>' +
+      '<div id="invAffFormBox"></div>' +
+      '<div id="invAffList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Commission ledger</h3>' +
+      '<div class="config-desc" style="margin-bottom:8px">One row per credited sale, computed on the money actually collected (after discounts and refunds). ' +
+      'Approve a pending commission to make it payable; a refund reverses it.</div>' +
+      '<div id="invCommList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Payouts</h3>' +
+      '<div class="config-desc" style="margin-bottom:8px">What is owed to each affiliate (the sum of approved commissions, net of refunds), the minimum payout, and Mark paid with the reference. ' +
+      'CoreSwift records the payout; it does not send the money.</div>' +
+      '<div id="invPayoutView"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
     '</div>';
 };
 
 TAB_LOADERS['invoices'] = function () { invLoadAll(); };
 
 async function invLoadAll() {
-  await Promise.all([invLoadInvoices(), invLoadLinks(), invLoadCoupons(), invLoadOffers()]);
+  await Promise.all([invLoadInvoices(), invLoadLinks(), invLoadCoupons(), invLoadOffers(), invLoadAffiliates(), invLoadCommissions(), invLoadPayouts()]);
   invLoadPickers();
 }
 
@@ -845,4 +866,251 @@ async function invOfferDelete(id) {
     await API.del('/invoices/offers/' + encodeURIComponent(id));
     invLoadOffers();
   } catch (e) { window.alert('Could not delete the offer: ' + (e.message || e)); }
+}
+
+
+// ── affiliates, the commission ledger and payouts (kanban t_7ed58583, Card 6E) ─────────────────
+
+function invAffMoney(c, cur) { return invMoney(c || 0, cur || 'USD'); }
+
+async function invLoadAffiliates() {
+  const el = document.getElementById('invAffList');
+  const setEl = document.getElementById('invAffSettings');
+  if (!el && !setEl) return;
+  try {
+    const d = await API.get('/invoices/affiliates');
+    INV_STATE.affiliates = (d && d.affiliates) || [];
+    INV_STATE.affSettings = (d && d.settings) || null;
+  } catch (e) {
+    if (el) el.innerHTML = '<p style="color:var(--error);margin:0">Could not read affiliates: ' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  if (setEl) {
+    const st = INV_STATE.affSettings || {};
+    setEl.innerHTML = '<span class="config-desc">Attribution window: <strong>' + escapeHtml(st.window_label || (st.attribution_window_days + ' days')) + '</strong> · Minimum payout: <strong>' +
+      escapeHtml(st.min_payout_label || invAffMoney(st.min_payout_cents)) + '</strong> · ' +
+      '<a href="#" onclick="invAffOpenSettings();return false">Change</a></span><div id="invAffSettingsBox"></div>';
+  }
+  if (!el) return;
+  if (!INV_STATE.affiliates.length) {
+    el.innerHTML = '<p class="config-desc" style="margin:0">No affiliates yet. Press <strong>+ New affiliate</strong> to add a partner and get their tracked link.</p>';
+    return;
+  }
+  let h = '<table class="data-table"><thead><tr><th>Affiliate</th><th>Link</th><th>Rate</th><th>Clicks</th><th>Sales</th><th>Owed</th><th>Paid</th><th>State</th><th></th></tr></thead><tbody>';
+  INV_STATE.affiliates.forEach(function (a) {
+    h += '<tr><td><strong>' + escapeHtml(a.name) + '</strong>' + (a.code ? '<div class="config-desc" style="margin:0">Code ' + escapeHtml(a.code) + '</div>' : '') + '</td>' +
+      '<td><a href="' + escapeHtmlAttr(a.link_url) + '" target="_blank" rel="noopener">' + escapeHtml(a.link_url) + '</a>' +
+        (a.statement_url ? '<div class="config-desc" style="margin:0">Statement: <a href="' + escapeHtmlAttr(a.statement_url) + '" target="_blank" rel="noopener">open</a></div>' : '') + '</td>' +
+      '<td>' + escapeHtml(a.rate_label || '') + '</td>' +
+      '<td>' + escapeHtml(String(a.clicks || 0)) + '</td>' +
+      '<td>' + escapeHtml(String(a.sales_count || 0)) + '</td>' +
+      '<td>' + escapeHtml(invAffMoney(a.owed_cents, a.currency)) + '</td>' +
+      '<td>' + escapeHtml(invAffMoney(a.paid_cents, a.currency)) + '</td>' +
+      '<td>' + (a.is_active ? '<span class="badge badge-success">Live</span>' : '<span class="badge badge-muted">Switched off</span>') + '</td>' +
+      '<td><a href="#" onclick="invAffOpenForm(\'' + escapeHtmlAttr(a.id) + '\');return false">Edit</a> · ' +
+      '<a href="#" onclick="invAffToggle(\'' + escapeHtmlAttr(a.id) + '\',' + (a.is_active ? 'false' : 'true') + ');return false">' + (a.is_active ? 'Switch off' : 'Switch on') + '</a></td></tr>';
+  });
+  h += '</tbody></table>';
+  el.innerHTML = h;
+}
+
+function invAffOpenSettings() {
+  const box = document.getElementById('invAffSettingsBox');
+  if (!box) return;
+  const st = INV_STATE.affSettings || {};
+  box.innerHTML = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">' +
+    '<div class="form-group"><label for="affWin">Attribution window (days)</label><input type="number" id="affWin" min="1" max="365" value="' + escapeHtmlAttr(st.attribution_window_days != null ? st.attribution_window_days : 90) + '"></div>' +
+    '<div class="form-group"><label for="affMin">Minimum payout ($)</label><input type="number" id="affMin" min="0" step="0.01" value="' + escapeHtmlAttr(st.min_payout_cents != null ? (st.min_payout_cents / 100).toFixed(2) : '50.00') + '"></div>' +
+    '<button class="btn btn-primary btn-sm" onclick="invSaveAffSettings()">Save</button></div><div id="affSetMsg" class="config-desc"></div>';
+}
+
+async function invSaveAffSettings() {
+  const msg = document.getElementById('affSetMsg');
+  const win = parseInt((document.getElementById('affWin') || {}).value || '90', 10);
+  const min = parseFloat((document.getElementById('affMin') || {}).value || '0');
+  try {
+    await API.put('/invoices/affiliates/settings', { attribution_window_days: win, min_payout_cents: Math.round(min * 100) });
+    invLoadAffiliates();
+  } catch (e) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>'; }
+}
+
+function invAffOpenForm(id) {
+  const a = id ? (INV_STATE.affiliates || []).filter(function (x) { return x.id === id; })[0] : null;
+  INV_STATE.editingAff = a || null;
+  INV_STATE.affForm = true;
+  const box = document.getElementById('invAffFormBox');
+  if (box) box.innerHTML = invAffFormHtml();
+}
+
+function invAffClose() {
+  INV_STATE.affForm = false;
+  INV_STATE.editingAff = null;
+  const box = document.getElementById('invAffFormBox');
+  if (box) box.innerHTML = '';
+}
+
+function invAffFormHtml() {
+  if (!INV_STATE.affForm) return '';
+  const a = INV_STATE.editingAff || {};
+  const isEdit = !!a.id;
+  const kind = a.commission_kind || 'percent';
+  return '<div class="bk-form" style="padding:10px;border:1px solid var(--border,#e5e7eb);border-radius:8px;margin-bottom:10px">' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div class="form-group"><label for="affName">Name</label><input type="text" id="affName" placeholder="e.g. Dana Rivera" value="' + escapeHtmlAttr(a.name || '') + '"></div>' +
+      '<div class="form-group"><label for="affCode">Code (optional)</label><input type="text" id="affCode" placeholder="Leave empty to generate" value="' + escapeHtmlAttr(a.code || '') + '"></div>' +
+      '<div class="form-group"><label for="affEmail">Email</label><input type="email" id="affEmail" placeholder="dana@example.com" value="' + escapeHtmlAttr(a.email || '') + '"></div>' +
+      '<div class="form-group"><label for="affPhone">Phone</label><input type="tel" id="affPhone" value="' + escapeHtmlAttr(a.phone || '') + '"></div>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      '<div class="form-group"><label for="affKind">Commission</label><select id="affKind">' +
+        '<option value="percent"' + (kind === 'percent' ? ' selected' : '') + '>A percent of the money collected</option>' +
+        '<option value="amount"' + (kind === 'amount' ? ' selected' : '') + '>A fixed amount per sale</option>' +
+      '</select></div>' +
+      '<div class="form-group"><label for="affBp">Percent (%)</label><input type="number" id="affBp" min="1" max="90" step="0.01" value="' + escapeHtmlAttr(a.commission_bp != null ? (a.commission_bp / 100) : '20') + '"></div>' +
+      '<div class="form-group"><label for="affAmt">Fixed amount ($)</label><input type="number" id="affAmt" min="0.01" step="0.01" value="' + escapeHtmlAttr(a.commission_amount_cents != null ? (a.commission_amount_cents / 100).toFixed(2) : '') + '"></div>' +
+      '<div class="form-group"><label for="affTarget">Where the link sends visitors (optional)</label><input type="text" id="affTarget" placeholder="https://your-site.com/page" value="' + escapeHtmlAttr(a.target_url || '') + '"></div>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;align-items:center"><button class="btn btn-primary btn-sm" onclick="invSaveAffiliate()">' + (isEdit ? 'Save affiliate' : 'Create affiliate') + '</button>' +
+    '<button class="btn btn-ghost btn-sm" onclick="invAffClose()">Cancel</button></div>' +
+    '<div id="affMsg" class="config-desc"></div></div>';
+}
+
+async function invSaveAffiliate() {
+  const msg = document.getElementById('affMsg');
+  const name = ((document.getElementById('affName') || {}).value || '').trim();
+  if (!name) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Enter the affiliate\u2019s name.</span>'; return; }
+  const kind = ((document.getElementById('affKind') || {}).value || 'percent');
+  const body = {
+    name: name,
+    email: ((document.getElementById('affEmail') || {}).value || '').trim() || null,
+    phone: ((document.getElementById('affPhone') || {}).value || '').trim() || null,
+    commission_kind: kind,
+    target_url: ((document.getElementById('affTarget') || {}).value || '').trim() || null
+  };
+  const code = ((document.getElementById('affCode') || {}).value || '').trim();
+  if (code) body.code = code;
+  if (kind === 'percent') {
+    const pct = parseFloat((document.getElementById('affBp') || {}).value || '');
+    if (isNaN(pct) || pct <= 0 || pct > 90) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Enter the commission percent, like 20.</span>'; return; }
+    body.commission_bp = Math.round(pct * 100);
+  } else {
+    const amt = parseFloat((document.getElementById('affAmt') || {}).value || '');
+    if (isNaN(amt) || amt <= 0) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">Enter the fixed commission in dollars, like 25.</span>'; return; }
+    body.commission_amount_cents = Math.round(amt * 100);
+  }
+  try {
+    if (INV_STATE.editingAff && INV_STATE.editingAff.id) {
+      await API.put('/invoices/affiliates/' + encodeURIComponent(INV_STATE.editingAff.id), body);
+    } else {
+      await API.post('/invoices/affiliates', body);
+    }
+    invAffClose();
+    invLoadAffiliates();
+    invLoadPayouts();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
+async function invAffToggle(id, active) {
+  try {
+    await API.put('/invoices/affiliates/' + encodeURIComponent(id), { is_active: active });
+    invLoadAffiliates();
+  } catch (e) { window.alert('Could not change the affiliate: ' + (e.message || e)); }
+}
+
+async function invLoadCommissions() {
+  const el = document.getElementById('invCommList');
+  if (!el) return;
+  try {
+    const d = await API.get('/invoices/affiliates/commissions');
+    INV_STATE.commissions = (d && d.commissions) || [];
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--error);margin:0">Could not read the commission ledger: ' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  if (!INV_STATE.commissions.length) {
+    el.innerHTML = '<p class="config-desc" style="margin:0">No commissions yet. A sale through an affiliate\u2019s link appears here when its money is collected.</p>';
+    return;
+  }
+  let h = '<table class="data-table"><thead><tr><th>Date</th><th>Affiliate</th><th>Invoice</th><th>Sale collected</th><th>Rate</th><th>Commission</th><th>Reversed</th><th>Status</th><th></th></tr></thead><tbody>';
+  INV_STATE.commissions.forEach(function (c) {
+    const badge = c.status === 'pending' ? '<span class="badge badge-warning">Pending</span>'
+      : c.status === 'approved' ? '<span class="badge badge-primary">Approved</span>'
+      : c.status === 'paid' ? '<span class="badge badge-success">Paid</span>'
+      : c.status === 'reversed' ? '<span class="badge badge-danger">Reversed</span>'
+      : '<span class="badge badge-muted">Void</span>';
+    h += '<tr><td>' + escapeHtml(String(c.created_at || '').slice(0, 10)) + '</td>' +
+      '<td>' + escapeHtml(c.affiliate_name || '') + (c.affiliate_code ? ' <span class="config-desc">(' + escapeHtml(c.affiliate_code) + ')</span>' : '') + '</td>' +
+      '<td>' + escapeHtml(c.invoice_number || '') + '</td>' +
+      '<td>' + escapeHtml(c.sale_label || '') + '</td>' +
+      '<td>' + escapeHtml(c.rate_label || '') + '</td>' +
+      '<td><strong>' + escapeHtml(c.net_label || '') + '</strong></td>' +
+      '<td>' + escapeHtml(c.reversed_label || invAffMoney(0, c.currency)) + '</td>' +
+      '<td>' + badge + (c.reason ? '<div class="config-desc" style="margin:0">' + escapeHtml(c.reason) + '</div>' : '') + '</td>' +
+      '<td>' + (c.status === 'pending' && c.net_cents > 0 ? '<a href="#" onclick="invApproveCommission(\'' + escapeHtmlAttr(c.id) + '\');return false">Approve</a>' : '') + '</td></tr>';
+  });
+  h += '</tbody></table>';
+  el.innerHTML = h;
+}
+
+async function invApproveCommission(id) {
+  try {
+    await API.post('/invoices/affiliates/commissions/' + encodeURIComponent(id) + '/approve', {});
+    invLoadCommissions();
+    invLoadPayouts();
+    invLoadAffiliates();
+  } catch (e) { window.alert('Could not approve the commission: ' + (e.message || e)); }
+}
+
+async function invLoadPayouts() {
+  const el = document.getElementById('invPayoutView');
+  if (!el) return;
+  try {
+    INV_STATE.payoutView = await API.get('/invoices/affiliates/payouts');
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--error);margin:0">Could not read the payout view: ' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  const pv = INV_STATE.payoutView || {};
+  const list = pv.affiliates || [];
+  let h = '<div class="config-desc" style="margin-bottom:6px">Owed (approved, not yet paid): <strong>' + escapeHtml((pv.totals && pv.totals.owed_label) || invAffMoney(0)) + '</strong> · Minimum payout: ' + escapeHtml(pv.threshold_label || '') + '</div>';
+  if (!list.length) {
+    h += '<p class="config-desc" style="margin:0">No affiliates yet.</p>';
+  } else {
+    h += '<table class="data-table"><thead><tr><th>Affiliate</th><th>Owed (approved)</th><th>Pending</th><th>Paid</th><th>Reference</th><th></th></tr></thead><tbody>';
+    list.forEach(function (a) {
+      const note = a.owed_cents > 0 && !a.can_pay ? '<div class="config-desc" style="margin:0">' + escapeHtml(a.shortfall_label || '') + ' below the minimum</div>' : '';
+      h += '<tr><td><strong>' + escapeHtml(a.name || '') + '</strong> <span class="config-desc">(' + escapeHtml(a.code || '') + ')</span></td>' +
+        '<td><strong>' + escapeHtml(a.owed_label || '') + '</strong>' + note + '</td>' +
+        '<td>' + escapeHtml(a.pending_label || '') + '</td>' +
+        '<td>' + escapeHtml(a.paid_total_label || '') + '</td>' +
+        '<td>' + (a.can_pay ? '<input type="text" id="payRef_' + escapeHtmlAttr(a.affiliate_id) + '" placeholder="Bank ref / check no.">' : '<span class="config-desc">—</span>') + '</td>' +
+        '<td>' + (a.can_pay ? '<button class="btn btn-primary btn-sm" onclick="invMarkPaid(\'' + escapeHtmlAttr(a.affiliate_id) + '\')">Mark paid</button>' : '') + '</td></tr>';
+    });
+    h += '</tbody></table>';
+  }
+  const pays = pv.payouts || [];
+  if (pays.length) {
+    h += '<h4 style="margin:14px 0 6px">Recorded payouts</h4><table class="data-table"><thead><tr><th>Date</th><th>Affiliate</th><th>Amount</th><th>Reference</th><th>Commissions</th></tr></thead><tbody>';
+    pays.forEach(function (p) {
+      h += '<tr><td>' + escapeHtml(String(p.paid_at || '').slice(0, 10)) + '</td><td>' + escapeHtml(p.affiliate_name || '') + '</td>' +
+        '<td>' + escapeHtml(p.amount_label || '') + '</td><td>' + escapeHtml(p.reference || '') + '</td>' +
+        '<td>' + escapeHtml(String(p.commission_count || 0)) + '</td></tr>';
+    });
+    h += '</tbody></table>';
+  }
+  el.innerHTML = h;
+}
+
+async function invMarkPaid(affiliateId) {
+  const ref = ((document.getElementById('payRef_' + affiliateId) || {}).value || '').trim();
+  if (!ref) { window.alert('Enter the payout reference \u2014 the bank transfer, check number or payment id you paid by.'); return; }
+  if (!confirmThen('Record this payout as paid? Every approved commission of this affiliate becomes paid under that reference.')) return;
+  try {
+    await API.post('/invoices/affiliates/payouts', { affiliate_id: affiliateId, reference: ref });
+    invLoadPayouts();
+    invLoadCommissions();
+    invLoadAffiliates();
+  } catch (e) { window.alert('Could not record the payout: ' + (e.message || e)); }
 }
