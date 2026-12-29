@@ -774,6 +774,7 @@ pub const PUBLIC_ROUTES: &[&str] = &[
 pub const INTERNAL_ROUTES: &[&str] = &[
     // Cross-app sync from the satellite apps (ADASwift, FunnelSwift, WorkflowSwift, ...).
     "/api/internal/contacts",
+    "/api/internal/lists",
     "/api/internal/lists/:list_id/members",
     "/api/internal/tenants/lookup",
     // The DEPROVISION door (kanban t_c88f907f): a sibling fleet app takes back the workspace it
