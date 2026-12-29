@@ -2962,24 +2962,30 @@ mod tests {
     /// Re-measured on the combined tree after card 2 (message cap: 4 `.route(..)` calls in
     /// `message_cap::routes`) and card 19 (booking ad sorting) both landed: 901 mounted `.route(..)`
     /// calls / 876 on `/api**` (901 = 876 + 25 root-level). THIS is the number the walk reports.
+    /// +12 mounts (2026-12-29, kanban t_6adfc57b — card 4 quotes): `quotes::routes` (5 `.route(..)`
+    /// calls, read once under the `/api/v1/quotes` nest; the console `/api/quotes` row's `router`
+    /// body only calls `routes()`), `quotes::public_router` (5 `.route(..)` calls under
+    /// `/api/public/quotes`), the `POST /api/pipelines/:id/quoted-stage` arm (+1), and the root-level
+    /// customer page `GET /q/:code` (+1, outside `/api`). Re-measured from the router: 913 mounted
+    /// `.route(..)` calls / 887 on `/api**` (913 = 887 + 26 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            901,
+            913,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 876,
+            api, 887,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus
         // the DAV tree (`/portal/logo`, the three `/dav…` mounts and the two
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0).
-        assert_eq!(mounted.len() - api, 25);
+        assert_eq!(mounted.len() - api, 26);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are
