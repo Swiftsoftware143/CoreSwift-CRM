@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 15] = [
+pub const OBJECT_READ_NAMES: [&str; 16] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -59,10 +59,13 @@ pub const OBJECT_READ_NAMES: [&str; 15] = [
     "coreswift_preview_industry_pack",
     // AI next step (kanban t_b1f2de71): the ONE suggestion this contact's records support.
     "coreswift_contact_next_step",
+    // Money left on the table (kanban t_8b1f5c98): the four groups — unpaid invoices, open quotes,
+    // stalled deals, quiet leads.
+    "coreswift_money_left_report",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 23] = [
+pub const OBJECT_WRITE_NAMES: [&str; 24] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -96,6 +99,9 @@ pub const OBJECT_WRITE_NAMES: [&str; 23] = [
     "coreswift_edit_contact_next_step",
     "coreswift_approve_contact_next_step",
     "coreswift_dismiss_contact_next_step",
+    // Money left on the table (kanban t_8b1f5c98): ONE follow-up draft per person per group, into
+    // the Approvals queue — nothing is sent.
+    "coreswift_money_left_follow_up",
 ];
 
 macro_rules! add_tool {
@@ -167,6 +173,14 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         state,
         dismiss_contact_next_step_spec(),
         dismiss_contact_next_step
+    );
+    // Money left on the table (kanban t_8b1f5c98).
+    let reg = add_tool!(reg, state, money_left_report_spec(), money_left_report);
+    let reg = add_tool!(
+        reg,
+        state,
+        money_left_follow_up_spec(),
+        money_left_follow_up
     );
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
@@ -1766,6 +1780,73 @@ async fn update_campaign_step(st: &AppState, ctx: &Ctx, args: &Value) -> Result<
         "PATCH",
         &format!("campaigns/{campaign_id}/steps/{step_id}"),
         Value::Object(map),
+    )
+    .await
+}
+
+// ── MONEY LEFT ON THE TABLE (kanban t_8b1f5c98) ──────────────────────────────────────────────
+
+fn money_left_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_money_left_report",
+        "The four groups of people this workspace is leaving money on, each person ONCE in the first \
+         group that fits: 1 unpaid invoices (past the due date, the amount still owed), 2 open \
+         quotes (sent and not accepted, or expired in the last 90 days, the quote total), 3 stalled \
+         deals (open, no activity for 30 days, the deal value), 4 quiet leads (no activity for 60 \
+         days and never bought). Each group carries its own total per currency — money owed and the \
+         quiet-lead ESTIMATE are never added together. The estimate is shown only when the last 12 \
+         months hold at least 10 won deals and 30 closed deals; below that only the count is given. \
+         Nothing is sent.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn money_left_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/money-left/report").await
+}
+
+fn money_left_follow_up_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_money_left_follow_up",
+        "WRITE. \"Create follow-up\" for ONE person on the money-left report: writes ONE plain draft \
+         into the Approvals queue (the Next Step agent) for that contact — nothing is sent until a \
+         person presses Approve there. The person must be on the list right now under that group; a \
+         do-not-contact person or a contact with no email address gets no draft and the answer says \
+         why. Pressing it twice is ONE draft (the same draft is handed back).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string", "description": "The contact to draft the follow-up for." },
+            "group": {
+                "type": "string",
+                "enum": ["unpaid_invoices", "open_quotes", "stalled_deals", "quiet_leads"],
+                "description": "The group the person is listed under on the report."
+            }
+        },
+        "required": ["contact_id", "group"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn money_left_follow_up(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let contact_id = id_arg(args, "contact_id")?;
+    let group = required(args, "group")?;
+    let mut obj = serde_json::Map::new();
+    obj.insert("contact_id".to_string(), json!(contact_id));
+    obj.insert("group".to_string(), json!(group));
+    forward(
+        st,
+        ctx,
+        "POST",
+        "v1/money-left/follow-up",
+        Value::Object(obj),
     )
     .await
 }

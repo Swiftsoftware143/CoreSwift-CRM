@@ -379,7 +379,7 @@ pub struct Signal {
 
 /// The column names of ONE table, read from the catalog. `None` = the table does not exist (or
 /// could not be read) — the caller then answers "that feature is not here yet" instead of a 500.
-async fn table_columns(db: &PgPool, table: &str) -> Option<Vec<String>> {
+pub(crate) async fn table_columns(db: &PgPool, table: &str) -> Option<Vec<String>> {
     match sqlx::query_scalar::<_, String>(
         "SELECT column_name::text FROM information_schema.columns
           WHERE table_schema = 'public' AND table_name = $1",
@@ -397,12 +397,12 @@ async fn table_columns(db: &PgPool, table: &str) -> Option<Vec<String>> {
 }
 
 /// A JSON number that is ALREADY cents.
-fn json_number_as_cents(v: &Value) -> Option<i64> {
+pub(crate) fn json_number_as_cents(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().map(|f| f.round() as i64))
 }
 
 /// A JSON number that is dollars (a `numeric` total) → cents.
-fn json_dollars_as_cents(v: &Value) -> Option<i64> {
+pub(crate) fn json_dollars_as_cents(v: &Value) -> Option<i64> {
     v.as_f64().map(|f| (f * 100.0).round() as i64)
 }
 
@@ -1319,7 +1319,7 @@ pub async fn box_state(
 
 /// Make sure this workspace has the next_step agent row (a workspace created after migration 341
 /// has none until its first suggestion). Idempotent.
-async fn ensure_agent_row(db: &PgPool, tenant: Uuid) -> Result<(), AppError> {
+pub(crate) async fn ensure_agent_row(db: &PgPool, tenant: Uuid) -> Result<(), AppError> {
     sqlx::query(
         "INSERT INTO operator_agents
             (tenant_id, slug, display_name, job_description, schedule_cron, daily_cap,

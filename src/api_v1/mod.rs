@@ -48,6 +48,8 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/industry-packs", crate::industry_packs::routes())
         // AI NEXT STEP (kanban t_b1f2de71): the contact record's "Next step" box, over a key.
         .nest("/next-steps", crate::next_step::routes())
+        // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the report and its "Create follow-up" draft.
+        .nest("/money-left", crate::money_left::routes())
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
         .nest("/sequence-events", crate::sequence_events::routes())

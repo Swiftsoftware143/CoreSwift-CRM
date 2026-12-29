@@ -786,6 +786,9 @@ const MENU = [
     // THE DAILY CALL LIST (kanban t_60fb3c21): sits beside the pipeline because that is the work
     // it feeds — up to 25 people to call today, ranked by why each one matters.
     { id:'call-list', icon:'📞', label:'Call today' },
+    // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the four groups of people the account is
+    // leaving money on — unpaid invoices, open quotes, stalled deals, quiet leads.
+    { id:'money-left', icon:'💸', label:'Money left on the table' },
     // REFERRALS (kanban t_7b2f3629): personal referral links, the one reward a referral earns, and
     // the ready-made review + referral request automation.
     { id:'referrals', icon:'🎁', label:'Referrals' },

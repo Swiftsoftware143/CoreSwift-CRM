@@ -100,6 +100,9 @@ pub mod merge_tokens;
 pub mod messages;
 pub mod module_registry;
 pub mod monitoring;
+// MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the four groups of people this account is
+// leaving money on — one screen, one report, one draft door.
+pub mod money_left;
 pub mod native_apps;
 /// Public newsletter subscribe door (kanban t_b6748c6a) — the per-list anonymous page and JSON
 /// arms Letterman's contact-sync posts a city subscriber to.
@@ -1819,6 +1822,9 @@ pub fn build_router(state: AppState) -> Router {
         // AI NEXT STEP (kanban t_b1f2de71): the "Next step" box on the contact record. The drafted
         // message is an agent_drafts row approved at the one send door; nothing sends here.
         .nest("/api/next-steps", next_step::router(state.clone()))
+        // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the console's report screen. The same two
+        // handlers the `/api/v1/money-left` door serves with an issued key; nothing sends here.
+        .nest("/api/money-left", money_left::router(state.clone()))
         // Email Templates CRUD (admin only)
         .nest(
             "/api/email-templates",
