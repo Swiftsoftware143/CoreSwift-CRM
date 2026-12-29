@@ -808,6 +808,9 @@ const MENU = [
   ]},
   { type:'group', icon:'⚡', label:'Automation', children:[
     { id:'rules', icon:'⚙️', label:'Rules' },
+    // MESSAGE CAP (kanban t_3381e438): the per-person cap across channels, the waiting list and the
+    // priority that decides the order waiting messages go in.
+    { id:'message-cap', icon:'🚦', label:'Message cap' },
     { id:'tags', icon:'🏷️', label:'Tags' },
     { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' }
   ]},

@@ -97,6 +97,9 @@ pub mod mcp_door;
 pub mod media_library;
 /// The ONE merge-token vocabulary (kanban t_f88afff0). See `src/merge_tokens.rs`.
 pub mod merge_tokens;
+// MESSAGE CAP (kanban t_3381e438): the per-contact count across channels, the waiting list and
+// the drop — 2 per 24 hours / 5 per 7 days, with the text sub-cap inside it.
+pub mod message_cap;
 pub mod messages;
 pub mod module_registry;
 pub mod monitoring;
@@ -1825,6 +1828,9 @@ pub fn build_router(state: AppState) -> Router {
         // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the console's report screen. The same two
         // handlers the `/api/v1/money-left` door serves with an issued key; nothing sends here.
         .nest("/api/money-left", money_left::router(state.clone()))
+        // MESSAGE CAP (kanban t_3381e438): the cap settings, the waiting list, one contact's usage
+        // and the report door MissedCall Respondr posts its marketing texts to. Nothing sends here.
+        .nest("/api/message-cap", message_cap::router(state.clone()))
         // Email Templates CRUD (admin only)
         .nest(
             "/api/email-templates",

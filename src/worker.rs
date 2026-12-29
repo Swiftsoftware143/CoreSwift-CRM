@@ -111,6 +111,30 @@ pub async fn start_worker(
     })?;
     sched.add(job_outbox).await?;
 
+    // Job 1e: every 60 seconds — the message cap's waiting list (kanban t_3381e438). Sends the
+    // messages that waited for room once there is room (priority first, then oldest first, after
+    // re-checking stop rules and consent), skips the ones that waited 7 days, and clears granted
+    // campaign steps for the campaign runner's next tick. 22 seconds past so it never collides with
+    // the delayed-action pass on the same tick.
+    let db_mc = db.clone();
+    let job_mc = Job::new_async("22/60 * * * * *", move |_uuid, _lock| {
+        let db = db_mc.clone();
+        svc(async move {
+            let report = crate::message_cap::service::release_due(&db).await;
+            if report.sent + report.skipped + report.dropped + report.released + report.failed > 0 {
+                tracing::info!(
+                    sent = report.sent,
+                    skipped = report.skipped,
+                    dropped = report.dropped,
+                    released = report.released,
+                    failed = report.failed,
+                    "message cap: released waiting messages"
+                );
+            }
+        })
+    })?;
+    sched.add(job_mc).await?;
+
     // Job 2: Every 5 minutes — check for inactive trials and mark health
     let db2 = db.clone();
     // ── EXPIRED HOLDS ARE RELEASED (ZaarHub CEO, 2026-11-25) ─────────────────────────────────────

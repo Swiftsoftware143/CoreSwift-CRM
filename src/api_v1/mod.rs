@@ -50,6 +50,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         .nest("/next-steps", crate::next_step::routes())
         // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the report and its "Create follow-up" draft.
         .nest("/money-left", crate::money_left::routes())
+        // MESSAGE CAP (kanban t_3381e438): the settings, the waiting list, one contact's usage and
+        // the report door a fleet app posts its marketing texts to. A read_only key reads; every
+        // write (PUT settings, POST report) is refused it by the one role gate.
+        .nest("/message-cap", crate::message_cap::routes())
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
         .nest("/sequence-events", crate::sequence_events::routes())

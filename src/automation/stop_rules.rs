@@ -36,7 +36,7 @@ pub async fn record_stop(
     rule_id: Option<Uuid>,
     detail: Value,
 ) -> i64 {
-    sqlx::query_scalar::<_, i64>(
+    let seq = sqlx::query_scalar::<_, i64>(
         "INSERT INTO automation_stops (tenant_id, contact_id, scope, reason, source, channel, rule_id, detail)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING seq",
     )
@@ -50,7 +50,12 @@ pub async fn record_stop(
     .bind(detail)
     .fetch_one(db)
     .await
-    .unwrap_or(0)
+    .unwrap_or(0);
+    // MESSAGE CAP (kanban t_3381e438): a message WAITING for this contact whose stop now applies is
+    // dropped at once — "a held message is dropped if the contact replies". Every door that records
+    // a stop comes through here, so every door gets this.
+    crate::message_cap::service::drop_blocked_held(db, tenant_id, contact_id).await;
+    seq
 }
 
 async fn contact_label(db: &PgPool, tenant_id: Uuid, contact_id: Uuid) -> (String, Option<String>) {

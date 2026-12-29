@@ -179,6 +179,10 @@ async function editContact(id) {
   // the same rows the contact's timeline endpoint returns.
   let callHistoryHtml = '';
   try { callHistoryHtml = await ctCallHistoryHtml(id); } catch (e) { callHistoryHtml = ''; }
+  // MESSAGE CAP ON THE CONTACT (kanban t_3381e438): what this person has been counted for and any
+  // 'Held by message cap' note — the same events the timeline endpoint returns, kind "note".
+  let msgCapHtml = '';
+  try { msgCapHtml = await ctMessageCapHtml(id); } catch (e) { msgCapHtml = ''; }
   // AI NEXT STEP (kanban t_b1f2de71): the box goes FIRST on the record — one suggestion, the reason
   // it makes, and a drafted message. Opening the card asks the server for it (the server hands back
   // the saved one while the contact has no new activity). A failure here must not stop the card
@@ -190,7 +194,7 @@ async function editContact(id) {
     // The ledger goes FIRST on the card (kanban t_c3f1344f): opening a contact should show what they
     // have bought, whether a subscription is active and how long they have been a customer before
     // the editable fields below — a block at the very bottom of a long form is hidden until scrolled.
-    nextStepHtml + scoreHtml + purchasesHtml + callHistoryHtml +
+    nextStepHtml + scoreHtml + purchasesHtml + msgCapHtml + callHistoryHtml +
     '<div style="margin:14px 0 4px;border-top:1px solid rgba(128,128,128,.25)"></div>' +
     '<div class="form-group"><label>First name *</label><input type="text" id="ctEditFirst" value="' + escapeHtmlAttr(c.first_name || '') + '"></div>' +
     '<div class="form-group"><label>Last name *</label><input type="text" id="ctEditLast" value="' + escapeHtmlAttr(c.last_name || '') + '"></div>' +
@@ -1326,6 +1330,38 @@ async function ctCallHistoryHtml(id) {
   if (d && d.not_interested) {
     h += '<p style="margin:8px 0 0;color:var(--text-secondary)">Marked not interested: Sales follow-up ' +
       'stopped and they stay off the call list until a later result says otherwise.</p>';
+  }
+  h += '</div>';
+  return h;
+}
+
+
+// ── MESSAGE CAP BLOCK on the contact card (kanban t_3381e438) ────────────────────────────────
+// Read-only: the counts this person's automated messages have used (across channels), the four
+// cap numbers, and the Held by message cap / Dropped / Skipped notes written on their timeline.
+async function ctMessageCapHtml(id) {
+  let d;
+  try { d = await API.get('/v1/message-cap/contact/' + encodeURIComponent(id)); }
+  catch (e) { return ''; }
+  if (!d || !d.caps || !d.usage) return '';
+  const c = d.caps, u = d.usage;
+  const notes = Array.isArray(d.notes) ? d.notes : [];
+  let h = '<div style="margin-top:16px;border-top:1px solid rgba(128,128,128,.25);padding-top:12px">' +
+    '<h4 style="margin:0 0 6px">Message cap</h4>' +
+    '<p style="margin:0;color:var(--text-secondary)">Last 24 hours: ' + u.last_24h + ' of ' + c.daily_max +
+    ' messages (' + u.sms_24h + ' of ' + c.sms_daily_max + ' text' + (c.sms_daily_max === 1 ? '' : 's') + ') ' +
+    '\u00b7 Last 7 days: ' + u.last_7d + ' of ' + c.weekly_max + ' messages (' + u.sms_7d + ' of ' +
+    c.sms_weekly_max + ' text' + (c.sms_weekly_max === 1 ? '' : 's') + '). ' +
+    'Service messages and messages you write by hand do not count.</p>';
+  if (notes.length) {
+    h += '<div style="margin-top:6px">' + notes.slice(0, 8).map(function (n) {
+      return '<div style="font-size:12px;color:var(--text-secondary)"><strong>' + escapeHtml(n.title || '') + '</strong>' +
+        (n.detail ? ' \u2014 ' + escapeHtml(n.detail) : '') +
+        (n.created_at ? ' <span style="opacity:.75">\u00b7 ' + escapeHtml(new Date(n.created_at).toLocaleString()) + '</span>' : '') +
+        '</div>';
+    }).join('') + '</div>';
+  } else {
+    h += '<p style="margin:6px 0 0;color:var(--text-secondary)">No message from an automation has been held for this person.</p>';
   }
   h += '</div>';
   return h;

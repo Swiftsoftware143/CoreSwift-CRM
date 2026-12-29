@@ -221,6 +221,8 @@ pub async fn create_rule(
             .unwrap_or_else(|| preset.sending_hours.clone()),
     );
     let counts_toward_cap = r.counts_toward_cap.unwrap_or(preset.counts_toward_cap);
+    let priority = crate::message_cap::service::parse_priority(r.priority.as_deref())
+        .map_err(AppError::Validation)?;
     let stop_rules = crate::security::free_text::strip_nul_json(
         &r.stop_rules
             .clone()
@@ -246,8 +248,8 @@ pub async fn create_rule(
         "INSERT INTO automation_rules
             (id, tenant_id, name, description, trigger_type, trigger_config, action_type, action_config,
              is_active, automation_type, automation_group, counts_toward_cap, sending_hours,
-             preset_snapshot, stop_rules)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,true),$10,$11,$12,$13,$14,$15)
+             preset_snapshot, stop_rules, priority)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9,true),$10,$11,$12,$13,$14,$15,$16)
          RETURNING ",
         rule_columns!()
     ))
@@ -266,6 +268,7 @@ pub async fn create_rule(
     .bind(&sending_hours)
     .bind(&snapshot)
     .bind(&stop_rules)
+    .bind(&priority)
     .fetch_one(&s.db)
     .await?;
     let cancelled = if rule.is_active {
@@ -404,10 +407,16 @@ pub async fn update_rule(
             None
         }
     };
+    let priority_update: Option<String> = match r.priority.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            crate::message_cap::service::parse_priority(Some(raw)).map_err(AppError::Validation)?,
+        ),
+    };
     let mut tx = s.db.begin().await?;
-    let rule = sqlx::query_as::<_,AutomationRule>(concat!("UPDATE automation_rules SET name=COALESCE($1,name), description=COALESCE($2,description), trigger_type=COALESCE($3,trigger_type), trigger_config=COALESCE($4,trigger_config), action_type=COALESCE($5,action_type), action_config=COALESCE($6,action_config), is_active=COALESCE($7,is_active), automation_type=COALESCE($10,automation_type), automation_group=COALESCE($11,automation_group), counts_toward_cap=COALESCE($12,counts_toward_cap), sending_hours=COALESCE($13,sending_hours), stop_rules=COALESCE($14,stop_rules), updated_at=NOW() WHERE id=$8 AND tenant_id=$9 RETURNING ", rule_columns!()))
+    let rule = sqlx::query_as::<_,AutomationRule>(concat!("UPDATE automation_rules SET name=COALESCE($1,name), description=COALESCE($2,description), trigger_type=COALESCE($3,trigger_type), trigger_config=COALESCE($4,trigger_config), action_type=COALESCE($5,action_type), action_config=COALESCE($6,action_config), is_active=COALESCE($7,is_active), automation_type=COALESCE($10,automation_type), automation_group=COALESCE($11,automation_group), counts_toward_cap=COALESCE($12,counts_toward_cap), sending_hours=COALESCE($13,sending_hours), stop_rules=COALESCE($14,stop_rules), priority=COALESCE($15,priority), updated_at=NOW() WHERE id=$8 AND tenant_id=$9 RETURNING ", rule_columns!()))
         .bind(&name).bind(&description).bind(&r.trigger_type).bind(&trigger_config).bind(&r.action_type).bind(&action_config).bind(r.is_active).bind(id).bind(t)
-        .bind(&automation_type_for_update).bind(&automation_group).bind(r.counts_toward_cap).bind(&r.sending_hours).bind(&r.stop_rules)
+        .bind(&automation_type_for_update).bind(&automation_group).bind(r.counts_toward_cap).bind(&r.sending_hours).bind(&r.stop_rules).bind(&priority_update)
         .fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound(format!("Rule {id} not found")))?;
     // S7: the rule as it will now STAND must pass the outbound guard — an edit can otherwise
     // repoint a stored Webhook action at a loopback/metadata address. The transaction is dropped

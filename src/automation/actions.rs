@@ -10,6 +10,29 @@ pub async fn execute_action(
     entity_type: &str,
     entity_id: Uuid,
 ) -> Result<(), AppError> {
+    execute_action_inner(db, rule, tenant_id, entity_type, entity_id, false).await
+}
+
+/// The message-cap release path (kanban t_3381e438): the room was already reserved when the held
+/// message was released, so the send must not count it a second time.
+pub async fn execute_action_reserved(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+) -> Result<(), AppError> {
+    execute_action_inner(db, rule, tenant_id, entity_type, entity_id, true).await
+}
+
+async fn execute_action_inner(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+    cap_reserved: bool,
+) -> Result<(), AppError> {
     match rule.action_type.as_str() {
         "AddTag" => exec_add_tag(db, rule, tenant_id, entity_type, entity_id).await,
         "RemoveTag" => exec_remove_tag(db, rule, entity_type, entity_id).await,
@@ -20,8 +43,12 @@ pub async fn execute_action(
         "RemoveFromList" => exec_remove_from_list(db, rule, entity_id).await,
         "Webhook" => exec_webhook(db, rule, tenant_id, entity_type, entity_id).await,
         "NotifyUser" => exec_notify(db, rule, tenant_id).await,
-        "send_email" => exec_send_email(db, rule, tenant_id, entity_type, entity_id).await,
-        "send_sms" => exec_send_sms(db, rule, tenant_id, entity_type, entity_id).await,
+        "send_email" => {
+            exec_send_email(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
+        }
+        "send_sms" => {
+            exec_send_sms(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
+        }
         "scoring.update" => exec_scoring_update(db, rule, tenant_id, entity_id).await,
         // 1. LINK-TAGGING ENGINE (kanban t_30de16b1): a rule can enter or stop ANOTHER automation
         // for the same contact. The re-entry ledger in engine::start_automation prevents a
@@ -521,6 +548,7 @@ async fn exec_send_email(
     tenant_id: Uuid,
     entity_type: &str,
     entity_id: Uuid,
+    cap_reserved: bool,
 ) -> Result<(), AppError> {
     let template_id = rule
         .action_config
@@ -726,6 +754,19 @@ async fn exec_send_email(
         );
     }
 
+    // ── THE MESSAGE CAP (kanban t_3381e438) ────────────────────────────────────────────────────
+    // Counted per contact across all channels: 2 in 24 hours, 5 in 7 days. A Service message
+    // (counts_toward_cap = false) never counts and is never held; a message that was released from
+    // the waiting list already holds its reserved slot (cap_reserved). Over the cap = HELD, with
+    // the "Held by message cap" note on the contact's timeline — nothing is sent now.
+    if !cap_reserved && entity_type == "contact" {
+        if !crate::message_cap::service::admit_for_rule(db, rule, tenant_id, entity_id, "email")
+            .await?
+        {
+            return Ok(());
+        }
+    }
+
     // Insert into outbound_messages for delivery — marked as the AUTOMATION lane so it leaves from
     // the account's `mg.<domain>` subdomain, never the main domain a human's replies arrive on
     // (kanban t_044d5d62).
@@ -804,6 +845,7 @@ async fn exec_send_sms(
     tenant_id: Uuid,
     entity_type: &str,
     entity_id: Uuid,
+    cap_reserved: bool,
 ) -> Result<(), AppError> {
     let template_id = rule
         .action_config
@@ -965,6 +1007,16 @@ async fn exec_send_sms(
                 body_text.push_str("\n\n");
             }
             body_text.push_str(line);
+        }
+    }
+
+    // ── THE MESSAGE CAP (kanban t_3381e438): texts count inside the 2/5 total AND against the
+    // smaller text sub-cap (1 marketing text a day, 3 in 7 days). Service texts never count.
+    if !cap_reserved && entity_type == "contact" {
+        if !crate::message_cap::service::admit_for_rule(db, rule, tenant_id, entity_id, "sms")
+            .await?
+        {
+            return Ok(());
         }
     }
 

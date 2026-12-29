@@ -708,6 +708,38 @@ pub async fn contact_timeline(
             "created_at": created_at,
         }));
     }
+    // THE MESSAGE CAP NOTES (kanban t_3381e438): "Held by message cap" (and Dropped / Skipped) are
+    // written on this contact's timeline as events; they belong in the same list as messages and
+    // calls — `kind: "note"` is what tells them apart.
+    let cap_notes = sqlx::query_as::<
+        _,
+        (
+            Uuid,
+            String,
+            String,
+            Option<String>,
+            chrono::DateTime<chrono::Utc>,
+        ),
+    >(
+        "SELECT id, title, event_type, payload->>'reason', created_at FROM events \
+          WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id = $2 \
+            AND event_type IN ('message_cap_held', 'message_cap_dropped', 'message_cap_skipped') \
+          ORDER BY created_at DESC LIMIT 50",
+    )
+    .bind(tid)
+    .bind(contact_id)
+    .fetch_all(&s.db)
+    .await?;
+    for (id, title, event_type, detail, created_at) in cap_notes {
+        items.push(json!({
+            "id": id,
+            "kind": "note",
+            "title": title,
+            "event_type": event_type,
+            "detail": detail,
+            "created_at": created_at,
+        }));
+    }
     items.sort_by(|a, b| {
         let at = |v: &serde_json::Value| {
             v.get("created_at")

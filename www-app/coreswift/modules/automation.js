@@ -206,6 +206,11 @@ function showAddRuleModal(){
       '<small style="color:var(--text-secondary)">0 = act as soon as the rule fires. A wait is queued, never sent early.</small></div>' +
     '<div class="form-group"><label><input type="checkbox" id="ruleNoReply" style="width:auto"> Only if they have NOT replied</label>' +
       '<small style="color:var(--text-secondary)">Checked: when the wait ends, the step is skipped for any contact who has replied or emailed since the trigger.</small></div>' +
+    // MESSAGE CAP PRIORITY (kanban t_3381e438): if several messages WAIT for room for the same person,
+    // the High ones go first, then Normal, then Low — oldest first inside each.
+    '<div class="form-group"><label>Priority when messages are waiting</label>' +
+      '<select id="newRulePriority"><option value="high">High</option><option value="normal" selected>Normal</option><option value="low">Low</option></select>' +
+      '<small style="color:var(--text-secondary)">When the message cap holds several messages for the same person: High goes first, then Normal, then Low, and the oldest first inside each.</small></div>' +
     '<p style="color:var(--text-secondary);font-size:13px;margin:0">Draft rules never run. A rule only acts on what happens after you switch it on — nothing is sent for events from before that. An email step sends only when this workspace&#39;s own sending is set up; if it is not, the notice at the top of this page says what to fix.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-ghost" id="newRuleDraft" onclick="createAutomationRule(true)">Save as draft</button>' +
@@ -353,7 +358,8 @@ async function createAutomationRule(saveAsDraft){
   try {
     const body = {
       name: name, trigger_type: trigger_type, trigger_config: trigger_config,
-      action_type: action_type, action_config: action_config, is_active: !saveAsDraft
+      action_type: action_type, action_config: action_config, is_active: !saveAsDraft,
+      priority: ((document.getElementById('newRulePriority') || {}).value || 'normal')
     };
     if (pp) {
       body.automation_type = pp.automation_type;
@@ -400,6 +406,16 @@ async function toggleAutomationRule(id, currentlyActive){
     if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['rules']) TAB_LOADERS['rules']();
   } catch (e) { toast('Could not change the rule: ' + ((e && e.message) || e), 'error'); }
 }
+function setRulePriority(id, val){
+  if (!['high','normal','low'].includes(val)) return;
+  API.patch('/automation/rules/' + id, { priority: val }).then(function () {
+    toast('Priority saved — when the message cap holds several messages for one person, ' +
+      (val === 'high' ? 'this one goes before Normal and Low' : (val === 'low' ? 'this one goes after High and Normal' : 'this one goes after High and before Low')) + '.', 'success');
+    if (typeof TAB_LOADERS !== 'undefined' && TAB_LOADERS['rules']) TAB_LOADERS['rules']();
+  }).catch(function (e) {
+    toast('Could not save the priority: ' + ((e && e.message) || e), 'error');
+  });
+}
 function ruleNameOf(kind, id) {
   const row = (RULE_PICKERS[kind] || []).find(x => x.id === id);
   return row ? (row.name || row.subject || id) : id;
@@ -442,10 +458,16 @@ async function loadRulesTab(){
       const ac = r.action_config || {};
       if (ac.template_id) bits.push('template: ' + ruleNameOf('templates', ac.template_id));
       if (ac.signature_id) bits.push('signature: ' + ruleNameOf('signatures', ac.signature_id));
+      // MESSAGE CAP PRIORITY (kanban t_3381e438): High / Normal / Low, editable on the row.
+      const prio = ['high', 'normal', 'low'].includes(r.priority) ? r.priority : 'normal';
+      const prioSel = '<select title="Priority when the message cap holds several messages for one person" onchange="setRulePriority(\'' + escapeHtmlAttr(r.id) + '\', this.value)" style="width:auto;padding:2px 6px;font-size:12px">' +
+        '<option value="high"' + (prio === 'high' ? ' selected' : '') + '>High priority</option>' +
+        '<option value="normal"' + (prio === 'normal' ? ' selected' : '') + '>Normal priority</option>' +
+        '<option value="low"' + (prio === 'low' ? ' selected' : '') + '>Low priority</option></select>';
       return '<div class="config-item"><div class="config-info"><div class="config-label">'+escapeHtml(r.name||'\u2014')+
         ' <span style="font-size:11px;padding:1px 8px;border-radius:10px;background:'+(active?'var(--bg-secondary)':'var(--bg-secondary)')+';color:'+(active?'var(--text-primary)':'var(--text-secondary)')+';border:1px solid var(--border)">'+(active?'Active':'Draft')+'</span></div>'+
         '<div class="config-desc">'+escapeHtml(String(r.trigger_type||''))+' \u2192 '+escapeHtml(String(r.action_type||''))+(bits.length?' \u00b7 '+escapeHtml(bits.join(' \u00b7 ')):'')+'</div></div>'+
-        '<div class="config-actions"><button class="btn btn-ghost btn-sm" onclick="toggleAutomationRule(\''+escapeHtmlAttr(r.id)+'\','+(active?'true':'false')+')">'+(active?'Pause':'Resume')+'</button></div></div>';
+        '<div class="config-actions">'+prioSel+' <button class="btn btn-ghost btn-sm" onclick="toggleAutomationRule(\''+escapeHtmlAttr(r.id)+'\','+(active?'true':'false')+')">'+(active?'Pause':'Resume')+'</button></div></div>';
     });
     el.innerHTML=rows.length?('<div class="config-list">'+rows.join('')+'</div>'):'<p style="color:var(--text-secondary)">No rules yet. Use &ldquo;+ New Rule&rdquo;.</p>';
   } catch(e){

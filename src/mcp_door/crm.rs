@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 16] = [
+pub const OBJECT_READ_NAMES: [&str; 18] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -62,10 +62,13 @@ pub const OBJECT_READ_NAMES: [&str; 16] = [
     // Money left on the table (kanban t_8b1f5c98): the four groups — unpaid invoices, open quotes,
     // stalled deals, quiet leads.
     "coreswift_money_left_report",
+    // Message cap (kanban t_3381e438): the account's four cap numbers and the waiting list.
+    "coreswift_message_cap_settings",
+    "coreswift_message_cap_held",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 24] = [
+pub const OBJECT_WRITE_NAMES: [&str; 26] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -102,6 +105,10 @@ pub const OBJECT_WRITE_NAMES: [&str; 24] = [
     // Money left on the table (kanban t_8b1f5c98): ONE follow-up draft per person per group, into
     // the Approvals queue — nothing is sent.
     "coreswift_money_left_follow_up",
+    // Message cap (kanban t_3381e438): save the four cap numbers; report a marketing text another
+    // fleet app sent so it counts here.
+    "coreswift_update_message_cap_settings",
+    "coreswift_report_marketing_text",
 ];
 
 macro_rules! add_tool {
@@ -181,6 +188,26 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         state,
         money_left_follow_up_spec(),
         money_left_follow_up
+    );
+    // Message cap (kanban t_3381e438).
+    let reg = add_tool!(
+        reg,
+        state,
+        message_cap_settings_spec(),
+        message_cap_settings
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        update_message_cap_settings_spec(),
+        update_message_cap_settings
+    );
+    let reg = add_tool!(reg, state, message_cap_held_spec(), message_cap_held);
+    let reg = add_tool!(
+        reg,
+        state,
+        report_marketing_text_spec(),
+        report_marketing_text
     );
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
@@ -1849,4 +1876,150 @@ async fn money_left_follow_up(st: &AppState, ctx: &Ctx, args: &Value) -> Result<
         Value::Object(obj),
     )
     .await
+}
+
+// ── MESSAGE CAP (kanban t_3381e438) ──────────────────────────────────────────────────────────
+
+fn message_cap_settings_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_message_cap_settings",
+        "READ. This workspace's message cap: how many automated messages one contact may receive in \
+         any 24 hours and in any 7 days (default 2 and 5), and the smaller text sub-cap inside that \
+         total (default 1 marketing text a day and 3 a week). Service messages (appointment \
+         reminders, receipts, renewal notices) and messages a person writes by hand never count.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn message_cap_settings(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/message-cap/settings").await
+}
+
+fn update_message_cap_settings_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_message_cap_settings",
+        "WRITE. Save this workspace's message cap: daily_max (messages per contact in 24 hours), \
+         weekly_max (per contact in 7 days), sms_daily_max (marketing texts per contact in 24 \
+         hours) and sms_weekly_max (marketing texts per contact in 7 days). Texts count inside the \
+         overall total, so a text cap cannot be higher than the overall cap. Saves numbers only — \
+         nothing is sent.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "daily_max": { "type": "integer", "minimum": 0 },
+            "weekly_max": { "type": "integer", "minimum": 0 },
+            "sms_daily_max": { "type": "integer", "minimum": 0 },
+            "sms_weekly_max": { "type": "integer", "minimum": 0 }
+        },
+        "required": ["daily_max", "weekly_max", "sms_daily_max", "sms_weekly_max"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_message_cap_settings(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let mut obj = serde_json::Map::new();
+    for key in ["daily_max", "weekly_max", "sms_daily_max", "sms_weekly_max"] {
+        let v = args
+            .get(key)
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| ToolError::Invalid(format!("{key} must be a whole number")))?;
+        obj.insert(key.to_string(), json!(v));
+    }
+    forward(
+        st,
+        ctx,
+        "PUT",
+        "v1/message-cap/settings",
+        Value::Object(obj),
+    )
+    .await
+}
+
+fn message_cap_held_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_message_cap_held",
+        "READ. The messages the message cap is holding for this workspace (or one status of them): \
+         who they were for, channel, automation, priority, why they are waiting and when the 7-day \
+         wait runs out. A held message is sent when there is room (High priority first, then oldest \
+         first), dropped when the contact replies or opts out, and skipped after 7 days.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": {
+                "type": "string",
+                "enum": ["held", "sent", "skipped", "dropped", "failed"],
+                "description": "Optional filter. Absent = every status."
+            },
+            "contact_id": { "type": "string", "description": "Optional: one contact's held messages." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn message_cap_held(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut query: Vec<String> = Vec::new();
+    if let Some(status) = args.get("status").and_then(|v| v.as_str()) {
+        query.push(format!("status={status}"));
+    }
+    if let Some(contact_id) = args.get("contact_id").and_then(|v| v.as_str()) {
+        query.push(format!("contact_id={contact_id}"));
+    }
+    let path = if query.is_empty() {
+        "v1/message-cap/held".to_string()
+    } else {
+        format!("v1/message-cap/held?{}", query.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn report_marketing_text_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_report_marketing_text",
+        "WRITE. Report a marketing text (or email) that ANOTHER app of this fleet sent to a contact \
+         of this workspace, so it counts toward the person's message cap here. Name the contact by \
+         contact_id, email or phone. Recorded only — nothing is sent.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string" },
+            "email": { "type": "string" },
+            "phone": { "type": "string" },
+            "channel": { "type": "string", "enum": ["sms", "email"] },
+            "source": { "type": "string", "description": "Which app sent it (default missedcallrespondr)." },
+            "sent_at": { "type": "string", "description": "RFC 3339 date-time; absent = now." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn report_marketing_text(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut obj = serde_json::Map::new();
+    for key in [
+        "contact_id",
+        "email",
+        "phone",
+        "channel",
+        "source",
+        "sent_at",
+    ] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            obj.insert(key.to_string(), json!(v));
+        }
+    }
+    forward(st, ctx, "POST", "v1/message-cap/report", Value::Object(obj)).await
 }

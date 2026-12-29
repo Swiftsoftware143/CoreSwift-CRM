@@ -16,7 +16,7 @@ macro_rules! rule_columns {
         "id, tenant_id, name, description, trigger_type, trigger_config, \
          action_type, action_config, COALESCE(is_active, true) AS is_active, \
          automation_type, automation_group, COALESCE(counts_toward_cap, true) AS counts_toward_cap, \
-         sending_hours, preset_snapshot, stop_rules, \
+         sending_hours, preset_snapshot, stop_rules, COALESCE(priority, 'normal') AS priority, \
          created_at, updated_at"
     };
 }
@@ -41,6 +41,8 @@ pub struct AutomationRule {
     pub sending_hours: Option<serde_json::Value>,
     pub preset_snapshot: Option<serde_json::Value>,
     pub stop_rules: Option<serde_json::Value>,
+    /// High, Normal or Low (kanban t_3381e438) — the order waiting messages leave the cap in.
+    pub priority: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -60,6 +62,8 @@ pub struct CreateRuleRequest {
     pub sending_hours: Option<serde_json::Value>,
     pub counts_toward_cap: Option<bool>,
     pub stop_rules: Option<serde_json::Value>,
+    /// High, Normal or Low (kanban t_3381e438). Absent = Normal.
+    pub priority: Option<String>,
     /// Drafts (kanban t_990c386e). `None` (the field omitted) keeps the historical behaviour — the
     /// column defaults to `true`, so an old caller still creates an ACTIVE rule. `Some(false)` is
     /// the console's "Save as draft": the rule exists, lists, edits and deletes, and the engine's
@@ -83,6 +87,8 @@ pub struct UpdateRuleRequest {
     pub counts_toward_cap: Option<bool>,
     pub sending_hours: Option<serde_json::Value>,
     pub stop_rules: Option<serde_json::Value>,
+    /// High, Normal or Low (kanban t_3381e438). Absent = leave as is.
+    pub priority: Option<String>,
     /// Turning a renewal reminder off needs this confirmation (some locations require it).
     pub confirm_renewal_off: Option<bool>,
 }

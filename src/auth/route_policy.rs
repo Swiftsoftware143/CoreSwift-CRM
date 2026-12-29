@@ -687,6 +687,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // no prices; the upload arm accepts only pictures, PDF and text, sniffed by their bytes.
     "/api/public/booking/ad/:token",
     "/api/public/booking/ad/:token/upload",
+    // CARD 19 — the sponsor approves the design our team made on their own private page, and a
+    // mail provider hands us a sponsor's reply on the calendar's own inbound key (the key in the
+    // path IS the credential: one calendar only, unguessable, and it only ever writes that
+    // calendar's booking).
+    "/api/public/booking/ad/:token/decision",
+    "/api/public/booking/ad-reply/:key",
     "/inbound/v3/:key_prefix/:event_type",
     // The opt-out itself (2026-11-19). Anonymous BY NECESSITY and the token in the path is the whole
     // credential: the person clicking it has no session, and the mailbox provider's one-click arm
@@ -996,6 +1002,13 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // refused it by `refused_for_role`). The SAME handlers the console's screen calls.
     "/api/v1/money-left/report",
     "/api/v1/money-left/follow-up",
+    // MESSAGE CAP (kanban t_3381e438): the account's four cap numbers (read + save), the waiting
+    // list, one contact's usage, and the report door MissedCall Respondr posts its marketing texts
+    // to. A read_only key reads the three GETs and is refused the PUT and the POST report.
+    "/api/v1/message-cap/settings",
+    "/api/v1/message-cap/held",
+    "/api/v1/message-cap/report",
+    "/api/v1/message-cap/contact/:id",
     // THE TEMPLATE LIBRARY, PLAYBOOK STORE AND EVENT INBOX (kanban t_cf475ea4). Same shape as the
     // tag surface above: one credential layer in `api_v1::key_or_session`, and the SAME handlers the
     // console calls. A key for workspace A cannot name workspace B's rows — no route takes a
@@ -1106,6 +1119,11 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     // MONEY LEFT ON THE TABLE (kanban t_8b1f5c98): the report is a read; the follow-up POST on the
     // same prefix is refused a read_only key.
     ("GET", "/api/v1/money-left/report"),
+    // MESSAGE CAP (kanban t_3381e438): the settings, the waiting list and one contact's usage are
+    // reads; the PUT settings and the POST report on the same prefix are refused a read_only key.
+    ("GET", "/api/v1/message-cap/settings"),
+    ("GET", "/api/v1/message-cap/held"),
+    ("GET", "/api/v1/message-cap/contact/:id"),
     // The library/store/inbox reads a read_only key may make (kanban t_cf475ea4).
     ("GET", "/api/v1/templates"),
     ("GET", "/api/v1/templates/capacity"),
@@ -1629,6 +1647,18 @@ mod tests {
         Nest {
             prefix: "/api/v1/money-left",
             src: include_str!("../money_left/mod.rs"),
+            func: "routes",
+        },
+        // MESSAGE CAP (kanban t_3381e438): the console mount (session) and the issued-key `/api/v1`
+        // nest — ONE handler set, two rows.
+        Nest {
+            prefix: "/api/message-cap",
+            src: include_str!("../message_cap/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/message-cap",
+            src: include_str!("../message_cap/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -2881,17 +2911,26 @@ mod tests {
     /// from the router: 889 mounted `.route(..)` calls / 864 on `/api**` (889 = 864 + 25 root-level).
     /// The three between 884 and this card's 887 came from card 19 (booking ad upload + the internal
     /// list door) — the walk reports what the router mounts, and THIS number is the one pinned.
+    /// +4 mounts (2026-12-29, kanban t_3381e438 — message cap): settings, held, report and per-contact
+    /// usage in `message_cap::routes` (shared by the console mount and the issued-key `/api/v1` nest),
+    /// so the census counts `.route(..)` CALLS, not resolved paths. Re-measured from the router:
+    /// 893 mounted `.route(..)` calls / 868 on `/api**` (893 = 868 + 25 root-level).
+    /// +2 mounts (2026-12-29, kanban t_1064fdee — card 19: the ad after the instructions): the
+    /// sponsor's approval on their private page (`POST /api/public/booking/ad/:token/decision`) and
+    /// the calendar's inbound reply door (`POST /api/public/booking/ad-reply/:key`), both in
+    /// `booking::public_router`. Re-measured from the router: 895 mounted `.route(..)` calls / 870 on
+    /// `/api**` (895 = 870 + 25 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            889,
+            895,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 864,
+            api, 870,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 23 root-level mounts are the served surfaces plus the inbound receivers plus

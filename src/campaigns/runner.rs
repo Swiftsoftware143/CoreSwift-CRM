@@ -575,6 +575,70 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             )
         };
 
+        // ── THE MESSAGE CAP (kanban t_3381e438): a campaign counts per contact across channels, the
+        // same 2-in-24-hours / 5-in-7-days cap and the same text sub-cap every counted automation
+        // meets. Over the cap = the step WAITS: one held row per step (with the "Held by message
+        // cap" note on the contact's timeline), the enrolment parked, and the release pass clears it
+        // to send when there is room. After 7 days the release pass skips the step and moves on.
+        let cap_channel = if is_sms { "sms" } else { "email" };
+        if let Some(held) =
+            crate::message_cap::service::campaign_hold_for(db, d.enrolment_id, step_order).await
+        {
+            if held.released_at.is_none() {
+                crate::message_cap::service::park_held_enrolment(db, d.enrolment_id).await;
+                continue;
+            }
+        }
+        let cap_req = crate::message_cap::service::AdmitRequest {
+            tenant_id: d.tenant_id,
+            contact_id: d.entity_id,
+            channel: cap_channel.to_string(),
+            source: "campaign".to_string(),
+            rule_id: None,
+            campaign_id: Some(d.campaign_id),
+            priority: "normal".to_string(),
+            detail: serde_json::json!({
+                "campaign_name": d.campaign_name,
+                "campaign_id": d.campaign_id,
+                "step_order": step_order,
+                "channel": cap_channel,
+            }),
+        };
+        match crate::message_cap::service::admit(db, &cap_req).await {
+            Ok(crate::message_cap::service::Admit::Admitted(_)) => {
+                crate::message_cap::service::mark_campaign_hold_sent(
+                    db,
+                    d.enrolment_id,
+                    step_order,
+                )
+                .await;
+            }
+            Ok(crate::message_cap::service::Admit::Held { reason }) => {
+                crate::message_cap::service::hold_campaign_step(
+                    db,
+                    d.tenant_id,
+                    d.entity_id,
+                    d.campaign_id,
+                    &d.campaign_name,
+                    d.enrolment_id,
+                    step_order,
+                    cap_channel,
+                    &reason,
+                )
+                .await;
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    campaign = %d.campaign_name,
+                    enrolment = %d.enrolment_id,
+                    error = %e,
+                    "message cap: campaign step could not be counted — not sent this tick"
+                );
+                continue;
+            }
+        }
+
         // ── RULE 4: the account's own automation lane, or a recorded refusal.
         // THE CAMPAIGN'S OWN SENDER DECIDES THE BASE when it named one (kanban t_198daf74): the lane
         // is `mg.<the domain of its From address>`, exactly as it is `mg.<main domain>` when the
