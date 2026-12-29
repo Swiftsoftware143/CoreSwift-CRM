@@ -559,24 +559,57 @@ pub async fn send_plain_email(
     queue_rendered(db, tenant_id, to, &rendered).await
 }
 
+/// Queue a plain-text email and hand back the outbound row id, so the caller can later match a
+/// REPLY by thread (outbound_messages.message_id carries the provider's Message-Id once it is sent).
+/// Card 19: the ad instructions are queued through here and the order keeps this id.
+pub async fn send_plain_email_tracked(
+    db: &PgPool,
+    tenant_id: Uuid,
+    to: &str,
+    subject: &str,
+    text: &str,
+) -> Result<Uuid, String> {
+    let rendered = RenderedEmail {
+        subject: subject.to_string(),
+        text: text.to_string(),
+        html: String::new(),
+        is_html: false,
+        branded: false,
+        own_logo: false,
+    };
+    queue_rendered_tracked(db, tenant_id, to, &rendered).await
+}
+
 async fn queue_rendered(
     db: &PgPool,
     tenant_id: Uuid,
     to: &str,
     rendered: &RenderedEmail,
 ) -> Result<(), String> {
+    queue_rendered_tracked(db, tenant_id, to, rendered)
+        .await
+        .map(|_| ())
+}
+
+async fn queue_rendered_tracked(
+    db: &PgPool,
+    tenant_id: Uuid,
+    to: &str,
+    rendered: &RenderedEmail,
+) -> Result<Uuid, String> {
     // Build the body: use html if available and is_html, otherwise text
     let body = if rendered.is_html && !rendered.html.is_empty() {
         rendered.html.as_str()
     } else {
         rendered.text.as_str()
     };
+    let id = Uuid::new_v4();
 
     sqlx::query(
         r#"INSERT INTO outbound_messages (id, tenant_id, channel, to_address, subject, body, is_html, status)
            VALUES ($1, $2, 'email', $3, $4, $5, $6, 'queued')"#,
     )
-    .bind(Uuid::new_v4())
+    .bind(id)
     .bind(tenant_id)
     .bind(to)
     .bind(&rendered.subject)
@@ -587,7 +620,7 @@ async fn queue_rendered(
     .await
     .map_err(|e| format!("Failed to queue email: {}", e))?;
 
-    Ok(())
+    Ok(id)
 }
 
 /// Get a default subject for a template type

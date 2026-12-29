@@ -198,6 +198,7 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     // Card 19: the calendar's owner-set rules ride the same door as the branding pair.
     let registry = register_rules_tools(registry, state);
     let registry = register_slot_tools(registry, state);
+    let registry = register_ad_tools(registry, state);
     let registry = crate::communications::mcp::register(registry, state);
     // The MAIL ASSISTANT as named tools (David 2026-12-13): ask across the whole mailbox or the
     // ticket queue, who is waiting for a reply, and one instruction turned into a plan that runs
@@ -1335,6 +1336,201 @@ fn register_slot_tools(mut reg: Registry, state: &AppState) -> Registry {
         });
     }
     reg
+}
+
+// ── CARD 19 — THE AD AFTER THE INSTRUCTIONS: sorting tray, review, deadline choice ─────────────
+// An agent sees and does exactly what the console's Slot board can: read the unsorted replies and
+// the inbound address, approve / send back / publish an ad, sort a reply onto a booking, and pick
+// what happens when no ad arrives. Same functions the HTTP routes call, so the two doors agree.
+
+pub const AD_TOOL_NAMES: [&str; 4] = [
+    "coreswift_booking_ad_tray",
+    "coreswift_booking_ad_review",
+    "coreswift_booking_ad_sort",
+    "coreswift_booking_ad_deadline",
+];
+
+fn ad_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "coreswift_booking_ad_tray".to_string(),
+            description: "READ. A calendar's ad queue after the instructions went out: the emails \
+                          that matched no booking (Needs sorting — from, subject, files), the \
+                          inbound reply address, and every booking with its ad status (Waiting \
+                          for ad, Received, Being designed, Waiting for sponsor approval, Sponsor \
+                          approved, Approved, Published). Scoped to your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::read("List a calendar's ad queue".to_string()),
+            min_role: Role::ReadOnly,
+        },
+        ToolSpec {
+            name: "coreswift_booking_ad_review".to_string(),
+            description: "WRITE. Move one booking's ad along: action=being_designed (our team is \
+                          making it), send_to_sponsor (email the sponsor to approve the design), \
+                          approve (we approve the ad before it runs — refused while the sponsor \
+                          still has to approve a design we made), decline (with a note that is \
+                          emailed to the sponsor), published (the ad ran). Scoped to your account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "string", "description": "The booking order id."},
+                    "action": {"type": "string", "enum": ["being_designed", "send_to_sponsor", "approve", "decline", "published"]},
+                    "note": {"type": "string", "description": "Optional note for the sponsor (decline) or the record."}
+                },
+                "required": ["order_id", "action"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write("Approve, send back or publish an ad".to_string()),
+            min_role: Role::Workspace,
+        },
+        ToolSpec {
+            name: "coreswift_booking_ad_sort".to_string(),
+            description:
+                "WRITE. Put an unsorted reply (Needs sorting) onto the booking it belongs \
+                          to with order_id — its files land on that booking and the ad becomes \
+                          Received — or dismiss it (dismiss=true) when it is not a sponsor's ad. \
+                          Never guesses: you name the booking."
+                    .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "reply_id": {"type": "string", "description": "The reply id from coreswift_booking_ad_tray."},
+                    "order_id": {"type": "string", "description": "The booking to attach it to."},
+                    "dismiss": {"type": "boolean", "description": "Throw the reply away instead."}
+                },
+                "required": ["reply_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write("Sort an unsorted ad reply".to_string()),
+            min_role: Role::Workspace,
+        },
+        ToolSpec {
+            name: "coreswift_booking_ad_deadline".to_string(),
+            description:
+                "WRITE. No ad arrived by the deadline: choose what happens to that booking \
+                          — choice=basic_details (run it on the business name, web link and their \
+                          words), next_date (move it to the next open date and restart the ad \
+                          clock), or refund (record the refund request; pass release_spot=true to \
+                          open the placement again). Scoped to your account."
+                    .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "string", "description": "The booking order id."},
+                    "choice": {"type": "string", "enum": ["basic_details", "next_date", "refund"]},
+                    "release_spot": {"type": "boolean", "description": "For refund: open the placement again."}
+                },
+                "required": ["order_id", "choice"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write(
+                "Decide a booking with no ad by the deadline".to_string(),
+            ),
+            min_role: Role::Workspace,
+        },
+    ]
+}
+
+fn register_ad_tools(mut reg: Registry, state: &AppState) -> Registry {
+    for spec in ad_specs() {
+        let name = spec.name.clone();
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            let name = name.clone();
+            Box::pin(async move {
+                match name.as_str() {
+                    "coreswift_booking_ad_tray" => ad_tool_tray(&st, &ctx, args).await,
+                    "coreswift_booking_ad_review" => ad_tool_review(&st, &ctx, args).await,
+                    "coreswift_booking_ad_sort" => ad_tool_sort(&st, &ctx, args).await,
+                    "coreswift_booking_ad_deadline" => ad_tool_deadline(&st, &ctx, args).await,
+                    other => Err(ToolError::Internal(format!(
+                        "ad tool {other} has no handler"
+                    ))),
+                }
+            })
+        });
+    }
+    reg
+}
+
+async fn ad_tool_tray(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let calendar_id = uuid_arg(&args, "calendar_id")?;
+    crate::booking::ad_flow::tray(&state.db, tenant, calendar_id)
+        .await
+        .map_err(booking_err_to_tool)
+}
+
+async fn ad_tool_review(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let order_id = uuid_arg(&args, "order_id")?;
+    let action = str_arg(&args, "action")?;
+    let note = args.get("note").and_then(|v| v.as_str()).unwrap_or("");
+    crate::booking::ad_flow::ad_action(
+        &state.db,
+        tenant,
+        order_id,
+        action,
+        note,
+        &ctx.caller.subject,
+    )
+    .await
+    .map_err(booking_err_to_tool)
+}
+
+async fn ad_tool_sort(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let reply_id = uuid_arg(&args, "reply_id")?;
+    if args.get("dismiss").and_then(|v| v.as_bool()) == Some(true) {
+        return crate::booking::ad_flow::dismiss_reply(
+            &state.db,
+            tenant,
+            reply_id,
+            &ctx.caller.subject,
+        )
+        .await
+        .map_err(booking_err_to_tool);
+    }
+    let order_id = uuid_arg(&args, "order_id")?;
+    crate::booking::ad_flow::assign_reply(
+        &state.db,
+        tenant,
+        reply_id,
+        order_id,
+        &ctx.caller.subject,
+    )
+    .await
+    .map_err(booking_err_to_tool)
+}
+
+async fn ad_tool_deadline(state: &AppState, ctx: &Ctx, args: Value) -> Result<Value, ToolError> {
+    let tenant = tenant_of(ctx)?;
+    let order_id = uuid_arg(&args, "order_id")?;
+    let choice = str_arg(&args, "choice")?;
+    let release = args
+        .get("release_spot")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    crate::booking::ad_flow::missing_choice(
+        &state.db,
+        tenant,
+        order_id,
+        choice,
+        release,
+        &ctx.caller.subject,
+    )
+    .await
+    .map_err(booking_err_to_tool)
 }
 
 fn position_json(r: &crate::booking::models::Resource) -> Value {

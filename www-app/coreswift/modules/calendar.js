@@ -2744,7 +2744,11 @@ async function bkMirrorSync(id, btn) {
 }
 
 function bkOrdersPanel() {
-  return '<div class="card"><h3 style="margin-top:0">Orders</h3>' +
+  return '<div class="card" id="bkAdTrayCard" style="display:none"></div>' +
+    '<div class="card"><h3 style="margin-top:0">Orders</h3>' +
+    '<p class="muted" style="font-size:12px;margin:-4px 0 8px">The Ad column is where each sponsor\'s ad stands. ' +
+    'We approve every ad before it runs, and when our team designs it the sponsor approves the design first. ' +
+    'Reminders stop the moment an ad arrives.</p>' +
     '<div id="bkOrders"><div class="loading-wrap"><div class="spinner"></div> Loading orders…</div></div></div>';
 }
 
@@ -2754,8 +2758,9 @@ async function bkLoadOrders() {
   try {
     const res = await bkCall('GET', '/calendars/' + BK.current + '/orders');
     const rows = (res && res.orders) ? res.orders : (Array.isArray(res) ? res : []);
+    bkLoadAdTray();
     if (!rows.length) { el.innerHTML = '<p class="muted">No orders yet.</p>'; return; }
-    el.innerHTML = '<table class="table"><thead><tr><th>Client</th><th>CRM contact</th><th>Total</th><th>Booking</th><th>Payment</th><th>Source</th><th>Came from</th><th>When</th><th></th></tr></thead><tbody>' +
+    el.innerHTML = '<table class="table"><thead><tr><th>Client</th><th>CRM contact</th><th>Total</th><th>Booking</th><th>Payment</th><th>Ad</th><th>Source</th><th>Came from</th><th>When</th><th></th></tr></thead><tbody>' +
       rows.map(function (o) {
         const live = o.status === 'pending';
         // DID THIS ORDER MAKE A CONTACT? (David, 2026-11-26) A test booking on a reserved address is
@@ -2775,6 +2780,9 @@ async function bkLoadOrders() {
           // paid / unpaid, in plain words. Internal only: a sponsor is told "booked", never "purchased".
           '<td><span class="badge" style="' + (o.payment_status === 'paid' ? 'background:#065f46;color:#d1fae5' : o.payment_status === 'refunded' ? 'background:#7c2d12;color:#ffedd5' : '') + '">' +
             escapeHtml(o.payment_status || 'unpaid') + '</span></td>' +
+          // CARD 19 — the ad's status and its controls (approve, design, sponsor approval,
+          // what to do when nothing arrived by the deadline).
+          bkAdCell(o) +
           // WHERE IT CAME FROM (kanban t_49566d49): the booking page, a missed call, an operator, or
           // a spoke through the API. Read off the booking rows, so it cannot disagree with the data.
           '<td>' + ((o.sources && o.sources.length)
@@ -2897,6 +2905,179 @@ async function bkRemoveTestOrder(id, email) {
     await bkLoadOrders();
     bkFlash('Test order removed (' + ((r && r.bookings_removed) || 0) + ' position(s)) — recorded in the audit log.');
   } catch (e) { bkFlash(e.message, false); }
+}
+
+
+// ── CARD 19 — THE AD AFTER THE INSTRUCTIONS ─────────────────────────────────────────────────────
+// What each sponsor's ad is doing (Waiting for ad, Received, Being designed, Waiting for sponsor
+// approval, Sponsor approved, Approved, Published), both approvals, and the "Needs sorting" tray for
+// sponsor emails that matched no booking. Every control here changes real behaviour on the server;
+// the guide line is the paragraph above the orders table and the one in the tray.
+
+function bkAdCell(o) {
+  const ad = o && o.ad;
+  if (!ad || !ad.needs_ad) return '<span class="muted">—</span>';
+  const good = ad.status === 'approved' || ad.status === 'published';
+  const warn = ad.missing && ad.status === 'waiting_for_ad';
+  const badge = '<span class="badge' + (good ? ' badge-success' : '') + '"'
+    + (warn ? ' style="background:#78350f;color:#fde68a"' : '') + '>'
+    + escapeHtml(ad.label || ad.status || '') + '</span>'
+    + (ad.use_basic_details ? ' <span class="muted" style="font-size:11px">on the basic details</span>' : '');
+  const note = warn
+    ? '<div class="muted" style="font-size:11px;color:#b45309">No ad by the deadline — choose what to do</div>'
+    : '';
+  const num = (String(o.id || '')).replace(/-/g, '').slice(0, 8).toUpperCase();
+  const label = String(ad.label || ad.status || '').replace(/'/g, '');
+  return badge + note + '<div style="margin-top:4px"><button class="btn btn-ghost btn-xs" '
+    + 'onclick="bkAdOpen(\'' + escapeHtmlAttr(String(o.id)) + '\',\'' + escapeHtmlAttr(String(o.customer_name || '').replace(/'/g, '')) + '\',\'' + escapeHtmlAttr(num) + '\',\'' + escapeHtmlAttr(String(ad.status || '')) + '\',' + (ad.missing ? 'true' : 'false') + ',\'' + escapeHtmlAttr(label) + '\')">Ad controls</button></div>';
+}
+
+function bkAdLabelText(s) {
+  const map = {
+    waiting_for_ad: 'Waiting for ad',
+    received: 'Received',
+    design_needed: 'Being designed',
+    being_designed: 'Being designed',
+    waiting_for_approval: 'Waiting for sponsor approval',
+    sponsor_approved: 'Sponsor approved — needs our approval',
+    approved: 'Approved',
+    published: 'Published',
+    declined: 'Sent back to sponsor'
+  };
+  return map[s] || s || 'No ad needed';
+}
+
+function bkAdOpen(orderId, name, number, status, missing, label) {
+  let html = '<p class="config-desc">Booking ' + escapeHtml(number || '') + ' — ' + escapeHtml(name || '') + '.</p>'
+    + '<p style="font-size:13px"><strong>Now:</strong> ' + escapeHtml(label || bkAdLabelText(status)) + '</p>'
+    + '<p class="config-desc">We approve every ad before it runs. When our team designs the ad, the sponsor approves the design first. Nothing runs by itself.</p>';
+  if (status === 'waiting_for_ad' || missing) {
+    html += '<div class="form-group"><label>No ad has arrived by the deadline — what should happen?</label>'
+      + '<button class="btn btn-primary btn-sm" onclick="bkAdMissing(\'' + escapeHtmlAttr(orderId) + '\',\'basic_details\')">Run it on the basic details</button> '
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdMissing(\'' + escapeHtmlAttr(orderId) + '\',\'next_date\')">Move to the next open date</button> '
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdMissing(\'' + escapeHtmlAttr(orderId) + '\',\'refund_release\')">Refund and open the slot again</button> '
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdMissing(\'' + escapeHtmlAttr(orderId) + '\',\'refund_hold\')">Refund and keep the slot held</button>'
+      + '<div class="muted" style="font-size:12px;margin-top:4px">Basic details means the business name, their web link and the words they sent.</div></div>';
+  }
+  if (status !== 'approved' && status !== 'published') {
+    html += '<div class="form-group"><label>Our team is making the ad</label>'
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdDo(\'' + escapeHtmlAttr(orderId) + '\',\'being_designed\')">Mark as being designed</button> '
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdDo(\'' + escapeHtmlAttr(orderId) + '\',\'send_to_sponsor\')">Send the design to the sponsor to approve</button>'
+      + '<div class="muted" style="font-size:12px;margin-top:4px">Sending it emails the sponsor their private page, where they press Approve or ask for a change.</div></div>'
+      + '<div class="form-group"><label>Add the design our team made (image, PDF or text)</label>'
+      + '<input type="file" id="bkAdDesignFile" accept="image/png,image/jpeg,image/webp,application/pdf,text/plain"> '
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdDesignUpload(\'' + escapeHtmlAttr(orderId) + '\')">Upload design</button></div>';
+  }
+  if (status === 'received' || status === 'sponsor_approved') {
+    html += '<div class="form-group"><label>Our approval</label>'
+      + '<button class="btn btn-primary btn-sm" onclick="bkAdDo(\'' + escapeHtmlAttr(orderId) + '\',\'approve\')">Approve this ad</button>'
+      + '<div class="muted" style="font-size:12px;margin-top:4px">Approving lets the ad run in the issue; it does not publish it by itself.</div></div>';
+  }
+  if (status === 'approved') {
+    html += '<div class="form-group"><label>It ran</label>'
+      + '<button class="btn btn-primary btn-sm" onclick="bkAdDo(\'' + escapeHtmlAttr(orderId) + '\',\'published\')">Mark as published</button></div>';
+  }
+  if (status !== 'approved' && status !== 'published') {
+    html += '<div class="form-group"><label>Send it back to the sponsor</label>'
+      + '<input type="text" id="bkAdDeclineNote" placeholder="What should they change?"> '
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdDecline(\'' + escapeHtmlAttr(orderId) + '\')">Send back</button>'
+      + '<div class="muted" style="font-size:12px;margin-top:4px">The note is emailed to the sponsor with their upload link.</div></div>';
+  }
+  showModal('Ad for booking ' + escapeHtml(number || ''), html, '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
+
+async function bkAdDo(orderId, action, note) {
+  try {
+    const r = await bkCall('POST', '/orders/' + orderId + '/ad/action', { action: action, note: note || '' });
+    closeModal();
+    await bkLoadOrders();
+    bkFlash('Ad is now: ' + (r.label || r.status) + (r.emailed ? ' — the sponsor was emailed.' : ''));
+  } catch (e) { toast(e.message || String(e), 'error'); }
+}
+
+function bkAdDecline(orderId) {
+  const el = document.getElementById('bkAdDeclineNote');
+  bkAdDo(orderId, 'decline', (el && el.value) || '');
+}
+
+async function bkAdMissing(orderId, choice) {
+  const body = choice === 'refund_release' ? { choice: 'refund', release_spot: true }
+    : choice === 'refund_hold' ? { choice: 'refund', release_spot: false }
+    : { choice: choice };
+  try {
+    const r = await bkCall('POST', '/orders/' + orderId + '/ad/missing-choice', body);
+    closeModal();
+    await bkLoadOrders();
+    bkFlash(r.label || ('Choice saved: ' + (r.choice || choice)));
+  } catch (e) { toast(e.message || String(e), 'error'); }
+}
+
+async function bkAdDesignUpload(orderId) {
+  const inp = document.getElementById('bkAdDesignFile');
+  const file = inp && inp.files && inp.files[0];
+  if (!file) { toast('Choose the design file first', 'error'); return; }
+  const fd = new FormData();
+  fd.append('file', file);
+  try {
+    const headers = STATE.token ? { Authorization: 'Bearer ' + STATE.token } : {};
+    const res = await fetch('/api/booking/orders/' + encodeURIComponent(orderId) + '/ad/design', { method: 'POST', headers: headers, body: fd });
+    let d = null;
+    try { d = await res.json(); } catch (_) {}
+    if (!res.ok) throw new Error((d && (d.error || d.message)) || ('Upload failed (' + res.status + ')'));
+    closeModal();
+    await bkLoadOrders();
+    bkFlash('Design file added — send it to the sponsor to approve when you are ready.');
+  } catch (e) { toast(e.message || String(e), 'error'); }
+}
+
+async function bkLoadAdTray() {
+  const cardEl = document.getElementById('bkAdTrayCard');
+  if (!cardEl || !BK.current) return;
+  let d = null;
+  try { d = await bkCall('GET', '/calendars/' + BK.current + '/ad-replies'); }
+  catch (e) { cardEl.style.display = 'none'; return; }
+  const list = (d && d.needs_sorting) || [];
+  const inbox = (d && d.inbound_address) || '';
+  const orders = (d && d.orders) || [];
+  let html = '<h3 style="margin-top:0">Ads — Needs sorting (' + list.length + ')</h3>'
+    + '<p class="config-desc">Sponsor replies arrive by email. Each one is matched by the email thread first, then the booking number, then the sender — and when none of those names exactly one booking it waits here until you say which booking it belongs to. Never guessed.</p>'
+    + (inbox ? '<p class="config-desc">This calendar&rsquo;s reply address (give it to your mail provider so replies reach us): <code>' + escapeHtml(inbox) + '</code></p>' : '');
+  if (!list.length) html += '<p class="muted" style="margin:4px 0 0">Nothing waiting.</p>';
+  list.forEach(function (r) {
+    const opts = orders.map(function (o) {
+      return '<option value="' + escapeHtmlAttr(o.order_id) + '">' + escapeHtml((o.booking_number || '') + ' — ' + (o.customer_name || '') + ' (' + (o.ad_label || '') + ')') + '</option>';
+    }).join('');
+    const files = (r.files || []).map(function (f) { return escapeHtml(f.filename); }).join(', ') || 'none';
+    html += '<div style="border-top:1px solid var(--border,#e5e7eb);padding:8px 0">'
+      + '<div><strong>' + escapeHtml(r.from_email || '') + '</strong> — ' + escapeHtml(r.subject || '(no subject)') + '</div>'
+      + '<div class="muted" style="font-size:12px">' + escapeHtml(String(r.received_at || '').slice(0, 16).replace('T', ' ')) + ' · files: ' + files + '</div>'
+      + (r.body_excerpt ? '<div class="muted" style="font-size:12px;max-width:640px">' + escapeHtml(r.body_excerpt) + '</div>' : '')
+      + '<div style="margin-top:6px"><select id="bkAdAssign_' + escapeHtmlAttr(r.reply_id) + '" class="form-input" style="max-width:380px">'
+      + (opts || '<option value="">no bookings on this calendar</option>') + '</select> '
+      + '<button class="btn btn-primary btn-sm" onclick="bkAdAssign(\'' + escapeHtmlAttr(r.reply_id) + '\')">Put on this booking</button> '
+      + '<button class="btn btn-secondary btn-sm" onclick="bkAdDismiss(\'' + escapeHtmlAttr(r.reply_id) + '\')">Not an ad — dismiss</button></div></div>';
+  });
+  cardEl.innerHTML = html;
+  cardEl.style.display = 'block';
+}
+
+async function bkAdAssign(replyId) {
+  const sel = document.getElementById('bkAdAssign_' + replyId);
+  const orderId = sel && sel.value;
+  if (!orderId) { toast('Pick the booking first', 'error'); return; }
+  try {
+    const r = await bkCall('POST', '/ad-replies/' + encodeURIComponent(replyId) + '/assign', { order_id: orderId });
+    await bkLoadOrders();
+    bkFlash('Reply placed on booking ' + (r.booking_number || '') + ' — the ad is now Received.');
+  } catch (e) { toast(e.message || String(e), 'error'); }
+}
+
+async function bkAdDismiss(replyId) {
+  try {
+    await bkCall('POST', '/ad-replies/' + encodeURIComponent(replyId) + '/dismiss', {});
+    await bkLoadOrders();
+    bkFlash('Reply dismissed.');
+  } catch (e) { toast(e.message || String(e), 'error'); }
 }
 
 TAB_RENDERERS['booking'] = () => pageHeader(

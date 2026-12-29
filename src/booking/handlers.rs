@@ -805,6 +805,41 @@ pub async fn list_orders(
     for (order_id, source, n) in sources {
         by_order.entry(order_id).or_default().push((source, n));
     }
+    // CARD 19 — WHERE EACH BOOKING'S AD STANDS, in one query for the whole calendar: the status
+    // (waiting / received / being designed / waiting for sponsor / approved / published), whether
+    // nothing arrived by the deadline (needs a decision), and who still has to approve it.
+    let ad_rows: Vec<(Uuid, String, bool, bool, bool, bool)> = sqlx::query_as(
+        "SELECT b.order_id, \
+                coalesce(string_agg(DISTINCT coalesce(b.meta->>'ad_status',''), ','), ''), \
+                coalesce(bool_or(coalesce((b.meta->>'ad_missing')::bool, false)), false), \
+                coalesce(bool_or(coalesce((b.meta->>'ad_design_by_us')::bool, false)), false), \
+                coalesce(bool_or(b.meta ? 'ad_sponsor_approved_at'), false), \
+                coalesce(bool_or(coalesce((b.meta->>'ad_use_basic_details')::bool, false)), false) \
+           FROM booking_bookings b JOIN booking_orders o ON o.id = b.order_id \
+          WHERE o.calendar_id = $1 GROUP BY b.order_id",
+    )
+    .bind(id)
+    .fetch_all(&mut *c)
+    .await
+    .unwrap_or_default();
+    let mut ad_by_order: std::collections::HashMap<Uuid, Value> = std::collections::HashMap::new();
+    for (order_id, joined, missing, design_by_us, sponsor_ok, basic) in ad_rows {
+        // pick the most advanced status using the module's own ladder
+        let status = crate::booking::ad_flow::ad_status_pick(&joined);
+        ad_by_order.insert(
+            order_id,
+            json!({
+                "status": status,
+                "label": crate::booking::ad_flow::status_label(status),
+                "missing": missing,
+                "design_by_us": design_by_us,
+                "sponsor_approved": sponsor_ok,
+                "use_basic_details": basic,
+                "needs_ad": !status.is_empty(),
+            }),
+        );
+    }
+
     let out: Vec<Value> = orders
         .into_iter()
         .map(|o| {
@@ -856,6 +891,10 @@ pub async fn list_orders(
                     }
                 };
                 obj.insert("test_row".to_string(), test_row);
+                // CARD 19 — the ad's status rides the slot board row (and its controls read this).
+                if let Some(ad) = ad_by_order.remove(&o.id) {
+                    obj.insert("ad".to_string(), ad);
+                }
                 let list = by_order.remove(&o.id).unwrap_or_default();
                 obj.insert(
                     "sources".to_string(),
@@ -1631,6 +1670,26 @@ pub async fn public_ad_page(
         .get("can_upload")
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
+    // CARD 19 — our team designed the ad: the sponsor approves it HERE (approval both ways).
+    let approval = if data
+        .get("needs_approval")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        format!(
+            "<h3>Please approve your ad</h3>\
+             <p>These are the files of the ad our team put together for you. If it is right, press \
+             Approve and we will run it. If something should change, tell us here.</p>\
+             <form method='post' action='/api/public/booking/ad/{tok}/decision'>\
+             <label>Anything to change? (optional)<textarea name='note' rows='3'></textarea></label>\
+             <button type='submit' name='approve' value='1'>Approve this ad</button>\
+             <button type='submit' name='decline' value='1'>Ask for a change</button>\
+             </form>",
+            tok = esc(&token)
+        )
+    } else {
+        String::new()
+    };
     let form = if can {
         format!(
             "<form method='post' action='/api/public/booking/ad/{tok}/upload' enctype='multipart/form-data'>\
@@ -1658,7 +1717,7 @@ pub async fn public_ad_page(
          <p>Booking {num} — {name}</p>\
          <h3>What we need</h3><ul>{rows}</ul>\
          <h3>Already received</h3><ul>{sent}</ul>\
-         {form}</html>",
+         {approval}{form}</html>",
         num = esc(data.get("booking_number").and_then(|v| v.as_str()).unwrap_or("")),
         name = esc(data.get("name").and_then(|v| v.as_str()).unwrap_or("")),
     );

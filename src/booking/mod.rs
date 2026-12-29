@@ -9,6 +9,7 @@
 //!     .nest("/public/booking", booking::public_router(pool.clone()));
 //! ```
 
+pub mod ad_flow;
 pub mod ad_mail;
 pub mod availability;
 pub mod capture;
@@ -128,6 +129,17 @@ pub fn admin_router(pool: PgPool) -> Router {
         // action, so a workspace never has a paid booking stuck in `held` (David, 2026-12-01).
         .route("/orders/:id/mark-paid", post(h::mark_order_paid))
         .route("/orders/:id/cancel", post(h::cancel_order))
+        // CARD 19 — THE AD AFTER THE INSTRUCTIONS: the sorting tray, the operator's decisions, the
+        // design our team makes, and the three choices when no ad arrives by the deadline.
+        .route("/calendars/:id/ad-replies", get(ad_flow::get_tray))
+        .route("/ad-replies/:id/assign", post(ad_flow::post_assign))
+        .route("/ad-replies/:id/dismiss", post(ad_flow::post_dismiss))
+        .route("/orders/:id/ad/action", post(ad_flow::post_ad_action))
+        .route("/orders/:id/ad/design", post(ad_flow::post_design_file))
+        .route(
+            "/orders/:id/ad/missing-choice",
+            post(ad_flow::post_missing_choice),
+        )
         // The id an operator can actually see (a held slot's booking id) cancels too.
         .route("/bookings/:id/cancel", post(h::cancel_booking))
         .route("/bookings/:id/creative/review", post(h::review_creative))
@@ -156,6 +168,10 @@ pub fn public_router(pool: PgPool) -> Router {
         // booking, needs no login, and shows no prices and nobody else's booking.
         .route("/ad/:token", get(h::public_ad_page))
         .route("/ad/:token/upload", post(h::public_ad_upload))
+        // CARD 19 — the sponsor approves the design our team made (or asks for a change) on the
+        // same private page, and a mail provider hands us a reply on the calendar's inbound key.
+        .route("/ad/:token/decision", post(ad_flow::public_ad_decision))
+        .route("/ad-reply/:key", post(ad_flow::public_ad_reply))
         // A payment provider reports a completed sale. Public by necessity (a provider holds no
         // session), guarded by the calendar's own key — see handlers::public_payment_notice.
         .route("/payments/:provider", post(h::public_payment_notice))

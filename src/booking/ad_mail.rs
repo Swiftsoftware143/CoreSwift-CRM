@@ -244,12 +244,27 @@ pub async fn send_for_order(pool: &PgPool, tenant_id: Uuid, order_id: Uuid) {
         &link,
     );
 
-    if let Err(e) =
-        crate::email::send_plain_email(pool, tenant_id, &to_email, &subject, &body).await
+    let outbound_id = match crate::email::send_plain_email_tracked(
+        pool, tenant_id, &to_email, &subject, &body,
+    )
+    .await
     {
-        tracing::warn!(order = %order_id, error = %e, "booking ad mail: could not be queued");
-        return;
-    }
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(order = %order_id, error = %e, "booking ad mail: could not be queued");
+            return;
+        }
+    };
+    // REMEMBER WHAT THE INSTRUCTIONS WENT OUT AS (card 19): a reply is matched to this booking by
+    // the email THREAD first, so the order keeps the queued message id
+    // (`outbound_messages.message_id` becomes the provider's Message-Id once it is sent).
+    let _ = sqlx::query("UPDATE booking_orders SET ad_mail_outbound_id = $2 WHERE id = $1")
+        .bind(order_id)
+        .bind(outbound_id)
+        .execute(pool)
+        .await;
+    // The calendar's own reply address (minted once) — replies arrive there.
+    let _ = super::ad_flow::ensure_inbound_key(pool, calendar_id).await;
     // Every booking on this order now waits for its ad; the slot board reads this.
     let _ = sqlx::query(
         "UPDATE booking_bookings SET meta = coalesce(meta, '{}'::jsonb) || jsonb_build_object('ad_status', 'waiting_for_ad')
@@ -278,24 +293,32 @@ pub async fn page_data(pool: &PgPool, token: &str) -> Option<Value> {
     let (order_id, _tenant, customer_name, tz_name, status) = row?;
     let tz: chrono_tz::Tz = tz_name.parse().unwrap_or(chrono_tz::UTC);
     let lines = lines_of(pool, order_id).await;
-    let files: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT filename, bytes FROM booking_ad_files WHERE order_id = $1 ORDER BY uploaded_at DESC",
+    let files: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT filename, bytes, coalesce(source,'upload') FROM booking_ad_files WHERE order_id = $1 ORDER BY uploaded_at DESC",
     )
     .bind(order_id)
     .fetch_all(pool)
     .await
     .unwrap_or_default();
-    let can_upload = status
-        .as_deref()
-        .map(|s| s != "approved" && s != "published")
-        .unwrap_or(true);
+    let status_s = status.clone().unwrap_or_default();
+    let can_upload = !status_s
+        .split(',')
+        .any(|x| matches!(x.trim(), "approved" | "published"));
+    // CARD 19 — our team designed it, so the SPONSOR approves it here before it can run.
+    let needs_approval = status_s
+        .split(',')
+        .any(|x| x.trim() == "waiting_for_approval");
     Some(json!({
         "booking_number": booking_number(order_id),
         "name": customer_name,
-        "status": status.unwrap_or_default(),
+        "status": status_s,
+        "status_label": super::ad_flow::status_label(
+            super::ad_flow::ad_status_pick(&status_s)
+        ),
+        "needs_approval": needs_approval,
         "can_upload": can_upload,
         "lines": lines.iter().map(|(n, at, need)| json!({ "slot": n, "date": fmt_day(*at, tz), "what_to_send": need })).collect::<Vec<_>>(),
-        "files": files.iter().map(|(n, b)| json!({ "filename": n, "bytes": b })).collect::<Vec<_>>(),
+        "files": files.iter().map(|(n, b, src)| json!({ "filename": n, "bytes": b, "source": src })).collect::<Vec<_>>(),
     }))
 }
 
@@ -432,6 +455,12 @@ pub async fn run_ad_reminders(pool: &PgPool) -> usize {
                 .bind(flag)
                 .execute(pool)
                 .await;
+                // CARD 19 — the due-date reminder went out and nothing has arrived: flag the
+                // booking on the slot board and alert the team, so a person can choose (run it on
+                // the basic details, move to the next open date, or refund).
+                if flag == "ad_remdue" {
+                    let _ = super::ad_flow::flag_missing(pool, tenant_id, order_id).await;
+                }
                 sent += 1;
             }
             Err(e) => {
