@@ -399,7 +399,9 @@ fn days_since(ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> i64 {
 }
 
 fn plural_days(n: i64) -> String {
-    if n == 1 {
+    if n <= 0 {
+        "less than a day".to_string()
+    } else if n == 1 {
         "1 day".to_string()
     } else {
         format!("{n} days")
@@ -912,9 +914,8 @@ pub fn template_draft(contact: &ContactRow, sig: &Signal) -> (String, String) {
             };
             let lead = match &money {
                 Some(m) => format!(
-                    "I am following up on the quote{named} \u{2014} {m}. It has been {}{} and it has not been accepted yet.",
-                    plural_days(sig.days),
-                    if sig.days > 0 { "" } else { "out" }
+                    "I am following up on the quote{named} \u{2014} {m}. It has been {} and it has not been accepted yet.",
+                    plural_days(sig.days)
                 ),
                 None => format!(
                     "I am following up on the quote{named}. There is no amount set on it yet, so I have not put one here."
@@ -1260,6 +1261,10 @@ pub async fn box_state(
             });
         }
         out["sentence"] = match (state_word, stale) {
+            ("suggested", false) if r.draft_id.is_none() => json!(
+                "No usable email address on this contact, so there is no message to approve — the \
+                 next step is a call."
+            ),
             ("suggested", false) => json!("Nothing is sent until you press Approve and send."),
             ("suggested", true) => {
                 json!("Something changed on this contact since this was suggested — open the box again for a fresh one.")
