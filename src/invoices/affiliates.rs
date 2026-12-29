@@ -63,7 +63,7 @@ pub struct AffiliateRow {
     pub commission_amount_cents: Option<i64>,
     pub currency: String,
     pub target_url: Option<String>,
-    pub portal_token: String,
+    pub portal_code: String,
     pub is_active: bool,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
@@ -647,7 +647,7 @@ pub async fn affiliate_json(db: &PgPool, tenant: Uuid, a: &AffiliateRow) -> Valu
         "target_url": a.target_url,
         "is_active": a.is_active,
         "link_url": affiliate_link(&a.code),
-        "statement_url": statement_url(&a.portal_token),
+        "statement_url": statement_url(&a.portal_code),
         "clicks": totals["clicks"],
         "sales_count": totals["sales_count"],
         "pending_cents": totals["pending_cents"],
@@ -1438,7 +1438,7 @@ pub async fn statement_by_token(db: &PgPool, token: &str) -> Result<Value, AppEr
         return Err(AppError::NotFound("That statement was not found.".into()));
     }
     let aff: Option<AffiliateRow> =
-        sqlx::query_as("SELECT * FROM affiliates WHERE portal_token = $1")
+        sqlx::query_as("SELECT * FROM affiliates WHERE portal_code = $1")
             .bind(token)
             .fetch_optional(db)
             .await
