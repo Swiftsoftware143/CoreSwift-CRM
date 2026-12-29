@@ -1802,6 +1802,20 @@ function bkRulesPanel(cal) {
       '</select><span class="muted" style="font-weight:400">Applies to the booking page, its embeds and the quote.</span></label>' +
       // CARD 19: the websites allowed to show this calendar. One per line. Empty = any website.
       '<label>Websites allowed to show this calendar (optional)<textarea id="bkEmbedDomains" rows="2" placeholder="one per line, e.g. xridedrivers.com">' + escapeHtml(((cal.settings && cal.settings.embed_domains) || []).join('\n')) + '</textarea><span class="muted" style="font-weight:400">One address per line. Empty allows any website. Your own page and a direct link always work.</span></label>' +
+      // CARD 19 — PICKUPS AND DELIVERIES. Turned on here, the public page asks for a pickup ZIP and
+      // a drop-off ZIP before a time is taken, and the SERVER refuses one it does not serve
+      // (settings.pickup, enforced in booking/service.rs). Off by default, so every other calendar
+      // is untouched.
+      '<div style="grid-column:1/-1;border-top:1px dashed #e2e8f0;padding-top:14px;margin-top:8px">' +
+        '<strong>Pickups and deliveries</strong>' +
+        '<div class="bk-form" style="margin-top:10px">' +
+          '<label>Does this calendar ask for pickup and drop-off ZIP codes?<select id="bkPickupOn">' +
+            [['', 'No — ordinary bookings'], ['1', 'Yes — ask for both ZIP codes']]
+              .map(function (o) { return '<option value="' + o[0] + '"' + (((cal.settings && cal.settings.pickup && cal.settings.pickup.enabled) ? '1' : '') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+          '</select><span class="muted" style="font-weight:400">A pickup calendar asks where to collect and where to drop off before a time is offered.</span></label>' +
+          '<label>ZIP codes you collect and deliver in (optional)<textarea id="bkPickupZips" rows="2" placeholder="one per line, e.g. 32901">' + escapeHtml((((cal.settings && cal.settings.pickup && cal.settings.pickup.area_zips) || []).join('\n'))) + '</textarea><span class="muted" style="font-weight:400">One 5-digit ZIP per line. Empty serves everywhere. A ZIP outside this list is refused when someone tries to book.</span></label>' +
+        '</div>' +
+      '</div>' +
       // CARD 19 — WHAT A SPONSOR IS ASKED FOR AFTER PAYING. A placement (ad slot) calendar sends the
       // instruction email itself; the wording, the address ads go to and the day the ad is due are
       // this account's own choices. "Email or upload form" is the default; "Email only" never shows a
@@ -1899,8 +1913,13 @@ async function bkSaveRules() {
   }
   var domains = (((document.getElementById('bkEmbedDomains') || {}).value || '')
     .split(/[\s,]+/).map(function (d) { return d.trim().toLowerCase(); }).filter(Boolean));
+  // CARD 19 — the service area. Only 5-digit entries are kept; a ZIP the owner mistyped is dropped
+  // rather than saved as a rule nothing can ever match.
+  var pickupZips = (((document.getElementById('bkPickupZips') || {}).value || '')
+    .split(/[\s,]+/).map(function (z) { return z.trim(); }).filter(function (z) { return /^\d{5}$/.test(z); }));
+  var pickup = { enabled: ((document.getElementById('bkPickupOn') || {}).value || '') === '1', area_zips: pickupZips };
   try {
-    var payload = { limits: limits, price_display: priceMode, embed_domains: domains };
+    var payload = { limits: limits, price_display: priceMode, embed_domains: domains, pickup: pickup };
     if (adMail !== null) payload.ad_mail = adMail;
     await bkCall('PATCH', '/calendars/' + BK.current, { settings: payload });
     await bkOpenDetail(BK.current, true);

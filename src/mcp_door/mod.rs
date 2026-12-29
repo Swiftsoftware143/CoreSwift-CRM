@@ -1021,6 +1021,8 @@ fn rules_specs() -> Vec<ToolSpec> {
                     "max_advance_days": {"type": "integer", "minimum": 1, "description": "How far ahead a buyer may book."},
                     "price_display": {"type": "string", "enum": ["shown", "private", "hidden"], "description": "Who sees the price."},
                     "embed_domains": {"type": "array", "items": {"type": "string"}, "description": "Hostnames allowed to embed this calendar. Empty = any website."},
+                    "pickup_enabled": {"type": "boolean", "description": "Make this a pickup and delivery calendar: the booking page asks for a pickup ZIP and a drop-off ZIP before a time is offered."},
+                    "pickup_area_zips": {"type": "array", "items": {"type": "string"}, "description": "The 5-digit ZIP codes this calendar collects and delivers in. A booking from outside the list is refused. Empty = serves everywhere."},
                     "ad_mail": {"type": "object", "description": "After a sponsor pays, how they send their ad: mode (both | email | form), to (the address ads go to), due_days (how many days before the issue), subject and body (with [Slot] [Date] [Due date] [What to send] [How to send it] [Ad email] [Booking number] [First name]). Send an empty object to stop asking for an ad.", "additionalProperties": true}
                 },
                 "required": ["calendar_id"],

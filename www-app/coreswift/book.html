@@ -905,6 +905,17 @@
           (f.help ? '<span style="font-size:11.5px;opacity:.75">' + esc(f.help) + '</span>' : '') +
           '</label>';
       }).join('') +
+      // CARD 19 — PICKUPS AND DELIVERIES. A calendar the owner marked for pickups asks where to
+      // collect and where to drop off BEFORE a time is taken, and the SERVER refuses a ZIP it does
+      // not serve (settings.pickup). Showing the served ZIPs turns a refusal into a choice.
+      (function () {
+        var pu = (STATE.cal && STATE.cal.settings && STATE.cal.settings.pickup) || {};
+        if (!pu.enabled) return '';
+        var area = (pu.area_zips || []).join(', ');
+        return '<label class="field">Pickup ZIP code<input id="buyerPickupZip" inputmode="numeric" maxlength="5" placeholder="e.g. 32901"></label>' +
+          '<label class="field">Drop-off ZIP code<input id="buyerDropoffZip" inputmode="numeric" maxlength="5" placeholder="e.g. 32904"></label>' +
+          (area ? '<span class="field" style="font-size:11.5px;opacity:.75;font-weight:400">We collect and deliver in ' + esc(area) + '.</span>' : '');
+      })() +
       '<button class="cta" id="payBtn"' + (picked.length ? '' : ' disabled') + ' onclick="BKUI.reserve()">' +
         (picked.length ? ((q.total_cents || 0) > 0 ? 'Reserve & pay' : 'Reserve') : 'Pick a slot to continue') + '</button>' +
       '</div>';
@@ -1002,6 +1013,15 @@
       var phone = (el('buyerPhone') || {}).value || '';
       var smsOk = !!(el('buyerSmsOk') || {}).checked;
       if (!name.trim() || !email.trim()) { alert('Your name and email are needed so we can send the confirmation.'); return; }
+      // The two ZIP codes, when the owner marked this calendar for pickups. Five digits each; the
+      // server checks them again against the served area, so this only saves a round trip.
+      var puCfg = (STATE.cal && STATE.cal.settings && STATE.cal.settings.pickup) || {};
+      var pzip = String((el('buyerPickupZip') || {}).value || '').trim();
+      var dzip = String((el('buyerDropoffZip') || {}).value || '').trim();
+      if (puCfg.enabled && (!/^\d{5}$/.test(pzip) || !/^\d{5}$/.test(dzip))) {
+        alert('Enter the 5-digit pickup ZIP code and drop-off ZIP code.');
+        return;
+      }
       var answers = {};
       var missing = null;
       (STATE.form || []).forEach(function (f) {
@@ -1022,6 +1042,9 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           customer_name: name.trim(), customer_email: email.trim(),
+          // Shown only on a pickup calendar; harmless (null) everywhere else.
+          pickup_zip: pzip || null,
+          dropoff_zip: dzip || null,
           // Optional, and the consent travels with the order as the buyer gave it.
           phone: phone.trim() || null,
           sms_opt_in: !!smsOk,
