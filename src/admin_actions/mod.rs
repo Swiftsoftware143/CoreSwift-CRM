@@ -167,6 +167,17 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/tenants/:id/entitlements",
             axum::routing::get(crate::module_registry::handlers::tenant_entitlements),
         )
+        // CARD 19 — HOW MANY BOOKING CALENDARS EACH PLAN MAY CREATE (David, 2026-12-29). The number
+        // the calendar-create door reads: a row per plan, NULL meaning no ceiling. Read it here,
+        // change it here, and the very next create attempt follows the new number with no deploy.
+        .route(
+            "/plan-capacity",
+            axum::routing::get(crate::module_registry::handlers::list_plan_capacity),
+        )
+        .route(
+            "/plan-capacity/:slug",
+            axum::routing::put(crate::module_registry::handlers::set_plan_capacity),
+        )
         // The operator's PLAN-ASSIGNMENT instrument (kanban t_f1ffb865, the WS-15 analogue).
         // Without it no surface could put ANOTHER tenant on a plan: both writers of
         // /api/billing/subscription take the tenant from `Claims.aid`, so the platform could only

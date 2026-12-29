@@ -30,6 +30,76 @@ pub async fn list_modules(State(s): State<AppState>) -> ApiResult<impl IntoRespo
     Ok(Json(cat))
 }
 
+// ── CARD 19 — HOW MANY BOOKING CALENDARS EACH PLAN MAY CREATE (David, 2026-12-29) ────────────────
+// The number the calendar-create door reads. NULL = no ceiling; 0 = this plan sells no booking
+// calendars. It lives in `plan_capacity` (the table that already carries the sequence and playbook
+// ceilings) so the operator changes it from the console and the very next create attempt follows
+// the new number with no deploy.
+
+/// GET /api/admin/plan-capacity — every plan's ceilings, one row each.
+pub async fn list_plan_capacity(State(s): State<AppState>) -> ApiResult<impl IntoResponse> {
+    let rows: Vec<(String, Option<i32>, Option<i32>, Option<i32>)> = sqlx::query_as(
+        "SELECT pc.plan_slug, pc.max_sequences, pc.max_playbooks, pc.max_calendars \
+           FROM plan_capacity pc ORDER BY pc.plan_slug",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let out: Vec<JsonValue> = rows
+        .into_iter()
+        .map(|(slug, seq, play, cal)| {
+            json!({
+                "plan_slug": slug,
+                "max_sequences": seq,
+                "max_playbooks": play,
+                // NULL means NO CEILING, and it is sent as null so the console can say "no limit"
+                // rather than paint a zero the operator would read as "none allowed".
+                "max_calendars": cal,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "plans": out })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CalendarCapacity {
+    /// `null` clears the ceiling (unlimited). A number sets it; 0 allows none.
+    pub max_calendars: Option<i32>,
+}
+
+/// PUT /api/admin/plan-capacity/:slug — set (or clear) how many booking calendars that plan may create.
+pub async fn set_plan_capacity(
+    State(s): State<AppState>,
+    Path(slug): Path<String>,
+    Json(req): Json<CalendarCapacity>,
+) -> ApiResult<impl IntoResponse> {
+    let known: Option<String> =
+        sqlx::query_scalar("SELECT plan_slug FROM plan_capacity WHERE plan_slug = $1")
+            .bind(&slug)
+            .fetch_optional(&s.db)
+            .await?;
+    if known.is_none() {
+        return Err(AppError::NotFound(format!(
+            "no plan called '{slug}' has a capacity row"
+        )));
+    }
+    if let Some(n) = req.max_calendars {
+        if n < 0 {
+            return Err(AppError::Validation(
+                "max_calendars is a count: 0 or more, or empty for no ceiling".to_string(),
+            ));
+        }
+    }
+    sqlx::query(
+        "UPDATE plan_capacity SET max_calendars = $2, updated_at = now() WHERE plan_slug = $1",
+    )
+    .bind(&slug)
+    .bind(req.max_calendars)
+    .execute(&s.db)
+    .await?;
+    tracing::info!(plan = %slug, max_calendars = ?req.max_calendars, "plan calendar ceiling changed");
+    list_plan_capacity(State(s)).await
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ModuleAssign {
     pub module_key: String,

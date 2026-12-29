@@ -16,6 +16,10 @@ pub enum BookingError {
     /// Card 19: this calendar is not enabled for the website that is embedding it.
     #[error("{0}")]
     Forbidden(String),
+    /// Card 19: the workspace's plan allows fewer calendars than it already has. 402, not 500 — the
+    /// caller did nothing wrong, and the sentence says how many and what to do.
+    #[error("{0}")]
+    Limit(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -41,6 +45,7 @@ impl IntoResponse for BookingError {
             Self::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, self.to_string()),
             Self::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
             Self::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),
+            Self::Limit(_) => (StatusCode::PAYMENT_REQUIRED, self.to_string()),
             Self::Db(sqlx::Error::Database(e)) if e.is_unique_violation() => {
                 (StatusCode::CONFLICT, "already exists".to_string())
             }

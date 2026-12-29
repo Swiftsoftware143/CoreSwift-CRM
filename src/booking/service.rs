@@ -170,6 +170,40 @@ pub async fn create_calendar(
     tenant: Uuid,
     c: NewCalendar,
 ) -> Result<Calendar> {
+    // CARD 19 — HOW MANY CALENDARS THIS WORKSPACE MAY CREATE (David, 2026-12-29: "I want to be able
+    // to decide how many calendars can be created per plan ... and as the admin I can change it at
+    // any time"). The ceiling is a NUMBER IN THE DATABASE — `plan_capacity.max_calendars`, with
+    // `tenant_plans.feature_overrides->>'max_calendars'` winning for one workspace — read HERE at
+    // creation time, so the operator changes it in the console and the very next attempt follows
+    // the new number with no deploy. NULL = no ceiling; 0 = this plan sells no booking calendars.
+    {
+        let ceiling: Option<i32> = sqlx::query_scalar::<_, Option<i32>>(
+            "SELECT COALESCE(NULLIF(tp.feature_overrides->>'max_calendars','')::int, pc.max_calendars)                FROM tenant_plans tp                JOIN plans p ON p.id = tp.plan_id                LEFT JOIN plan_capacity pc ON pc.plan_slug = p.slug               WHERE tp.tenant_id = $1 AND tp.status IN ('active', 'trialing')               LIMIT 1",
+        )
+        .bind(tenant)
+        .fetch_optional(&mut *conn)
+        .await?
+        .flatten();
+        if let Some(limit) = ceiling {
+            let used: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM booking_calendars WHERE tenant_id = $1")
+                    .bind(tenant)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if used >= limit as i64 {
+                let msg = if limit <= 0 {
+                    "Booking calendars are not included in your plan. Upgrade to add them."
+                        .to_string()
+                } else {
+                    let plural = if limit == 1 { "calendar" } else { "calendars" };
+                    format!(
+                        "Your plan includes {limit} booking {plural} and {used} already in use.                          Upgrade for more, or ask us to raise it."
+                    )
+                };
+                return Err(BookingError::Limit(msg));
+            }
+        }
+    }
     let tz = c.timezone.unwrap_or_else(|| "America/New_York".into());
     tz.parse::<Tz>()
         .map_err(|_| BookingError::invalid("bad timezone: {tz}"))?;

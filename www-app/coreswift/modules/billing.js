@@ -11,6 +11,50 @@
 // an ABSENT key means allowed.
 let FP_DATA = null;
 
+// CARD 19 — the per-plan ceiling on booking calendars, read and written through the admin API.
+async function loadPlanCalendarLimits() {
+  const wrap = document.getElementById('planCalWrap');
+  if (!wrap) return;
+  try {
+    const d = await API.get('/admin/plan-capacity');
+    const plans = (d && d.plans) || [];
+    if (!plans.length) { wrap.innerHTML = '<div style="padding:12px;color:var(--text-muted)">No plan capacity rows.</div>'; return; }
+    let h = '<div style="overflow:auto"><table style="width:100%;border-collapse:collapse;min-width:520px">' +
+      '<thead><tr><th style="text-align:left;padding:10px;border-bottom:2px solid var(--border,#333)">Plan</th>' +
+      '<th style="text-align:left;padding:10px;border-bottom:2px solid var(--border,#333)">Booking calendars allowed</th></tr></thead><tbody>';
+    plans.forEach(p => {
+      const v = (p.max_calendars === null || p.max_calendars === undefined) ? '' : String(p.max_calendars);
+      h += '<tr><td style="padding:10px;border-bottom:1px solid var(--border,#2a2a2a)"><strong>' + escapeHtml(p.plan_slug) + '</strong></td>' +
+        '<td style="padding:10px;border-bottom:1px solid var(--border,#2a2a2a)">' +
+        '<input type="number" min="0" step="1" value="' + v + '" placeholder="no limit" data-plan="' + escapeHtml(p.plan_slug) + '" style="width:120px;padding:6px 8px"> ' +
+        '<button class="btn btn-sm" onclick="savePlanCalendarLimit(\'' + escapeHtml(p.plan_slug) + '\')">Save</button>' +
+        '<span id="planCalMsg_' + escapeHtml(p.plan_slug) + '" style="margin-left:8px;font-size:12px"></span></td></tr>';
+    });
+    h += '</tbody></table></div>';
+    wrap.innerHTML = h;
+  } catch (e) {
+    wrap.innerHTML = '<div style="padding:12px;color:var(--text-muted)">' + escapeHtml(e.message || 'could not read the plan limits') + '</div>';
+  }
+}
+async function savePlanCalendarLimit(slug) {
+  const box = document.querySelector('#planCalWrap input[data-plan="' + slug + '"]');
+  const msg = document.getElementById('planCalMsg_' + slug);
+  if (!box) return;
+  const raw = String(box.value || '').trim();
+  // Empty box = NO CEILING: sent as null so the door stores "unlimited", not zero.
+  const value = raw === '' ? null : parseInt(raw, 10);
+  if (value !== null && (isNaN(value) || value < 0)) {
+    if (msg) { msg.style.color = 'var(--error,#e5484d)'; msg.textContent = 'A count of 0 or more, or empty for no limit.'; }
+    return;
+  }
+  try {
+    await API.call('PUT', '/admin/plan-capacity/' + encodeURIComponent(slug), { max_calendars: value });
+    if (msg) { msg.style.color = 'var(--success,#16a34a)'; msg.textContent = value === null ? 'Saved — no limit.' : ('Saved — ' + value + ' allowed.'); }
+  } catch (e) {
+    if (msg) { msg.style.color = 'var(--error,#e5484d)'; msg.textContent = e.message || 'could not save'; }
+  }
+}
+
 async function loadFeatureMatrix() {
   const wrap = document.getElementById('fpWrap');
   if (!wrap) return;
@@ -772,7 +816,14 @@ TAB_RENDERERS['features-plans'] = () => {
       '<br>' +
       card('Per-plan feature map (reference)',
         '<p class="form-hint" style="margin-top:0">Every registered key as the resolver answers it for this workspace, with the source of the answer (override beats plan; no plan grants everything).</p>' +
-        '<div id="entResolved" class="form-hint"></div>');
+        '<div id="entResolved" class="form-hint"></div>') +
+      '<br>' +
+      // CARD 19 — HOW MANY BOOKING CALENDARS EACH PLAN MAY CREATE (David, 2026-12-29). The number the
+      // calendar-create door reads; leave a box empty for no ceiling. A change takes effect on the
+      // very next create attempt — no deploy.
+      card('How many booking calendars each plan may create',
+        '<p class="form-hint" style="margin-top:0">Leave a box empty for no limit. 0 means that plan sells no booking calendars. A workspace on the plan can create this many calendars, and the next attempt after a change follows the new number straight away.</p>' +
+        '<div id="planCalWrap" data-ops="plan-calendar-limits" class="form-hint">Loading…</div>');
     // A RENDERER RUNS BEFORE ITS HTML IS INSERTED (`renderTab` assigns `container.innerHTML = fn()`,
     // so `#fpWrap` does not exist while this function is still returning). Calling the loader directly
     // here found no element, returned early, and the panel said "Loading feature registry..." for ever
@@ -780,6 +831,7 @@ TAB_RENDERERS['features-plans'] = () => {
     // previous render's node was still in the DOM). Defer one tick so the node exists.
     setTimeout(loadFeatureMatrix, 0);
     setTimeout(loadEntTenantOptions, 0);
+    setTimeout(loadPlanCalendarLimits, 0);
     return html;
   };
 

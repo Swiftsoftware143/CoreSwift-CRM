@@ -69,7 +69,7 @@ window.appGuidePages = {
   monitoring:      { title: "Monitoring", desc: "Platform operator view: health and activity of the platform.", actions: ["Check the current status"] },
   "telnyx-admin":  { title: "Telnyx Admin", desc: "Platform operator view: the Telnyx calling and texting setup shared across accounts.", actions: ["Review the configuration"] },
   "email-admin":   { title: "Private Email Admin", desc: "Platform operator view: domains and mailboxes across the platform.", actions: ["Review domains", "Open a mailbox"] },
-  "features-plans":{ title: "Features & Plans", desc: "Platform operator view: which features each plan includes and unlocks.", actions: ["Review a plan's features", "Change what a plan includes"] },
+  "features-plans":{ title: "Features & Plans", desc: "Platform operator view: which features each plan includes and unlocks, and how many booking calendars each plan may create (leave a box empty for no limit; 0 means that plan sells none — a change takes effect on the next calendar someone creates).", actions: ["Review a plan's features", "Change what a plan includes"] },
   configuration:   { title: "Configuration", desc: "Platform operator view: platform-wide settings.", actions: ["Update a setting"] },
   // ── The eleven screens that had NO inline guide (kanban t_4c2c59c7) ────────────────────────────
   // Each one was a sidebar entry whose screen opened with nothing on it explaining what the screen is
