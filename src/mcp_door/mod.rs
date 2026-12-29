@@ -1081,6 +1081,12 @@ fn rules_of(cal: &crate::booking::models::Calendar) -> Value {
             .get("embed_domains")
             .cloned()
             .unwrap_or_else(|| json!([])),
+        // CARD 19 — the pickup service area: is this a pickup calendar, and which ZIP codes it serves.
+        "pickup": cal
+            .settings
+            .get("pickup")
+            .cloned()
+            .unwrap_or_else(|| json!({ "enabled": false, "area_zips": [] })),
     })
 }
 
@@ -1238,6 +1244,72 @@ async fn set_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<
             }
             incoming.insert("ad_mail".to_string(), Value::Object(obj.clone()));
         }
+    }
+    // CARD 19 — PICKUPS AND DELIVERIES: the service area, so an agent can turn a calendar into a
+    // pickup calendar and say which ZIP codes it serves. Only 5-digit ZIPs are kept, and an empty
+    // list serves everywhere — the same rule the console writes and booking/service.rs enforces.
+    if args.get("pickup_enabled").is_some() || args.get("pickup_area_zips").is_some() {
+        let current = cal
+            .settings
+            .get("pickup")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_default();
+        let enabled = match args.get("pickup_enabled") {
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err(ToolError::Invalid(
+                    "pickup_enabled must be true or false".to_string(),
+                ))
+            }
+            None => current
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        };
+        let zips: Vec<String> = match args.get("pickup_area_zips") {
+            Some(Value::Array(a)) => {
+                let mut out = Vec::new();
+                for z in a {
+                    let raw = z
+                        .as_str()
+                        .ok_or_else(|| {
+                            ToolError::Invalid("pickup_area_zips must hold ZIP codes".to_string())
+                        })?
+                        .trim()
+                        .to_string();
+                    if !(raw.len() == 5 && raw.chars().all(|c| c.is_ascii_digit())) {
+                        return Err(ToolError::Invalid(format!(
+                            "'{raw}' is not a 5-digit ZIP code"
+                        )));
+                    }
+                    if !out.contains(&raw) {
+                        out.push(raw);
+                    }
+                }
+                out
+            }
+            Some(Value::Null) => Vec::new(),
+            Some(_) => {
+                return Err(ToolError::Invalid(
+                    "pickup_area_zips must be a list of ZIP codes".to_string(),
+                ))
+            }
+            None => current
+                .get("area_zips")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|z| z.as_str())
+                        .map(|z| z.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        incoming.insert(
+            "pickup".to_string(),
+            json!({ "enabled": enabled, "area_zips": zips }),
+        );
     }
     if incoming.is_empty() {
         return Err(ToolError::Invalid(
