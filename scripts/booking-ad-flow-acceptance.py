@@ -183,7 +183,13 @@ def main() -> int:
         return oid, bid
 
     def confirm(oid: str):
-        return call(base, "POST", f"/api/booking/orders/{oid}/confirm", tok, {})
+        st, js = call(base, "POST", f"/api/booking/orders/{oid}/confirm", tok, {})
+        # on_confirmed is spawned: wait for the booking to be marked before acting on it
+        for _ in range(20):
+            if meta_of(oid, "ad_status") == "waiting_for_ad":
+                break
+            time.sleep(1)
+        return st, js
 
     def meta_of(oid: str, key: str) -> str:
         return one(
@@ -237,7 +243,12 @@ def main() -> int:
         o1, _ = new_order("One")
         st, _ = confirm(o1)
         check("A1 confirm answers 200", st == 200, f"HTTP {st}")
-        st_wait = meta_of(o1, "ad_status")
+        st_wait = ""
+        for _ in range(20):
+            st_wait = meta_of(o1, "ad_status")
+            if st_wait == "waiting_for_ad":
+                break
+            time.sleep(1)
         check("A2 booking marked Waiting for ad", st_wait == "waiting_for_ad", st_wait)
         tokrow = one(f"SELECT coalesce(ad_form_token,'') FROM booking_orders WHERE id='{o1}'")
         outid = one(f"SELECT coalesce(ad_mail_outbound_id::text,'') FROM booking_orders WHERE id='{o1}'")
@@ -338,10 +349,10 @@ def main() -> int:
         names: list[str] = []
         cursor = None
         for _ in range(40):
-            res = mcp("tools/list", {"cursor": cursor} if cursor else {})
-            r = res.get("result") or {}
-            names += [t["name"] for t in (r.get("tools") or [])]
-            cursor = r.get("nextCursor")
+            page = mcp("tools/list", {"cursor": cursor} if cursor else {})
+            pr = page.get("result") or {}
+            names += [t["name"] for t in (pr.get("tools") or [])]
+            cursor = pr.get("nextCursor")
             if not cursor:
                 break
         want = ["coreswift_booking_ad_tray", "coreswift_booking_ad_review",
@@ -435,40 +446,45 @@ def main() -> int:
         check("Z unexpected error", False, str(e)[:200])
     finally:
         # ── Z: remove every probe row, by the ids we captured ───────────────────────────────
+        def try_sql(q: str) -> None:
+            try:
+                sql(q)
+            except SystemExit as e:  # never let one bad delete stop the sweep
+                print("cleanup step failed:", str(e)[:160])
+
         if orders:
             inlist = ",".join("'" + o + "'" for o in orders)
-            sql(f"DELETE FROM booking_ad_files WHERE order_id IN ({inlist})")
+            try_sql(f"DELETE FROM booking_ad_files WHERE order_id IN ({inlist})")
             blist = ",".join("'" + b + "'" for b in booking_ids)
-            sql(f"DELETE FROM booking_reminder_sends WHERE booking_id IN ({blist})")
-            sql(f"DELETE FROM booking_bookings WHERE order_id IN ({inlist})")
-        sql(f"DELETE FROM booking_ad_replies WHERE calendar_id='{cal}'")
-        sql(f"DELETE FROM booking_ad_files WHERE tenant_id='{tenant}' AND reply_id IS NOT NULL "
-            f"AND reply_id NOT IN (SELECT id FROM booking_ad_replies)")
+            try_sql(f"DELETE FROM booking_reminder_sends WHERE booking_id IN ({blist})")
+            try_sql(f"DELETE FROM booking_bookings WHERE order_id IN ({inlist})")
+        try_sql(f"DELETE FROM booking_ad_replies WHERE calendar_id='{cal}'")
+        try_sql(f"DELETE FROM booking_ad_files WHERE tenant_id='{tenant}' AND reply_id IS NOT NULL "
+                f"AND reply_id NOT IN (SELECT id FROM booking_ad_replies)")
         if orders:
-            sql(f"DELETE FROM booking_orders WHERE id IN ({','.join(chr(39) + o + chr(39) for o in orders)})")
-        if outbound:
-            sql(f"UPDATE outbound_messages SET to_address='del-probe@example.invalid' "
-                f"WHERE id IN ({','.join(chr(39) + o + chr(39) for o in outbound)})")
-        sql("DELETE FROM outbound_messages WHERE to_address LIKE "
-            "'sponsor-%@example.invalid' OR to_address='ads-probe@example.invalid'")
-        for s in slots:
-            sql(f"DELETE FROM booking_slots WHERE id='{s}'")
-        sql(f"DELETE FROM booking_resources WHERE id='{res}'")
-        sql(f"DELETE FROM booking_calendars WHERE id='{cal}'")
-        sql(f"DELETE FROM personal_api_keys WHERE id='{key_id}'")
-        left = one(
-            f"SELECT (SELECT count(*) FROM booking_calendars WHERE id='{cal}')||'/'||"
-            f"(SELECT count(*) FROM booking_ad_replies WHERE calendar_id='{cal}')||'/'||"
-            f"(SELECT count(*) FROM booking_orders WHERE calendar_id='{cal}')||'/'||"
-            f"(SELECT count(*) FROM booking_resources WHERE id='{res}')||'/'||"
-            f"(SELECT count(*) FROM personal_api_keys WHERE id='{key_id}')"
-        )
-        check("Z every probe row removed", left == "0/0/0/0/0", left)
-        sql("DELETE FROM outbound_messages WHERE to_address LIKE 'sponsor-%@example.invalid' "
-            "OR to_address IN ('ads-probe@example.invalid','del-probe@example.invalid')")
-        out_left = one("SELECT count(*) FROM outbound_messages WHERE to_address LIKE "
-                       "'sponsor-%@example.invalid' OR to_address LIKE 'ads-probe%'")
-        check("Z probe emails removed from the queue", out_left == "0", f"left={out_left}")
+            try_sql(f"DELETE FROM booking_orders WHERE id IN "
+                    f"({','.join(chr(39) + o + chr(39) for o in orders)})")
+        try_sql("DELETE FROM outbound_messages WHERE to_address LIKE "
+                "'sponsor-%@example.invalid' OR to_address LIKE 'ads-probe%'")
+        for sl in slots:
+            try_sql(f"DELETE FROM booking_slots WHERE id='{sl}'")
+        try_sql(f"DELETE FROM booking_resources WHERE id='{res}'")
+        try_sql(f"DELETE FROM booking_calendars WHERE id='{cal}'")
+        try_sql(f"DELETE FROM personal_api_keys WHERE id='{key_id}'")
+        try:
+            left = one(
+                f"SELECT (SELECT count(*) FROM booking_calendars WHERE id='{cal}')||'/'||"
+                f"(SELECT count(*) FROM booking_ad_replies WHERE calendar_id='{cal}')||'/'||"
+                f"(SELECT count(*) FROM booking_orders WHERE calendar_id='{cal}')||'/'||"
+                f"(SELECT count(*) FROM booking_resources WHERE id='{res}')||'/'||"
+                f"(SELECT count(*) FROM personal_api_keys WHERE id='{key_id}')"
+            )
+            check("Z every probe row removed", left == "0/0/0/0/0", left)
+            out_left = one("SELECT count(*) FROM outbound_messages WHERE to_address LIKE "
+                           "'sponsor-%@example.invalid' OR to_address LIKE 'ads-probe%'")
+            check("Z probe emails removed from the queue", out_left == "0", f"left={out_left}")
+        except SystemExit as e:
+            check("Z residue check ran", False, str(e)[:120])
 
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
     return 1 if FAIL else 0
