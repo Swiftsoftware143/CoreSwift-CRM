@@ -55,9 +55,13 @@ TAB_RENDERERS['quotes'] = function quotesRenderer() {
     '</div>' +
     '<div id="qFormBox"></div>' +
     '<div id="qDetailBox"></div>' +
-    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Products and services</h3>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Quotes</h3>' +
+      '<div id="qQuotes"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card"><h3 style="margin-top:0">Products and services</h3>' +
       '<div class="config-desc">What you sell — the list every quote line can be picked from.</div>' +
-      '<div id="qProducts" style="margin-top:10px"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+      '<div style="margin-top:10px;max-width:320px"><input type="text" id="qProdFilter" placeholder="Search products and services…" oninput="qRenderProductRows()"></div>' +
+      '<div id="qProducts" style="margin-top:10px;max-height:420px;overflow:auto"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
       '<div class="bk-form" style="margin-top:12px">' +
         '<div class="form-group"><label for="qProdName">Name</label><input type="text" id="qProdName" placeholder="e.g. Two movers, 3 hours"></div>' +
         '<div class="form-group"><label for="qProdDesc">Description</label><input type="text" id="qProdDesc" placeholder="What is included"></div>' +
@@ -69,9 +73,6 @@ TAB_RENDERERS['quotes'] = function quotesRenderer() {
         '<button class="btn btn-ghost btn-sm" id="qProdCancelBtn" style="display:none" onclick="qCancelProductEdit()">Cancel</button></div>' +
         '<div id="qProdMsg" class="config-desc" style="margin-top:6px"></div>' +
       '</div>' +
-    '</div>' +
-    '<div class="card"><h3 style="margin-top:0">Quotes</h3>' +
-      '<div id="qQuotes"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
     '</div>';
 };
 
@@ -92,12 +93,27 @@ async function qLoadProducts() {
     el.innerHTML = '<p style="color:var(--error);margin:0">Could not read the product list: ' + escapeHtml(e.message || String(e)) + '</p>';
     return;
   }
+  qRenderProductRows();
+}
+
+function qRenderProductRows() {
+  const el = document.getElementById('qProducts');
+  if (!el) return;
   if (!Q_STATE.products.length) {
     el.innerHTML = '<p class="config-desc" style="margin:0">No products or services yet — add the first one below, or add lines directly on a quote.</p>';
     return;
   }
+  const q = (((document.getElementById('qProdFilter') || {}).value || '')).trim().toLowerCase();
+  const rows = Q_STATE.products.filter(function (p) {
+    if (!q) return true;
+    return (String(p.name || '') + ' ' + String(p.note || '')).toLowerCase().indexOf(q) >= 0;
+  });
+  if (!rows.length) {
+    el.innerHTML = '<p class="config-desc" style="margin:0">No product matches &ldquo;' + escapeHtml(q) + '&rdquo;.</p>';
+    return;
+  }
   let h = '<table class="data-table"><thead><tr><th>Name</th><th>Description</th><th>Price</th><th>Charge</th><th></th></tr></thead><tbody>';
-  Q_STATE.products.forEach(function (p) {
+  rows.forEach(function (p) {
     h += '<tr><td><strong>' + escapeHtml(p.name || '') + '</strong>' + (p.is_active === false ? ' <span class="badge badge-muted">retired</span>' : '') + '</td>' +
       '<td>' + escapeHtml(p.note || '—') + '</td>' +
       '<td>' + (p.price_set === false ? '<span class="config-desc">No price set</span>' : escapeHtml(qMoney(Number(p.price_cents) || 0, p.currency || 'USD'))) + '</td>' +

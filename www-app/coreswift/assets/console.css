@@ -454,3 +454,13 @@ tr:hover td{background:var(--bg-hover)}
   .sidebar-nav{overflow-y:auto}
   .nav-scrim.show{display:block;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:99}
 }
+
+/* ===== A LONG LABEL NEVER PUSHES THE STAR OFF THE EDGE (David, 2026-12-29) =====
+   "Products & Lifetime Value" was wider than the space the label gets, so its pin star ran out of
+   the sidebar. The label now shrinks (min-width:0 beats flexbox's default min-content floor) and
+   ends in an ellipsis; the star and any badge keep their space (flex:none). The full name is on the
+   span's title, so hovering shows it. A taller group (Settings, with ten screens) must not clip:
+   the open height goes from 600px to a value nothing in the sidebar reaches. */
+.nav-item .nav-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav-item .nav-star,.nav-item .nav-plan,.nav-item .nav-count{flex:none}
+.nav-group-items.expanded{max-height:3000px}

@@ -991,7 +991,7 @@ function renderSidebar() {
       const gid = 'group-'+it.label.toLowerCase().replace(/[^a-z]/g,'');
       h += `<button type="button" class="nav-item" onclick="toggleGroup('${gid}')" data-group="${gid}" aria-label="${it.label}">
         <span class="nav-icon">${it.icon}</span>
-        <span class="nav-text">${it.label}</span>
+        <span class="nav-text" title="${it.label}">${it.label}</span>
         <span class="nav-arrow">▶</span>
       </button>`;
       h += `<div class="nav-group-items" id="${gid}">`;
@@ -1009,7 +1009,7 @@ function renderSidebar() {
       const star = `<span class="nav-star${pinned ? ' pinned' : ''}" role="button" tabindex="-1" aria-label="${pinned ? 'Unpin' : 'Pin'} ${it.label}" aria-pressed="${pinned}" title="${pinned ? 'Unpin from the top' : 'Pin to the top'}" style="margin-left:auto;flex:none;font-size:.85rem;line-height:1;opacity:${pinned ? 1 : .5};cursor:pointer" onclick="csTogglePin('${it.id}', event)">${pinned ? '\u2605' : '\u2606'}</span>`;
       h += `<button type="button" class="nav-item${STATE.activeTab===it.id?' active':''}" onclick="switchTab('${it.id}')" data-tab="${it.id}" aria-label="${it.label}">
         <span class="nav-icon">${it.icon}</span>
-        <span class="nav-text">${it.label}</span>${it.id === 'tasks' ? '<span id="navFollowupCount" class="nav-count" style="margin-left:auto;font-size:.66rem;font-weight:700;line-height:1.4;padding:0 6px;border-radius:9px;color:#fff;background:#dc2626;flex:none;display:none" title="Open follow-ups"></span>' : ''}${lockedName ? `<span class="nav-plan" style="margin-left:auto;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:9px;color:#c2a14a;background:rgba(194,161,74,.14);border:1px solid rgba(194,161,74,.35);flex:none" title="${lockedName} is not included in your ${STATE.planName || 'current'} plan">Upgrade</span>` : ''}${star}
+        <span class="nav-text" title="${it.label}">${it.label}</span>${it.id === 'tasks' ? '<span id="navFollowupCount" class="nav-count" style="margin-left:auto;font-size:.66rem;font-weight:700;line-height:1.4;padding:0 6px;border-radius:9px;color:#fff;background:#dc2626;flex:none;display:none" title="Open follow-ups"></span>' : ''}${lockedName ? `<span class="nav-plan" style="margin-left:auto;font-size:.66rem;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:9px;color:#c2a14a;background:rgba(194,161,74,.14);border:1px solid rgba(194,161,74,.35);flex:none" title="${lockedName} is not included in your ${STATE.planName || 'current'} plan">Upgrade</span>` : ''}${star}
       </button>`;
     }
   }
@@ -1027,8 +1027,18 @@ function renderSidebar() {
     }
   }
   MENU.forEach(it => item(it, false));
-  h += '<div class="nav-divider">── SETTINGS ──</div>';
-  SETTINGS_MENU.forEach(it => item(it, false));
+  // SETTINGS IS A GROUP LIKE THE OTHERS (David, 2026-12-29): Profile, Billing & Plans, AI, the
+  // Integration Center, Data mapping, Team & Invites, Webhooks, Branding, Business Profile and Mail
+  // compliance used to sit under a bare divider, always open. They now collapse under "Settings",
+  // shut unless it is the group holding the page you are on — the same rule as the other eight.
+  // No screen was renamed or removed. The ADMIN block below (platform operators only) stays apart.
+  h += `<button type="button" class="nav-item" onclick="toggleGroup('group-settings')" data-group="group-settings" aria-label="Settings">
+    <span class="nav-icon">🛠️</span>
+    <span class="nav-text" title="Settings">Settings</span>
+    <span class="nav-arrow">▶</span>
+  </button><div class="nav-group-items" id="group-settings">`;
+  SETTINGS_MENU.forEach(it => item(it, true));
+  h += '</div>';
   // The SERVER decides platform authority from users.is_platform_admin, resolved from the
   // DATABASE by the token subject (src/auth/platform_admin.rs) — every /api/admin/* route 403s
   // for anyone else. The role string is not authority: 'owner'/'admin' are TENANT vocabularies
