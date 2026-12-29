@@ -2282,8 +2282,13 @@ mod tests {
         let start = MAIN
             .find("pub fn build_router(state: AppState) -> Router {")
             .expect("the mount table moved again: point main_own_routes at it (kanban t_6b91f406)");
+        // The marker is the `.with_state(...)` that closes the one Router::new() chain. Card 22
+        // (canvas, d869fd0) made it `.with_state(state.clone());` and then nested the canvas router
+        // with `app.nest(...)` statements AFTER it — those mounts build their routers in a crate
+        // (canvas_host.rs), so they carry no `.route("...")` literal for this census to read, and
+        // this arm has been dead since. Read the chain up to the `;` that ends it.
         let end = MAIN
-            .find(".with_state(state)\n}")
+            .find(".with_state(state.clone());")
             .expect("the mount table's end marker moved: point main_own_routes at it (kanban t_6b91f406)")
             .max(start);
         route_literals(&MAIN[start..end])
@@ -3114,19 +3119,24 @@ mod tests {
     /// +3 mounts (2026-12-29, kanban t_c90937c7 — card 6B discount codes): `invoices::routes` gains
     /// `/coupons` (GET+POST) and `/coupons/:id` (GET+PUT+DELETE) (+2, read once under the
     /// `/api/v1/invoices` nest) and `invoices::pay_links_public_router` gains `POST /:code/coupon`
-    /// (+1 under `/api/public/pay-links`). Re-measured from the router: 951 mounted `.route(..)`
-    /// calls / 922 on `/api**` (951 = 922 + 29 root-level).
+    /// (+1 under `/api/public/pay-links`). The extractor was REPAIRED on this card: Card 22 (canvas,
+    /// d869fd0) closed the mount chain with `.with_state(state.clone());`, so the old
+    /// `.with_state(state)\n}` end marker no longer matched and the census panicked on every run
+    /// (`main_own_routes` now reads up to the `;` that ends the chain). Re-measured from the router
+    /// after the repair: 950 mounted `.route(..)` calls / 921 on `/api**` at HEAD (the 2 over the last
+    /// measurement are Card 22's own arms), and 953 / 924 with this card's three
+    /// (953 = 924 + 29 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            951,
+            953,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 922,
+            api, 924,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus

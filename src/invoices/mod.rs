@@ -65,6 +65,16 @@ pub fn routes() -> Router<AppState> {
                 .put(handlers::update_invoice)
                 .delete(handlers::delete_invoice),
         )
+        .route(
+            "/coupons",
+            routing::get(handlers::list_coupons).post(handlers::create_coupon),
+        )
+        .route(
+            "/coupons/:id",
+            routing::get(handlers::get_coupon)
+                .put(handlers::update_coupon)
+                .delete(handlers::delete_coupon),
+        )
         .route("/:id/send", routing::post(handlers::send_invoice))
         .route("/:id/void", routing::post(handlers::void_invoice))
         .route("/:id/payments", routing::post(handlers::record_payment))
