@@ -131,15 +131,17 @@ const iso = d => d.toISOString().slice(0, 10);
 
     // CARD 19 — the pickup service area on the agent's own door: write it, read it back, and a
     // mistyped ZIP is refused in words rather than stored as a rule nothing can ever match.
-    const setPu = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_rules', arguments: { calendar_id: CAL, pickup_enabled: true, pickup_area_zips: ['32901', '32902'] } }));
-    const gotPu = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_get_calendar_rules', arguments: { calendar_id: CAL } }));
-    check('M7 the pickup area is written through the agent door', /32901/.test(words(setPu)) && /32902/.test(words(setPu)), words(setPu).slice(0, 90));
-    check('M8 the get returns the stored pickup area', /"enabled"\s*:\s*true/.test(words(gotPu)) && /32901/.test(words(gotPu)), words(gotPu).slice(0, 90));
+    // A successful call answers with a JSON object (not a sentence), so the checks stringify it —
+    // words() is for refusals and would read empty on success.
+    const setPu = JSON.stringify(mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_rules', arguments: { calendar_id: CAL, pickup_enabled: true, pickup_area_zips: ['32901', '32902'] } })));
+    check('M7 the pickup area is written through the agent door', /"32901"/.test(setPu) && /"32902"/.test(setPu) && /"enabled":true/.test(setPu), setPu.slice(0, 90));
+    const gotPu = JSON.stringify(mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_get_calendar_rules', arguments: { calendar_id: CAL } })));
+    check('M8 the get returns the stored pickup area', /"enabled":true/.test(gotPu) && /"32901"/.test(gotPu), gotPu.slice(0, 90));
     const badZip = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_rules', arguments: { calendar_id: CAL, pickup_area_zips: ['abc'] } }));
     check('M9 a ZIP that is not five digits is refused in words', /not a 5-digit ZIP/.test(words(badZip)), words(badZip).slice(0, 80));
     await mcp(key, 'tools/call', { name: 'coreswift_booking_set_calendar_rules', arguments: { calendar_id: CAL, pickup_enabled: false, pickup_area_zips: [] } });
-    const cleared = mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_get_calendar_rules', arguments: { calendar_id: CAL } }));
-    check('M10 the pickup area can be cleared again', /"enabled"\s*:\s*false/.test(words(cleared)), words(cleared).slice(0, 90));
+    const cleared = JSON.stringify(mcpText(await mcp(key, 'tools/call', { name: 'coreswift_booking_get_calendar_rules', arguments: { calendar_id: CAL } })));
+    check('M10 the pickup area can be cleared again', /"enabled":false/.test(cleared), cleared.slice(0, 90));
 
     const evil = await httpReq('booking.swiftsoftware.net', 'GET', `/api/public/booking/c/${SLUG}/availability${rng}`, undefined, null, { Referer: 'https://random-blog.example.com/x' });
     const own = await httpReq('booking.swiftsoftware.net', 'GET', `/api/public/booking/c/${SLUG}/availability${rng}`, undefined, null, { Referer: 'https://booking.swiftsoftware.net/c/' + SLUG });
