@@ -1044,6 +1044,9 @@ pub struct Drafted {
     pub tokens_in: i32,
     pub tokens_out: i32,
     pub note: Option<String>,
+    /// When the model's own wording was refused by the guard, what it wrote and why — kept on the
+    /// draft's meta so a person can read the refused text instead of guessing.
+    pub rejected: Option<String>,
 }
 
 pub async fn draft_message(
@@ -1089,11 +1092,12 @@ pub async fn draft_message(
                         tokens_in: answer.tokens_in,
                         tokens_out: answer.tokens_out,
                         note: None,
+                        rejected: None,
                     },
                     Err(why) => Drafted {
                         suggestion: sig.suggestion.clone(),
-                        subject: t_subject,
-                        body: t_body,
+                        subject: t_subject.clone(),
+                        body: t_body.clone(),
                         drafted_by: "template",
                         model: Some(answer.model),
                         tokens_in: answer.tokens_in,
@@ -1101,6 +1105,12 @@ pub async fn draft_message(
                         note: Some(format!(
                             "The AI wording named something the record does not hold ({why}), so the \
                              plain template was used instead."
+                        )),
+                        rejected: Some(format!(
+                            "{} :: subject={} :: body={}",
+                            why,
+                            subject,
+                            body.chars().take(700).collect::<String>()
                         )),
                     },
                 }
@@ -1116,6 +1126,10 @@ pub async fn draft_message(
                 note: Some(
                     "The AI answer was not a usable draft, so the plain template was used.".into(),
                 ),
+                rejected: Some(format!(
+                    "not a JSON draft :: {}",
+                    answer.text.chars().take(700).collect::<String>()
+                )),
             },
         },
         Err(_) => Drafted {
@@ -1131,6 +1145,7 @@ pub async fn draft_message(
                  connect a key and the wording is written for the contact."
                     .into(),
             ),
+            rejected: None,
         },
     }
 }
@@ -1394,7 +1409,7 @@ pub async fn generate(
         Vec::new()
     };
 
-    let (subject, body, drafted_by, model, tokens_in, tokens_out, suggestion, note) =
+    let (subject, body, drafted_by, model, tokens_in, tokens_out, suggestion, note, rejected) =
         if channel == "email" {
             let d = draft_message(
                 state,
@@ -1414,6 +1429,7 @@ pub async fn generate(
                 d.tokens_out,
                 d.suggestion,
                 d.note,
+                d.rejected,
             )
         } else {
             (
@@ -1429,6 +1445,7 @@ pub async fn generate(
                      step is a call."
                         .to_string(),
                 ),
+                None,
             )
         };
 
@@ -1467,6 +1484,7 @@ pub async fn generate(
                 "activity_key": key,
                 "drafted_by": drafted_by,
                 "guard_note": note,
+                "ai_rejected": rejected,
                 "amount_cents": sig.amount_cents,
             });
             let id = crate::agent_drafts::insert_row(
