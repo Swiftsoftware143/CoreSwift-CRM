@@ -1802,6 +1802,25 @@ function bkRulesPanel(cal) {
       '</select><span class="muted" style="font-weight:400">Applies to the booking page, its embeds and the quote.</span></label>' +
       // CARD 19: the websites allowed to show this calendar. One per line. Empty = any website.
       '<label>Websites allowed to show this calendar (optional)<textarea id="bkEmbedDomains" rows="2" placeholder="one per line, e.g. xridedrivers.com">' + escapeHtml(((cal.settings && cal.settings.embed_domains) || []).join('\n')) + '</textarea><span class="muted" style="font-weight:400">One address per line. Empty allows any website. Your own page and a direct link always work.</span></label>' +
+      // CARD 19 — CONNECTED CALENDARS (David, 2026-12-29). A solopreneur with one calendar per service
+      // can connect them so a booking on one blocks the time on the others — by TIME OVERLAP, so a
+      // 30-minute booking at 10:00 also blocks a 45-minute opening that starts at 10:00 or 10:15. A
+      // calendar left unconnected is untouched and can be sold alongside.
+      (function () {
+        var others = (BK.list || []).filter(function (c) { return c.id !== cal.id && c.tenant_id === cal.tenant_id; });
+        if (!others.length) return '';
+        var on = ((cal.settings && cal.settings.connected_calendars) || []);
+        return '<div style="grid-column:1/-1;border-top:1px dashed #e2e8f0;padding-top:14px;margin-top:8px">' +
+          '<strong>Connected calendars</strong>' +
+          '<span class="muted" style="display:block;font-weight:400;margin:4px 0 8px">Tick the other calendars this one shares time with. A booking on any ticked calendar blocks the same minutes here (and the other way round), even when the lengths differ — 30 minutes against 45 minutes still clashes. Leave them all unticked to sell this calendar alongside the others without any clash check.</span>' +
+          '<div class="bk-form">' + others.map(function (c) {
+            var id = esc(c.id);
+            return '<label style="display:flex;align-items:center;gap:8px;font-weight:400">' +
+              '<input type="checkbox" class="bkConnCal" value="' + id + '"' + (on.indexOf(c.id) >= 0 ? ' checked' : '') + '> ' +
+              esc(c.name || c.slug || c.id) + '</label>';
+          }).join('') + '</div>' +
+        '</div>';
+      })() +
       // CARD 19 — PICKUPS AND DELIVERIES. Turned on here, the public page asks for a pickup ZIP and
       // a drop-off ZIP before a time is taken, and the SERVER refuses one it does not serve
       // (settings.pickup, enforced in booking/service.rs). Off by default, so every other calendar
@@ -1918,8 +1937,10 @@ async function bkSaveRules() {
   var pickupZips = (((document.getElementById('bkPickupZips') || {}).value || '')
     .split(/[\s,]+/).map(function (z) { return z.trim(); }).filter(function (z) { return /^\d{5}$/.test(z); }));
   var pickup = { enabled: ((document.getElementById('bkPickupOn') || {}).value || '') === '1', area_zips: pickupZips };
+  // CARD 19 — the calendars this one shares time with (ticked boxes above).
+  var connected = Array.prototype.slice.call(document.querySelectorAll('.bkConnCal:checked')).map(function (b) { return b.value; });
   try {
-    var payload = { limits: limits, price_display: priceMode, embed_domains: domains, pickup: pickup };
+    var payload = { limits: limits, price_display: priceMode, embed_domains: domains, pickup: pickup, connected_calendars: connected };
     if (adMail !== null) payload.ad_mail = adMail;
     await bkCall('PATCH', '/calendars/' + BK.current, { settings: payload });
     await bkOpenDetail(BK.current, true);

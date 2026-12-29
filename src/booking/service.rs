@@ -1202,6 +1202,58 @@ pub async fn buyer_view(
     })
 }
 
+// CARD 19 — CONNECTED CALENDARS (David, 2026-12-29: "say a user sells multiple services and has one
+// service for each calendar. Can they communicate with each other and the time slots block out?
+// Even if they're not aligned completely, since one may be 30 minutes and the other 45?").
+//
+// A calendar may name OTHER calendars of the same workspace in `settings.connected_calendars`. Their
+// live bookings then count as busy HERE, so a solopreneur with a haircut calendar and a colour
+// calendar cannot be sold twice at once. The comparison is by TIME OVERLAP, never by matching slot
+// edges: a 30-minute booking at 10:00 blocks a 45-minute opening at 10:00 and the 10:15 one too,
+// because the two ranges intersect. Ids from another workspace are ignored — a connected calendar is
+// only ever read inside the workspace that owns it.
+async fn connected_busy(
+    conn: &mut PgConnection,
+    cal: &Calendar,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<(DateTime<Utc>, DateTime<Utc>)>> {
+    let ids: Vec<Uuid> = cal
+        .settings
+        .get("connected_calendars")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter_map(|x| Uuid::parse_str(x).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT b.starts_at, b.ends_at \
+           FROM booking_bookings b \
+           JOIN booking_resources r ON r.id = b.resource_id \
+           JOIN booking_calendars c ON c.id = r.calendar_id \
+          WHERE c.id = ANY($1) AND c.tenant_id = $2 AND c.id <> $3 \
+            AND (b.status = 'confirmed' \
+                 OR (b.status = 'held' AND b.hold_expires_at IS NOT NULL AND b.hold_expires_at > now())) \
+            AND b.starts_at < $5 AND b.ends_at > $4 \
+          ORDER BY b.starts_at",
+    )
+    .bind(&ids)
+    .bind(cal.tenant_id)
+    .bind(cal.id)
+    .bind(from)
+    .bind(to)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap_or_default();
+    Ok(rows)
+}
+
 pub async fn availability(
     conn: &mut PgConnection,
     cal: &Calendar,
@@ -1224,6 +1276,15 @@ pub async fn availability(
     };
     let now = Utc::now();
     let mut out = Vec::new();
+    // CARD 19 — the connected calendars' live bookings inside this window, as busy windows.
+    let linked_busy = connected_busy(
+        &mut *conn,
+        cal,
+        range_start - Duration::days(1),
+        range_end + Duration::days(1),
+    )
+    .await
+    .unwrap_or_default();
 
     match cal.kind {
         CalendarKind::Inventory => {
@@ -1264,6 +1325,15 @@ pub async fn availability(
                 remaining,
             ) in rows
             {
+                // A slot that overlaps a booking on a connected calendar is not offered: the two
+                // ranges intersect (10:00-10:30 vs 10:00-10:45 counts), so the owner cannot be
+                // sold twice at once. Slots on an unconnected calendar are untouched.
+                if linked_busy
+                    .iter()
+                    .any(|(bs, be)| starts_at < *be && ends_at > *bs)
+                {
+                    continue;
+                }
                 out.push(Opening {
                     resource_id,
                     resource_name,
@@ -1308,6 +1378,9 @@ pub async fn availability(
                 // not one seat of it), so it enters the sum as `capacity` seats used.
                 let mut busy = busy;
                 busy.extend(external.iter().map(|(s, e)| (*s, *e, res.capacity)));
+                // A connected calendar's booking blocks the whole window too — it is the same person's
+                // time. overlap is interval-based, so a 30-minute booking blocks a 45-minute opening.
+                busy.extend(linked_busy.iter().map(|(s, e)| (*s, *e, res.capacity)));
                 let earliest = now + Duration::minutes(res.min_notice_min as i64);
                 for day in from.iter_days().take_while(|d| *d <= to) {
                     for (s, e) in appointment_windows(&res, &rules, tz, day) {
@@ -2035,6 +2108,34 @@ pub async fn create_order(
     let mut resolved = Vec::with_capacity(input.items.len());
     for i in &input.items {
         resolved.push(resolve_item(&mut tx, cal, tz, i).await?);
+    }
+    // CARD 19 — CONNECTED CALENDARS, AT THE MOMENT OF BOOKING. The page hides an overlapping time,
+    // and this is the rule behind it: two people (or two tabs) cannot buy the same minutes from two
+    // calendars that are connected. Overlap, not equal edges — 10:00-10:30 and 10:00-10:45 clash.
+    if let (Some(from), Some(to)) = (
+        resolved.iter().map(|r| r.starts_at).min(),
+        resolved.iter().map(|r| r.ends_at).max(),
+    ) {
+        let linked = connected_busy(
+            &mut tx,
+            cal,
+            from - Duration::days(1),
+            to + Duration::days(1),
+        )
+        .await
+        .unwrap_or_default();
+        for r in &resolved {
+            if let Some((bs, be)) = linked
+                .iter()
+                .find(|(bs, be)| r.starts_at < *be && r.ends_at > *bs)
+            {
+                return Err(BookingError::conflict(format!(
+                    "That time is already taken on one of your connected calendars ({} to {}). Pick another time.",
+                    bs.with_timezone(&tz).format("%a %b %-d, %H:%M"),
+                    be.with_timezone(&tz).format("%H:%M"),
+                )));
+            }
+        }
     }
     let bundles = list_bundles(&mut tx, cal.id, true).await?;
     let q = price(&resolved, &bundles);

@@ -315,18 +315,27 @@ pub async fn options(db: &PgPool, tenant: Uuid) -> Result<Value, AppError> {
     }))
 }
 
-/// A template's steps, normalised to the four fields the builder edits.
+/// A template's steps, normalised to the four fields the builder edits. A win-back from this
+/// builder is an EMAIL automation (the preset's action is send_email), so an SMS step a mixed
+/// pack template carries is skipped — choosing any win-back template therefore yields editable
+/// email messages with a real subject.
 fn template_steps(steps: &Value) -> Vec<Value> {
     steps
         .as_array()
         .map(|a| {
             a.iter()
+                .filter(|s| {
+                    !s.get("channel")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("email")
+                        .eq_ignore_ascii_case("sms")
+                })
                 .map(|s| {
                     json!({
                         "subject": s.get("subject").and_then(|v| v.as_str()).unwrap_or(""),
                         "body": s.get("body").and_then(|v| v.as_str()).unwrap_or(""),
                         "delay_days": s.get("delay_days").and_then(|v| v.as_i64()).unwrap_or(0),
-                        "channel": s.get("channel").and_then(|v| v.as_str()).unwrap_or("email"),
+                        "channel": "email",
                     })
                 })
                 .collect()
@@ -474,6 +483,11 @@ pub async fn create(
             AppError::NotFound("That message template is not on this account.".into())
         })?;
         let norm = template_steps(&tpl);
+        if norm.is_empty() {
+            return Err(AppError::Validation(
+                "That message template has no email messages to copy.".into(),
+            ));
+        }
         clean_steps(&Value::Array(norm))?
     } else {
         return Err(AppError::Validation(

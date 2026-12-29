@@ -1021,6 +1021,7 @@ fn rules_specs() -> Vec<ToolSpec> {
                     "max_advance_days": {"type": "integer", "minimum": 1, "description": "How far ahead a buyer may book."},
                     "price_display": {"type": "string", "enum": ["shown", "private", "hidden"], "description": "Who sees the price."},
                     "embed_domains": {"type": "array", "items": {"type": "string"}, "description": "Hostnames allowed to embed this calendar. Empty = any website."},
+                    "connected_calendars": {"type": "array", "items": {"type": "string"}, "description": "Other calendars in this workspace that share time with this one: a booking on any of them blocks the same minutes here (overlap, whatever the visit lengths). Empty = this calendar shares nothing."},
                     "pickup_enabled": {"type": "boolean", "description": "Make this a pickup and delivery calendar: the booking page asks for a pickup ZIP and a drop-off ZIP before a time is offered."},
                     "pickup_area_zips": {"type": "array", "items": {"type": "string"}, "description": "The 5-digit ZIP codes this calendar collects and delivers in. A booking from outside the list is refused. Empty = serves everywhere."},
                     "ad_mail": {"type": "object", "description": "After a sponsor pays, how they send their ad: mode (both | email | form), to (the address ads go to), due_days (how many days before the issue), subject and body (with [Slot] [Date] [Due date] [What to send] [How to send it] [Ad email] [Booking number] [First name]). Send an empty object to stop asking for an ad.", "additionalProperties": true}
@@ -1079,6 +1080,13 @@ fn rules_of(cal: &crate::booking::models::Calendar) -> Value {
         "embed_domains": cal
             .settings
             .get("embed_domains")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+        // CARD 19 — the calendars this one shares its time with (a booking on one blocks the minutes
+        // on the other, by overlap, whatever the visit lengths are).
+        "connected_calendars": cal
+            .settings
+            .get("connected_calendars")
             .cloned()
             .unwrap_or_else(|| json!([])),
         // CARD 19 — the pickup service area: is this a pickup calendar, and which ZIP codes it serves.
@@ -1310,6 +1318,46 @@ async fn set_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<
             "pickup".to_string(),
             json!({ "enabled": enabled, "area_zips": zips }),
         );
+    }
+    // CARD 19 — CONNECTED CALENDARS: the same workspace's other calendars whose bookings block this
+    // one's time. A calendar from another workspace is refused, never silently stored.
+    if let Some(v) = args.get("connected_calendars") {
+        let arr = v.as_array().ok_or_else(|| {
+            ToolError::Invalid("connected_calendars must be a list of calendar ids".to_string())
+        })?;
+        let mut ids: Vec<String> = Vec::new();
+        for raw in arr {
+            let txt = raw
+                .as_str()
+                .ok_or_else(|| {
+                    ToolError::Invalid("connected_calendars must hold calendar ids".to_string())
+                })?
+                .trim()
+                .to_string();
+            let id = Uuid::parse_str(&txt)
+                .map_err(|_| ToolError::Invalid(format!("'{txt}' is not a calendar id")))?;
+            if id == calendar_id {
+                return Err(ToolError::Invalid(
+                    "a calendar cannot be connected to itself".to_string(),
+                ));
+            }
+            let own: Option<(Uuid,)> =
+                sqlx::query_as("SELECT id FROM booking_calendars WHERE id = $1 AND tenant_id = $2")
+                    .bind(id)
+                    .bind(tenant)
+                    .fetch_optional(&state.db)
+                    .await
+                    .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
+            if own.is_none() {
+                return Err(ToolError::Invalid(format!(
+                    "no calendar {id} in this workspace"
+                )));
+            }
+            if !ids.contains(&id.to_string()) {
+                ids.push(id.to_string());
+            }
+        }
+        incoming.insert("connected_calendars".to_string(), json!(ids));
     }
     if incoming.is_empty() {
         return Err(ToolError::Invalid(
