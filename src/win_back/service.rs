@@ -811,7 +811,7 @@ pub async fn report(s: &AppState, tenant: Uuid, rule_id: Uuid) -> Result<Value, 
                 "SELECT p.currency, \
                         COALESCE(SUM(CASE WHEN p.status IN ('paid', 'cancelled') THEN p.amount_cents ELSE 0 END), 0)::bigint AS cents \
                    FROM purchases p \
-                   JOIN invoices i ON i.id::text = p.external_ref AND i.tenant_id = p.tenant_id \
+                   JOIN invoices i ON i.id::text = split_part(p.external_ref, ':', 1) AND i.tenant_id = p.tenant_id \
                   WHERE p.tenant_id = $1 AND p.source = 'invoice' AND i.deal_id = $2 \
                   GROUP BY p.currency",
             )
@@ -872,7 +872,7 @@ pub async fn report(s: &AppState, tenant: Uuid, rule_id: Uuid) -> Result<Value, 
             "SELECT p.contact_id, COALESCE(p.paid_at, p.created_at) AS occurred_at, \
                     p.currency, p.amount_cents AS cents, i.invoice_number AS label \
                FROM purchases p \
-               JOIN invoices i ON i.id::text = p.external_ref AND i.tenant_id = p.tenant_id \
+               JOIN invoices i ON i.id::text = split_part(p.external_ref, ':', 1) AND i.tenant_id = p.tenant_id \
               WHERE p.tenant_id = $1 AND p.source = 'invoice' \
                 AND p.status IN ('paid', 'cancelled') AND p.contact_id = ANY($2) \
                 AND COALESCE(p.paid_at, p.created_at) >= $3 \
