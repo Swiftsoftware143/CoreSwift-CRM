@@ -109,7 +109,10 @@
     widget.innerHTML =
       '<style>' +
       '#inline-guide-widget{position:fixed;bottom:24px;right:24px;z-index:99999;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}' +
-      '#ig-toggle{width:48px;height:48px;border-radius:50%;border:none;background:#4f46e5;color:#fff;font-size:22px;font-weight:700;cursor:pointer;box-shadow:0 4px 12px rgba(79,70,229,0.4);transition:transform .15s,box-shadow .15s;display:flex;align-items:center;justify-content:center;line-height:1}' +
+      /* A PILL NAMED "Guide", not a second "?" (David, 2026-12-29): two round question marks sat
+         feet apart and read as the same button. This one is the help FOR THIS SCREEN, so it says so;
+         the header "?" opens the Docs menu and looks nothing like it. */
+      '#ig-toggle{border-radius:22px;padding:0 16px;height:44px;gap:8px;border:none;background:#4f46e5;color:#fff;font-size:14px;font-weight:600;font-family:inherit;cursor:pointer;box-shadow:0 4px 12px rgba(79,70,229,0.4);transition:transform .15s,box-shadow .15s;display:flex;align-items:center;justify-content:center;line-height:1;white-space:nowrap}' +
       '#ig-toggle:hover{transform:scale(1.08);box-shadow:0 6px 18px rgba(79,70,229,0.5)}' +
       '#ig-panel{position:fixed;bottom:80px;right:24px;width:360px;max-width:calc(100vw - 48px);background:#fff;border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,0.18);border:1px solid #e5e7eb;overflow:hidden;display:none;max-height:60vh;overflow-y:auto}' +
       '#ig-panel.open{display:block}' +
@@ -129,7 +132,7 @@
       '#ig-dismiss{display:block;margin-top:12px;padding:8px 14px;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#6b7280;font-size:13px;cursor:pointer;text-align:center;width:100%}' +
       '#ig-dismiss:hover{background:#f9fafb}' +
       '</style>' +
-      '<button id="ig-toggle" aria-label="Help" title="Guide">?</button>' +
+      '<button id="ig-toggle" aria-label="Guide for this screen" title="Help for this screen">\uD83D\uDCA1 Guide</button>' +
       '<div id="ig-panel">' +
         '<div id="ig-header"><h3 id="ig-title">Help</h3><button id="ig-close" aria-label="Close guide">\u2715</button></div>' +
         '<div id="ig-body">' +
