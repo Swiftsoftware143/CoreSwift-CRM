@@ -2091,6 +2091,12 @@ pub fn build_router(state: AppState) -> Router {
             "/shop/:slug",
             axum::routing::get(products::catalog::public_shop_page),
         )
+        // `GET /shop` — the account's own address (its hosted host or own domain) resolves the
+        // account from the Host header and shows that account's gallery (Card 14, t_c794675f).
+        .route(
+            "/shop",
+            axum::routing::get(products::catalog::public_shop_by_host),
+        )
         .route(
             "/p/:slug",
             axum::routing::get(products::catalog::public_item_page),
@@ -2098,6 +2104,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/public/products/:slug",
             axum::routing::get(products::catalog::public_item_json),
+        )
+        // `POST /api/public/products/:slug/request` — the item page's ONE request form: "Book now"
+        // and "Request a quote" create the contact, the deal and the draft quote (Card 14).
+        .route(
+            "/api/public/products/:slug/request",
+            axum::routing::post(products::catalog::public_item_request),
         )
         .nest(
             "/api/public/affiliates",

@@ -12,6 +12,7 @@ let pvFilter = { group: '', type: '', q: '', active: '' };
 let pvOpenId = null;
 let pvItem = null;
 let pvItemReport = null;
+let pvShopSlug = '';
 let pvEditing = null;
 let pvAddOpen = false;
 
@@ -38,7 +39,7 @@ function pvPriceDisplayLabel(v) {
 
 function productsShell() {
   return '<h2>Products &amp; Lifetime Value</h2>' +
-    '<p class="config-desc" id="productsGuideLine">Your catalogue is grouped by newsletter, brand or company line. Every item carries one or more prices (one-time or recurring), options, images and its own payment link, and it can be Public, a Private link or Internal. A new account starts with Example items — edit one and it becomes a real item, or remove the examples in one click.</p>' +
+    '<p class="config-desc" id="productsGuideLine">Your catalogue is grouped by newsletter, brand or company line. Every item carries one or more prices (one-time or recurring), options, images and its own payment link, and it can be Public, a Private link or Internal. A new account starts with Example items — edit one and it becomes a real item, or remove the examples in one click. Public items appear on your public gallery (one page, phone-ready, embeddable on your own website) where a visitor can Book now, Request a quote, Buy now or Start free — the server sets the price, stock is held so the last one sells once, and buying never signs anyone up for marketing.</p>' +
     '<div class="card" style="margin-bottom:18px" id="pvGalleryCard">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
         '<h3 style="margin:0">Gallery</h3>' +
@@ -59,6 +60,7 @@ function productsShell() {
       '<div id="pvFilters" style="margin-top:12px"></div>' +
       '<div id="pvGallery" style="margin-top:12px"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
       '<div id="pvCount" class="muted" style="margin-top:8px"></div>' +
+      '<div id="pvShopLink" class="muted" style="margin-top:8px"></div>' +
     '</div>' +
     '<div class="card" style="margin-bottom:18px;display:none" id="pvItemCard"></div>' +
     '<div class="card"><h3 style="margin-top:0">What one client has spent</h3>' +
@@ -94,7 +96,30 @@ async function pvLoadProducts() {
   pvRenderFilters();
   pvRenderGallery();
   pvFillAddGroups();
+  await pvFillShopLink();
   if (pvOpenId) pvOpenItem(pvOpenId);
+}
+
+// The account's PUBLIC GALLERY address + the one-line embed for its own website. Read from
+// GET /account (the account's slug), the same door the calendar screen uses.
+async function pvFillShopLink() {
+  const el = document.getElementById('pvShopLink');
+  if (!el) return;
+  if (!pvShopSlug) {
+    try {
+      const d = await API.get('/account');
+      const rows = (d && d.accounts) || [];
+      const myId = (STATE.user && STATE.user.account_id) || '';
+      const mine = myId ? rows.filter(function (a) { return String(a.id) === String(myId); })[0] : null;
+      const row = mine || (rows.length === 1 ? rows[0] : null);
+      pvShopSlug = (row && row.slug) || '';
+    } catch (e) { pvShopSlug = ''; }
+  }
+  if (!pvShopSlug) { el.innerHTML = ''; return; }
+  const url = location.origin + '/shop/' + encodeURIComponent(pvShopSlug);
+  const embed = '<iframe src="' + url + '?embed=1" style="width:100%;height:640px;border:0" title="Shop"></iframe>';
+  el.innerHTML = 'Your public gallery: <a href="' + escapeHtmlAttr(url) + '" target="_blank" rel="noopener">' + escapeHtml(url) + '</a>' +
+    '<br>Embed it on your website (paste into your page): <code style="font-size:.78rem">' + escapeHtml(embed) + '</code>';
 }
 
 function pvFillAddGroups() {
@@ -304,7 +329,12 @@ function pvRenderItem() {
   h += '<label>Suggest next<select id="pvItemNext">' + nextOpts + '</select></label>';
   h += '<label>Tax rate note<input id="pvItemTax" value="' + escapeHtmlAttr(p.tax_note || '') + '"></label>';
   h += '<label>Affiliate commission (basis points)<input id="pvItemBp" type="number" min="1" max="9000" placeholder="leave blank = the affiliate\'s own rate" value="' + (p.affiliate_commission_bp != null ? escapeHtmlAttr(String(p.affiliate_commission_bp)) : '') + '"></label>';
+  h += '<label>Stock left<input id="pvItemStock" type="number" min="0" step="1" placeholder="leave blank = unlimited" value="' + (p.stock_remaining != null ? escapeHtmlAttr(String(p.stock_remaining)) : '') + '"><span class="muted" style="font-weight:400">How many are left. Blank = unlimited. Each checkout holds one unit, so two people can never buy the last one; 0 shows Sold out on the page. Voiding an unpaid invoice puts the unit back.</span></label>';
   h += '</div>';
+  if (p.slug && p.visibility !== 'internal') {
+    h += '<div class="muted" style="margin-top:8px">Public page: <a href="/p/' + encodeURIComponent(p.slug) + '" target="_blank" rel="noopener">/p/' + escapeHtml(p.slug) + '</a>' +
+      (p.visibility === 'private' ? ' — opens only from this link (never listed on the gallery).' : ' — listed on the public gallery.') + '</div>';
+  }
   h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
     '<button class="btn btn-primary btn-sm" id="pvItemSaveBtn" onclick="pvSaveItem()">Save item</button>' +
     '<button class="btn btn-secondary btn-sm" onclick="pvArchive(' + (p.is_active ? 'false' : 'true') + ')">' + (p.is_active ? 'Archive item' : 'Unarchive item') + '</button>' +
@@ -394,6 +424,7 @@ async function pvSaveItem() {
   const fail = function (m) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(m) + '</span>'; };
   const nextVal = document.getElementById('pvItemNext').value;
   const bpRaw = (document.getElementById('pvItemBp').value || '').trim();
+  const stockRaw = (document.getElementById('pvItemStock').value || '').trim();
   const body = {
     name: (document.getElementById('pvItemName').value || '').trim(),
     description: document.getElementById('pvItemDesc').value || '',
@@ -411,7 +442,8 @@ async function pvSaveItem() {
     after_purchase_flow: document.getElementById('pvItemFlow').value || '',
     suggest_next_product_id: nextVal || null,
     tax_note: document.getElementById('pvItemTax').value || '',
-    affiliate_commission_bp: bpRaw === '' ? null : parseInt(bpRaw, 10)
+    affiliate_commission_bp: bpRaw === '' ? null : parseInt(bpRaw, 10),
+    stock_remaining: stockRaw === '' ? null : parseInt(stockRaw, 10)
   };
   try {
     await API.patch('/products/' + encodeURIComponent(p.id), body);

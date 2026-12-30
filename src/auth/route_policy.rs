@@ -405,6 +405,14 @@
 //!        now counts 808 mounted routes / 785 on /api** (808 = 785 + 23 root-level mounts), which
 //!        is what the census test pins.
 //!
+//!   +2 mounts (2026-12-30, kanban t_c794675f), PUBLIC GALLERY AND CHECKOUT (Card 14): the item
+//!        page's ONE request form `POST /api/public/products/:slug/request` (PUBLIC_ROUTES: "Book
+//!        now" / "Request a quote" create the contact, the deal and the draft quote; an internal
+//!        item is 404) and the account's own address `GET /shop` (a root-level mount: the account
+//!        comes from the Host header, not the URL). Neither adds a guarded arm. The router now
+//!        counts 1004 mounted routes / 968 on /api** (1004 = 968 + 36 root-level mounts), which
+//!        is what the census test pins.
+//!
 //! # Credentials accepted
 //!
 //! * **App JWT** — `Authorization: Bearer <jwt>`, HS256 over `JWT_SECRET`, `iss=coreswift`,
@@ -738,6 +746,10 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the public item read by its unguessable
     // slug (public or private-by-slug; an internal item answers 404).
     "/api/public/products/:slug",
+    // The item page's ONE request form (kanban t_c794675f, Card 14): "Book now" / "Request a
+    // quote" create the contact, the deal and the draft quote. Public by the same unguessable
+    // slug; an internal item answers 404 here too.
+    "/api/public/products/:slug/request",
     "/api/public/invoices/:code",
     "/api/public/invoices/:code/pay",
     // The one-click upsell's two buttons on the PAID invoice page (kanban t_2cfbb71f, Card 6C):
@@ -3243,11 +3255,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1002,
+            1004,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 967,
+            api, 968,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
@@ -3255,7 +3267,7 @@ mod tests {
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
         // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 35);
+        assert_eq!(mounted.len() - api, 36);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

@@ -1118,6 +1118,12 @@ pub async fn public_link_start(
     let link = links::find_by_code(&s.db, &code)
         .await?
         .ok_or_else(|| AppError::NotFound("That payment link was not found.".into()))?;
+    let marketing_opt_in = body.get("marketing_opt_in").and_then(Value::as_bool);
+    let buyer_email = body
+        .get("email")
+        .and_then(Value::as_str)
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty());
     let buyer: LinkBuyer = serde_json::from_value(body).map_err(|e| {
         AppError::Validation(format!(
             "That checkout form could not be read ({}). Nothing was charged.",
@@ -1129,6 +1135,25 @@ pub async fn public_link_start(
         ))
     })?;
     let out = links::start_link_checkout(&s, &link, &buyer).await?;
+    // The marketing box the buyer saw (kanban t_c794675f, Card 14): its answer is saved in the
+    // consent log exactly as it was left, once per checkout — a re-pressed pending checkout reuses
+    // the page and does not write the row twice.
+    if let (Some(addr), Some(opt_in)) = (buyer_email.as_deref(), marketing_opt_in) {
+        if !out.reused {
+            let _ = crate::mail_compliance::record_consent(
+                &s.db,
+                link.tenant_id,
+                addr,
+                opt_in,
+                if opt_in {
+                    "Checkout — marketing box ticked"
+                } else {
+                    "Checkout — marketing box left unticked"
+                },
+            )
+            .await;
+        }
+    }
     Ok(Json(json!({
         "redirect_url": out.redirect_url,
         "payment_id": out.payment_id,
@@ -1286,6 +1311,7 @@ input{{width:100%;padding:11px 12px;border:1px solid #d1d5db;border-radius:9px;f
 {bump_card}<div class=\"steps\" id=\"stepLine\"></div>\
 <div class=\"card\">\
 <div id=\"stepFields\"></div>\
+<label class=\"bump\" style=\"font-weight:400\"><input type=\"checkbox\" id=\"mktConsent\"><span class=\"bumptxt\" style=\"font-weight:400\">Email me news and offers from {biz}. Leave this unticked and you will only receive your receipt and order updates.</span></label>\
 <div class=\"amountline\">Amount: <strong id=\"amtLine\">{amount}</strong></div>\
 <div class=\"amountline\" id=\"discLine\" style=\"display:none\"></div>\
 <div class=\"amountline\" id=\"bumpLine\" style=\"display:none\"></div>\
@@ -1418,7 +1444,8 @@ function submitStep(){{\
     address_line1:draft.address_line1||'', address_line2:draft.address_line2||'',\
     city:draft.city||'', state:draft.state||'', postal_code:draft.postal_code||'',\
     country:draft.country||'', step:step, coupon_code:(COUPON?COUPON.code:(draft.coupon_code||'')),\
-    bump_ids:bumpIds(), affiliate_code:AFF\
+    bump_ids:bumpIds(), affiliate_code:AFF,\
+    marketing_opt_in: !!(document.getElementById('mktConsent')&&document.getElementById('mktConsent').checked)\
   }})}}).then(function(r){{ return r.json().then(function(j){{ return {{ok:r.ok,j:j}}; }}); }}).then(function(x){{\
     if(!x.ok){{ err.textContent=(x.j.error||x.j.message||'The checkout could not be started.'); btn.disabled=false; return; }}\
     window.location=x.j.redirect_url;\

@@ -4009,8 +4009,9 @@ fn create_product_spec() -> ToolSpec {
          (product/service/software/package), visibility (public/private/internal), price_cents in \
          whole cents, interval (one_off/weekly/monthly/quarterly/yearly), currency, price_display \
          (amount/from/start_free/quote), button_label, interest_tag, after_purchase_flow, addons, \
-         suggest_next_product_id, group_id, image_url and the per-item affiliate_commission_bp. \
-         No group_id = the account's default group.",
+         suggest_next_product_id, group_id, image_url, the per-item affiliate_commission_bp and \
+         stock_remaining (how many are left; null = unlimited). No group_id = the account's default \
+         group.",
     )
     .schema(json!({
         "type": "object",
@@ -4033,7 +4034,8 @@ fn create_product_spec() -> ToolSpec {
             "suggest_next_product_id": { "type": "string" },
             "group_id": { "type": "string" },
             "image_url": { "type": "string" },
-            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 }
+            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 },
+            "stock_remaining": { "type": ["integer", "null"], "minimum": 0 }
         },
         "required": ["name"],
         "additionalProperties": true
@@ -4051,7 +4053,8 @@ fn update_product_spec() -> ToolSpec {
         "WRITE. Change a catalogue item (any of the create fields). Send is_active=false to ARCHIVE \
          it (new checkouts stop; purchases and subscriptions keep working) or true to unarchive. \
          Changing group_id is refused once the item has purchases or subscriptions. Editing an \
-         Example row makes it a real item.",
+         Example row makes it a real item. stock_remaining sets how many are left (null clears the \
+         limit); each checkout holds one unit.",
     )
     .schema(json!({
         "type": "object",
@@ -4073,7 +4076,8 @@ fn update_product_spec() -> ToolSpec {
             "addons": { "type": "string" },
             "suggest_next_product_id": { "type": "string" },
             "group_id": { "type": "string" },
-            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 }
+            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 },
+            "stock_remaining": { "type": ["integer", "null"], "minimum": 0 }
         },
         "required": ["product_id"],
         "additionalProperties": true

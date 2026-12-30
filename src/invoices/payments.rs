@@ -1119,7 +1119,59 @@ pub(crate) async fn after_payment_committed(
         crate::invoices::delivery::on_invoice_paid(state, inv).await;
     }
 
+    // The ITEM'S OWN automation (kanban t_c794675f, Card 14): a product's "When bought, start" flow
+    // (`products.after_purchase_flow` names an automation rule) enters the buyer once the sale is
+    // paid. Best effort: a missing or inactive rule is a no-op, never an unpaid receipt.
+    if was_full && !is_offer_invoice {
+        if let Err(e) = fire_product_automation(db, inv).await {
+            tracing::warn!(error = %e, invoice = %inv.id, "the item's after-purchase automation could not start");
+        }
+    }
+
     email_receipt(db, inv, payment, actor_name).await;
+}
+
+/// Enter the buyer into the item's own after-purchase automation, when the product names one
+/// (`products.after_purchase_flow`, matched by rule NAME inside this workspace). Not found, inactive,
+/// or the plan refusing automations = a silent no-op.
+async fn fire_product_automation(db: &PgPool, inv: &InvoiceRow) -> Result<(), sqlx::Error> {
+    let flow: Option<String> = sqlx::query_scalar(
+        "SELECT NULLIF(btrim(coalesce(p.after_purchase_flow, '')), '')
+           FROM invoice_items ii
+           JOIN products p ON p.id = ii.product_id AND p.tenant_id = ii.tenant_id
+          WHERE ii.invoice_id = $1 AND ii.tenant_id = $2 AND ii.product_id IS NOT NULL
+          ORDER BY ii.position LIMIT 1",
+    )
+    .bind(inv.id)
+    .bind(inv.tenant_id)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    let Some(name) = flow else {
+        return Ok(());
+    };
+    let rule: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM automation_rules
+          WHERE tenant_id = $1 AND is_active IS NOT FALSE
+            AND lower(btrim(name)) = lower(btrim($2))
+          ORDER BY created_at LIMIT 1",
+    )
+    .bind(inv.tenant_id)
+    .bind(&name)
+    .fetch_optional(db)
+    .await?;
+    if let Some(rule_id) = rule {
+        let _ = crate::automation::engine::start_automation(
+            db,
+            inv.tenant_id,
+            rule_id,
+            inv.contact_id,
+            None,
+            "product purchase",
+        )
+        .await;
+    }
+    Ok(())
 }
 
 /// The signed-webhook arm (`payment_processors::fulfil::after_verified`): a verified payment update
