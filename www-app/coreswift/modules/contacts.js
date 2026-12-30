@@ -1334,7 +1334,7 @@ window.viewCompany = viewCompany;
 // writes; the result is saved on the Call today screen.
 async function ctCallHistoryHtml(id) {
   let d;
-  try { d = await API.get('/v1/call-list/contact/' + encodeURIComponent(id)); }
+  try { d = await API.get('/call-list/contact/' + encodeURIComponent(id)); }
   catch (e) { return ''; }
   const rows = Array.isArray(d && d.results) ? d.results : [];
   let h = '<div style="margin-top:16px;border-top:1px solid rgba(128,128,128,.25);padding-top:12px">' +
@@ -1366,7 +1366,7 @@ async function ctCallHistoryHtml(id) {
 // cap numbers, and the Held by message cap / Dropped / Skipped notes written on their timeline.
 async function ctMessageCapHtml(id) {
   let d;
-  try { d = await API.get('/v1/message-cap/contact/' + encodeURIComponent(id)); }
+  try { d = await API.get('/message-cap/contact/' + encodeURIComponent(id)); }
   catch (e) { return ''; }
   if (!d || !d.caps || !d.usage) return '';
   const c = d.caps, u = d.usage;

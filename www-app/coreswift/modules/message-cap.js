@@ -47,7 +47,7 @@ async function loadMessageCapSettings() {
   const el = document.getElementById('messageCapSettings');
   if (!el) return;
   let d;
-  try { d = await API.get('/v1/message-cap/settings'); }
+  try { d = await API.get('/message-cap/settings'); }
   catch (e) {
     el.innerHTML = card('Your message cap',
       '<p style="color:var(--error);margin:0">Could not read the message cap: ' + escapeHtml(e.message || String(e)) + '</p>', '');
@@ -90,7 +90,7 @@ async function saveMessageCapSettings(override) {
   };
   const note = document.getElementById('msgCapSaveNote');
   try {
-    const r = await API.put('/v1/message-cap/settings', body);
+    const r = await API.put('/message-cap/settings', body);
     MSG_CAP_STATE.settings = r;
     toast('Message cap saved — ' + r.daily_max + ' in 24 hours, ' + r.weekly_max + ' in 7 days; texts ' +
       r.sms_daily_max + ' a day, ' + r.sms_weekly_max + ' a week.', 'success');
@@ -112,7 +112,7 @@ async function loadMessageCapHeld() {
   if (!el) return;
   const status = MSG_CAP_STATE.heldStatus || 'held';
   let d;
-  try { d = await API.get('/v1/message-cap/held?status=' + encodeURIComponent(status)); }
+  try { d = await API.get('/message-cap/held?status=' + encodeURIComponent(status)); }
   catch (e) {
     el.innerHTML = card('Waiting messages',
       '<p style="color:var(--error);margin:0">Could not read the waiting messages: ' + escapeHtml(e.message || String(e)) + '</p>', '');

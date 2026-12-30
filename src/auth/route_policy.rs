@@ -2281,21 +2281,14 @@ mod tests {
         // `/api/v1/playbooks` and `/api/v1/sequence-events`, and
         // `every_allowlist_entry_names_a_mounted_route` went red against a correctly mounted router.
         // One row per sub-mount, `routes()` being the function that carries the leaves.
-        Nest {
-            prefix: "/api/v1/tags",
-            src: include_str!("../tags/mod.rs"),
-            func: "routes",
-        },
+        // (`/api/v1/tags` and `/api/v1/analytics` were listed a SECOND time here as well as above —
+        // the same mount counted twice, which made the pinned total read higher than the mounts that
+        // exist. kanban t_30a87823: `no_nest_row_is_listed_twice` now refuses that.)
         // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the gallery handlers mounted a second
         // time at /api/v1/products so an issued key reaches the same surface the console calls.
         Nest {
             prefix: "/api/v1/products",
             src: include_str!("../products/mod.rs"),
-            func: "routes",
-        },
-        Nest {
-            prefix: "/api/v1/analytics",
-            src: include_str!("../analytics/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -2399,7 +2392,143 @@ mod tests {
             src: include_str!("../dav/mod.rs"),
             func: "console_router",
         },
+        // kanban t_30a87823 (2026-12-30): THIRTEEN `.nest("..")` calls in `main.rs`'s `build_router`
+        // had no row here, so the census counted NONE of their routes — the mounts were served, the
+        // console called them, and `mounted_routes()` reported the console's call as a call to a
+        // route that does not exist (measured: `/api/products` called 20 times, `/api/bids` 9,
+        // `/api/playbooks` 9, `/api/signatures` 18, `/api/subscriptions` 11, `/api/templates` 9,
+        // `/api/outbox` 5, `/api/sponsorships` 5, `/api/cadence` 2, `/api/csv`-style helpers …).
+        // `every_nest_main_rs_makes_has_a_row_in_the_table` below now fails when a mount is added to
+        // main.rs without a row, which is the guard that would have caught these.
+        Nest {
+            prefix: "/api/products",
+            src: include_str!("../products/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/app-cards",
+            src: include_str!("../app_cards.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/templates",
+            src: include_str!("../templates/handlers.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/playbooks",
+            src: include_str!("../playbooks/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/admin/training",
+            src: include_str!("../training/admin.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/cadence",
+            src: include_str!("../cadence/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/subscriptions",
+            src: include_str!("../subscriptions/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/sponsorships",
+            src: include_str!("../sponsorships/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/bids",
+            src: include_str!("../bids/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/business-profile",
+            src: include_str!("../business_profile.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/signatures",
+            src: include_str!("../signatures.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/outbox",
+            src: include_str!("../outbox/mod.rs"),
+            func: "router",
+        },
+        // The signed link a tracked link answers on (`/t/:token`), nested by main.rs at /t.
+        Nest {
+            prefix: "/t",
+            src: include_str!("../tracked_links/mod.rs"),
+            func: "signed_router",
+        },
     ];
+
+    /// A `.nest("..")` in `main.rs` with no row in NESTS is a mount `mounted_routes()` cannot see:
+    /// its routes are served and the census counts them nowhere, so a console call to one reads as a
+    /// call to a route that does not exist. Measured 2026-12-30 (kanban t_30a87823): thirteen mounts
+    /// (`/api/products`, `/api/bids`, `/api/subscriptions`, `/api/sponsorships`, `/api/templates`,
+    /// `/api/playbooks`, `/api/cadence`, `/api/outbox`, `/api/signatures`, `/api/business-profile`,
+    /// `/api/app-cards`, `/api/v1/admin/training`, `/t`) were live and absent from the table. This
+    /// pins the CLASS so it cannot recur.
+    #[test]
+    fn every_nest_main_rs_makes_has_a_row_in_the_table() {
+        const MAIN: &str = include_str!("../main.rs");
+        let start = MAIN
+            .find("pub fn build_router(state: AppState) -> Router {")
+            .expect("the mount table moved again: point this test at it");
+        let end = MAIN
+            .find(".with_state(state.clone());")
+            .expect("the mount table's end marker moved")
+            .max(start);
+        let mut missing: Vec<String> = Vec::new();
+        for part in MAIN[start..end].split(".nest(").skip(1) {
+            let rest = part.trim_start();
+            if !rest.starts_with('"') {
+                continue;
+            }
+            let close = match rest[1..].find('"') {
+                Some(i) => i + 1,
+                None => continue,
+            };
+            let prefix = &rest[1..close];
+            if !NESTS.iter().any(|n| n.prefix == prefix) {
+                missing.push(prefix.to_string());
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "main.rs nests {missing:?} with no NESTS row — mounted_routes() cannot see them, so the \
+             census counts the console's call to them as a call to a missing route. Add the row."
+        );
+    }
+
+    /// The same mount listed twice counts the same routes twice: the pinned total then reads higher
+    /// than the mounts that exist and a route the table has never reviewed hides in the noise
+    /// (measured 2026-12-30, kanban t_30a87823: `/api/v1/tags` and `/api/v1/analytics` each had two
+    /// identical rows).
+    #[test]
+    fn no_nest_row_is_listed_twice() {
+        // (prefix, src, func): SEVERAL distinct routers legitimately share one prefix — six
+        // different modules merge at `/api/helpdesk`, four at the root — so only a row identical in
+        // all three fields is the same mount counted twice.
+        let mut rows: Vec<(&str, &str, &str)> =
+            NESTS.iter().map(|n| (n.prefix, n.src, n.func)).collect();
+        rows.sort();
+        let before = rows.len();
+        rows.dedup();
+        assert_eq!(
+            before,
+            rows.len(),
+            "a (prefix, src, func) row is listed twice in NESTS — delete the duplicate row"
+        );
+    }
 
     /// The body of `fn <func>`, assuming rustfmt puts the closing brace at column 0.
     fn fn_body(src: &'static str, func: &str) -> &'static str {
@@ -2496,12 +2625,60 @@ mod tests {
     fn mounted_routes() -> Vec<String> {
         let mut out = main_own_routes();
         for n in NESTS {
-            let body = fn_body(n.src, n.func);
-            for path in route_literals(body) {
+            let mut seen: Vec<String> = Vec::new();
+            for path in nest_literals(n.src, n.func, &mut seen) {
                 let leaf = if path == "/" { "" } else { path };
                 out.push(format!("{}{}", n.prefix, leaf));
             }
         }
+        out
+    }
+
+    /// A CONSOLE builder that delegates — `pub fn router(state) { routes().layer(..) }` — holds no
+    /// `.route("..")` literal of its own, so reading only its own body counted its mount as
+    /// mounted-by-nothing. Measured 2026-12-30 (kanban t_30a87823): 63 console-alias paths (for
+    /// example `/api/products`, `/api/invoices`, `/api/bids`) were live in the served console and
+    /// absent from `mounted_routes()`, which is the opposite of a dead route — it is a route the
+    /// census could not SEE. Follow a call to a builder defined in the same source file (depth
+    /// capped, cycle safe) and take its literals.
+    fn nest_literals(src: &'static str, func: &str, seen: &mut Vec<String>) -> Vec<&'static str> {
+        if seen.iter().any(|s| s == func) || seen.len() > 6 {
+            return Vec::new();
+        }
+        seen.push(func.to_string());
+        let body = fn_body(src, func);
+        let direct = route_literals(body);
+        let out = if !direct.is_empty() {
+            direct
+        } else {
+            let mut found: Vec<&'static str> = Vec::new();
+            let bytes = body.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c.is_ascii_alphabetic() || c == b'_' {
+                    let start = i;
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                    {
+                        i += 1;
+                    }
+                    let name = &body[start..i];
+                    let mut j = i;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let defined = src.contains(&format!("\nfn {name}("))
+                        || src.contains(&format!("\npub fn {name}("));
+                    if j < bytes.len() && bytes[j] == b'(' && name != func && defined {
+                        found.extend(nest_literals(src, name, seen));
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+            found
+        };
+        seen.pop();
         out
     }
 
@@ -3357,25 +3534,47 @@ mod tests {
     /// `/api/v1/bids` nest; the console `/api/bids` mount carries no allowlist entry and is left
     /// out; no anonymous arm exists, a bid record is never public) → 1036 / 999 (1036 = 999 + 37
     /// root-level).
+    /// CENSUS REPAIR + NEW MOUNTS (2026-12-30, kanban t_30a87823 — the no dead code sweep). The walk
+    /// could not see two classes of live mount and both are repaired in THIS file:
+    ///   * thirteen `.nest("..")` calls in `main.rs` had no NESTS row (`/api/products`, `/api/bids`,
+    ///     `/api/subscriptions`, `/api/sponsorships`, `/api/templates`, `/api/playbooks`,
+    ///     `/api/cadence`, `/api/outbox`, `/api/signatures`, `/api/business-profile`,
+    ///     `/api/app-cards`, `/api/v1/admin/training`, `/t`) — served, called by the console, and
+    ///     counted nowhere. `every_nest_main_rs_makes_has_a_row_in_the_table` now refuses a mount
+    ///     with no row.
+    ///   * a console builder that DELEGATES (`router()` -> `routes().layer(..)`) holds no literal of
+    ///     its own, so the console alias of a key-nest family (`/api/invoices`, `/api/esign`, …
+    ///     63 paths) read as "no route at all". `nest_literals` follows the delegate.
+    ///   * `/api/v1/tags` and `/api/v1/analytics` were each listed TWICE in NESTS: one mount counted
+    ///     twice. One row of each is deleted and `no_nest_row_is_listed_twice` refuses a repeat.
+    /// The first real census after the repair: 1146 mounted `.route(..)` calls / 1107 on `/api**`
+    /// (1146 = 1107 + 39 root-level). THREE of those were then DELETED by the same card because no
+    /// screen, no tool, no doc and no allowlist named them: `GET /api/billing/features` (the legacy
+    /// five-boolean readout, superseded by `/api/billing/entitlements`), `POST
+    /// /api/booking/bookings/:id/cancel` (the console cancels by ORDER, which cancels its bookings)
+    /// and `POST /api/booking/bookings/:id/creative/review` (the retired advertiser-creative flow —
+    /// the sponsor's own decision at `/api/public/booking/ad/:token/decision` replaced it) →
+    /// 1143 mounted / 1104 on `/api**` (1143 = 1104 + 39 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1036,
+            1143,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 999,
+            api, 1104,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
+        // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus
         // the DAV tree (`/portal/logo`, the three `/dav…` mounts and the two
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
-        // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 37);
+        // signing page `/sign/:code`, plus the signed tracked-link hop `/t/:token` and its
+        // completion arm `/t/:token/complete` (kanban t_30a87823 — the NESTS row had been missing).
+        assert_eq!(mounted.len() - api, 39);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

@@ -1,7 +1,10 @@
 //! Billing module — plan tiers, tenant subscriptions, and feature toggles.
 //!
-//! Provides CRUD for plan definitions, subscription management per tenant,
-//! and a computed features endpoint that merges plan defaults with tenant overrides.
+//! Provides CRUD for plan definitions, subscription management per tenant, and the caller's own
+//! entitlements (`GET /api/billing/entitlements`, resolved through the module registry the gate
+//! uses). The legacy `GET /api/billing/features` readout — five booleans off `plans.features`
+//! that 404'd for every workspace holding no subscription row — was DELETED 2026-12-30
+//! (kanban t_30a87823): no screen, no tool, no doc and no caller named it.
 
 pub mod checkout;
 pub mod credits;
@@ -51,7 +54,6 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/subscription/cancel",
             axum::routing::post(handlers::cancel_subscription),
         )
-        .route("/features", axum::routing::get(handlers::get_features))
         // THE CUSTOMER'S OWN ANSWER to "what does my plan include" (2026-12-03): resolved
         // through the module registry the gate itself uses, and never a 404 for a workspace
         // that holds no subscription row. Scoped on the session's workspace, no parameter.

@@ -30,7 +30,7 @@ async function loadMoneyLeft() {
   const el = document.getElementById('moneyLeftBody');
   if (!el) return;
   let d;
-  try { d = await API.get('/v1/money-left/report'); }
+  try { d = await API.get('/money-left/report'); }
   catch (e) {
     el.innerHTML = '<div class="card"><div class="card-body"><p style="color:var(--error)">' +
       'Could not build the report just now: ' + escapeHtml(e.message || String(e)) + '</p></div></div>';
@@ -139,7 +139,7 @@ function renderMoneyLeft(d) {
 async function moneyLeftFollowUp(contactId, group, btn) {
   if (btn) { btn.disabled = true; btn.textContent = 'Drafting...'; }
   let r;
-  try { r = await API.post('/v1/money-left/follow-up', { contact_id: contactId, group: group }); }
+  try { r = await API.post('/money-left/follow-up', { contact_id: contactId, group: group }); }
   catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = 'Create follow-up'; }
     toast(e.message || String(e), 'error');

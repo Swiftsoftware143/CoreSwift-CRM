@@ -1320,48 +1320,6 @@ pub async fn cancel_subscription(
     ))
 }
 
-/// GET /api/billing/features — Get effective features for current tenant
-pub async fn get_features(
-    State(s): State<AppState>,
-    Extension(c): Extension<Claims>,
-) -> ApiResult<impl IntoResponse> {
-    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
-
-    let row = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<String>, serde_json::Value, serde_json::Value)>(
-        r#"SELECT p.id, p.slug, p.payment_processor, p.thank_you_url, p.features, COALESCE(tp.feature_overrides, '{}'::jsonb)
-           FROM tenant_plans tp
-           JOIN plans p ON tp.plan_id = p.id
-           WHERE tp.tenant_id = $1 AND tp.status IN ('active', 'trialing')"#
-    )
-    .bind(tid)
-    .fetch_optional(&s.db)
-    .await?;
-
-    let (plan_id, plan_slug, payment_processor, thank_you_url, plan_features, overrides) = match row
-    {
-        Some(r) => r,
-        None => {
-            return Err(AppError::NotFound(
-                "No active subscription — assign a plan first".to_string(),
-            ))
-        }
-    };
-
-    let (features, limits) = merge_features(&plan_features, &overrides);
-
-    Ok(Json(json!(FeaturesResponse {
-        plan: PlanSummary {
-            id: plan_id,
-            name: plan_slug.clone(),
-            slug: plan_slug,
-            payment_processor,
-            thank_you_url
-        },
-        features,
-        limits,
-    })))
-}
-
 /// GET /api/billing/credits/balance — Get available credit balance
 pub async fn get_credit_balance(
     State(s): State<AppState>,

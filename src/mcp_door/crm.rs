@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 54] = [
+pub const OBJECT_READ_NAMES: [&str; 56] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -120,10 +120,13 @@ pub const OBJECT_READ_NAMES: [&str; 54] = [
     // deadline and one bid in full (its reminder tasks and what was cleared).
     "coreswift_list_bids",
     "coreswift_get_bid",
+    // Lead scoring (kanban t_30a87823): the rule book and one contact's score.
+    "coreswift_list_scoring_rules",
+    "coreswift_contact_score",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 71] = [
+pub const OBJECT_WRITE_NAMES: [&str; 73] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -235,6 +238,9 @@ pub const OBJECT_WRITE_NAMES: [&str; 71] = [
     "coreswift_create_bid",
     "coreswift_update_bid",
     "coreswift_set_bid_reminder_days",
+    // Lead scoring (kanban t_30a87823).
+    "coreswift_create_scoring_rule",
+    "coreswift_update_scoring_rule",
 ];
 
 macro_rules! add_tool {
@@ -525,12 +531,17 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     };
     let reg = add_tool!(reg, state, create_campaign_spec(), create_campaign);
     let reg = add_tool!(reg, state, update_campaign_spec(), update_campaign);
-    add_tool!(
+    let reg = add_tool!(
         reg,
         state,
         update_campaign_step_spec(),
         update_campaign_step
-    )
+    );
+    // Lead scoring (kanban t_30a87823): the four tools the Lead Scoring screen needs on the door.
+    let reg = add_tool!(reg, state, list_scoring_rules_spec(), list_scoring_rules);
+    let reg = add_tool!(reg, state, contact_score_spec(), contact_score);
+    let reg = add_tool!(reg, state, create_scoring_rule_spec(), create_scoring_rule);
+    add_tool!(reg, state, update_scoring_rule_spec(), update_scoring_rule)
 }
 
 // ── writes: one body builder, one forwarder ──────────────────────────────────────────────────
@@ -4833,4 +4844,142 @@ async fn set_bid_reminder_days(st: &AppState, ctx: &Ctx, args: &Value) -> Result
         }
     }
     forward(st, ctx, "PUT", "v1/bids/settings", Value::Object(body)).await
+}
+
+// ── LEAD SCORING (kanban t_30a87823) ──────────────────────────────────────────────────────────
+//
+// The Lead Scoring screen shipped before the door named anything on it: a customer could read
+// their rules and scores on the screen and through the REST surface, and an agent holding a key
+// could reach them only through the generic `coreswift_api` tool, which names nothing. These four
+// tools are the door for that screen: the rule book, one contact's score, creating a criterion and
+// changing one. Nothing here sends or mails — a rule only changes how a contact ranks.
+
+fn list_scoring_rules_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_scoring_rules",
+        "READ. This workspace's lead-scoring rules: one row per criterion — the name, the event \
+         that earns (or loses) points, the points, the direction and whether the criterion is \
+         switched on. Every account starts with a default set, so the list is never empty. A \
+         contact's score is the fit points plus the points its events earned, faded over time.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_scoring_rules(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "scoring/rules").await
+}
+
+fn contact_score_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_contact_score",
+        "READ. One contact's lead score in full: total (0-100), the category the engine places it \
+         in (interested / qualified / hot), the fit half and the engagement half, and when it was \
+         last calculated. Read-only — nothing is re-scored by reading it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string", "description": "The contact's id." }
+        },
+        "required": ["contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn contact_score(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let contact_id = id_arg(args, "contact_id")?;
+    forward_get(st, ctx, &format!("scoring/scores/{contact_id}")).await
+}
+
+fn create_scoring_rule_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_scoring_rule",
+        "WRITE. Add one lead-scoring criterion: a name, the event that earns (or loses) points \
+         (for example email_opened, link_clicked, form_submitted, meeting_booked), how many points \
+         it is worth, and the direction (add or subtract). The rule is live for every contact from \
+         the next scoring pass; no contact is messaged.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "What the criterion is called on the screen." },
+            "event_type": { "type": "string", "description": "The event that earns the points, e.g. email_opened." },
+            "points": { "type": "integer", "description": "How many points the event is worth." },
+            "direction": { "type": "string", "description": "add (default) or subtract." }
+        },
+        "required": ["name", "event_type", "points"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_scoring_rule(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    required(args, "name")?;
+    required(args, "event_type")?;
+    if args.get("points").and_then(|v| v.as_i64()).is_none() {
+        return Err(ToolError::Invalid(
+            "points is required (an integer)".to_string(),
+        ));
+    }
+    let payload = body(args, &["name", "event_type", "points", "direction"]);
+    forward(st, ctx, "POST", "scoring/rules", Value::Object(payload)).await
+}
+
+fn update_scoring_rule_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_scoring_rule",
+        "WRITE. Change one lead-scoring criterion by rule_id: its name, the event it listens to, \
+         how many points it is worth, the direction, or whether it counts at all (is_active). Send \
+         only what changes — a field left out keeps its value. Switch a criterion off instead of \
+         deleting it and every visit already scored by it keeps its history.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "rule_id": { "type": "string", "description": "The rule's id from coreswift_list_scoring_rules." },
+            "name": { "type": "string" },
+            "event_type": { "type": "string" },
+            "points": { "type": "integer" },
+            "direction": { "type": "string", "description": "add or subtract." },
+            "is_active": { "type": "boolean", "description": "Whether the criterion counts." }
+        },
+        "required": ["rule_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_scoring_rule(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rule_id = id_arg(args, "rule_id")?;
+    let mut obj = serde_json::Map::new();
+    for key in ["name", "event_type", "direction"] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            obj.insert(key.to_string(), json!(v));
+        }
+    }
+    if let Some(p) = args.get("points").and_then(|v| v.as_i64()) {
+        obj.insert("points".to_string(), json!(p));
+    }
+    if let Some(a) = args.get("is_active").and_then(|v| v.as_bool()) {
+        obj.insert("is_active".to_string(), json!(a));
+    }
+    if obj.is_empty() {
+        return Err(ToolError::Invalid(
+            "send at least one field to change".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("scoring/rules/{rule_id}"),
+        Value::Object(obj),
+    )
+    .await
 }

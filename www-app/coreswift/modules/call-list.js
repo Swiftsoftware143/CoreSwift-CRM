@@ -34,7 +34,7 @@ async function loadCallList() {
   const el = document.getElementById('callListBody');
   if (!el) return;
   let d;
-  try { d = await API.get('/v1/call-list/today'); }
+  try { d = await API.get('/call-list/today'); }
   catch (e) {
     el.innerHTML = '<div class="card"><div class="card-body"><p style="color:var(--error)">' +
       'Could not load today\'s call list: ' + escapeHtml(e.message || String(e)) + '</p></div></div>';
@@ -157,7 +157,7 @@ async function callListSaveResult() {
   const btn = document.getElementById('clSave');
   if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
   try {
-    const r = await API.post('/v1/call-list/results', body);
+    const r = await API.post('/call-list/results', body);
     const label = (r && r.result && r.result.outcome_label) || outcome;
     let msg = 'Saved: ' + label;
     if (r && r.sales_followup_stopped) msg += ' — Sales follow-up stopped';

@@ -2640,50 +2640,6 @@ pub async fn cancel_order(
     })
 }
 
-// ---------- ad creative ----------
-
-/// Advertiser submits copy/artwork for one booking. Stored in `meta.creative`, status "pending".
-pub async fn submit_creative(
-    conn: &mut PgConnection,
-    order_id: Uuid,
-    booking_id: Uuid,
-    creative: Value,
-) -> Result<Booking> {
-    sqlx::query_as::<_, Booking>(
-        "UPDATE booking_bookings
-         SET meta = meta || jsonb_build_object('creative', $3::jsonb, 'creative_status', 'pending')
-         WHERE id = $1 AND order_id = $2 AND status <> 'cancelled' RETURNING *",
-    )
-    .bind(booking_id)
-    .bind(order_id)
-    .bind(creative)
-    .fetch_optional(conn)
-    .await?
-    .ok_or(BookingError::NotFound("booking"))
-}
-
-pub async fn review_creative(
-    conn: &mut PgConnection,
-    tenant: Uuid,
-    booking_id: Uuid,
-    r: CreativeReview,
-) -> Result<Booking> {
-    let status = if r.approved { "approved" } else { "rejected" };
-    sqlx::query_as::<_, Booking>(
-        "UPDATE booking_bookings b
-         SET meta = b.meta || jsonb_build_object('creative_status', $3::text, 'creative_note', $4::text)
-         FROM booking_orders o
-         WHERE b.id = $1 AND o.id = b.order_id AND o.tenant_id = $2 RETURNING b.*",
-    )
-    .bind(booking_id)
-    .bind(tenant)
-    .bind(status)
-    .bind(r.note.unwrap_or_default())
-    .fetch_optional(conn)
-    .await?
-    .ok_or(BookingError::NotFound("booking"))
-}
-
 // ============================================================================================
 // Manage link — the customer reschedules, cancels or rebooks without an account
 // --------------------------------------------------------------------------------------------
@@ -2704,7 +2660,6 @@ pub struct ManageBooking {
     pub quantity: i32,
     pub price_cents: i64,
     pub status: String,
-    pub creative_status: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -2739,9 +2694,9 @@ pub async fn manage_view(pool: &PgPool, token: &str) -> Result<ManageView> {
     let mut conn = pool.acquire().await?;
     let order = order_by_token(&mut conn, token).await?;
     let cal = calendar_by_id(&mut conn, order.calendar_id).await?;
-    let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>, i32, i64, String, Option<String>)>(
+    let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>, i32, i64, String)>(
         "SELECT b.id, r.name, COALESCE(s.label, ''), b.starts_at, b.ends_at, b.quantity, b.price_cents,
-                b.status, b.meta->>'creative_status'
+                b.status
            FROM booking_bookings b
            JOIN booking_resources r ON r.id = b.resource_id
            LEFT JOIN booking_slots s ON s.id = b.slot_id
@@ -2754,17 +2709,7 @@ pub async fn manage_view(pool: &PgPool, token: &str) -> Result<ManageView> {
     let bookings = rows
         .into_iter()
         .map(
-            |(
-                id,
-                resource_name,
-                label,
-                starts_at,
-                ends_at,
-                quantity,
-                price_cents,
-                status,
-                creative_status,
-            )| {
+            |(id, resource_name, label, starts_at, ends_at, quantity, price_cents, status)| {
                 ManageBooking {
                     id,
                     resource_name,
@@ -2774,7 +2719,6 @@ pub async fn manage_view(pool: &PgPool, token: &str) -> Result<ManageView> {
                     quantity,
                     price_cents,
                     status,
-                    creative_status,
                 }
             },
         )

@@ -137,7 +137,7 @@ function salesAttrViewHtml(d) {
 async function salesAttributionCard() {
   const view = window._salesAttrView || 'campaign';
   let d;
-  try { d = await API.get('/v1/analytics/sales?view=' + view); } catch (_) { return ''; }
+  try { d = await API.get('/analytics/sales?view=' + view); } catch (_) { return ''; }
   const days = d.window_days || 90;
   function vbtn(v, label) {
     return '<button class="btn btn-sm ' + (v === view ? 'btn-primary' : 'btn-ghost') + '" onclick="salesAttrSetView(\'' + v + '\')">' + label + '</button>';
@@ -165,7 +165,7 @@ async function salesAttrSaveWindow() {
   if (!(days >= 1 && days <= 3650)) { if (msg) msg.textContent = 'Enter 1 to 3650 days.'; return; }
   if (msg) msg.textContent = 'Saving…';
   try {
-    const r = await API.call('PATCH', '/v1/analytics/sales/window', { days: days });
+    const r = await API.call('PATCH', '/analytics/sales/window', { days: days });
     if (msg) msg.textContent = 'Saved — credit window is ' + ((r && r.window_days) || days) + ' days.';
     loadAnalyticsTab();
   } catch (e) {

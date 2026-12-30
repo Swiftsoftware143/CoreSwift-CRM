@@ -466,12 +466,6 @@ pub struct RangeQuery {
     pub w: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CreativeReview {
-    pub approved: bool,
-    pub note: Option<String>,
-}
-
 /// Everything an owner may change about a calendar after it exists. Every field is optional: a
 /// missing one means "leave it as it is".
 #[derive(Debug, Deserialize)]
