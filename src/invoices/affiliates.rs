@@ -1116,15 +1116,35 @@ pub async fn sync_invoice(
             .map_err(AppError::Database)?
             .unwrap_or((None, None));
     let self_purchase = is_self_purchase(&aff, c_email.as_deref(), c_phone.as_deref());
+    // Card 13: a PRODUCT may carry its own affiliate commission rate (basis points) — when it does,
+    // that rate is used for a sale of that product instead of the affiliate's default rate.
+    let product_bp: Option<i32> = sqlx::query_scalar(
+        "SELECT p.affiliate_commission_bp FROM invoice_items ii
+           JOIN products p ON p.id = ii.product_id AND p.tenant_id = ii.tenant_id
+          WHERE ii.invoice_id = $1 AND ii.tenant_id = $2 AND ii.checkout_offer_id IS NULL
+            AND p.affiliate_commission_bp IS NOT NULL
+          ORDER BY ii.position ASC, ii.id ASC LIMIT 1",
+    )
+    .bind(invoice_id)
+    .bind(tenant)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(AppError::Database)?
+    .flatten();
+    // The rate the commission row RECORDS: the product's own rate when the item carries one,
+    // otherwise the affiliate's. The stored row names the rate that was actually earned.
+    let (eff_kind, eff_bp, eff_amount) = match product_bp {
+        Some(bp) => ("percent".to_string(), Some(bp), None),
+        None => (
+            aff.commission_kind.clone(),
+            aff.commission_bp,
+            aff.commission_amount_cents,
+        ),
+    };
     let entitlement = if self_purchase {
         0
     } else {
-        commission_on(
-            &aff.commission_kind,
-            aff.commission_bp,
-            aff.commission_amount_cents,
-            net,
-        )
+        commission_on(&eff_kind, eff_bp, eff_amount, net)
     };
     let existing: Option<CommissionRow> = sqlx::query_as(
         "SELECT * FROM affiliate_commissions WHERE tenant_id = $1 AND invoice_id = $2",
@@ -1152,9 +1172,9 @@ pub async fn sync_invoice(
                 .bind(invoice_id)
                 .bind(inv.contact_id)
                 .bind(&inv.currency)
-                .bind(&aff.commission_kind)
-                .bind(aff.commission_bp)
-                .bind(aff.commission_amount_cents)
+                .bind(&eff_kind)
+                .bind(eff_bp)
+                .bind(eff_amount)
                 .bind("An affiliate cannot earn on their own purchase.")
                 .execute(&mut *tx)
                 .await
@@ -1174,9 +1194,9 @@ pub async fn sync_invoice(
                 .bind(inv.contact_id)
                 .bind(&inv.currency)
                 .bind(net)
-                .bind(&aff.commission_kind)
-                .bind(aff.commission_bp)
-                .bind(aff.commission_amount_cents)
+                .bind(&eff_kind)
+                .bind(eff_bp)
+                .bind(eff_amount)
                 .bind(entitlement)
                 .execute(&mut *tx)
                 .await

@@ -969,18 +969,147 @@ pub async fn contact_link_activity(
     .fetch_all(&s.db)
     .await?;
 
-    let automations: Vec<(Uuid, String, String, DateTime<Utc>, Option<DateTime<Utc>>)> =
+    let automations: Vec<(
+        Uuid,
+        String,
+        String,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT ae.rule_id, ar.name, ae.entered_via, ae.entered_at, ae.exited_at, \
+                ae.exit_reason, \
+                COALESCE(NULLIF(tl.label, ''), tl.target_url) \
+           FROM automation_entries ae \
+           JOIN automation_rules ar ON ar.id = ae.rule_id AND ar.tenant_id = ae.tenant_id \
+           LEFT JOIN tracked_links tl ON tl.id = ae.source_tracked_link_id \
+                AND tl.tenant_id = ae.tenant_id \
+          WHERE ae.tenant_id = $1 AND ae.contact_id = $2 \
+          ORDER BY ae.entered_at DESC LIMIT 100",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(&s.db)
+    .await?;
+
+    // THE ONE TIMELINE (kanban t_65f5eed1): click -> completion -> click tag replaced -> automation
+    // entered (with its reason and its time), oldest first. The click row is never deleted by a
+    // completion — `completed_at` is set on it — so the click stays here as history.
+    let clicks: Vec<(
+        Uuid,
+        String,
+        String,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT lc.id, COALESCE(NULLIF(tl.label, ''), tl.target_url), tl.category, \
+                lc.clicked_at, lc.completed_at, lc.completion_source \
+           FROM link_clicks lc \
+           JOIN tracked_links tl ON tl.id = lc.tracked_link_id AND tl.tenant_id = lc.tenant_id \
+          WHERE lc.tenant_id = $1 AND lc.contact_id = $2 AND lc.is_bot = false \
+          ORDER BY lc.clicked_at DESC LIMIT 100",
+    )
+    .bind(tenant_id)
+    .bind(contact_id)
+    .fetch_all(&s.db)
+    .await?;
+
+    let replaced: Vec<(DateTime<Utc>, String, Option<String>, Option<String>, Option<String>)> =
         sqlx::query_as(
-            "SELECT ae.rule_id, ar.name, ae.entered_via, ae.entered_at, ae.exited_at \
-               FROM automation_entries ae \
-               JOIN automation_rules ar ON ar.id = ae.rule_id AND ar.tenant_id = ae.tenant_id \
-              WHERE ae.tenant_id = $1 AND ae.contact_id = $2 \
-              ORDER BY ae.entered_at DESC LIMIT 100",
+            "SELECT created_at, title, payload->>'link', \
+                    (SELECT string_agg(e->>'name', ', ') FROM jsonb_array_elements(payload->'removed') e), \
+                    payload->'superseded_by'->>'name' \
+               FROM events \
+              WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id = $2 \
+                AND event_type = 'link_tag_superseded' \
+              ORDER BY created_at DESC LIMIT 50",
         )
         .bind(tenant_id)
         .bind(contact_id)
         .fetch_all(&s.db)
         .await?;
+
+    let mut timeline: Vec<serde_json::Value> = Vec::new();
+    for (id, label, category, clicked_at, completed_at, source) in &clicks {
+        if let Some(at) = clicked_at {
+            timeline.push(json!({
+                "id": id,
+                "kind": "click",
+                "at": at.to_rfc3339(),
+                "label": label,
+                "category": category,
+                "detail": format!("Link clicked ({category})"),
+            }));
+        }
+        if let Some(done) = completed_at {
+            let why = match source.as_deref() {
+                Some("submission") => "Completion reported (submission)".to_string(),
+                Some("threshold") => "Completion reached at the click threshold".to_string(),
+                _ => "Completed".to_string(),
+            };
+            timeline.push(json!({
+                "id": id,
+                "kind": "completion",
+                "at": done.to_rfc3339(),
+                "label": label,
+                "category": category,
+                "detail": why,
+            }));
+        }
+    }
+    for (at, _title, link, removed_names, superseded) in &replaced {
+        let gone = removed_names
+            .clone()
+            .unwrap_or_else(|| "the click tag".to_string());
+        let now_tag = superseded
+            .clone()
+            .unwrap_or_else(|| "the completion tag".to_string());
+        timeline.push(json!({
+            "kind": "tag_replaced",
+            "at": at.to_rfc3339(),
+            "label": now_tag,
+            "detail": format!(
+                "{gone} removed — {now_tag} replaces it{}",
+                link.as_deref()
+                    .map(|l| format!(" ({l})"))
+                    .unwrap_or_default()
+            ),
+            "removed": gone,
+            "superseded_by": now_tag,
+        }));
+    }
+    for (rule_id, name, via, entered_at, exited_at, exit_reason, link) in &automations {
+        let reason = match via.as_str() {
+            "link" => match link.as_deref() {
+                Some(l) => format!("Link clicked ({l})"),
+                None => "Link clicked".to_string(),
+            },
+            "action" => "Another automation".to_string(),
+            "trigger" => "Trigger".to_string(),
+            "preset_trigger" => "Preset trigger".to_string(),
+            other => other.to_string(),
+        };
+        timeline.push(json!({
+            "id": rule_id,
+            "kind": "automation",
+            "at": entered_at.to_rfc3339(),
+            "label": name,
+            "detail": reason,
+            "exited_at": exited_at.map(|e| e.to_rfc3339()),
+            "exit_reason": exit_reason,
+        }));
+    }
+    timeline.sort_by(|a, b| {
+        let at = |v: &serde_json::Value| {
+            v.get("at")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        at(a).cmp(&at(b))
+    });
 
     Ok(Json(json!({
         "contact_id": contact_id,
@@ -993,13 +1122,16 @@ pub async fn contact_link_activity(
             "last_clicked_at": last,
             "completed": completed,
         })).collect::<Vec<_>>(),
-        "automations": automations.iter().map(|(rule_id, name, via, entered_at, exited_at)| json!({
+        "automations": automations.iter().map(|(rule_id, name, via, entered_at, exited_at, exit_reason, link)| json!({
             "rule_id": rule_id,
             "name": name,
             "entered_via": via,
             "entered_at": entered_at,
             "exited_at": exited_at,
+            "exit_reason": exit_reason,
+            "link": link,
         })).collect::<Vec<_>>(),
+        "timeline": timeline,
     })))
 }
 
@@ -1353,13 +1485,28 @@ fn is_scanner_ua(ua: &str) -> bool {
 /// The completion SCORE (+15 "Campaign completed") rides the same "newly assigned" edge, keyed
 /// `complete:<contact>:<link>`, so it fires ONCE per completed link however many ways the
 /// completion is signalled (thank-you redirect, click threshold, a second submission).
+///
+/// ONE TAG LANDS, THE OTHER GOES (kanban t_65f5eed1). The completion rule owns one idea — "they
+/// clicked" becomes "they finished" — so in the SAME transaction that the completion tag lands, the
+/// link's OWN click tag is removed from the contact. Only the click tag THIS completion supersedes:
+///   * the candidates are the link's own click set (the token's snapshot merged with the tags the
+///     link applies today), never a tag another category or link put on the contact;
+///   * a candidate that another tracked link this contact really clicked ALSO grants is kept — that
+///     grant was not this completion's to take away;
+///   * the completion tag itself is never removed, and a link with no click tag removes nothing;
+///   * the removal is recorded on the contact's timeline as a `link_tag_superseded` event (what
+///     went, what replaced it, which link and which completion signal); the click row stays in
+///     `link_clicks` as history — completion only sets `completed_at` on it.
 async fn apply_completion_tag(
     db: &PgPool,
     tenant_id: Uuid,
     contact_id: Uuid,
     tag_id: Uuid,
     tracked_link_id: Uuid,
+    click_tags: &[Uuid],
+    completion_source: &str,
 ) -> Result<Option<Uuid>, sqlx::Error> {
+    let mut tx = db.begin().await?;
     let row: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id, assigned_by) \
          SELECT gen_random_uuid(), t.id, 'contact', $1, $2, NULL \
@@ -1369,8 +1516,117 @@ async fn apply_completion_tag(
     .bind(contact_id)
     .bind(tenant_id)
     .bind(tag_id)
-    .fetch_optional(db)
+    .fetch_optional(&mut *tx)
     .await?;
+
+    // The click tags this completion supersedes — the link's own click set only.
+    let mut candidates: Vec<Uuid> = click_tags.to_vec();
+    let own_now: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT tag_id FROM tracked_link_tags WHERE tracked_link_id = $1 AND tenant_id = $2",
+    )
+    .bind(tracked_link_id)
+    .bind(tenant_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    for t in own_now {
+        if !candidates.contains(&t) {
+            candidates.push(t);
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+    candidates.retain(|t| *t != tag_id);
+
+    let mut removed: Vec<(Uuid, String)> = Vec::new();
+    for cand in candidates {
+        // Did ANOTHER tracked link this contact really clicked also grant this same tag on click?
+        // Then the tag was not this completion's to take away.
+        let other_grant: bool = sqlx::query_scalar(
+            "SELECT EXISTS( \
+                SELECT 1 FROM tracked_link_tags lt \
+                  JOIN link_clicks lc ON lc.tracked_link_id = lt.tracked_link_id \
+                   AND lc.tenant_id = lt.tenant_id \
+                 WHERE lt.tenant_id = $1 AND lt.tag_id = $2 AND lt.tracked_link_id <> $4 \
+                   AND lc.contact_id = $3 AND lc.is_bot = false)",
+        )
+        .bind(tenant_id)
+        .bind(cand)
+        .bind(contact_id)
+        .bind(tracked_link_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if other_grant {
+            continue;
+        }
+        let gone: Option<String> = sqlx::query_scalar(
+            "DELETE FROM tag_assignments ta \
+              USING tags t \
+              WHERE ta.tag_id = t.id AND ta.tenant_id = $1 AND ta.entity_type = 'contact' \
+                AND ta.entity_id = $2 AND ta.tag_id = $3 \
+             RETURNING t.name",
+        )
+        .bind(tenant_id)
+        .bind(contact_id)
+        .bind(cand)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(name) = gone {
+            removed.push((cand, name));
+        }
+    }
+
+    if !removed.is_empty() {
+        let done_name: String =
+            sqlx::query_scalar("SELECT name FROM tags WHERE id = $1 AND tenant_id = $2")
+                .bind(tag_id)
+                .bind(tenant_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or_else(|| "completion tag".to_string());
+        let link_label: String = sqlx::query_scalar(
+            "SELECT COALESCE(NULLIF(label, ''), target_url) FROM tracked_links \
+              WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(tracked_link_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or_else(|| "tracked link".to_string());
+        let gone_names = removed
+            .iter()
+            .map(|(_, n)| n.clone())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let title: String =
+            format!("Completion replaced the click tag: {gone_names} → {done_name}")
+                .chars()
+                .take(255)
+                .collect();
+        let payload = json!({
+            "tracked_link_id": tracked_link_id,
+            "link": link_label,
+            "removed": removed
+                .iter()
+                .map(|(id, name)| json!({ "id": id, "name": name }))
+                .collect::<Vec<_>>(),
+            "superseded_by": { "id": tag_id, "name": done_name },
+            "completion_source": completion_source,
+        });
+        sqlx::query(
+            "INSERT INTO events (id, tenant_id, title, source, event_type, entity_type, \
+                                 entity_id, contact_id, payload, created_at) \
+             VALUES (gen_random_uuid(), $1, $2, 'tracked_links', 'link_tag_superseded', \
+                     'contact', $3, $3, $4, now())",
+        )
+        .bind(tenant_id)
+        .bind(&title)
+        .bind(contact_id)
+        .bind(&payload)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+
     if let Some(tid) = row {
         crate::automation::engine::fire_tag_trigger(
             db, tenant_id, "contact", contact_id, tid, "TagAdded",
@@ -1561,8 +1817,28 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
     }
 
     // 2. Apply the click tags; fan out TagAdded (automations, campaigns) for NEW assignments only.
+    //    A click that arrives AFTER this link already completed must not put the click tag back
+    //    (kanban t_65f5eed1): the completion superseded it — one tag lands, the other goes — so
+    //    the two can never coexist, in either order. Only THIS link's own click tags are held
+    //    back; another link's or another category's tags are untouched.
+    let mut click_tags: Vec<Uuid> = p.g.clone();
+    if let Some(z) = p.z {
+        let already_done: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tag_assignments \
+              WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id = $2 AND tag_id = $3)",
+        )
+        .bind(p.t)
+        .bind(p.c)
+        .bind(z)
+        .fetch_one(&db)
+        .await
+        .unwrap_or(false);
+        if already_done {
+            click_tags.clear();
+        }
+    }
     let mut applied: Vec<Uuid> = Vec::new();
-    if !p.g.is_empty() {
+    if !click_tags.is_empty() {
         match sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id, assigned_by) \
              SELECT gen_random_uuid(), t.id, 'contact', $1, $2, NULL \
@@ -1571,7 +1847,7 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
         )
         .bind(p.c)
         .bind(p.t)
-        .bind(&p.g)
+        .bind(&click_tags)
         .fetch_all(&db)
         .await
         {
@@ -1625,7 +1901,9 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
                     .map(|r| r.rows_affected())
                     .unwrap_or(0);
                     if marked > 0 {
-                        if let Err(e) = apply_completion_tag(&db, p.t, p.c, z, p.l).await {
+                        if let Err(e) =
+                            apply_completion_tag(&db, p.t, p.c, z, p.l, &p.g, "threshold").await
+                        {
                             tracing::warn!(error = %e, "completion tag could not be applied at threshold");
                         }
                     }
@@ -1717,7 +1995,7 @@ async fn record_completion(db: &PgPool, p: &LinkPayload, tag_id: Uuid) -> bool {
     .bind(p.c)
     .execute(db)
     .await;
-    let applied = match apply_completion_tag(db, p.t, p.c, tag_id, p.l).await {
+    let applied = match apply_completion_tag(db, p.t, p.c, tag_id, p.l, &p.g, "submission").await {
         Ok(v) => v.is_some(),
         Err(e) => {
             tracing::warn!(error = %e, link = %p.l, "completion tag could not be applied");

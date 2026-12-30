@@ -1,50 +1,66 @@
 /* CoreSwift console module: products
- * Extracted verbatim from the single-file console (kanban t_19b1ae8a); every statement
- * below is byte-identical to the monolith. This file owns the screens, state and API
- * calls of its feature: removing it (and its nav line) removes exactly that feature.
+ * PRODUCT CATALOGUE / GALLERY (kanban t_f7f2e9da, Card 13): the seller-facing gallery every
+ * payment card hangs off — groups (newsletter/brand), prices, options/variants, images,
+ * deliverables, bumps/upsells, restricted coupons, payment links per price, the item report,
+ * the public/private/internal visibility, and the Example rows a new account starts with.
+ * The lifetime-value lookup and the cross-app SKU map stay at the bottom.
  */
 
-// This panel needs a tab of its OWN (kanban t_5e47191a). `TAB_RENDERERS['inbox']` above is claimed
-// TWICE: this inline script registers inboxShell, then private-email-inbox.js (loaded after it) does
-// `TAB_RENDERERS['inbox'] = window.renderPeInbox` and wins. Measured in Chromium 2026-11-11: opening
-// Shared Inbox renders the mail client, so the domains/mailboxes/auto-replies/send panel had NO
-// reachable route — every control in it (catch-all, provider credential, inbound signing key,
-// Add domain) was dead on arrival. Registering the same panel under its own id gives it a menu entry
-// that cannot be taken over, without touching the mail client's file.
-
-// ── PRODUCTS & LIFETIME VALUE (kanban C8) ────────────────────────────────────────────────────────────
-// Everything here is doable in the account: a catalogue you can add to, a purchase you can record
-// against a person, and the lifetime value the app computes from those records.
-// The catalogue as last read, so an Edit can fill the form without another round-trip, and the id
-// being edited (null = the form is in "add" mode). Both are top-level so the minified twin keeps them.
 let pvLastRows = [];
+let pvGroups = [];
+let pvFilter = { group: '', type: '', q: '', active: '' };
+let pvOpenId = null;
+let pvItem = null;
+let pvItemReport = null;
 let pvEditing = null;
+let pvAddOpen = false;
 
 // ── PURCHASES BOUGHT THROUGH ANOTHER APP (kanban t_c3f1344f) ────────────────────────────────
-// A connected app (the directory) sends purchases into this account's ledger keyed by the seller's
-// (source_app, source_sku). This workspace's own product is resolved by the admin-editable map below;
-// a row the map cannot resolve stays in the "waiting to be mapped" list until someone maps it, and the
-// write then backfills those rows in place. Nothing is hard-wired: the product for each code is a choice.
 let pvMappings = [];
 let pvUnmapped = [];
 let pvMappingEditing = null;
 
 function pvIntervalLabel(iv) {
-  return { one_off: 'Once', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[iv] || (iv || '—');
+  return { one_off: 'Once', weekly: 'Weekly', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[iv] || (iv || '—');
+}
+
+function pvTypeLabel(t) {
+  return { product: 'Product', service: 'Service', software: 'Software', package: 'Package' }[t] || (t || 'Product');
+}
+
+function pvVisibilityLabel(v) {
+  return { public: 'Public', private: 'Private link only', internal: 'Internal' }[v] || (v || 'Private link only');
+}
+
+function pvPriceDisplayLabel(v) {
+  return { amount: 'The price', from: 'From $X', start_free: 'Start free', quote: 'Request a quote' }[v] || (v || 'The price');
 }
 
 function productsShell() {
   return '<h2>Products &amp; Lifetime Value</h2>' +
-    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">What you sell</h3>' +
-      '<div id="pvProducts"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
-      '<div class="bk-form" style="margin-top:12px">' +
-        '<label>Name<input id="pvName" placeholder="Starter Package"></label>' +
-        '<label>Price ($)<input id="pvPrice" type="number" min="0" step="0.01" placeholder="0.00"><span class="muted" style="font-weight:400">Dollars and cents — type 135 for $135.00. Leave blank to save a service with no price yet (shown as “No price set”).</span></label>' +
-        '<label>Charged<select id="pvInterval"><option value="one_off">Once</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></label>' +
-        '<button class="btn btn-primary btn-sm" id="pvSaveBtn" onclick="pvAddProduct()">Add product</button>' +
-        '<button class="btn btn-secondary btn-sm" id="pvCancelBtn" style="display:none" onclick="pvCancelEdit()">Cancel</button>' +
-      '</div><div id="pvMsg" style="margin-top:6px"></div>' +
+    '<p class="config-desc" id="productsGuideLine">Your catalogue is grouped by newsletter, brand or company line. Every item carries one or more prices (one-time or recurring), options, images and its own payment link, and it can be Public, a Private link or Internal. A new account starts with Example items — edit one and it becomes a real item, or remove the examples in one click.</p>' +
+    '<div class="card" style="margin-bottom:18px" id="pvGalleryCard">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+        '<h3 style="margin:0">Gallery</h3>' +
+        '<div><button class="btn btn-secondary btn-sm" id="pvRemoveExamplesBtn" style="display:none" onclick="pvRemoveExamples()">Remove examples</button> ' +
+        '<button class="btn btn-primary btn-sm" id="pvAddToggleBtn" onclick="pvToggleAdd()">+ Add product</button></div>' +
+      '</div>' +
+      '<div id="pvAddForm" style="display:none;margin-top:12px">' +
+        '<div class="bk-form">' +
+          '<label>Name<input id="pvNewName" placeholder="e.g. Featured Placement"></label>' +
+          '<label>Price ($)<input id="pvNewPrice" type="number" min="0" step="0.01" placeholder="0.00"></label>' +
+          '<label>Charged<select id="pvNewInterval"><option value="one_off">Once</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></label>' +
+          '<label>Description<textarea id="pvNewDesc" rows="2" placeholder="What the buyer gets"></textarea></label>' +
+          '<label>Group<select id="pvNewGroup"></select></label>' +
+          '<button class="btn btn-primary btn-sm" id="pvCreateBtn" onclick="pvCreateProduct()">Add product</button>' +
+          '<button class="btn btn-secondary btn-sm" onclick="pvToggleAdd()">Cancel</button>' +
+        '</div><div id="pvAddMsg" style="margin-top:6px"></div>' +
+      '</div>' +
+      '<div id="pvFilters" style="margin-top:12px"></div>' +
+      '<div id="pvGallery" style="margin-top:12px"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+      '<div id="pvCount" class="muted" style="margin-top:8px"></div>' +
     '</div>' +
+    '<div class="card" style="margin-bottom:18px;display:none" id="pvItemCard"></div>' +
     '<div class="card"><h3 style="margin-top:0">What one client has spent</h3>' +
       '<p class="muted" style="margin-top:0">Enter the contact&rsquo;s email. The value is worked out from their purchases: paid one-offs once, recurring ones by the periods elapsed, refunds and unpaid shown separately.</p>' +
       '<div class="bk-form">' +
@@ -61,107 +77,516 @@ function productsShell() {
     '</div>';
 }
 
-async function pvAddProduct() {
-  const name = (document.getElementById('pvName').value || '').trim();
-  const rawPrice = (document.getElementById('pvPrice').value || '').trim();
-  // A blank price is a service with NO price yet (an industry-pack service): saved with
-  // price_set=false, never as an invented $0.00.
-  const priced = rawPrice !== '';
-  const price = Math.round((parseFloat(rawPrice) || 0) * 100);
-  const interval = document.getElementById('pvInterval').value;
-  const msg = document.getElementById('pvMsg');
-  if (!name) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">A product needs a name.</span>'; return; }
-  const editing = pvEditing;
-  try {
-    // ONE form, two actions: without an id it adds, with one it CHANGES the catalogue row in place
-    // (name, price, charge interval) instead of forcing a retire-and-re-add — which used to be the
-    // only way to correct a price, and left the old row retired with a misleading retired entry.
-    if (editing) {
-      const body = { name: name, interval: interval, price_set: priced };
-      if (priced) body.price_cents = price;
-      await API.patch('/products/' + encodeURIComponent(editing), body);
-      if (msg) msg.innerHTML = '<span style="color:var(--success)">Saved &ldquo;' + escapeHtml(name) + '&rdquo;.</span>';
-      pvCancelEdit();
-    } else {
-      const body = { name: name, interval: interval, price_set: priced };
-      if (priced) body.price_cents = price;
-      await API.post('/products', body);
-      if (msg) msg.innerHTML = '<span style="color:var(--success)">Product added.</span>';
-      document.getElementById('pvName').value = '';
-      document.getElementById('pvPrice').value = '';
-    }
-    pvLoadProducts();
-  } catch (e) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>'; }
-}
-
-// Fill the ONE form with the row's current values and switch it to "save" mode. The id comes from the
-// catalogue row, never from free text, so the PATCH can only address a product this account just listed.
-function pvEditProduct(id) {
-  const r = (pvLastRows || []).filter(function (x) { return String(x.id) === String(id); })[0];
-  if (!r) return;
-  pvEditing = r.id;
-  const n = document.getElementById('pvName'), p = document.getElementById('pvPrice'), i = document.getElementById('pvInterval');
-  if (n) n.value = r.name || '';
-  if (p) p.value = r.price_set === false ? '' : (Number(r.price_cents || 0) / 100).toFixed(2);
-  if (i) i.value = r.interval || 'one_off';
-  const btn = document.getElementById('pvSaveBtn'), cx = document.getElementById('pvCancelBtn'), msg = document.getElementById('pvMsg');
-  if (btn) btn.textContent = 'Save changes';
-  if (cx) cx.style.display = '';
-  if (msg) msg.innerHTML = '<span class="muted">Editing &ldquo;' + escapeHtml(r.name) + '&rdquo; — change the fields below, then Save changes.</span>';
-  if (n && n.scrollIntoView) n.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  if (n && n.focus) n.focus();
-}
-
-function pvCancelEdit() {
-  pvEditing = null;
-  const n = document.getElementById('pvName'), p = document.getElementById('pvPrice'), i = document.getElementById('pvInterval');
-  if (n) n.value = '';
-  if (p) p.value = '';
-  if (i) i.value = 'one_off';
-  const btn = document.getElementById('pvSaveBtn'), cx = document.getElementById('pvCancelBtn');
-  if (btn) btn.textContent = 'Add product';
-  if (cx) cx.style.display = 'none';
-}
-
-async function pvRetireProduct(id) {
-  if (!confirmThen('Retire this product? It is marked retired in the catalogue - it can no longer be picked for a new sale, and purchases already recorded keep their name and value. You can put it back with Reactivate.')) return;
-  try { await API.del('/products/' + encodeURIComponent(id)); if (pvEditing === id) pvCancelEdit(); pvLoadProducts(); }
-  catch (e) { window.alert('Could not retire it: ' + (e.message || e)); }
-}
-
-// Retiring was ONE-WAY from the console: the DELETE marks the row inactive and the only control on an
-// inactive row disappeared, while PATCH /api/products/<id> could already set is_active back. A product
-// retired by mistake left the operator re-adding it under a second name.
-async function pvReactivateProduct(id) {
-  try {
-    const r = (pvLastRows || []).filter(function (x) { return String(x.id) === String(id); })[0] || {};
-    await API.patch('/products/' + encodeURIComponent(id), { name: r.name || 'Product', is_active: true });
-    pvLoadProducts();
-  } catch (e) { window.alert('Could not put it back: ' + (e.message || e)); }
-}
+// ── GALLERY ─────────────────────────────────────────────────────────────────────────────────
 
 async function pvLoadProducts() {
-  const el = document.getElementById('pvProducts');
+  const el = document.getElementById('pvGallery');
   if (!el) return;
-  let rows = [], err = '';
-  try { const d = await API.get('/products'); rows = (d && d.products) || []; }
-  catch (e) { err = e.message || String(e); }
+  let rows = [], groups = [], err = '';
+  try {
+    const d = await API.get('/products');
+    rows = (d && d.products) || [];
+    groups = (d && d.groups) || [];
+  } catch (e) { err = e.message || String(e); }
   if (err) { el.innerHTML = '<p style="color:var(--danger)">' + escapeHtml(err) + '</p>'; return; }
   pvLastRows = rows;
-  if (!rows.length) { el.innerHTML = '<p class="muted" style="margin:0">Nothing in the catalogue yet. Add your first product below — until then a purchase can still be recorded as a one-off.</p>'; return; }
-  el.innerHTML = '<table class="table"><thead><tr><th>Product</th><th>Price</th><th>Charged</th><th></th></tr></thead><tbody>' +
-    rows.map(function (r) {
-      const label = { one_off: 'Once', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[r.interval] || r.interval;
-      const idAttr = escapeHtmlAttr(r.id);
-      return '<tr><td>' + escapeHtml(r.name) + (r.is_active ? '' : ' <span class="badge">retired</span>') + '</td>' +
-        '<td>' + (r.price_set === false ? '<span class="muted" title="This service has no price yet — edit it to add your own.">No price set</span>' : bkMoney(r.price_cents)) + '</td><td>' + escapeHtml(label) + '</td>' +
-        '<td style="text-align:right;white-space:nowrap">' +
-          '<button class="btn btn-secondary btn-sm" onclick="pvEditProduct(\'' + idAttr + '\')">Edit</button> ' +
-          (r.is_active
-            ? '<button class="btn btn-secondary btn-sm" onclick="pvRetireProduct(\'' + idAttr + '\')">Retire</button>'
-            : '<button class="btn btn-primary btn-sm" onclick="pvReactivateProduct(\'' + idAttr + '\')">Reactivate</button>') +
-        '</td></tr>';
-    }).join('') + '</tbody></table>';
+  pvGroups = groups;
+  pvRenderFilters();
+  pvRenderGallery();
+  pvFillAddGroups();
+  if (pvOpenId) pvOpenItem(pvOpenId);
+}
+
+function pvFillAddGroups() {
+  const sel = document.getElementById('pvNewGroup');
+  if (!sel || sel.options.length) return;
+  sel.innerHTML = pvGroups.map(function (g) {
+    return '<option value="' + escapeHtmlAttr(g.id) + '"' + (g.is_default ? ' selected' : '') + '>' + escapeHtml(g.name) + '</option>';
+  }).join('');
+}
+
+function pvToggleAdd() {
+  pvAddOpen = !pvAddOpen;
+  const f = document.getElementById('pvAddForm');
+  if (f) f.style.display = pvAddOpen ? '' : 'none';
+  if (pvAddOpen) { const n = document.getElementById('pvNewName'); if (n) n.focus(); }
+}
+
+function pvRenderFilters() {
+  const el = document.getElementById('pvFilters');
+  if (!el) return;
+  const total = pvLastRows.length;
+  const types = [['', 'All'], ['product', 'Products'], ['service', 'Services'], ['software', 'Software'], ['package', 'Packages']];
+  let h = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">';
+  h += '<select id="pvGroupFilter" onchange="pvSetFilter(\'group\',this.value)" style="max-width:240px">' +
+    '<option value="">All groups (' + total + ')</option>' +
+    pvGroups.map(function (g) {
+      const n = pvLastRows.filter(function (r) { return String(r.group_id) === String(g.id); }).length;
+      return '<option value="' + escapeHtmlAttr(g.id) + '"' + (String(pvFilter.group) === String(g.id) ? ' selected' : '') + '>' + escapeHtml(g.name) + ' (' + n + ')</option>';
+    }).join('') + '</select>';
+  h += '<span style="display:inline-flex;gap:4px;flex-wrap:wrap">' +
+    types.map(function (t) {
+      const on = pvFilter.type === t[0];
+      return '<button type="button" class="btn btn-sm ' + (on ? 'btn-primary' : 'btn-secondary') + '" onclick="pvSetFilter(\'type\',\'' + t[0] + '\')">' + t[1] + '</button>';
+    }).join('') + '</span>';
+  h += '<select id="pvActiveFilter" onchange="pvSetFilter(\'active\',this.value)" style="max-width:160px">' +
+    '<option value="">Active &amp; archived</option>' +
+    '<option value="1"' + (pvFilter.active === '1' ? ' selected' : '') + '>Active only</option>' +
+    '<option value="0"' + (pvFilter.active === '0' ? ' selected' : '') + '>Archived only</option></select>';
+  h += '<input id="pvSearch" placeholder="Search name, SKU, category" value="' + escapeHtmlAttr(pvFilter.q) + '" oninput="pvSetFilter(\'q\',this.value)" style="max-width:220px">';
+  h += '</div>';
+  el.innerHTML = h;
+  const ex = pvLastRows.filter(function (r) { return r.is_example; });
+  const rb = document.getElementById('pvRemoveExamplesBtn');
+  if (rb) rb.style.display = ex.length ? '' : 'none';
+}
+
+function pvSetFilter(k, v) {
+  pvFilter[k] = v;
+  if (k === 'q') {
+    pvRenderGallery();
+  } else {
+    pvRenderFilters();
+    pvRenderGallery();
+  }
+}
+
+function pvVisibleRows() {
+  const q = (pvFilter.q || '').trim().toLowerCase();
+  return pvLastRows.filter(function (r) {
+    if (pvFilter.group && String(r.group_id) !== String(pvFilter.group)) return false;
+    if (pvFilter.type && r.item_type !== pvFilter.type) return false;
+    if (pvFilter.active === '1' && !r.is_active) return false;
+    if (pvFilter.active === '0' && r.is_active) return false;
+    if (q) {
+      const hay = ((r.name || '') + ' ' + (r.sku || '') + ' ' + (r.category || '') + ' ' + (r.group_name || '')).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+}
+
+function pvCardHtml(r) {
+  const idAttr = escapeHtmlAttr(r.id);
+  const thumb = r.cover_image
+    ? '<img src="' + escapeHtml(r.cover_image) + '" alt="' + escapeHtmlAttr(r.name) + '" style="width:100%;height:110px;object-fit:cover;border-radius:8px">'
+    : '<div style="height:110px;border-radius:8px;background:#eaf2ff;display:flex;align-items:center;justify-content:center;color:#3730a3;font-weight:600">' + escapeHtml(pvTypeLabel(r.item_type)) + '</div>';
+  const meta = pvTypeLabel(r.item_type) + (r.category ? ', ' + r.category : '') + (r.group_name ? ' · ' + r.group_name : '');
+  return '<div class="card" style="padding:10px;cursor:pointer" onclick="pvOpenItem(\'' + idAttr + '\')">' +
+    thumb +
+    '<div style="font-weight:700;margin-top:8px">' + escapeHtml(r.name) +
+      (r.is_example ? ' <span class="badge" style="background:#fef3c7;color:#92400e">Example</span>' : '') +
+      (r.is_active ? '' : ' <span class="badge">Archived</span>') + '</div>' +
+    '<div class="muted" style="font-size:12px;margin-top:2px">' + escapeHtml(meta) + '</div>' +
+    '<div style="font-weight:600;margin-top:6px">' + escapeHtml(r.price_summary || '') + '</div>' +
+    '<div class="muted" style="font-size:12px">' + escapeHtml(pvVisibilityLabel(r.visibility)) + '</div>' +
+    '</div>';
+}
+
+function pvRenderGallery() {
+  const el = document.getElementById('pvGallery');
+  const cnt = document.getElementById('pvCount');
+  if (!el) return;
+  const rows = pvVisibleRows();
+  if (!rows.length) {
+    el.innerHTML = '<p class="muted" style="margin:0">No items match these filters.</p>';
+  } else {
+    el.innerHTML = '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px">' +
+      rows.map(pvCardHtml).join('') + '</div>';
+  }
+  if (cnt) cnt.textContent = rows.length + ' item' + (rows.length === 1 ? '' : 's');
+}
+
+async function pvCreateProduct() {
+  const msg = document.getElementById('pvAddMsg');
+  const name = (document.getElementById('pvNewName').value || '').trim();
+  const rawPrice = (document.getElementById('pvNewPrice').value || '').trim();
+  const interval = document.getElementById('pvNewInterval').value;
+  const desc = (document.getElementById('pvNewDesc').value || '').trim();
+  const groupEl = document.getElementById('pvNewGroup');
+  const group_id = groupEl ? groupEl.value : '';
+  if (!name) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">A product needs a name.</span>'; return; }
+  const body = { name: name, description: desc, interval: interval, price_cents: Math.round((parseFloat(rawPrice) || 0) * 100) };
+  if (group_id) body.group_id = group_id;
+  try {
+    const d = await API.post('/products', body);
+    if (msg) msg.innerHTML = '';
+    pvToggleAdd();
+    const n = document.getElementById('pvNewName'); if (n) n.value = '';
+    const p = document.getElementById('pvNewPrice'); if (p) p.value = '';
+    const dd = document.getElementById('pvNewDesc'); if (dd) dd.value = '';
+    await pvLoadProducts();
+    if (d && d.id) pvOpenItem(d.id);
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
+async function pvRemoveExamples() {
+  if (!confirmThen('Remove the Example items? Your own items are never touched.')) return;
+  try {
+    const d = await API.del('/products/examples');
+    toast('Removed ' + ((d && d.removed) || 0) + ' example item(s)', 'success');
+    await pvLoadProducts();
+  } catch (e) { window.alert('Could not remove them: ' + (e.message || e)); }
+}
+
+// ── ITEM DETAIL (the mockup's "2. Item" screen) ─────────────────────────────────────────────
+
+async function pvOpenItem(id) {
+  pvOpenId = id;
+  const card = document.getElementById('pvItemCard');
+  if (!card) return;
+  card.style.display = '';
+  card.innerHTML = '<div class="loading-wrap"><div class="spinner"></div> Loading item…</div>';
+  try {
+    const d = await API.get('/products/' + encodeURIComponent(id));
+    pvItem = d.product || null;
+    let rep = null;
+    try { rep = await API.get('/products/' + encodeURIComponent(id) + '/report'); } catch (e) { rep = null; }
+    pvItemReport = rep;
+  } catch (e) {
+    card.innerHTML = '<p style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  pvRenderItem();
+  if (card.scrollIntoView) card.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+function pvSel(name, cur, opts) {
+  return '<select id="' + name + '">' + opts.map(function (o) {
+    return '<option value="' + escapeHtmlAttr(o[0]) + '"' + (String(cur) === String(o[0]) ? ' selected' : '') + '>' + escapeHtml(o[1]) + '</option>';
+  }).join('') + '</select>';
+}
+
+function pvRenderItem() {
+  const p = pvItem;
+  const card = document.getElementById('pvItemCard');
+  if (!p || !card) return;
+  const idAttr = escapeHtmlAttr(p.id);
+  const prices = (p.prices || []);
+  const firstPrice = prices[0] || { amount_cents: p.price_cents || 0, interval: p.interval || 'one_off' };
+  const variants = (p.variants || []);
+  const images = (p.images || []);
+  const links = (p.payment_links || []);
+  const offers = (p.offers || []);
+  const coupons = (p.coupons || []);
+  const deliv = (p.deliverables || []);
+  const nextOpts = ['<option value="">— none —</option>'].concat(
+    pvLastRows.filter(function (r) { return String(r.id) !== String(p.id); }).map(function (r) {
+      return '<option value="' + escapeHtmlAttr(r.id) + '"' + (String(p.suggest_next_product_id) === String(r.id) ? ' selected' : '') + '>' + escapeHtml(r.name) + '</option>';
+    })
+  ).join('');
+  const groupsOpts = pvGroups.map(function (g) {
+    return '<option value="' + escapeHtmlAttr(g.id) + '"' + (String(p.group_id) === String(g.id) ? ' selected' : '') + '>' + escapeHtml(g.name) + '</option>';
+  }).join('');
+  const rep = pvItemReport || { views: 0, quotes_count: 0, sales_count: 0, revenue_cents: 0, refunds_count: 0 };
+  let h = '';
+  h += '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">' +
+    '<h3 style="margin:0">Item: ' + escapeHtml(p.name) + (p.is_example ? ' <span class="badge" style="background:#fef3c7;color:#92400e">Example</span>' : '') + '</h3>' +
+    '<div><button class="btn btn-secondary btn-sm" onclick="pvCloseItem()">Close</button></div></div>';
+
+  h += '<div class="bk-form" style="margin-top:12px">';
+  h += '<label>Name<input id="pvItemName" value="' + escapeHtmlAttr(p.name) + '"></label>';
+  h += '<label>Description<textarea id="pvItemDesc" rows="3">' + escapeHtml(p.description || '') + '</textarea></label>';
+  h += '<label>SKU<input id="pvItemSku" value="' + escapeHtmlAttr(p.sku || '') + '"></label>';
+  h += '<label>Category<input id="pvItemCategory" value="' + escapeHtmlAttr(p.category || '') + '"></label>';
+  h += '<label>Type' + pvSel('pvItemType', p.item_type, [['product', 'Product'], ['service', 'Service'], ['software', 'Software'], ['package', 'Package']]) + '</label>';
+  h += '<label>Visibility' + pvSel('pvItemVisibility', p.visibility, [['public', 'Public — shown on the public gallery'], ['private', 'Private link only'], ['internal', 'Internal — never public']]) + '</label>';
+  h += '<label>Group<select id="pvItemGroup">' + groupsOpts + '</select><span class="muted" style="font-weight:400">A newsletter, brand or company line. Names are unique inside a group, not across groups.</span></label>';
+  h += '<label>Price shown' + pvSel('pvItemDisplay', p.price_display, [['amount', 'The price'], ['from', 'From $X'], ['start_free', 'Start free'], ['quote', 'Request a quote']]) + '</label>';
+  h += '<label>First price ($)<input id="pvItemPrice" type="number" min="0" step="0.01" value="' + ((Number(firstPrice.amount_cents || 0)) / 100).toFixed(2) + '"></label>';
+  h += '<label>Charged' + pvSel('pvItemInterval', firstPrice.interval || p.interval || 'one_off', [['one_off', 'Once'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['quarterly', 'Quarterly'], ['yearly', 'Yearly']]) + '</label>';
+  h += '<label>Button<input id="pvItemButton" placeholder="Buy now / Book now / Start free / Request a quote" value="' + escapeHtmlAttr(p.button_label || '') + '"></label>';
+  h += '<label>Add-ons<textarea id="pvItemAddons" rows="2" placeholder="One per line, e.g. Signature on delivery">' + escapeHtml(p.addons || '') + '</textarea></label>';
+  h += '<label>When viewed, add tag<input id="pvItemTag" value="' + escapeHtmlAttr(p.interest_tag || '') + '" placeholder="interest-delivery"><span class="muted" style="font-weight:400">Viewing the item page (or its tracked link) tags a contact CoreSwift already knows — it can only tag someone already in this account.</span></label>';
+  h += '<label>When bought, start<input id="pvItemFlow" value="' + escapeHtmlAttr(p.after_purchase_flow || '') + '" placeholder="New customer welcome"><span class="muted" style="font-weight:400">The after-purchase automation name recorded on this item.</span></label>';
+  h += '<label>Suggest next<select id="pvItemNext">' + nextOpts + '</select></label>';
+  h += '<label>Tax rate note<input id="pvItemTax" value="' + escapeHtmlAttr(p.tax_note || '') + '"></label>';
+  h += '<label>Affiliate commission (basis points)<input id="pvItemBp" type="number" min="1" max="9000" placeholder="leave blank = the affiliate\'s own rate" value="' + (p.affiliate_commission_bp != null ? escapeHtmlAttr(String(p.affiliate_commission_bp)) : '') + '"></label>';
+  h += '</div>';
+  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
+    '<button class="btn btn-primary btn-sm" id="pvItemSaveBtn" onclick="pvSaveItem()">Save item</button>' +
+    '<button class="btn btn-secondary btn-sm" onclick="pvArchive(' + (p.is_active ? 'false' : 'true') + ')">' + (p.is_active ? 'Archive item' : 'Unarchive item') + '</button>' +
+    '<button class="btn btn-secondary btn-sm" onclick="pvCopyTrackedLink()">Copy tracked link</button>' +
+    '<button class="btn btn-secondary btn-sm" onclick="pvAddToQuote()">Add to quote</button>' +
+    '<button class="btn btn-secondary btn-sm" onclick="pvDeleteItem()">Delete</button>' +
+    '</div><div id="pvItemMsg" style="margin-top:6px"></div>';
+
+  // Prices
+  h += '<h4 style="margin:16px 0 6px">Prices</h4>';
+  h += prices.length ? '<table class="table"><thead><tr><th>Label</th><th>Charged</th><th>Amount</th><th>SKU</th><th>Link</th><th></th></tr></thead><tbody>' +
+    prices.map(function (pr) {
+      return '<tr><td>' + escapeHtml(pr.label) + '</td><td>' + escapeHtml(pvIntervalLabel(pr.interval)) + '</td><td>' + bkMoney(pr.amount_cents) + '</td><td>' +
+        escapeHtml(pr.sku || '—') + '</td><td><button class="btn btn-secondary btn-sm" onclick="pvMakeLink(\'' + escapeHtmlAttr(pr.id) + '\',\'\')">Create payment link</button></td>' +
+        '<td style="text-align:right"><button class="btn btn-secondary btn-sm" onclick="pvDeletePrice(\'' + escapeHtmlAttr(pr.id) + '\')">Remove</button></td></tr>';
+    }).join('') + '</tbody></table>' : '<p class="muted">No prices yet.</p>';
+  h += '<div class="bk-form">' +
+    '<label>New price label<input id="pvPriceLabel" placeholder="Monthly"></label>' +
+    '<label>Charged<select id="pvPriceInterval"><option value="one_off">Once</option><option value="monthly">Monthly</option><option value="weekly">Weekly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></label>' +
+    '<label>Amount ($)<input id="pvPriceAmount" type="number" min="0" step="0.01" placeholder="29.00"></label>' +
+    '<label>SKU<input id="pvPriceSku" placeholder="optional"></label>' +
+    '<button class="btn btn-primary btn-sm" onclick="pvAddPrice()">Add price</button></div>';
+
+  // Options / variants
+  h += '<h4 style="margin:16px 0 6px">Options</h4>';
+  h += variants.length ? '<table class="table"><thead><tr><th>Option</th><th>Choice</th><th>SKU</th><th>Own price</th><th></th></tr></thead><tbody>' +
+    variants.map(function (v) {
+      return '<tr><td>' + escapeHtml(v.option_name) + '</td><td>' + escapeHtml(v.label) + '</td><td>' + escapeHtml(v.sku || '—') + '</td><td>' +
+        (v.amount_cents != null ? bkMoney(v.amount_cents) : '<span class="muted">same as price</span>') + '</td>' +
+        '<td style="text-align:right"><button class="btn btn-secondary btn-sm" onclick="pvDeleteVariant(\'' + escapeHtmlAttr(v.id) + '\')">Remove</button></td></tr>';
+    }).join('') + '</tbody></table>' : '<p class="muted">No options yet.</p>';
+  h += '<div class="bk-form">' +
+    '<label>Option name<input id="pvVarOpt" placeholder="Size"></label>' +
+    '<label>Choice<input id="pvVarLabel" placeholder="Large"></label>' +
+    '<label>SKU<input id="pvVarSku" placeholder="optional"></label>' +
+    '<label>Own price ($)<input id="pvVarAmount" type="number" min="0" step="0.01" placeholder="optional"></label>' +
+    '<button class="btn btn-primary btn-sm" onclick="pvAddVariant()">Add option</button></div>';
+
+  // Images
+  h += '<h4 style="margin:16px 0 6px">Images</h4>';
+  h += images.length ? '<div style="display:flex;gap:8px;flex-wrap:wrap">' + images.map(function (im) {
+    return '<div style="width:120px"><img src="' + escapeHtml(im.url) + '" alt="" style="width:120px;height:80px;object-fit:cover;border-radius:6px;border:1px solid #e5e7eb">' +
+      '<div style="margin-top:4px">' + (im.is_cover ? '<span class="badge">Cover</span>' : '<button class="btn btn-secondary btn-sm" onclick="pvSetCover(\'' + escapeHtmlAttr(im.id) + '\')">Make cover</button>') +
+      ' <button class="btn btn-secondary btn-sm" onclick="pvDeleteImage(\'' + escapeHtmlAttr(im.id) + '\')">×</button></div></div>';
+  }).join('') + '</div>' : '<p class="muted">No images yet.</p>';
+  h += '<div class="bk-form">' +
+    '<label>Image file<input id="pvImgFile" type="file" accept="image/*"></label>' +
+    '<button class="btn btn-primary btn-sm" onclick="pvUploadImage()">Upload image</button>' +
+    '<label>or image address<input id="pvImgUrl" placeholder="https://… or /api/public/media/…"></label>' +
+    '<button class="btn btn-secondary btn-sm" onclick="pvAddImageUrl()">Add image address</button></div>';
+
+  // Deliverables + checkout relationships
+  h += '<h4 style="margin:16px 0 6px">Deliverables</h4>';
+  h += deliv.length ? '<ul style="margin:0 0 6px 18px">' + deliv.map(function (f) {
+    return '<li>' + escapeHtml(f.title) + ' <span class="muted">(' + escapeHtml(f.kind) + ')</span></li>';
+  }).join('') + '</ul>' : '<p class="muted">No digital deliverables yet — attach files on Sales → Invoices → Digital delivery.</p>';
+  h += '<h4 style="margin:16px 0 6px">Order bumps &amp; one-click upsells</h4>';
+  h += offers.length ? '<ul style="margin:0 0 6px 18px">' + offers.map(function (o) {
+    return '<li>' + escapeHtml(o.kind === 'bump' ? 'Order bump' : 'One-click upsell') + ': ' + escapeHtml(o.title) + ' — ' + bkMoney(o.price_cents) + (o.is_active ? '' : ' (off)') + '</li>';
+  }).join('') + '</ul>' : '<p class="muted">No bumps or upsells on this item yet — add one on Sales → Invoices → Checkout offers for this item\'s payment link.</p>';
+  h += '<h4 style="margin:16px 0 6px">Coupons restricted to this item</h4>';
+  h += coupons.length ? '<ul style="margin:0 0 6px 18px">' + coupons.map(function (c) { return '<li><code>' + escapeHtml(c.code) + '</code>' + (c.is_active ? '' : ' (off)') + '</li>'; }).join('') + '</ul>'
+    : '<p class="muted">No coupon restricted to this item yet — pick it as the coupon\'s product on Sales → Invoices → Discount codes.</p>';
+  h += '<h4 style="margin:16px 0 6px">Payment links</h4>';
+  h += links.length ? '<table class="table"><thead><tr><th>Link</th><th>Amount</th><th>State</th><th>Address</th></tr></thead><tbody>' +
+    links.map(function (l) {
+      return '<tr><td>' + escapeHtml(l.label) + '</td><td>' + bkMoney(l.amount_cents) + ' ' + escapeHtml(l.currency) + '</td><td>' + escapeHtml(l.state) + '</td><td><code>' + escapeHtml(l.public_url || '') + '</code></td></tr>';
+    }).join('') + '</tbody></table>' : '<p class="muted">No payment link yet — press "Create payment link" beside a price above.</p>';
+  h += '<h4 style="margin:16px 0 6px">Item report</h4>' +
+    '<p style="margin:0">Views: <strong>' + escapeHtml(String(rep.views || 0)) + '</strong> · Quotes: <strong>' + escapeHtml(String(rep.quotes_count || 0)) + '</strong> · Sales: <strong>' +
+    escapeHtml(String(rep.sales_count || 0)) + '</strong> · Revenue: <strong>' + bkMoney(rep.revenue_cents || 0) + '</strong> · Refunded sales: <strong>' +
+    escapeHtml(String(rep.refunds_count || 0)) + '</strong></p>';
+  card.innerHTML = h;
+}
+
+function pvCloseItem() {
+  pvOpenId = null;
+  pvItem = null;
+  const card = document.getElementById('pvItemCard');
+  if (card) { card.style.display = 'none'; card.innerHTML = ''; }
+}
+
+async function pvSaveItem() {
+  const p = pvItem;
+  const msg = document.getElementById('pvItemMsg');
+  if (!p) return;
+  const fail = function (m) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(m) + '</span>'; };
+  const nextVal = document.getElementById('pvItemNext').value;
+  const bpRaw = (document.getElementById('pvItemBp').value || '').trim();
+  const body = {
+    name: (document.getElementById('pvItemName').value || '').trim(),
+    description: document.getElementById('pvItemDesc').value || '',
+    sku: document.getElementById('pvItemSku').value || '',
+    category: document.getElementById('pvItemCategory').value || '',
+    item_type: document.getElementById('pvItemType').value,
+    visibility: document.getElementById('pvItemVisibility').value,
+    group_id: document.getElementById('pvItemGroup').value,
+    price_display: document.getElementById('pvItemDisplay').value,
+    price_cents: Math.round((parseFloat(document.getElementById('pvItemPrice').value) || 0) * 100),
+    interval: document.getElementById('pvItemInterval').value,
+    button_label: document.getElementById('pvItemButton').value || '',
+    addons: document.getElementById('pvItemAddons').value || '',
+    interest_tag: document.getElementById('pvItemTag').value || '',
+    after_purchase_flow: document.getElementById('pvItemFlow').value || '',
+    suggest_next_product_id: nextVal || null,
+    tax_note: document.getElementById('pvItemTax').value || '',
+    affiliate_commission_bp: bpRaw === '' ? null : parseInt(bpRaw, 10)
+  };
+  try {
+    await API.patch('/products/' + encodeURIComponent(p.id), body);
+    if (msg) msg.innerHTML = '<span style="color:var(--success)">Saved.</span>';
+    toast('Item saved', 'success');
+    await pvLoadProducts();
+    await pvOpenItem(p.id);
+  } catch (e) { fail(e.message || String(e)); }
+}
+
+async function pvArchive(active) {
+  if (!pvItem) return;
+  if (!active && !confirmThen('Archive this item? New checkouts stop; purchases and subscriptions already made keep working.')) return;
+  try {
+    await API.patch('/products/' + encodeURIComponent(pvItem.id), { is_active: active });
+    toast(active ? 'Item unarchived' : 'Item archived', 'success');
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert('Could not change it: ' + (e.message || e)); }
+}
+
+async function pvDeleteItem() {
+  if (!pvItem) return;
+  if (!confirmThen('Delete this item? An item that has purchases or subscriptions is refused — archive it instead.')) return;
+  try {
+    await API.del('/products/' + encodeURIComponent(pvItem.id));
+    toast('Item deleted', 'success');
+    pvCloseItem();
+    await pvLoadProducts();
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvAddPrice() {
+  if (!pvItem) return;
+  const body = {
+    label: (document.getElementById('pvPriceLabel').value || '').trim(),
+    interval: document.getElementById('pvPriceInterval').value,
+    amount_cents: Math.round((parseFloat(document.getElementById('pvPriceAmount').value) || 0) * 100),
+    sku: (document.getElementById('pvPriceSku').value || '').trim() || null
+  };
+  try {
+    await API.post('/products/' + encodeURIComponent(pvItem.id) + '/prices', body);
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvDeletePrice(pid) {
+  if (!confirmThen('Remove this price?')) return;
+  try {
+    await API.del('/products/prices/' + encodeURIComponent(pid));
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvAddVariant() {
+  if (!pvItem) return;
+  const amt = (document.getElementById('pvVarAmount').value || '').trim();
+  const body = {
+    option_name: (document.getElementById('pvVarOpt').value || '').trim(),
+    label: (document.getElementById('pvVarLabel').value || '').trim(),
+    sku: (document.getElementById('pvVarSku').value || '').trim() || null,
+    amount_cents: amt === '' ? null : Math.round(parseFloat(amt) * 100)
+  };
+  try {
+    await API.post('/products/' + encodeURIComponent(pvItem.id) + '/variants', body);
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvDeleteVariant(vid) {
+  if (!confirmThen('Remove this option?')) return;
+  try {
+    await API.del('/products/variants/' + encodeURIComponent(vid));
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+function pvMediaToBase64(file) {
+  return new Promise(function (resolve, reject) {
+    const reader = new FileReader();
+    reader.onload = function () {
+      const s = String(reader.result || '');
+      resolve(s.indexOf(',') >= 0 ? s.slice(s.indexOf(',') + 1) : s);
+    };
+    reader.onerror = function () { reject(new Error('Could not read that file')); };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function pvUploadImage() {
+  if (!pvItem) return;
+  const f = document.getElementById('pvImgFile');
+  const file = f && f.files && f.files[0];
+  if (!file) { toast('Choose an image file first', 'warning'); return; }
+  try {
+    const b64 = await pvMediaToBase64(file);
+    const up = await API.post('/media-library/assets', {
+      name: (file.name || 'product image').slice(0, 80),
+      purpose: 'general',
+      is_published: true,
+      data_base64: b64
+    });
+    const url = (up && up.asset && up.asset.url) || (up && up.asset && up.asset.public_url);
+    if (!url) throw new Error('The upload did not return an image address.');
+    await API.post('/products/' + encodeURIComponent(pvItem.id) + '/images', { url: url });
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvAddImageUrl() {
+  if (!pvItem) return;
+  const url = (document.getElementById('pvImgUrl').value || '').trim();
+  if (!url) return;
+  try {
+    await API.post('/products/' + encodeURIComponent(pvItem.id) + '/images', { url: url });
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvSetCover(imgId) {
+  try {
+    await API.patch('/products/images/' + encodeURIComponent(imgId), { is_cover: true });
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvDeleteImage(imgId) {
+  if (!confirmThen('Remove this image?')) return;
+  try {
+    await API.del('/products/images/' + encodeURIComponent(imgId));
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvMakeLink(priceId, variantId) {
+  if (!pvItem) return;
+  const body = {};
+  if (priceId) body.price_id = priceId;
+  if (variantId) body.variant_id = variantId;
+  try {
+    const d = await API.post('/products/' + encodeURIComponent(pvItem.id) + '/payment-links', body);
+    const url = d && d.link && d.link.public_url;
+    if (url && navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(url); } catch (e) {}
+    }
+    toast('Payment link created' + (url ? ': ' + url : ''), 'success');
+    await pvLoadProducts();
+    await pvOpenItem(pvItem.id);
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+async function pvCopyTrackedLink() {
+  if (!pvItem) return;
+  try {
+    const d = await API.post('/products/' + encodeURIComponent(pvItem.id) + '/tracked-link', {});
+    const url = (d && d.url) || '';
+    if (url && navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(url); } catch (e) {}
+    }
+    toast('Copied: ' + url, 'success');
+  } catch (e) { window.alert(e.message || String(e)); }
+}
+
+function pvAddToQuote() {
+  // The quote book owns the line-item picker; jump there with the item in mind.
+  try {
+    switchTab('quotes');
+    toast('Pick "' + ((pvItem && pvItem.name) || 'this item') + '" from the product list in New quote.', 'success');
+  } catch (e) { window.alert('Open the Quotes screen and pick this item from the product list.'); }
 }
 
 async function pvLoadContact() {

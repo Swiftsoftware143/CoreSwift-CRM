@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 42] = [
+pub const OBJECT_READ_NAMES: [&str; 46] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -99,10 +99,17 @@ pub const OBJECT_READ_NAMES: [&str; 42] = [
     "coreswift_win_back_preview",
     "coreswift_win_back_list",
     "coreswift_win_back_report",
+    // Product catalogue (kanban t_f7f2e9da, Card 13): one item with its prices/variants/images/
+    // deliverables/offers/coupons/links, the account's groups, one item's report and the money
+    // ledger grouped by group.
+    "coreswift_get_product",
+    "coreswift_list_product_groups",
+    "coreswift_product_report",
+    "coreswift_product_revenue",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 57] = [
+pub const OBJECT_WRITE_NAMES: [&str; 64] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -193,6 +200,16 @@ pub const OBJECT_WRITE_NAMES: [&str; 57] = [
     // automation in draft, and run one win-back's scan now. Nothing sends until it is turned on.
     "coreswift_win_back_create",
     "coreswift_win_back_run",
+    // Product catalogue (kanban t_f7f2e9da, Card 13): build the gallery a CEO bot sells from —
+    // create/update an item (incl. archive and group), add a price, an option, an image, a group,
+    // and mint a payment link for a chosen price.
+    "coreswift_create_product",
+    "coreswift_update_product",
+    "coreswift_add_product_price",
+    "coreswift_add_product_variant",
+    "coreswift_add_product_image",
+    "coreswift_create_product_group",
+    "coreswift_create_product_payment_link",
 ];
 
 macro_rules! add_tool {
@@ -394,6 +411,28 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         state,
         resend_delivery_receipt_spec(),
         resend_delivery_receipt
+    );
+    // Product catalogue (kanban t_f7f2e9da, Card 13).
+    let reg = add_tool!(reg, state, get_product_spec(), get_product);
+    let reg = add_tool!(reg, state, list_product_groups_spec(), list_product_groups);
+    let reg = add_tool!(reg, state, product_report_spec(), product_report);
+    let reg = add_tool!(reg, state, product_revenue_spec(), product_revenue);
+    let reg = add_tool!(reg, state, create_product_spec(), create_product);
+    let reg = add_tool!(reg, state, update_product_spec(), update_product);
+    let reg = add_tool!(reg, state, add_product_price_spec(), add_product_price);
+    let reg = add_tool!(reg, state, add_product_variant_spec(), add_product_variant);
+    let reg = add_tool!(reg, state, add_product_image_spec(), add_product_image);
+    let reg = add_tool!(
+        reg,
+        state,
+        create_product_group_spec(),
+        create_product_group
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        create_product_payment_link_spec(),
+        create_product_payment_link
     );
     let reg = add_tool!(
         reg,
@@ -2480,13 +2519,20 @@ async fn get_quote(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, Tool
 fn list_products_spec() -> ToolSpec {
     ToolSpec::read(
         "coreswift_list_products",
-        "READ. This workspace's product and service list (name, description, price in whole cents, \
-         charge interval, active) — the same catalogue a quote's line items are picked from.",
+        "READ. This workspace's product catalogue (the gallery): each item with its group, type, \
+         visibility, price display choice and price line, prices (one-time or recurring, with SKUs \
+         and compare-at prices), options/variants, images, deliverable count, examples flag and \
+         active state. Filter by group_id, item type, category, active and a search q. The same \
+         book the console's Products gallery shows.",
     )
     .schema(json!({
         "type": "object",
         "properties": {
-            "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+            "group_id": { "type": "string", "description": "Only items in this product group." },
+            "item_type": { "type": "string", "enum": ["product", "service", "software", "package"] },
+            "category": { "type": "string" },
+            "is_active": { "type": "boolean" },
+            "include_examples": { "type": "boolean", "description": "false hides the Example rows." },
             "q": { "type": "string", "description": "Optional case-insensitive search." }
         },
         "additionalProperties": false
@@ -2495,42 +2541,28 @@ fn list_products_spec() -> ToolSpec {
 }
 
 async fn list_products(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
-    let lim = limit(ctx, args);
-    let search = like(args);
-    let rows = sqlx::query(
-        "SELECT id, name, note, price_cents, currency, interval, is_active, price_set
-           FROM products
-          WHERE tenant_id::text = ANY($1::text[])
-            AND ($2::text IS NULL OR name ILIKE $2 OR COALESCE(note, '') ILIKE $2)
-            AND ($3::bigint IS NULL OR price_cents <= $3)
-          ORDER BY is_active DESC, name
-          LIMIT $4",
-    )
-    .bind(scope(ctx))
-    .bind(search)
-    .bind(args.get("max_price_cents").and_then(|v| v.as_i64()))
-    .bind(lim)
-    .fetch_all(&st.db)
-    .await
-    .map_err(db)?;
-    let products: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let cents: i64 = r.get("price_cents");
-            json!({
-                "id": r.get::<uuid::Uuid, _>("id"),
-                "name": r.get::<String, _>("name"),
-                "description": r.try_get::<Option<String>, _>("note").ok().flatten(),
-                "price_cents": cents,
-                "price": crate::quotes::service::money(cents, &r.get::<String, _>("currency")),
-                "currency": r.get::<String, _>("currency"),
-                "interval": r.get::<String, _>("interval"),
-                "is_active": r.get::<bool, _>("is_active"),
-                "price_set": r.get::<bool, _>("price_set"),
-            })
-        })
-        .collect();
-    Ok(json!({ "products": products }))
+    let mut parts: Vec<String> = Vec::new();
+    for key in ["group_id", "item_type", "category", "q"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            parts.push(format!("{key}={}", crate::mcp_door::url_encode(v)));
+        }
+    }
+    for key in ["is_active", "include_examples"] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_bool()) {
+            parts.push(format!("{key}={v}"));
+        }
+    }
+    let path = if parts.is_empty() {
+        "v1/products".to_string()
+    } else {
+        format!("v1/products?{}", parts.join("&"))
+    };
+    forward_get(st, ctx, &path).await
 }
 
 fn create_quote_spec() -> ToolSpec {
@@ -3868,6 +3900,359 @@ async fn resend_delivery_receipt(
         "POST",
         &format!("v1/invoices/deliveries/{id}/resend"),
         json!({}),
+    )
+    .await
+}
+
+// ── PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13) ──────────────────────────────────────────────
+
+fn get_product_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_product",
+        "READ. One catalogue item in full: its fields, prices, options/variants, images, \
+         deliverables, bumps/upsells, restricted coupons, payment links, and its group.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "product_id": { "type": "string" } },
+        "required": ["product_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_product(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "product_id")?;
+    forward_get(st, ctx, &format!("v1/products/{id}")).await
+}
+
+fn list_product_groups_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_product_groups",
+        "READ. The account's product groups (newsletter / brand / company line), each with its item \
+         counts. Every product belongs to exactly one group.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_product_groups(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/products/groups").await
+}
+
+fn product_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_product_report",
+        "READ. One item's report: public page views, quotes that include it, paid sales, revenue \
+         in whole cents (net of refunds) and refunded sale count.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "product_id": { "type": "string" } },
+        "required": ["product_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn product_report(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "product_id")?;
+    forward_get(st, ctx, &format!("v1/products/{id}/report")).await
+}
+
+fn product_revenue_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_product_revenue",
+        "READ. The revenue ledger grouped by product group (newsletter / brand): each group's \
+         paid revenue in whole cents with its per-product lines, read from the purchases rows. \
+         Optional group_id narrows it to one group. Example rows never count.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "group_id": { "type": "string" },
+            "product_id": { "type": "string" }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn product_revenue(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(v) = args
+        .get("group_id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+    {
+        parts.push(format!("group_id={}", crate::mcp_door::url_encode(v)));
+    }
+    if let Some(v) = args
+        .get("product_id")
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.trim().is_empty())
+    {
+        parts.push(format!("product_id={}", crate::mcp_door::url_encode(v)));
+    }
+    let path = if parts.is_empty() {
+        "v1/products/revenue".to_string()
+    } else {
+        format!("v1/products/revenue?{}", parts.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn create_product_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_product",
+        "WRITE. Add a catalogue item: name (required), description, sku, category, item_type \
+         (product/service/software/package), visibility (public/private/internal), price_cents in \
+         whole cents, interval (one_off/weekly/monthly/quarterly/yearly), currency, price_display \
+         (amount/from/start_free/quote), button_label, interest_tag, after_purchase_flow, addons, \
+         suggest_next_product_id, group_id, image_url and the per-item affiliate_commission_bp. \
+         No group_id = the account's default group.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "sku": { "type": "string" },
+            "category": { "type": "string" },
+            "item_type": { "type": "string", "enum": ["product", "service", "software", "package"] },
+            "visibility": { "type": "string", "enum": ["public", "private", "internal"] },
+            "tax_note": { "type": "string" },
+            "price_cents": { "type": "integer", "minimum": 0 },
+            "interval": { "type": "string", "enum": ["one_off", "weekly", "monthly", "quarterly", "yearly"] },
+            "currency": { "type": "string" },
+            "price_display": { "type": "string", "enum": ["amount", "from", "start_free", "quote"] },
+            "button_label": { "type": "string" },
+            "interest_tag": { "type": "string" },
+            "after_purchase_flow": { "type": "string" },
+            "addons": { "type": "string" },
+            "suggest_next_product_id": { "type": "string" },
+            "group_id": { "type": "string" },
+            "image_url": { "type": "string" },
+            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 }
+        },
+        "required": ["name"],
+        "additionalProperties": true
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_product(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/products", args.clone()).await
+}
+
+fn update_product_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_product",
+        "WRITE. Change a catalogue item (any of the create fields). Send is_active=false to ARCHIVE \
+         it (new checkouts stop; purchases and subscriptions keep working) or true to unarchive. \
+         Changing group_id is refused once the item has purchases or subscriptions. Editing an \
+         Example row makes it a real item.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "sku": { "type": "string" },
+            "category": { "type": "string" },
+            "item_type": { "type": "string", "enum": ["product", "service", "software", "package"] },
+            "visibility": { "type": "string", "enum": ["public", "private", "internal"] },
+            "is_active": { "type": "boolean" },
+            "price_cents": { "type": "integer", "minimum": 0 },
+            "interval": { "type": "string", "enum": ["one_off", "weekly", "monthly", "quarterly", "yearly"] },
+            "price_display": { "type": "string", "enum": ["amount", "from", "start_free", "quote"] },
+            "button_label": { "type": "string" },
+            "interest_tag": { "type": "string" },
+            "after_purchase_flow": { "type": "string" },
+            "addons": { "type": "string" },
+            "suggest_next_product_id": { "type": "string" },
+            "group_id": { "type": "string" },
+            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 }
+        },
+        "required": ["product_id"],
+        "additionalProperties": true
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_product(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("product_id");
+    }
+    forward(st, ctx, "PATCH", &format!("v1/products/{pid}"), body).await
+}
+
+fn add_product_price_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_add_product_price",
+        "WRITE. Add a price to a catalogue item: label, interval (one_off/weekly/monthly/quarterly/\
+         yearly), amount_cents in whole cents, optional compare_at_cents (must be higher), sku. \
+         A second price is how one item sells one-time and monthly at once.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "label": { "type": "string" },
+            "interval": { "type": "string", "enum": ["one_off", "weekly", "monthly", "quarterly", "yearly"] },
+            "amount_cents": { "type": "integer", "minimum": 0 },
+            "compare_at_cents": { "type": "integer", "minimum": 1 },
+            "sku": { "type": "string" },
+            "currency": { "type": "string" }
+        },
+        "required": ["product_id", "amount_cents"],
+        "additionalProperties": true
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn add_product_price(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("product_id");
+    }
+    forward(st, ctx, "POST", &format!("v1/products/{pid}/prices"), body).await
+}
+
+fn add_product_variant_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_add_product_variant",
+        "WRITE. Add an option (size / seats / tier) to a catalogue item: option_name (e.g. Size), \
+         label (e.g. Large), optional sku, optional amount_cents (its own price; omit = the price's \
+         amount) and optional price_id it belongs to.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "option_name": { "type": "string" },
+            "label": { "type": "string" },
+            "sku": { "type": "string" },
+            "amount_cents": { "type": "integer", "minimum": 0 },
+            "price_id": { "type": "string" }
+        },
+        "required": ["product_id", "option_name", "label"],
+        "additionalProperties": true
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn add_product_variant(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("product_id");
+    }
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/products/{pid}/variants"),
+        body,
+    )
+    .await
+}
+
+fn add_product_image_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_add_product_image",
+        "WRITE. Add an image to a catalogue item: url (an https:// address or a published media \
+         library link /api/public/media/<id> of this account), optional alt, is_cover.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "url": { "type": "string" },
+            "alt": { "type": "string" },
+            "is_cover": { "type": "boolean" }
+        },
+        "required": ["product_id", "url"],
+        "additionalProperties": true
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn add_product_image(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("product_id");
+    }
+    forward(st, ctx, "POST", &format!("v1/products/{pid}/images"), body).await
+}
+
+fn create_product_group_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_product_group",
+        "WRITE. Add a product group (a newsletter, brand or company line): name required, optional \
+         description, colour and position. Every product belongs to exactly one group, and a \
+         product name is unique inside a group, not across groups.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "description": { "type": "string" },
+            "colour": { "type": "string" },
+            "position": { "type": "integer" }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_product_group(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    forward(st, ctx, "POST", "v1/products/groups", args.clone()).await
+}
+
+fn create_product_payment_link_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_product_payment_link",
+        "WRITE. Mint a payment link for ONE price of a catalogue item (and an optional option). \
+         The server sets the amount from the stored price row — never a supplied amount. Refused \
+         when the item is archived or internal. Returns the link's public_url (/buy/<code>).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "price_id": { "type": "string", "description": "Which price; omitted = the first active price." },
+            "variant_id": { "type": "string" },
+            "checkout_steps": { "type": "integer", "minimum": 1, "maximum": 3 }
+        },
+        "required": ["product_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_product_payment_link(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("product_id");
+    }
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/products/{pid}/payment-links"),
+        body,
     )
     .await
 }

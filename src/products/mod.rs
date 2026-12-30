@@ -24,6 +24,8 @@ use uuid::Uuid;
 use crate::auth::models::Claims;
 use crate::errors::AppError;
 
+pub mod catalog;
+
 /// Every handler here answers `Result<_, AppError>`; the alias keeps the signatures readable.
 type Result<T> = std::result::Result<T, AppError>;
 
@@ -43,46 +45,62 @@ fn user_of(c: &Claims) -> Uuid {
 /// The `auth_middleware` layer belongs HERE. Without it no `Claims` extension is inserted and every
 /// handler above answers 500 "Missing request extension: Claims" to a genuinely signed-in caller
 /// (measured live 2026-12-01 before this fix).
-pub fn router(state: crate::AppState) -> axum::Router<crate::AppState> {
+pub fn routes() -> axum::Router<crate::AppState> {
+    use axum::routing::{delete, get, patch, post};
     axum::Router::new()
-        .route("/", axum::routing::get(list_products).post(create_product))
         .route(
-            "/:id",
-            axum::routing::patch(update_product).delete(delete_product),
+            "/",
+            get(catalog::list_products_handler).post(catalog::create_product),
         )
-        // The admin-editable SKU→product map (migration 323): a directory seller's (source_app,
-        // source_sku) resolves to this workspace's own product. Static `/mappings` wins over `/:id`
-        // in axum's matcher (verified live below).
         .route(
-            "/mappings",
-            axum::routing::get(list_mappings).post(create_mapping),
+            "/groups",
+            get(catalog::list_groups_handler).post(catalog::create_group),
         )
+        .route(
+            "/groups/:id",
+            patch(catalog::update_group).delete(catalog::delete_group),
+        )
+        .route(
+            "/prices/:price_id",
+            patch(catalog::update_price).delete(catalog::delete_price),
+        )
+        .route(
+            "/variants/:variant_id",
+            patch(catalog::update_variant).delete(catalog::delete_variant),
+        )
+        .route(
+            "/images/:image_id",
+            patch(catalog::update_image).delete(catalog::delete_image),
+        )
+        .route("/revenue", get(catalog::revenue_report))
+        .route("/examples", delete(catalog::remove_examples))
+        // The admin-editable SKU->product map (migration 323): a directory seller's (source_app,
+        // source_sku) resolves to this workspace's own product. Static paths win over `/:id` in
+        // axum's matcher.
+        .route("/mappings", get(list_mappings).post(create_mapping))
         .route(
             "/mappings/:id",
-            axum::routing::patch(update_mapping).delete(delete_mapping),
+            patch(update_mapping).delete(delete_mapping),
         )
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            crate::auth::middleware::auth_middleware,
-        ))
+        .route(
+            "/:id",
+            get(catalog::get_product_handler)
+                .patch(catalog::update_product)
+                .delete(catalog::delete_product),
+        )
+        .route("/:id/prices", post(catalog::create_price))
+        .route("/:id/variants", post(catalog::create_variant))
+        .route("/:id/images", post(catalog::create_image))
+        .route("/:id/payment-links", post(catalog::create_product_link))
+        .route("/:id/tracked-link", post(catalog::create_tracked_link))
+        .route("/:id/report", get(catalog::product_report))
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ProductBody {
-    pub name: String,
-    #[serde(default)]
-    pub interval: Option<String>,
-    pub price_cents: Option<i64>,
-    #[serde(default)]
-    pub currency: Option<String>,
-    #[serde(default)]
-    pub note: Option<String>,
-    #[serde(default)]
-    pub is_active: Option<bool>,
-    /// false = a name-only service with NO price (an industry-pack service). Omitted keeps the
-    /// normal product behaviour (a real price); sending `price_cents` on an edit sets it back to true.
-    #[serde(default)]
-    pub price_set: Option<bool>,
+pub fn router(state: crate::AppState) -> axum::Router<crate::AppState> {
+    routes().layer(axum::middleware::from_fn_with_state(
+        state,
+        crate::auth::middleware::auth_middleware,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,139 +134,6 @@ fn check_interval(v: &str) -> Result<String> {
             INTERVALS.join(", ")
         )))
     }
-}
-
-async fn list_products(
-    State(state): State<crate::AppState>,
-    Extension(c): Extension<Claims>,
-) -> Result<Json<Value>> {
-    let tenant_id = tenant_of(&c)?;
-    let rows: Vec<(
-        Uuid,
-        String,
-        String,
-        i64,
-        String,
-        bool,
-        Option<String>,
-        bool,
-    )> = sqlx::query_as(
-        "SELECT id, name, interval, price_cents, currency, is_active, note, price_set
-           FROM products WHERE tenant_id = $1 ORDER BY is_active DESC, name",
-    )
-    .bind(tenant_id)
-    .fetch_all(&state.db)
-    .await
-    .map_err(AppError::Database)?;
-    let products: Vec<Value> = rows
-        .into_iter()
-        .map(
-            |(id, name, interval, price_cents, currency, is_active, note, price_set)| {
-                json!({
-                    "id": id, "name": name, "interval": interval, "price_cents": price_cents,
-                    "currency": currency, "is_active": is_active, "note": note,
-                    "price_set": price_set
-                })
-            },
-        )
-        .collect();
-    Ok(Json(json!({ "products": products })))
-}
-
-async fn create_product(
-    State(state): State<crate::AppState>,
-    Extension(c): Extension<Claims>,
-    Json(b): Json<ProductBody>,
-) -> Result<impl IntoResponse> {
-    let tenant_id = tenant_of(&c)?;
-    let name = b.name.trim().to_string();
-    if name.is_empty() {
-        return Err(AppError::BadRequest("a product needs a name".into()));
-    }
-    let interval = check_interval(b.interval.as_deref().unwrap_or("one_off"))?;
-    let price = b.price_cents.unwrap_or(0).max(0);
-    let price_set = b.price_set.unwrap_or(true);
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO products (tenant_id, name, interval, price_cents, currency, note, price_set)
-         VALUES ($1,$2,$3,$4,COALESCE($5,'USD'),$6,$7) RETURNING id",
-    )
-    .bind(tenant_id)
-    .bind(&name)
-    .bind(&interval)
-    .bind(price)
-    .bind(b.currency.as_deref())
-    .bind(b.note.as_deref())
-    .bind(price_set)
-    .fetch_one(&state.db)
-    .await
-    .map_err(AppError::Database)?;
-    Ok((
-        StatusCode::CREATED,
-        Json(json!({ "id": id, "name": name, "price_set": price_set })),
-    ))
-}
-
-async fn update_product(
-    State(state): State<crate::AppState>,
-    Extension(c): Extension<Claims>,
-    Path(id): Path<Uuid>,
-    Json(b): Json<ProductBody>,
-) -> Result<Json<Value>> {
-    let tenant_id = tenant_of(&c)?;
-    let interval = match b.interval.as_deref() {
-        Some(v) => Some(check_interval(v)?),
-        None => None,
-    };
-    let row: Option<(Uuid,)> = sqlx::query_as(
-        "UPDATE products SET
-            name = COALESCE(NULLIF($3,''), name),
-            interval = COALESCE($4, interval),
-            price_cents = COALESCE($5, price_cents),
-            currency = COALESCE($6, currency),
-            note = COALESCE($7, note),
-            is_active = COALESCE($8, is_active),
-            price_set = COALESCE($9, CASE WHEN $5 IS NOT NULL THEN true ELSE price_set END),
-            updated_at = now()
-          WHERE id = $1 AND tenant_id = $2 RETURNING id",
-    )
-    .bind(id)
-    .bind(tenant_id)
-    .bind(b.name.trim())
-    .bind(interval)
-    .bind(b.price_cents)
-    .bind(b.currency.as_deref())
-    .bind(b.note.as_deref())
-    .bind(b.is_active)
-    .bind(b.price_set)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(AppError::Database)?;
-    if row.is_none() {
-        return Err(AppError::NotFound("no such product on this account".into()));
-    }
-    Ok(Json(json!({ "ok": true, "id": id })))
-}
-
-async fn delete_product(
-    State(state): State<crate::AppState>,
-    Extension(c): Extension<Claims>,
-    Path(id): Path<Uuid>,
-) -> Result<Json<Value>> {
-    let tenant_id = tenant_of(&c)?;
-    // Retired, never removed: purchases copy the name, but the catalogue row is what a report groups by.
-    let row: Option<(Uuid,)> = sqlx::query_as(
-        "UPDATE products SET is_active = false, updated_at = now()
-          WHERE id = $1 AND tenant_id = $2 RETURNING id",
-    )
-    .bind(id)
-    .bind(tenant_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(AppError::Database)?;
-    if row.is_none() {
-        return Err(AppError::NotFound("no such product on this account".into()));
-    }
-    Ok(Json(json!({ "ok": true, "retired": true })))
 }
 
 // ── PRODUCT MAPPINGS (migration 323) ────────────────────────────────────────────────────────

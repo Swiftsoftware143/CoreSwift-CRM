@@ -803,7 +803,12 @@ workspace renaming a type or switching it off can never affect another's.
   links from the same message within 15 seconds is treated as a scanner burst, not a decision.
 - **Clicked vs completed.** The completion tag is never applied on an ordinary click. It lands only
   on the link's own `/complete` signal, or — when the category carries a click threshold — once the
-  contact has really clicked that link enough times (`completion_after_clicks`).
+  contact has really clicked that link enough times (`completion_after_clicks`). In the SAME
+  transaction the link's OWN click tag is removed from the contact (one tag lands, the other goes):
+  a tag another tracked link the contact clicked also grants is kept, a link with no completion tag
+  removes nothing, and a click arriving after the completion does not put the superseded tag back.
+  The click row stays in `link_clicks` as history, and the removal is written on the contact as a
+  `link_tag_superseded` event (`removed`, `superseded_by`, `completion_source`, the link).
 - **Loop guard with opt-in re-entry.** Every automation entry (tag-triggered, link-triggered, or
   `StartAutomation`) goes through the same re-entry ledger: entered once per contact unless the
   rule itself allows re-entry.
