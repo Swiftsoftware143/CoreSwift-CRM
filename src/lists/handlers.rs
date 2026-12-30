@@ -235,16 +235,15 @@ pub async fn create(
         }
         None => None,
     };
-    // THE LIST AND ITS WELCOME AUTOMATION ARE ONE WRITE (David, 2026-12-11). A list that exists
-    // without a welcome automation is an incomplete list, so both rows commit together — a failure
-    // minting the automation rolls the list back rather than leaving one half-built.
+    // NO WELCOME IS MINTED FOR A LIST (kanban t_13b56431): the welcome is ONE per account, held on
+    // the account's own row (lists::welcome), so a brand-new list — empty or not — creates no
+    // welcome automation of its own.
     let mut tx = s.db.begin().await?;
     let list = sqlx::query_as::<_,List>("INSERT INTO lists(id,tenant_id,name,description,list_type,dynamic_rules,from_address,from_name) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *")
         .bind(Uuid::new_v4()).bind(t).bind(&r.name).bind(&r.description).bind(&lt).bind(&rules).bind(&from_address).bind(&from_name).fetch_one(&mut *tx).await.map_err(|e| {
             if let sqlx::Error::Database(ref d) = e { if d.constraint() == Some("idx_lists_name_tenant") { return AppError::Duplicate(format!("List '{}' exists", r.name)); } }
             AppError::Database(e)
         })?;
-    super::welcome::ensure_for_list(&mut *tx, t, list.id, &list.name).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(json!(list))))
 }
@@ -512,66 +511,35 @@ pub async fn evaluate_list(
     )))
 }
 
-/// GET /api/lists/:id/welcome — what this list's welcome automation IS, both channels.
+/// GET /api/lists/welcome — THIS ACCOUNT'S ONE WELCOME (kanban t_13b56431).
+///
+/// One per account, not one per list: a person on three lists gets ONE welcome (the ledger in
+/// `lists::welcome` makes that true at the engine). `exists: false` is the state a brand-new
+/// account starts in — the machinery exists, nothing is sent until the owner saves this screen.
 pub async fn get_welcome(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
-    Path(id): Path<Uuid>,
 ) -> ApiResult<impl IntoResponse> {
     let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
-    ensure_list_owned(&s, t, id).await?;
     Ok(Json(
-        super::welcome::state(&s.db, t, id)
+        super::welcome::account_state(&s.db, t)
             .await
             .map_err(AppError::Database)?,
     ))
 }
 
-/// PUT /api/lists/:id/welcome — edit ONE list's email or SMS channel.
+/// PUT /api/lists/welcome — save the account's ONE welcome (on/off, channel, wait, audience, copy).
 ///
-/// Body: `{"email": {"on": true, "delay_seconds": 60, "template_id": "...", "subject": "...",
-/// "body": "..."}, "sms": {...}}`. Every field optional; only the channels present are written.
+/// Body: `{"on": true, "channel": "email"|"sms", "delay_seconds": 0, "audience": "everyone"|
+/// "lists", "list_ids": ["..."], "subject": "...", "body": "..."}` — every field optional. The
+/// first save mints the account's single row; no list ever gets a welcome automation of its own.
 pub async fn put_welcome(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
-    Path(id): Path<Uuid>,
     Json(body): Json<serde_json::Value>,
 ) -> ApiResult<impl IntoResponse> {
     let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
-    ensure_list_owned(&s, t, id).await?;
-    for (key, action_type) in [
-        ("email", super::welcome::CHANNEL_EMAIL),
-        ("sms", super::welcome::CHANNEL_SMS),
-    ] {
-        let Some(channel) = body.get(key) else {
-            continue;
-        };
-        let written = super::welcome::update_channel(&s.db, t, id, action_type, channel)
-            .await
-            .map_err(|e| match e {
-                sqlx::Error::RowNotFound => AppError::Validation(format!(
-                    "the {key} template named does not belong to this account"
-                )),
-                other => AppError::Database(other),
-            })?;
-        if written.is_none() {
-            return Err(AppError::NotFound(format!(
-                "this list has no welcome {key} channel"
-            )));
-        }
-    }
-    Ok(Json(super::welcome::state(&s.db, t, id).await?))
-}
-
-async fn ensure_list_owned(s: &AppState, tenant_id: Uuid, list_id: Uuid) -> ApiResult<()> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM lists WHERE id = $1 AND tenant_id = $2)")
-            .bind(list_id)
-            .bind(tenant_id)
-            .fetch_one(&s.db)
-            .await?;
-    if !exists {
-        return Err(AppError::NotFound(format!("List {list_id} not found")));
-    }
-    Ok(())
+    Ok(Json(
+        super::welcome::save_account_welcome(&s.db, t, &body).await?,
+    ))
 }

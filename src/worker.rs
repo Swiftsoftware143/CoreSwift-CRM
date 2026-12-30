@@ -188,6 +188,18 @@ pub async fn start_worker(
     })?;
     sched.add(job_scan).await?;
 
+    // Job 2c: Every minute — THE ACCOUNT WELCOME BACKSTOP (kanban t_13b56431). A contact that
+    // arrived through a writer which reports neither `contact_created` nor a list join is still
+    // welcomed once; the ledger decides, so the instant paths and this pass never send twice.
+    let dbwel = db.clone();
+    let job_welcome = Job::new_async("35 * * * * *", move |_uuid, _lock| {
+        let db = dbwel.clone();
+        svc(async move {
+            crate::lists::welcome::run_welcome_scan(&db).await;
+        })
+    })?;
+    sched.add(job_welcome).await?;
+
     // Job 2q: Every minute — QUOTES (kanban t_6adfc57b, Card 4): expire every quote whose date
     // has passed (fires QuoteExpired once), then start the "not accepted after N days"
     // follow-ups (the existing Quote follow-up type is one of these, default 3 days). Every

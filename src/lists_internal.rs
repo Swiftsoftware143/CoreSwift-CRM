@@ -152,7 +152,7 @@ pub async fn internal_create_list(
             return Err(AppError::Database(e));
         }
     };
-    crate::lists::welcome::ensure_for_list(&mut *tx, tenant_id, id, &name).await?;
+    // NO WELCOME IS MINTED FOR A LIST (kanban t_13b56431): one welcome per ACCOUNT, never per list.
     tx.commit().await?;
 
     tracing::info!(list = %id, tenant = %tenant_id, name = %name, "internal list created");

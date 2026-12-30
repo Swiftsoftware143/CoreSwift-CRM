@@ -1145,11 +1145,6 @@ async fn lapsed_list_id(db: &PgPool, tenant_id: Uuid) -> Option<Uuid> {
     .bind("Sponsors whose sponsorship ended and who did not rebook. One list; each person carries the city tag.")
     .execute(db)
     .await;
-    // A list is born with its welcome automation (the fleet's one list-writer rule).
-    if let Ok(mut conn) = db.acquire().await {
-        let _ = crate::lists::welcome::ensure_for_list(&mut conn, tenant_id, id, LAPSED_LIST_NAME)
-            .await;
-    }
     sqlx::query_scalar(
         "SELECT id FROM lists WHERE tenant_id = $1 AND lower(name) = lower($2) LIMIT 1",
     )

@@ -673,6 +673,17 @@ pub async fn evaluate_delayed_action(db: &PgPool, action_id: Uuid) {
         }
     }
 
+    // THE WELCOME LEDGER (kanban t_13b56431): a claimed welcome that actually left the queue is
+    // stamped; one that did not (rule paused, stop rule, send failed, rule deleted) gives its claim
+    // back, so nobody is marked welcomed for a message they never received.
+    if let (Some(rule_id), Some(entity_id)) = (action.source_rule_id, action.entity_id) {
+        if executed {
+            crate::lists::welcome::mark_sent(db, action.tenant_id, rule_id, entity_id).await;
+        } else {
+            crate::lists::welcome::release(db, action.tenant_id, rule_id, entity_id).await;
+        }
+    }
+
     // Mark as executed regardless — condition already evaluated. `result` records WHY, so the
     // evidence for "this follow-up was suppressed because the contact replied" is a row, not a log
     // line that rotated away.

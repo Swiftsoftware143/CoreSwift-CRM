@@ -476,6 +476,22 @@ async function loadRulesTab(){
     let rows=[];
     if(Array.isArray(rules)) rows=rules.map(r=>{
       const active = r.is_active !== false;
+      // THE ACCOUNT WELCOME (kanban t_13b56431): ONE per account, shown once here and edited in its
+      // own screen — it is not a sequence step, and no list has a welcome of its own any more.
+      const wc = r.trigger_config || {};
+      if (wc.account_welcome === true) {
+        const bits = [r.action_type === 'send_sms' ? 'text message' : 'email'];
+        bits.push('one welcome per person in this account');
+        bits.push(wc.audience === 'lists'
+          ? ('only people on ' + ((wc.list_ids || []).length) + ' chosen list' + (((wc.list_ids || []).length) === 1 ? '' : 's'))
+          : 'every new contact, any list or source');
+        if (Number(wc.delay_seconds || 0) > 0) bits.push('waits ' + ruleHumanDelay(Math.round(Number(wc.delay_seconds) / 60)));
+        return '<div class="config-item"><div class="config-info"><div class="config-label">'+escapeHtml(r.name||'Account welcome')+
+          ' <span style="font-size:11px;padding:1px 8px;border-radius:10px;background:var(--bg-secondary);color:var(--text-secondary);border:1px solid var(--border)">'+(active?'Active':'Draft')+'</span></div>'+
+          '<div class="config-desc">New contact \u2192 '+escapeHtml(bits.join(' \u00b7 '))+'</div></div>'+
+          '<div class="config-actions"><button class="btn btn-secondary btn-sm" onclick="lsWelcome()">Edit welcome</button> '+
+          '<button class="btn btn-ghost btn-sm" onclick="toggleAutomationRule(\''+escapeHtmlAttr(r.id)+'\','+(active?'true':'false')+')">'+(active?'Pause':'Resume')+'</button></div></div>';
+      }
       const tc = r.trigger_config || {};
       const bits = [];
       if (tc.tag_id) bits.push('tag: ' + ruleNameOf('tags', tc.tag_id));

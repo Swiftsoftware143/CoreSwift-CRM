@@ -125,25 +125,20 @@ pub async fn fire_rule(
     // proves the contact was welcomed (a 0s welcome used to run inline, leave no row, and so could
     // not be blocked from firing again — not even on the SAME list).
     if force_schedule || delay > 0 || condition.is_some() || is_welcome {
-        // A WELCOME AUTOMATION FIRES AT MOST ONCE PER CONTACT IN THIS WORKSPACE — per channel,
-        // across every list (David, 2026-12-26: "if someone goes from one automation to another
-        // there shouldn't be another welcoming email"; before this the guard was per rule, and the
-        // rule IS the list+channel, so joining a second list sent a second welcome). The same-list
-        // re-entry block is kept. Every other rule keeps its existing semantics — the scan triggers
-        // deliberately re-queue after their recheck window.
+        // A WELCOME AUTOMATION FIRES AT MOST ONCE PER CONTACT IN THIS ACCOUNT (David, 2026-12-26,
+        // and 2026-12-28: "a person must not get multiple welcome emails"). The per-channel queue
+        // check this replaces could not say no to a second CHANNEL; `contact_welcomes` can — the
+        // INSERT below is the claim (PRIMARY KEY tenant_id, contact_id), so the first arrival owns
+        // the one welcome and a second list join, a re-add or an import has nothing left to claim.
+        // Every other rule keeps its existing semantics — the scan triggers deliberately re-queue
+        // after their recheck window.
         if is_welcome
-            && crate::lists::welcome::welcome_already_queued(
-                db,
-                tenant_id,
-                rule.id,
-                &rule.action_type,
-                entity_id,
-            )
-            .await
+            && !crate::lists::welcome::claim(db, tenant_id, rule.id, &rule.action_type, entity_id)
+                .await
         {
             tracing::info!(
                 rule = %rule.id, contact = %entity_id,
-                "welcome automation already handled this contact in this account — not queued again"
+                "welcome already handled for this contact in this account — not queued again"
             );
             return Ok(FireOutcome::Scheduled);
         }
@@ -169,7 +164,7 @@ pub async fn fire_rule(
         }
 
         let queued_id = Uuid::new_v4();
-        sqlx::query(
+        let queued = sqlx::query(
             "INSERT INTO delayed_actions \
                 (id, tenant_id, source_rule_id, action_type, action_config, entity_type, entity_id, \
                  condition_type, condition_config, execute_at, created_at, updated_at) \
@@ -187,7 +182,15 @@ pub async fn fire_rule(
         .bind(&condition_config)
         .bind(delay as i32)
         .execute(db)
-        .await?;
+        .await;
+        if let Err(e) = queued {
+            // A claimed welcome that could not be queued gives the claim back: the person was never
+            // welcomed, and the next arrival may try again.
+            if is_welcome {
+                crate::lists::welcome::release(db, tenant_id, rule.id, entity_id).await;
+            }
+            return Err(e.into());
+        }
 
         // WAKE AT THE DUE INSTANT. The 60-second worker pass is the backstop, but a 60-second
         // welcome read by that pass alone lands somewhere in 60–120s, and David's whole point is
@@ -510,6 +513,12 @@ pub async fn fire_list_trigger(
     list_id: Uuid,
     trigger_type: &str,
 ) {
+    // THE ACCOUNT WELCOME (kanban t_13b56431): a list join may be the moment a person ARRIVES in
+    // the account — the one welcome goes here when the account has one switched on (and only if
+    // its audience includes this person). The ledger row decides; a second list never re-welcomes.
+    if trigger_type == "ListAdded" {
+        crate::lists::welcome::on_list_joined(db, tenant_id, contact_id).await;
+    }
     // The entitlement question, asked here too (see `automations_enabled`): without it this path was
     // the way around the gate the tag path honours. Per-rule since 2026-12-04 (the default cadence
     // runs on every plan).

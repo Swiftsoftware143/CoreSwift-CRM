@@ -517,14 +517,10 @@ async fn create_or_get_tag(
 
 /// Create or get a list by name.
 ///
-/// A LIST WITHOUT ITS WELCOME AUTOMATION IS AN INCOMPLETE LIST (David, 2026-12-11), so the one
-/// place that owns a list's welcome automation (`lists::welcome::ensure_for_list`) runs in the SAME
-/// transaction as the INSERT (kanban t_c4757846). Before this, this writer inserted a bare list
-/// row and the list went out with no welcome email and no welcome text.
+/// A LIST IS BORN WITHOUT A WELCOME AUTOMATION (kanban t_13b56431): the welcome is ONE per account
+/// (lists::welcome), never one per list, so this writer mints the bare list row and nothing else.
 ///
-/// A list that already existed is returned untouched: a tag sync re-running later must never
-/// re-mint a rule the owner switched off or deleted, so only the call that actually INSERTED the
-/// row mints the automation.
+/// A list that already existed is returned untouched.
 async fn create_or_get_list(
     db: &sqlx::PgPool,
     tenant_id: Uuid,
@@ -551,10 +547,7 @@ async fn create_or_get_list(
     .bind(list_name)
     .fetch_one(&mut *tx)
     .await?;
-    if inserted.rows_affected() > 0 {
-        // THE ONE PLACE a list gets its welcome email + welcome text (email ON, text OFF, 60s).
-        crate::lists::welcome::ensure_for_list(&mut tx, tenant_id, id, list_name).await?;
-    }
+    let _ = inserted.rows_affected();
     tx.commit().await?;
     Ok(id)
 }

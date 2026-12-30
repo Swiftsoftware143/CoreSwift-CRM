@@ -28,10 +28,10 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/:id/evaluate",
             axum::routing::post(handlers::evaluate_list),
         )
-        // THE WELCOME AUTOMATION, per list (David, 2026-12-11). Read shows both channels with
-        // their wait and wording; the write edits THIS list only.
+        // THE ACCOUNT WELCOME — ONE per account, not one per list (kanban t_13b56431). Static path
+        // before `/:id`, like `/subscribers`.
         .route(
-            "/:id/welcome",
+            "/welcome",
             axum::routing::get(handlers::get_welcome).put(handlers::put_welcome),
         )
         .layer(axum::middleware::from_fn_with_state(
