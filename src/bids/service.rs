@@ -327,13 +327,14 @@ pub async fn reschedule_all(db: &PgPool, tenant_id: Uuid) -> Result<usize, AppEr
 
 // ── The reminder tasks ───────────────────────────────────────────────────────────────────────
 
-/// The `tasks.source_key` for one reminder. Carries everything the reconcile pass needs to find
-/// the row again: the bid, the kind, the offset and the deadline date it belongs to.
-fn task_key(bid_id: Uuid, kind: &str, days_before: i32, anchor_date: NaiveDate) -> String {
-    format!(
-        "bid:{bid_id}:{kind}:{days_before}:{}",
-        anchor_date.format("%Y-%m-%d")
-    )
+/// The `tasks.source_key` for one reminder: the bid, the kind of deadline and the offset.
+///
+/// It does NOT carry the deadline date on purpose. Moving a deadline MOVES the task (the same row
+/// in the owner's list, with the same id, taking the new date) instead of deleting it and writing
+/// a new one — a task the owner opened or assigned stays the same task. The date it belongs to is
+/// recorded on the `bid_tasks` row (`anchor_date`), which is what the ledger keys on.
+fn task_key(bid_id: Uuid, kind: &str, days_before: i32) -> String {
+    format!("bid:{bid_id}:{kind}:{days_before}")
 }
 
 fn deadline_label(kind: &str) -> &'static str {
@@ -409,7 +410,7 @@ fn plan_notes(bid: &Bid, p: &Plan) -> String {
 
 /// Create (or re-open) the `tasks` row for one reminder and return its id.
 async fn ensure_task(db: &PgPool, tenant_id: Uuid, bid: &Bid, p: &Plan) -> Option<Uuid> {
-    let key = task_key(bid.id, p.kind, p.days_before, p.anchor_date);
+    let key = task_key(bid.id, p.kind, p.days_before);
     let new = crate::tasks::models::NewTask {
         title: plan_title(bid, p),
         notes: Some(plan_notes(bid, p)),
@@ -516,7 +517,7 @@ async fn clear_plan_row(
     anchor_date: NaiveDate,
     reason: &str,
 ) -> Result<(), AppError> {
-    let key = task_key(bid_id, kind, days_before, anchor_date);
+    let key = task_key(bid_id, kind, days_before);
     let _ = sqlx::query(
         "DELETE FROM tasks WHERE tenant_id = $1 AND source_key = $2 AND status = 'open'",
     )
@@ -583,6 +584,7 @@ pub async fn reconcile_bid_tasks(db: &PgPool, tenant_id: Uuid, bid: &Bid) -> Res
     }
     let settings = read_settings(db, tenant_id).await;
     let today = local_today(&bid.deadline_tz);
+    // Every OPEN ledger row of this bid, whatever deadline date it was scheduled for.
     let open: Vec<(String, i32, NaiveDate)> = sqlx::query_as(
         "SELECT kind, days_before, anchor_date FROM bid_tasks \
           WHERE bid_id = $1 AND tenant_id = $2 AND status = 'open'",
@@ -602,108 +604,193 @@ pub async fn reconcile_bid_tasks(db: &PgPool, tenant_id: Uuid, bid: &Bid) -> Res
         ("due", due_anchor, settings.due_days_before.clone()),
         ("question", q_anchor, settings.question_days_before.clone()),
     ] {
-        // 1. Rows belonging to a DIFFERENT deadline date (or a deadline that is now empty) go.
-        for (r_kind, r_days, r_anchor) in &open {
-            if r_kind != kind || Some(*r_anchor) == anchor {
-                continue;
-            }
-            let why = if anchor.is_none() {
-                "the deadline was cleared"
-            } else {
-                "the deadline moved"
-            };
-            clear_plan_row(db, tenant_id, bid.id, r_kind, *r_days, *r_anchor, why).await?;
-        }
-        let Some(anchor_date) = anchor else {
-            continue;
-        };
-        // 2. Each offset: ahead → a task dated anchor - offset; passed → skipped (counted).
         let mut any_passed = false;
-        for off in days {
-            let target = anchor_date - Duration::days(off as i64);
-            let exists = open
+        for off in days.clone() {
+            let row = open
                 .iter()
-                .any(|(k, d, a)| k == kind && *d == off && *a == anchor_date);
-            if target < today {
+                .find(|(k, d, _)| k == kind && *d == off)
+                .map(|(_, _, a)| *a);
+            let target = anchor.map(|a| a - Duration::days(off as i64));
+            // A reminder date that has already passed is skipped — whether or not a row was ever
+            // written for it — and the bid then gets ONE task due today (the "added late" rule).
+            let passed = target.is_some_and(|t| t < today);
+            if passed {
                 any_passed = true;
-                if exists {
-                    clear_plan_row(
+            }
+            let live = matches!((anchor, target), (Some(_), Some(t)) if t >= today);
+            match (row, anchor, target) {
+                // The deadline is gone, or this reminder date has already passed: no task.
+                (Some(old_anchor), _, _) if !live => {
+                    let why = if anchor.is_none() {
+                        "the deadline was cleared"
+                    } else if target.is_some_and(|t| t < today) {
+                        "that reminder date had already passed"
+                    } else {
+                        "the deadline moved"
+                    };
+                    if target.is_some_and(|t| t < today) {
+                        any_passed = true;
+                    }
+                    clear_plan_row(db, tenant_id, bid.id, kind, off, old_anchor, why).await?;
+                }
+                // No task yet and the date is ahead: create it.
+                (None, Some(anchor_date), Some(t)) if t >= today => {
+                    let p = Plan {
+                        kind,
+                        days_before: off,
+                        anchor_date,
+                        due_date: t,
+                    };
+                    let task_id = ensure_task(db, tenant_id, bid, &p).await;
+                    upsert_plan_row(db, tenant_id, bid.id, &p, task_id).await?;
+                }
+                // A task exists and the date is ahead: MOVE it to the new date (same task row).
+                (Some(old_anchor), Some(anchor_date), Some(t)) if t >= today => {
+                    move_plan_row(
                         db,
                         tenant_id,
-                        bid.id,
-                        kind,
-                        off,
-                        anchor_date,
-                        "that reminder date had already passed",
+                        bid,
+                        &Plan {
+                            kind,
+                            days_before: off,
+                            anchor_date,
+                            due_date: t,
+                        },
+                        old_anchor,
                     )
                     .await?;
                 }
-                continue;
+                _ => {}
             }
-            let p = Plan {
-                kind,
-                days_before: off,
-                anchor_date,
-                due_date: target,
-            };
-            if exists {
-                // Keep the task; move it if its date is not the new one.
-                let key = task_key(bid.id, kind, off, anchor_date);
-                let _ = sqlx::query(
-                    "UPDATE tasks SET due_date = $3, updated_at = now() \
-                      WHERE tenant_id = $1 AND source_key = $2 AND status = 'open' \
-                        AND due_date IS DISTINCT FROM $3",
+        }
+        // The task created RIGHT AWAY for a bid added late (or a deadline that already passed).
+        let catchup = open
+            .iter()
+            .find(|(k, d, _)| k == kind && *d == 0)
+            .map(|(_, _, a)| *a);
+        match (catchup, anchor) {
+            (Some(old_anchor), Some(anchor_date)) if any_passed => {
+                move_plan_row(
+                    db,
+                    tenant_id,
+                    bid,
+                    &Plan {
+                        kind,
+                        days_before: 0,
+                        anchor_date,
+                        due_date: today,
+                    },
+                    old_anchor,
                 )
-                .bind(tenant_id)
-                .bind(&key)
-                .bind(target)
-                .execute(db)
-                .await;
-                let _ = sqlx::query(
-                    "UPDATE bid_tasks SET due_date = $4, updated_at = now() \
-                      WHERE bid_id = $1 AND tenant_id = $2 AND kind = $3 \
-                        AND days_before = $5 AND anchor_date = $6 AND status = 'open' \
-                        AND due_date IS DISTINCT FROM $4",
+                .await?;
+            }
+            (Some(old_anchor), Some(anchor_date)) if !any_passed => {
+                clear_plan_row(
+                    db,
+                    tenant_id,
+                    bid.id,
+                    kind,
+                    0,
+                    old_anchor,
+                    "every reminder date is ahead again",
                 )
-                .bind(bid.id)
-                .bind(tenant_id)
-                .bind(kind)
-                .bind(target)
-                .bind(off)
-                .bind(anchor_date)
-                .execute(db)
-                .await;
-            } else {
+                .await?;
+                let _ = anchor_date;
+            }
+            (Some(old_anchor), None) => {
+                clear_plan_row(
+                    db,
+                    tenant_id,
+                    bid.id,
+                    kind,
+                    0,
+                    old_anchor,
+                    "the deadline was cleared",
+                )
+                .await?;
+            }
+            (None, Some(anchor_date)) if any_passed => {
+                let p = Plan {
+                    kind,
+                    days_before: 0,
+                    anchor_date,
+                    due_date: today,
+                };
                 let task_id = ensure_task(db, tenant_id, bid, &p).await;
                 upsert_plan_row(db, tenant_id, bid.id, &p, task_id).await?;
             }
-        }
-        // 3. The task created RIGHT AWAY for a bid added late (or a deadline that already passed).
-        let catchup = open
-            .iter()
-            .any(|(k, d, a)| k == kind && *d == 0 && *a == anchor_date);
-        if any_passed && !catchup {
-            let p = Plan {
-                kind,
-                days_before: 0,
-                anchor_date,
-                due_date: today,
-            };
-            let task_id = ensure_task(db, tenant_id, bid, &p).await;
-            upsert_plan_row(db, tenant_id, bid.id, &p, task_id).await?;
-        } else if !any_passed && catchup {
-            clear_plan_row(
-                db,
-                tenant_id,
-                bid.id,
-                kind,
-                0,
-                anchor_date,
-                "the deadline moved and every reminder date is still ahead",
-            )
-            .await?;
+            _ => {}
         }
     }
+    Ok(())
+}
+
+/// MOVE one existing reminder to a new deadline date: the ledger row takes the new anchor and the
+/// task keeps its id and takes the new date. A cleared row that happens to hold the new unique key
+/// (bid, kind, offset, new date) is dropped first so the UNIQUE cannot refuse the move.
+async fn move_plan_row(
+    db: &PgPool,
+    tenant_id: Uuid,
+    bid: &Bid,
+    p: &Plan,
+    old_anchor: NaiveDate,
+) -> Result<(), AppError> {
+    if old_anchor == p.anchor_date {
+        // Same deadline date: only the date can differ (a settings change).
+        let _ = sqlx::query(
+            "UPDATE tasks SET due_date = $3, updated_at = now() \
+              WHERE tenant_id = $1 AND source_key = $2 AND status = 'open' \
+                AND due_date IS DISTINCT FROM $3",
+        )
+        .bind(tenant_id)
+        .bind(task_key(bid.id, p.kind, p.days_before))
+        .bind(p.due_date)
+        .execute(db)
+        .await;
+        let _ = sqlx::query(
+            "UPDATE bid_tasks SET due_date = $4, updated_at = now() \
+              WHERE bid_id = $1 AND tenant_id = $2 AND kind = $3 AND days_before = $5 \
+                AND anchor_date = $6 AND status = 'open' AND due_date IS DISTINCT FROM $4",
+        )
+        .bind(bid.id)
+        .bind(tenant_id)
+        .bind(p.kind)
+        .bind(p.due_date)
+        .bind(p.days_before)
+        .bind(old_anchor)
+        .execute(db)
+        .await;
+        return Ok(());
+    }
+    let task_id = ensure_task(db, tenant_id, bid, p).await;
+    let _ = sqlx::query(
+        "DELETE FROM bid_tasks WHERE bid_id = $1 AND tenant_id = $2 AND kind = $3 \
+            AND days_before = $4 AND anchor_date = $5 AND status = 'cleared'",
+    )
+    .bind(bid.id)
+    .bind(tenant_id)
+    .bind(p.kind)
+    .bind(p.days_before)
+    .bind(p.anchor_date)
+    .execute(db)
+    .await;
+    sqlx::query(
+        "UPDATE bid_tasks SET anchor_date = $5, due_date = $6, task_id = COALESCE($7, task_id), \
+            updated_at = now() \
+          WHERE bid_id = $1 AND tenant_id = $2 AND kind = $3 AND days_before = $4 \
+            AND anchor_date = $8 AND status = 'open'",
+    )
+    .bind(bid.id)
+    .bind(tenant_id)
+    .bind(p.kind)
+    .bind(p.days_before)
+    .bind(p.anchor_date)
+    .bind(p.due_date)
+    .bind(task_id)
+    .bind(old_anchor)
+    .execute(db)
+    .await
+    .map_err(AppError::Database)?;
     Ok(())
 }
 
