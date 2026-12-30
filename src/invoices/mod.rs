@@ -34,6 +34,7 @@
 
 pub mod affiliates;
 pub mod coupons;
+pub mod delivery;
 pub mod handlers;
 pub mod links;
 pub mod offers;
@@ -121,6 +122,51 @@ pub fn routes() -> Router<AppState> {
             routing::get(affiliates::get_affiliate_handler)
                 .put(affiliates::update_affiliate_handler),
         )
+        // Digital delivery (kanban t_134285b1, Card 6F): a product's deliverables (private R2
+        // files or a link) and the per-purchase download access (revoke / restore / resend).
+        .route(
+            "/deliverables",
+            routing::get(delivery::list_deliverables_handler),
+        )
+        .route(
+            "/deliverables/files/:file_id",
+            routing::delete(delivery::remove_file_handler),
+        )
+        .route(
+            "/deliverables/:product_id",
+            routing::put(delivery::save_product_delivery_handler),
+        )
+        // The upload arm carries its own body limit: an 8 MB deliverable arrives base64 in JSON
+        // (about 11 MB), well past axum's 2 MB default.
+        .route(
+            "/deliverables/:product_id/files",
+            routing::post(delivery::add_file_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
+        .route(
+            "/deliverables/:product_id/links",
+            routing::post(delivery::add_link_handler),
+        )
+        .route(
+            "/deliveries",
+            routing::get(delivery::list_deliveries_handler),
+        )
+        .route(
+            "/deliveries/:id",
+            routing::get(delivery::get_delivery_handler),
+        )
+        .route(
+            "/deliveries/:id/revoke",
+            routing::post(delivery::revoke_handler),
+        )
+        .route(
+            "/deliveries/:id/restore",
+            routing::post(delivery::restore_handler),
+        )
+        .route(
+            "/deliveries/:id/resend",
+            routing::post(delivery::resend_handler),
+        )
         .route("/:id/send", routing::post(handlers::send_invoice))
         .route("/:id/void", routing::post(handlers::void_invoice))
         .route("/:id/payments", routing::post(handlers::record_payment))
@@ -156,10 +202,25 @@ pub fn affiliates_public_router() -> Router<AppState> {
     Router::new().route("/:token", routing::get(affiliates::public_statement))
 }
 
+/// The buyer's anonymous delivery arms (kanban t_134285b1, Card 6F): the per-purchase code in the
+/// path is the credential. `GET /:code` is the receipt + downloads as JSON (the page renders the
+/// same data), `POST /:code/resend` re-mails the receipt with its one private link.
+pub fn deliveries_public_router() -> Router<AppState> {
+    Router::new()
+        .route("/:code", routing::get(delivery::public_json))
+        .route("/:code/resend", routing::post(delivery::public_resend))
+}
+
 /// The buyer's anonymous payment-link arms (long random code; no account, no session).
 pub fn pay_links_public_router() -> Router<AppState> {
     Router::new()
         .route("/:code", routing::get(handlers::public_link))
         .route("/:code/coupon", routing::post(handlers::public_link_coupon))
         .route("/:code/start", routing::post(handlers::public_link_start))
+        // "Lost your receipt?" on the checkout page: sends the receipt (with its download link) to
+        // the address on the paid purchase for THIS link. Always the same answer.
+        .route(
+            "/:code/resend-receipt",
+            routing::post(delivery::resend_from_link),
+        )
 }

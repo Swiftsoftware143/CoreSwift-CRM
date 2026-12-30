@@ -88,7 +88,7 @@ fn ext_of(content_type: &str) -> &'static str {
 /// The R2 signer for media, built once. Configuration: `R2_MEDIA_*` when set, else the app's
 /// training-bucket credential (`R2_TRAINING_*`). Absent configuration is not a boot error — uploads
 /// answer an honest refusal instead of writing bytes somewhere they do not belong.
-fn store() -> Option<&'static R2> {
+pub(crate) fn store() -> Option<&'static R2> {
     use std::sync::OnceLock;
     static STORE: OnceLock<Option<R2>> = OnceLock::new();
     STORE

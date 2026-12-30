@@ -64,6 +64,8 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       'is its own purchase (and its own refund) tied to the original sale. ' +
       'Affiliates: give a partner a tracked link \u2014 a sale through it earns a percent (or a fixed amount) of the money actually collected, ' +
       'you approve it, and Mark paid records the payout with its reference.' +
+      ' Digital delivery: a product can carry files or a link \u2014 after the processor confirms the payment the buyer gets a private download page and the same link in their receipt email, ' +
+      'every file link expires, and a full refund ends the access.' +
     '</div>' +
     '<div id="invFormBox">' + invFormHtml() + '</div>' +
     '<div id="invDetailBox"></div>' +
@@ -113,13 +115,25 @@ TAB_RENDERERS['invoices'] = function invoicesRenderer() {
       '<div class="config-desc" style="margin-bottom:8px">What is owed to each affiliate (the sum of approved commissions, net of refunds), the minimum payout, and Mark paid with the reference. ' +
       'CoreSwift records the payout; it does not send the money.</div>' +
       '<div id="invPayoutView"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Digital delivery</h3>' +
+      '<div class="config-desc" style="margin-bottom:8px">Give a product a digital deliverable: one or more files held privately, or a link. ' +
+      'When a purchase carrying that product is paid (confirmed by the processor, never by the browser), the buyer gets a private download page — the thank-you page — ' +
+      'and the same link in their receipt email. Every file link is per-purchase and expires; a full refund ends the access.</div>' +
+      '<div id="invDlFormBox"></div>' +
+      '<div id="invDlProducts"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
+    '</div>' +
+    '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Digital deliveries</h3>' +
+      '<div class="config-desc" style="margin-bottom:8px">Every paid purchase that carries a digital deliverable: its private page, how many times a file was opened, ' +
+      'and Revoke / Restore / Resend receipt.</div>' +
+      '<div id="invDlList"><div class="loading-wrap"><div class="spinner"></div> Loading…</div></div>' +
     '</div>';
 };
 
 TAB_LOADERS['invoices'] = function () { invLoadAll(); };
 
 async function invLoadAll() {
-  await Promise.all([invLoadInvoices(), invLoadLinks(), invLoadCoupons(), invLoadOffers(), invLoadAffiliates(), invLoadCommissions(), invLoadPayouts()]);
+  await Promise.all([invLoadInvoices(), invLoadLinks(), invLoadCoupons(), invLoadOffers(), invLoadAffiliates(), invLoadCommissions(), invLoadPayouts(), invLoadDeliverables(), invLoadDeliveries()]);
   invLoadPickers();
 }
 
@@ -1113,4 +1127,212 @@ async function invMarkPaid(affiliateId) {
     invLoadCommissions();
     invLoadAffiliates();
   } catch (e) { window.alert('Could not record the payout: ' + (e.message || e)); }
+}
+
+
+// ── Digital delivery (kanban t_134285b1, Card 6F) ─────────────────────────────────────────────
+
+function invDlFormHtml() {
+  if (!INV_STATE.dlEditing) return '';
+  const p = (INV_STATE.dlProducts || []).filter(function (x) { return x.product_id === INV_STATE.dlEditing; })[0];
+  if (!p) return '';
+  const files = p.files || [];
+  let rows = '';
+  files.forEach(function (f) {
+    rows += '<tr><td>' + escapeHtml(f.title || '') + '</td>' +
+      '<td>' + (f.kind === 'link' ? 'Link' : 'File') + '</td>' +
+      '<td>' + escapeHtml(f.kind === 'link' ? (f.url || '') : (f.file_name || '') + (f.size_label ? ' (' + f.size_label + ')' : '')) + '</td>' +
+      '<td><a href="#" onclick="invDlRemove(\'' + escapeHtmlAttr(f.id) + '\');return false">Remove</a></td></tr>';
+  });
+  if (!rows) rows = '<tr><td colspan="4" class="config-desc">No file or link yet — add one below.</td></tr>';
+  return '<div class="bk-form" style="padding:10px;border:1px solid var(--border,#e5e7eb);border-radius:8px;margin-bottom:10px">' +
+    '<div style="font-weight:600;margin-bottom:6px">' + escapeHtml(p.product_name || '') + ' <span class="config-desc">' + escapeHtml(p.price_label || '') + '</span></div>' +
+    '<div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px">' +
+      '<label><input type="checkbox" id="dlEnabled"' + (p.enabled ? ' checked' : '') + '> Deliver a file or link when this product is paid</label>' +
+      '<label><input type="checkbox" id="dlGate"' + (p.gate_page !== false ? ' checked' : '') + '> Require the private download page (buyer must open their link)</label>' +
+    '</div>' +
+    '<div class="form-group"><label for="dlNextStep">What happens next (the buyer reads this under their downloads)</label>' +
+      '<input type="text" id="dlNextStep" placeholder="e.g. Check your inbox in 2 minutes for your onboarding call link." value="' + escapeHtmlAttr(p.next_step || '') + '"></div>' +
+    '<div style="margin:6px 0 10px"><button class="btn btn-primary btn-sm" onclick="invDlSaveProduct()">Save delivery settings</button>' +
+      '<button class="btn btn-ghost btn-sm" onclick="invDlClose()">Close</button></div>' +
+    '<table class="data-table"><thead><tr><th>Name</th><th>Type</th><th>Details</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:10px">' +
+      '<div class="form-group"><label for="dlFileTitle">File name shown to the buyer</label><input type="text" id="dlFileTitle" placeholder="e.g. The 30-day plan (PDF)"></div>' +
+      '<div class="form-group"><label for="dlFileInput">File (max 8 MB)</label><input type="file" id="dlFileInput"></div>' +
+      '<div><button class="btn btn-primary btn-sm" onclick="invDlUploadFile()">Upload file</button></div>' +
+    '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:8px">' +
+      '<div class="form-group"><label for="dlLinkTitle">Link title shown to the buyer</label><input type="text" id="dlLinkTitle" placeholder="e.g. Open the course"></div>' +
+      '<div class="form-group"><label for="dlLinkUrl">Link address (https://…)</label><input type="text" id="dlLinkUrl" placeholder="https://"></div>' +
+      '<div><button class="btn btn-secondary btn-sm" onclick="invDlAddLink()">Add link</button></div>' +
+    '</div>' +
+    '<div id="dlMsg" class="config-desc"></div></div>';
+}
+
+function invDlOpen(productId) {
+  INV_STATE.dlEditing = productId;
+  const box = document.getElementById('invDlFormBox');
+  if (box) box.innerHTML = invDlFormHtml();
+}
+
+function invDlClose() {
+  INV_STATE.dlEditing = null;
+  const box = document.getElementById('invDlFormBox');
+  if (box) box.innerHTML = '';
+}
+
+async function invLoadDeliverables() {
+  const el = document.getElementById('invDlProducts');
+  if (!el) return;
+  try {
+    const d = await API.get('/invoices/deliverables');
+    INV_STATE.dlProducts = (d && d.products) || [];
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--error);margin:0">Could not read product deliverables: ' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  if (INV_STATE.dlEditing) {
+    const box = document.getElementById('invDlFormBox');
+    if (box) box.innerHTML = invDlFormHtml();
+  }
+  if (!INV_STATE.dlProducts.length) {
+    el.innerHTML = '<p class="config-desc" style="margin:0">No products yet — add a product first (Sales → Products).</p>';
+    return;
+  }
+  let h = '<table class="data-table"><thead><tr><th>Product</th><th>Price</th><th>Digital delivery</th><th>Files</th><th></th></tr></thead><tbody>';
+  INV_STATE.dlProducts.forEach(function (p) {
+    const state = p.enabled ? '<span class="badge badge-success">On</span>' + (p.gate_page ? ' <span class="config-desc">private page</span>' : ' <span class="config-desc">also on thank-you page</span>')
+      : (p.configured ? '<span class="badge badge-muted">Off</span>' : '<span class="config-desc">Not set up</span>');
+    h += '<tr><td><strong>' + escapeHtml(p.product_name || '') + '</strong></td>' +
+      '<td>' + escapeHtml(p.price_label || '') + '</td>' +
+      '<td>' + state + '</td>' +
+      '<td>' + ((p.files || []).length) + '</td>' +
+      '<td><a href="#" onclick="invDlOpen(\'' + escapeHtmlAttr(p.product_id) + '\');return false">' + (p.configured ? 'Edit' : 'Set up') + '</a></td></tr>';
+  });
+  h += '</tbody></table>';
+  el.innerHTML = h;
+}
+
+async function invDlSaveProduct() {
+  const pid = INV_STATE.dlEditing;
+  if (!pid) return;
+  const msg = document.getElementById('dlMsg');
+  const body = {
+    enabled: !!(document.getElementById('dlEnabled') || {}).checked,
+    gate_page: !!(document.getElementById('dlGate') || {}).checked,
+    next_step: ((document.getElementById('dlNextStep') || {}).value || '').trim() || null
+  };
+  try {
+    await API.put('/invoices/deliverables/' + encodeURIComponent(pid), body);
+    await invLoadDeliverables();
+    if (msg) msg.textContent = 'Delivery settings saved.';
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
+async function invDlUploadFile() {
+  const pid = INV_STATE.dlEditing;
+  if (!pid) return;
+  const msg = document.getElementById('dlMsg');
+  const inp = document.getElementById('dlFileInput');
+  const file = inp && inp.files && inp.files[0];
+  if (!file) { if (msg) msg.textContent = 'Choose a file first.'; return; }
+  if (file.size > 8 * 1024 * 1024) { if (msg) msg.innerHTML = '<span style="color:var(--danger)">That file is larger than 8 MB — the most a single deliverable may weigh.</span>'; return; }
+  if (msg) msg.textContent = 'Uploading…';
+  try {
+    const b64 = await new Promise(function (resolve, reject) {
+      const fr = new FileReader();
+      fr.onload = function () { resolve(String(fr.result || '')); };
+      fr.onerror = function () { reject(new Error('Could not read the file.')); };
+      fr.readAsDataURL(file);
+    });
+    const title = ((document.getElementById('dlFileTitle') || {}).value || '').trim() || file.name;
+    await API.post('/invoices/deliverables/' + encodeURIComponent(pid) + '/files',
+      { title: title, file_name: file.name, content_type: file.type || 'application/octet-stream', data_base64: b64 });
+    await invLoadDeliverables();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
+async function invDlAddLink() {
+  const pid = INV_STATE.dlEditing;
+  if (!pid) return;
+  const msg = document.getElementById('dlMsg');
+  const url = ((document.getElementById('dlLinkUrl') || {}).value || '').trim();
+  const title = ((document.getElementById('dlLinkTitle') || {}).value || '').trim();
+  if (!url) { if (msg) msg.textContent = 'Enter the link address (https://…).'; return; }
+  try {
+    await API.post('/invoices/deliverables/' + encodeURIComponent(pid) + '/links', { title: title || url, url: url });
+    await invLoadDeliverables();
+  } catch (e) {
+    if (msg) msg.innerHTML = '<span style="color:var(--danger)">' + escapeHtml(e.message || String(e)) + '</span>';
+  }
+}
+
+async function invDlRemove(fileId) {
+  if (!confirmThen('Remove this from the product\u2019s delivery? Buyers who already paid will no longer see it on their page.')) return;
+  try {
+    await API.del('/invoices/deliverables/files/' + encodeURIComponent(fileId));
+    await invLoadDeliverables();
+  } catch (e) { window.alert('Could not remove it: ' + (e.message || e)); }
+}
+
+async function invLoadDeliveries() {
+  const el = document.getElementById('invDlList');
+  if (!el) return;
+  try {
+    const d = await API.get('/invoices/deliveries');
+    INV_STATE.dlDeliveries = (d && d.deliveries) || [];
+  } catch (e) {
+    el.innerHTML = '<p style="color:var(--error);margin:0">Could not read digital deliveries: ' + escapeHtml(e.message || String(e)) + '</p>';
+    return;
+  }
+  if (!INV_STATE.dlDeliveries.length) {
+    el.innerHTML = '<p class="config-desc" style="margin:0">No digital deliveries yet. A paid purchase of a product with a deliverable appears here.</p>';
+    return;
+  }
+  let h = '<table class="data-table"><thead><tr><th>Date</th><th>Buyer</th><th>Invoice</th><th>Products</th><th>Paid</th><th>Opened</th><th>Access</th><th></th></tr></thead><tbody>';
+  INV_STATE.dlDeliveries.forEach(function (x) {
+    const badge = x.live ? '<span class="badge badge-success">Active</span>'
+      : (x.status === 'revoked' ? '<span class="badge badge-danger">Revoked</span>' : '<span class="badge badge-muted">' + escapeHtml(x.status || '') + '</span>');
+    const acts = [];
+    if (x.status === 'active') acts.push('<a href="#" onclick="invDlRevoke(\'' + escapeHtmlAttr(x.id) + '\');return false">Revoke</a>');
+    if (x.status === 'revoked' && x.invoice_status === 'paid') acts.push('<a href="#" onclick="invDlRestore(\'' + escapeHtmlAttr(x.id) + '\');return false">Restore</a>');
+    if (x.status === 'active') acts.push('<a href="#" onclick="invDlResend(\'' + escapeHtmlAttr(x.id) + '\');return false">Resend receipt</a>');
+    acts.push('<a href="' + escapeHtmlAttr(x.page_path || '') + '" target="_blank" rel="noopener">Open page</a>');
+    h += '<tr><td>' + escapeHtml(String(x.created_at || '').slice(0, 10)) + '</td>' +
+      '<td>' + escapeHtml(x.buyer_name || '') + (x.buyer_email ? '<div class="config-desc" style="margin:0">' + escapeHtml(x.buyer_email) + '</div>' : '') + '</td>' +
+      '<td>' + escapeHtml(x.invoice_number || '') + '</td>' +
+      '<td>' + escapeHtml(x.products || '') + '</td>' +
+      '<td>' + escapeHtml(x.paid_label || '') + '</td>' +
+      '<td>' + escapeHtml(String(x.downloads || 0)) + '</td>' +
+      '<td>' + badge + (x.revoked_reason ? '<div class="config-desc" style="margin:0">' + escapeHtml(x.revoked_reason) + '</div>' : '') + '</td>' +
+      '<td>' + acts.join(' · ') + '</td></tr>';
+  });
+  h += '</tbody></table>';
+  el.innerHTML = h;
+}
+
+async function invDlRevoke(id) {
+  if (!confirmThen('Revoke this purchase\u2019s download access? The buyer\u2019s page and every file link stop working at once.')) return;
+  try {
+    await API.post('/invoices/deliveries/' + encodeURIComponent(id) + '/revoke', { reason: 'Revoked by the seller' });
+    invLoadDeliveries();
+  } catch (e) { window.alert('Could not revoke the access: ' + (e.message || e)); }
+}
+
+async function invDlRestore(id) {
+  try {
+    await API.post('/invoices/deliveries/' + encodeURIComponent(id) + '/restore', {});
+    invLoadDeliveries();
+  } catch (e) { window.alert('Could not restore the access: ' + (e.message || e)); }
+}
+
+async function invDlResend(id) {
+  try {
+    const r = await API.post('/invoices/deliveries/' + encodeURIComponent(id) + '/resend', {});
+    window.alert((r && r.detail) || 'Receipt sent.');
+  } catch (e) { window.alert('Could not resend the receipt: ' + (e.message || e)); }
 }

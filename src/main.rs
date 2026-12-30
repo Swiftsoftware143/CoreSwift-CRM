@@ -2070,9 +2070,37 @@ pub fn build_router(state: AppState) -> Router {
             "/affiliate/:token",
             axum::routing::get(invoices::affiliates::public_statement_page),
         )
+        // DIGITAL DELIVERY (kanban t_134285b1, Card 6F): `/d/<code>` is the buyer's thank-you and
+        // download page for ONE paid purchase (the long random per-purchase code is the
+        // credential) and `/d/<code>/f/<file id>?e=&s=` is the expiring signed hop to one file —
+        // it records the click and 302s to a 5-minute presigned R2 URL. Nothing is public: the
+        // bucket stays private and every link is minted on the page. JSON: /api/public/deliveries.
+        .route(
+            "/d/:code",
+            axum::routing::get(invoices::delivery::public_page),
+        )
+        .route(
+            "/d/:code/f/:file_id",
+            axum::routing::get(invoices::delivery::download_hop),
+        )
         .nest(
             "/api/public/affiliates",
             invoices::affiliates_public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
+        )
+        // The buyer's delivery arms (kanban t_134285b1, Card 6F): the receipt + downloads as JSON
+        // and the "Resend my receipt" button's arm, behind the per-purchase code. Same guards as
+        // the affiliate statement nest (body deadline + the newsletter rate limiter).
+        .nest(
+            "/api/public/deliveries",
+            invoices::deliveries_public_router()
                 .layer(axum::middleware::from_fn_with_state(
                     body_read_deadline,
                     body_deadline::body_read_deadline_middleware,

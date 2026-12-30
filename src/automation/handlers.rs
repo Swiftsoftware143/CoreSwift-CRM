@@ -160,6 +160,10 @@ pub async fn create_rule_inner(
         // and a payout was marked paid.
         "AffiliateCommissionEarned",
         "AffiliatePayoutPaid",
+        // kanban t_134285b1 (Card 6F): digital delivery — a paid purchase just got its download
+        // access, and the buyer opened one of their files.
+        "DigitalProductDelivered",
+        "DownloadClicked",
         "PurchaseMade",
         "JobDone",
     ];

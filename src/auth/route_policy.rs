@@ -751,6 +751,15 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // the path is the credential and answers ONE affiliate's statement of ONE workspace. The
     // tracked link `/a/<code>` and the statement page `/affiliate/<token>` are root-level pages.
     "/api/public/affiliates/:token",
+    // DIGITAL DELIVERY (kanban t_134285b1, Card 6F): the per-purchase code in the path is the
+    // credential — the receipt + downloads as JSON and the "Resend my receipt" arm. The pages
+    // `/d/<code>` and `/d/<code>/f/<file id>` are root-level; the second carries an expiring
+    // signature keyed by that purchase's own code.
+    "/api/public/deliveries/:code",
+    "/api/public/deliveries/:code/resend",
+    // "Lost your receipt?" on the checkout page: the buyer types the email they paid with; the
+    // answer is the same sentence whether or not a paid purchase matched.
+    "/api/public/pay-links/:code/resend-receipt",
     "/api/payment-webhooks/invoice-return",
     // The provider's event stream (delivered / bounced / complained / dropped). Anonymous because a
     // provider has no session; the HMAC signature over timestamp+token is the credential, verified
@@ -1829,6 +1838,13 @@ mod tests {
             prefix: "/api/public/affiliates",
             src: include_str!("../invoices/mod.rs"),
             func: "affiliates_public_router",
+        },
+        // The buyer's delivery arms (kanban t_134285b1, Card 6F): the receipt + downloads JSON and
+        // the "Resend my receipt" button, behind the per-purchase code.
+        Nest {
+            prefix: "/api/public/deliveries",
+            src: include_str!("../invoices/mod.rs"),
+            func: "deliveries_public_router",
         },
         // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the console mount (session) and
         // the issued-key `/api/v1` nest — ONE handler set, two rows.
@@ -3157,17 +3173,29 @@ mod tests {
     /// the two root-level pages `GET /a/:code` (the tracked affiliate link) and
     /// `GET /affiliate/:token` (the affiliate's statement) (+2, outside `/api`) → 967 / 936
     /// (967 = 936 + 31 root-level).
+    ///
+    /// CARD 6F (kanban t_134285b1 — digital delivery) adds fifteen: `/deliverables` (GET),
+    /// `/deliverables/files/:file_id` (DELETE), `/deliverables/:product_id` (PUT),
+    /// `/deliverables/:product_id/files` (POST), `/deliverables/:product_id/links` (POST),
+    /// `/deliveries` (GET), `/deliveries/:id` (GET), `/deliveries/:id/revoke` (POST),
+    /// `/deliveries/:id/restore` (POST) and `/deliveries/:id/resend` (POST) inside
+    /// `invoices::routes()` (+10, read once under the `/api/v1/invoices` nest),
+    /// `invoices::deliveries_public_router` `/:code` (GET) and `/:code/resend` (POST) (+2 under
+    /// `/api/public/deliveries`), `POST /api/public/pay-links/:code/resend-receipt` (+1 under
+    /// `/api/public/pay-links`) and the two root-level pages `GET /d/:code` (the buyer's
+    /// thank-you + download page) and `GET /d/:code/f/:file_id` (the expiring signed hop)
+    /// (+2, outside `/api`) → 982 / 949 (982 = 949 + 33 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            967,
+            982,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 936,
+            api, 949,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
@@ -3175,7 +3203,7 @@ mod tests {
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
         // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 31);
+        assert_eq!(mounted.len() - api, 33);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

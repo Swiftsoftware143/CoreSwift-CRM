@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 39] = [
+pub const OBJECT_READ_NAMES: [&str; 42] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -89,6 +89,11 @@ pub const OBJECT_READ_NAMES: [&str; 39] = [
     "coreswift_list_affiliates",
     "coreswift_get_affiliate",
     "coreswift_list_affiliate_payouts",
+    // Digital delivery (kanban t_134285b1, Card 6F): the product deliverables and the
+    // per-purchase download access.
+    "coreswift_list_deliverables",
+    "coreswift_list_deliveries",
+    "coreswift_get_delivery",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9).
     "coreswift_win_back_options",
     "coreswift_win_back_preview",
@@ -97,7 +102,7 @@ pub const OBJECT_READ_NAMES: [&str; 39] = [
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 52] = [
+pub const OBJECT_WRITE_NAMES: [&str; 57] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -177,6 +182,13 @@ pub const OBJECT_WRITE_NAMES: [&str; 52] = [
     "coreswift_update_affiliate",
     "coreswift_approve_affiliate_commission",
     "coreswift_mark_affiliate_payout_paid",
+    // Digital delivery (kanban t_134285b1, Card 6F): the product's delivery settings, a link
+    // deliverable, revoke/restore the download access, and resend the receipt.
+    "coreswift_save_product_delivery",
+    "coreswift_add_product_deliverable_link",
+    "coreswift_revoke_delivery",
+    "coreswift_restore_delivery",
+    "coreswift_resend_delivery_receipt",
     // Win-back builder and report (kanban t_8b82d1c2, Card 9): create a win-back as a NORMAL
     // automation in draft, and run one win-back's scan now. Nothing sends until it is turned on.
     "coreswift_win_back_create",
@@ -358,6 +370,30 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         state,
         mark_affiliate_payout_paid_spec(),
         mark_affiliate_payout_paid
+    );
+    // Digital delivery (kanban t_134285b1, Card 6F).
+    let reg = add_tool!(reg, state, list_deliverables_spec(), list_deliverables);
+    let reg = add_tool!(reg, state, list_deliveries_spec(), list_deliveries);
+    let reg = add_tool!(reg, state, get_delivery_spec(), get_delivery);
+    let reg = add_tool!(
+        reg,
+        state,
+        save_product_delivery_spec(),
+        save_product_delivery
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        add_product_deliverable_link_spec(),
+        add_product_deliverable_link
+    );
+    let reg = add_tool!(reg, state, revoke_delivery_spec(), revoke_delivery);
+    let reg = add_tool!(reg, state, restore_delivery_spec(), restore_delivery);
+    let reg = add_tool!(
+        reg,
+        state,
+        resend_delivery_receipt_spec(),
+        resend_delivery_receipt
     );
     let reg = add_tool!(
         reg,
@@ -3591,6 +3627,247 @@ async fn mark_affiliate_payout_paid(
         "POST",
         "v1/invoices/affiliates/payouts",
         args.clone(),
+    )
+    .await
+}
+
+// ── Digital delivery (kanban t_134285b1, Card 6F) ────────────────────────────────────────────────
+
+fn list_deliverables_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_deliverables",
+        "READ. Every product of this workspace with its digital delivery: whether it is switched on, \
+         whether the files sit behind the private download page, the buyer's next-step sentence, and \
+         each attached file (name, size) or link.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_deliverables(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/invoices/deliverables").await
+}
+
+fn list_deliveries_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_deliveries",
+        "READ. Every purchase that carries a digital delivery, newest first: the buyer, the \
+         invoice and what was paid, the products delivered, how many times a file was opened, \
+         and whether the download access is active or revoked.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["active", "revoked"],
+                        "description": "Only deliveries with this access status." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_deliveries(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let status = args
+        .get("status")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let path = match status {
+        Some(s) => format!("v1/invoices/deliveries?status={}", s.replace(' ', "%20")),
+        None => "v1/invoices/deliveries".to_string(),
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_delivery_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_delivery",
+        "READ. One purchase's digital delivery in full: its private download page address, the \
+         files the buyer can reach, the one-time receipt status and every download click.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The delivery's id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_delivery(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/invoices/deliveries/{id}")).await
+}
+
+fn save_product_delivery_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_save_product_delivery",
+        "WRITE. Set one product's digital delivery: enabled (a paid invoice carrying this product \
+         gets download access), gate_page (true = the buyer must open their private download page; \
+         false = the files are also listed on the thank-you page), and next_step — the 'what \
+         happens next' sentence the buyer reads. Files are uploaded from the console; a link is \
+         added with coreswift_add_product_deliverable_link.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "enabled": { "type": "boolean" },
+            "gate_page": { "type": "boolean" },
+            "next_step": { "type": "string" }
+        },
+        "required": ["product_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn save_product_delivery(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("product_id");
+    }
+    forward(
+        st,
+        ctx,
+        "PUT",
+        &format!("v1/invoices/deliverables/{pid}"),
+        body,
+    )
+    .await
+}
+
+fn add_product_deliverable_link_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_add_product_deliverable_link",
+        "WRITE. Attach a LINK deliverable (the next step: a course, a booking page, a file hosted \
+         elsewhere) to a product's digital delivery. The buyer reaches it through their private \
+         download page, never from a public address.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "title": { "type": "string" },
+            "url": { "type": "string", "description": "Full web address, https:// or http://." }
+        },
+        "required": ["product_id", "url"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn add_product_deliverable_link(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("product_id");
+    }
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/invoices/deliverables/{pid}/links"),
+        body,
+    )
+    .await
+}
+
+fn revoke_delivery_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_revoke_delivery",
+        "WRITE. End one purchase's download access now: the buyer's private page and every file \
+         link stop working (410). Used when a partial refund or a dispute should still cut the \
+         buyer off; a full refund revokes automatically.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The delivery's id (uuid)." },
+            "reason": { "type": "string" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn revoke_delivery(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let mut body = args.clone();
+    if let Some(o) = body.as_object_mut() {
+        o.remove("id");
+    }
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/invoices/deliveries/{id}/revoke"),
+        body,
+    )
+    .await
+}
+
+fn restore_delivery_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_restore_delivery",
+        "WRITE. Put back a download access the seller revoked (the purchase was not fully \
+         refunded). Refused in words when the purchase was refunded in full — there is nothing to \
+         restore then.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The delivery's id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn restore_delivery(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/invoices/deliveries/{id}/restore"),
+        json!({}),
+    )
+    .await
+}
+
+fn resend_delivery_receipt_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_resend_delivery_receipt",
+        "WRITE. Mail this purchase's receipt again — with the same private download link — to the \
+         buyer's address on file. For a buyer who lost the email.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The delivery's id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn resend_delivery_receipt(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/invoices/deliveries/{id}/resend"),
+        json!({}),
     )
     .await
 }

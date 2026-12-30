@@ -39,7 +39,11 @@ async fn actor_name(db: &sqlx::PgPool, user: Option<Uuid>) -> Option<String> {
     .flatten()
 }
 
-async fn contact_of(db: &sqlx::PgPool, tenant: Uuid, contact_id: Uuid) -> (String, Option<String>) {
+pub(crate) async fn contact_of(
+    db: &sqlx::PgPool,
+    tenant: Uuid,
+    contact_id: Uuid,
+) -> (String, Option<String>) {
     let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT first_name, last_name, email FROM contacts WHERE id = $1 AND tenant_id = $2",
     )
@@ -67,7 +71,10 @@ async fn contact_of(db: &sqlx::PgPool, tenant: Uuid, contact_id: Uuid) -> (Strin
     }
 }
 
-async fn branding_of(db: &sqlx::PgPool, tenant: Uuid) -> (String, String, Option<String>) {
+pub(crate) async fn branding_of(
+    db: &sqlx::PgPool,
+    tenant: Uuid,
+) -> (String, String, Option<String>) {
     let b = crate::branding::booking_branding(db, tenant, &json!({})).await;
     let get_s = |k: &str| -> Option<String> {
         b.as_ref()
@@ -644,7 +651,7 @@ pub async fn public_pay(
     })))
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -693,6 +700,10 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
     let (business, primary, logo) = branding_of(&s.db, inv.tenant_id).await;
     let upsells = crate::invoices::offers::upsells_for_invoice(&s.db, &inv).await;
     let upsell_box = upsell_box_html(&upsells, &code, &inv.currency);
+    // The thank-you / download block on a PAID invoice (kanban t_134285b1, Card 6F): the one
+    // per-purchase link to the buyer's private download page (and the files themselves when the
+    // seller chose not to gate them). Empty for a non-digital purchase.
+    let delivery_box = crate::invoices::delivery::thank_you_box(&s.db, &inv).await;
     Html(invoice_page_html(
         &inv,
         &items,
@@ -702,6 +713,7 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
         logo.as_deref(),
         &code,
         &upsell_box,
+        &delivery_box,
     ))
     .into_response()
 }
@@ -796,6 +808,7 @@ fn invoice_page_html(
     logo: Option<&str>,
     code: &str,
     upsell_box: &str,
+    delivery_box: &str,
 ) -> String {
     let balance = service::balance_cents(inv);
     let due_now = service::amount_due_now(inv);
@@ -978,6 +991,7 @@ tr:last-child td{{border-bottom:none}}.num{{text-align:right;white-space:nowrap}
 </style></head><body><div class=\"wrap\">\
 <div class=\"top\">{logo}<div><h1>Invoice {num}</h1><div class=\"sub\">from {biz}</div></div></div>\
 {state_box}\
+{delivery_box}\
 <div class=\"card\"><h2>Billed to</h2><div>{customer}</div>\
 <div class=\"sub\" style=\"margin-top:4px\">Due {due} · Invoice {num}</div></div>\
 <div class=\"card\"><h2>Items</h2><table>{rows}</table>\
@@ -1018,6 +1032,7 @@ async function payInvoice(amount, btn){{\
         terms = terms,
         pay_box = pay_box,
         upsell_box = upsell_box,
+        delivery_box = delivery_box,
         code = esc(code),
         primary = esc(primary),
     )
@@ -1266,6 +1281,11 @@ input{{width:100%;padding:11px 12px;border:1px solid #d1d5db;border-radius:9px;f
 <div class=\"fine\">Your card is entered on our payment processor's own secure page. This page never sees or stores a card number.</div>\
 <div class=\"err\" id=\"err\"></div></div>\
 </div>\
+<div class=\"card\" id=\"lostReceipt\" style=\"margin-top:14px\">\
+<div class=\"fine\" style=\"margin-bottom:6px\">Already paid and lost your receipt? Enter the email you paid with and we will send it again.</div>\
+<div class=\"row\"><div><input id=\"lrEmail\" type=\"email\" autocomplete=\"email\" placeholder=\"you@example.com\"></div>\
+<div style=\"flex:0 0 160px\"><button class=\"btn secondary\" style=\"margin-top:0\" id=\"lrBtn\" onclick=\"findReceipt()\">Send my receipt</button></div></div>\
+<div id=\"lrMsg\" class=\"fine\" style=\"display:none\"></div></div>\
 <script>\
 var LINK_CODE={code_json};\
 var STEPS={steps};\
@@ -1393,6 +1413,16 @@ function submitStep(){{\
 }}\
 render();\
 if(draft.coupon_code){{ var fc=document.getElementById('f_code'); if(fc){{ fc.value=draft.coupon_code; applyCode(); }} }}\
+async function findReceipt(){{\
+  var e=val('lrEmail'); var m=document.getElementById('lrMsg'); if(m){{ m.style.display=''; m.textContent=''; }}\
+  if(!e){{ if(m) m.textContent='Enter the email you paid with.'; return; }}\
+  var b=document.getElementById('lrBtn'); if(b) b.disabled=true;\
+  try{{\
+    var r=await fetch('/api/public/pay-links/'+LINK_CODE+'/resend-receipt',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{email:e}})}});\
+    var j=await r.json();\
+    if(m) m.textContent=j.detail||'If a paid purchase matches that email, the receipt has been sent to it.';\
+  }}catch(err){{ if(m) m.textContent='That could not be sent just now — please try again.'; if(b) b.disabled=false; }}\
+}}\
 </script></body></html>",
         label = esc(&link.label),
         biz = esc(business),

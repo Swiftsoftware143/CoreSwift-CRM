@@ -602,6 +602,17 @@ pub async fn refund_payment(
     if let Err(e) = crate::invoices::affiliates::sync_invoice(&state.db, tenant, inv_row.id).await {
         tracing::warn!(error = %e, invoice = %inv_row.id, "affiliate commission sync after refund failed");
     }
+    // A FULL refund ends the digital download access (kanban t_134285b1, Card 6F). A partial
+    // refund keeps it — the seller can still revoke it from the console.
+    if inv_row.status == "refunded" {
+        crate::invoices::delivery::on_full_refund(
+            &state.db,
+            tenant,
+            inv_row.id,
+            "Refunded in full",
+        )
+        .await;
+    }
     tracing::info!(
         tenant = %tenant,
         invoice = %inv_row.invoice_number,
@@ -1095,6 +1106,13 @@ pub(crate) async fn after_payment_committed(
         }
     }
 
+    // Digital delivery (kanban t_134285b1, Card 6F): a paid invoice carrying a product with a
+    // deliverable gets its ONE per-purchase download access here — after the processor confirmed
+    // the payment, never on the browser's return page.
+    if was_full {
+        crate::invoices::delivery::on_invoice_paid(state, inv).await;
+    }
+
     email_receipt(db, inv, payment, actor_name).await;
 }
 
@@ -1225,7 +1243,7 @@ pub async fn email_receipt(
         inv.invoice_number,
         service::status_label(&inv.status)
     );
-    let body = format!(
+    let mut body = format!(
         "Hello,\n\nWe received {} ({}) against invoice {} from {}.\n\n{}\nView the invoice: {}\n\nThank you.\n",
         service::money(payment.amount_cents, &payment.currency),
         payment.kind,
@@ -1241,6 +1259,14 @@ pub async fn email_receipt(
         },
         service::public_url(inv)
     );
+    // Digital delivery (kanban t_134285b1, Card 6F): the SAME one receipt carries the private
+    // download link. `claim_receipt_line` wins the one-time claim with a conditional UPDATE, so a
+    // repeated webhook or a double-tapped Pay sends one receipt and one delivery.
+    if inv.status == "paid" {
+        if let Some(dl) = crate::invoices::delivery::claim_receipt_line(db, inv).await {
+            body.push_str(&dl);
+        }
+    }
     if let Err(e) = crate::email::send_plain_email(db, inv.tenant_id, &email, &subject, &body).await
     {
         tracing::warn!(to = %email, error = %e, "invoice receipt email could not be queued");
