@@ -808,6 +808,9 @@ const MENU = [
     // recorded cash/cheque payments and shareable payment links.
     { id:'invoices', icon:'💵', label:'Invoices' },
     { id:'products', icon:'💳', label:'Products & Lifetime Value' },
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the subscription book,
+    // its reminder approval, the report and the customer's own page.
+    { id:'subscriptions', icon:'🔁', label:'Subscriptions' },
     { id:'growth', icon:'🚀', label:'Growth' },
   ]},
   { type:'group', icon:'🤝', label:'Customers', children:[

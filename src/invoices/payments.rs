@@ -199,7 +199,8 @@ pub async fn start_charge(
         affiliate_id: None,
         // Keep the card with the processor when this link carries a one-click upsell — that handle
         // is the only thing a later upsell charge uses (kanban t_2cfbb71f, Card 6C).
-        store_card: crate::invoices::offers::link_wants_vault(&state.db, inv).await,
+        store_card: crate::invoices::offers::link_wants_vault(&state.db, inv).await
+            || crate::subscriptions::service::invoice_wants_card(&state.db, tenant, inv.id).await,
         success_url,
         cancel_url,
     };
@@ -287,6 +288,23 @@ pub async fn complete_nmi_return(
         )
         .bind(payment.id)
         .bind(vault_id)
+        .execute(&state.db)
+        .await;
+    }
+    // The card details the processor answered (last four, expiry, brand) — never a card number.
+    if sale.card_last4.is_some() || sale.card_exp_month.is_some() || sale.card_brand.is_some() {
+        let _ = sqlx::query(
+            "UPDATE invoice_payments
+                SET card_last4 = COALESCE($2, card_last4), card_brand = COALESCE($3, card_brand),
+                    card_exp_month = COALESCE($4, card_exp_month), card_exp_year = COALESCE($5, card_exp_year),
+                    updated_at = NOW()
+              WHERE id = $1",
+        )
+        .bind(payment.id)
+        .bind(&sale.card_last4)
+        .bind(&sale.card_brand)
+        .bind(sale.card_exp_month)
+        .bind(sale.card_exp_year)
         .execute(&state.db)
         .await;
     }
@@ -1066,6 +1084,13 @@ pub(crate) async fn after_payment_committed(
         // The offer triggers this payment earned: BumpAccepted (a bump paid with the invoice) or
         // UpsellAccepted (the offer's own invoice was paid).
         crate::invoices::offers::on_invoice_paid(db, inv).await;
+        // SUBSCRIPTIONS (kanban t_80381fca, Card 15): a paid sale of a recurring item writes the
+        // subscription record and schedules its reminders; a payment on the customer's own
+        // subscription invoice swaps the card and settles the renewal.
+        if let Err(e) = crate::subscriptions::service::on_invoice_paid(db, inv, payment).await {
+            tracing::warn!(invoice = %inv.invoice_number, error = %e,
+                "subscription record after payment could not be written");
+        }
     }
 
     service::contact_event(

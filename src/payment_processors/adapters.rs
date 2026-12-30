@@ -512,9 +512,46 @@ pub async fn complete_nmi(
     // `customer_vault=add_customer`): that handle is what a one-click upsell later charges.
     let vault_id = field_from_pairs(&body, &["customer_vault_id", "vault_id", "vault-id"])
         .filter(|v| !v.trim().is_empty());
+    // The card the processor answers about the sale: the masked number's last four, the expiry and
+    // the brand. Only what the processor itself said is kept — absent fields stay None.
+    let card_last4 = field_from_pairs(&body, &["ccnumber", "cc_number"])
+        .map(|s| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
+        .filter(|d| d.len() >= 4)
+        .map(|d| d[d.len() - 4..].to_string());
+    let exp_digits: String = field_from_pairs(&body, &["ccexp", "cc_exp", "ccexpiry"])
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    let (card_exp_month, card_exp_year) = if exp_digits.len() == 4 {
+        (
+            exp_digits[0..2]
+                .parse::<i16>()
+                .ok()
+                .filter(|m| (1..=12).contains(m)),
+            exp_digits[2..4].parse::<i16>().ok().map(|y| 2000 + y),
+        )
+    } else if exp_digits.len() == 6 {
+        (
+            exp_digits[0..2]
+                .parse::<i16>()
+                .ok()
+                .filter(|m| (1..=12).contains(m)),
+            exp_digits[2..6].parse::<i16>().ok(),
+        )
+    } else {
+        (None, None)
+    };
+    let card_brand = field_from_pairs(&body, &["cctype", "card_type", "cardtype"])
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
     Ok(CompletedSale {
         txn_id: txn,
         vault_id,
+        card_last4,
+        card_brand,
+        card_exp_month,
+        card_exp_year,
     })
 }
 
@@ -524,6 +561,11 @@ pub async fn complete_nmi(
 pub struct CompletedSale {
     pub txn_id: String,
     pub vault_id: Option<String>,
+    /// The card's last four digits, expiry and brand when the processor answered them.
+    pub card_last4: Option<String>,
+    pub card_brand: Option<String>,
+    pub card_exp_month: Option<i16>,
+    pub card_exp_year: Option<i16>,
 }
 
 /// Can this processor charge a card the buyer already used, through the handle it kept?

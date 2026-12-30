@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 46] = [
+pub const OBJECT_READ_NAMES: [&str; 49] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -106,10 +106,15 @@ pub const OBJECT_READ_NAMES: [&str; 46] = [
     "coreswift_list_product_groups",
     "coreswift_product_report",
     "coreswift_product_revenue",
+    // Subscriptions and renewal reminders (kanban t_80381fca, Card 15): the book, one
+    // subscription in full (with its notices and charges) and the report.
+    "coreswift_list_subscriptions",
+    "coreswift_get_subscription",
+    "coreswift_subscription_report",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 64] = [
+pub const OBJECT_WRITE_NAMES: [&str; 66] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -210,6 +215,9 @@ pub const OBJECT_WRITE_NAMES: [&str; 64] = [
     "coreswift_add_product_image",
     "coreswift_create_product_group",
     "coreswift_create_product_payment_link",
+    // Subscriptions and renewal reminders (kanban t_80381fca, Card 15).
+    "coreswift_cancel_subscription",
+    "coreswift_approve_subscription_reminders",
 ];
 
 macro_rules! add_tool {
@@ -433,6 +441,17 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         state,
         create_product_payment_link_spec(),
         create_product_payment_link
+    );
+    // Subscriptions and renewal reminders (kanban t_80381fca, Card 15).
+    let reg = add_tool!(reg, state, list_subscriptions_spec(), list_subscriptions);
+    let reg = add_tool!(reg, state, get_subscription_spec(), get_subscription);
+    let reg = add_tool!(reg, state, subscription_report_spec(), subscription_report);
+    let reg = add_tool!(reg, state, cancel_subscription_spec(), cancel_subscription);
+    let reg = add_tool!(
+        reg,
+        state,
+        approve_subscription_reminders_spec(),
+        approve_subscription_reminders
     );
     let reg = add_tool!(
         reg,
@@ -4259,4 +4278,147 @@ async fn create_product_payment_link(
         body,
     )
     .await
+}
+
+// ── Subscriptions and renewal reminders (kanban t_80381fca, Card 15) ──────────────────────────
+
+fn list_subscriptions_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_subscriptions",
+        "READ. This workspace's subscriptions (newest first): plan, amount, interval, status \
+         (Trial / Active / Past due / Paused / Canceling / Canceled), renewal date, the card on \
+         file, the customer's page link and the report numbers (active, monthly recurring \
+         revenue, new, canceled, recovered payments). Optional filters: status, q (plan or \
+         customer name/email).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["trialing", "active", "past_due", "paused", "canceling", "canceled"] },
+            "q": { "type": "string" }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_subscriptions(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    if let Some(s) = args.get("status").and_then(|v| v.as_str()) {
+        q.push(format!("status={}", super::url_encode(s)));
+    }
+    if let Some(s) = args.get("q").and_then(|v| v.as_str()) {
+        q.push(format!("q={}", super::url_encode(s)));
+    }
+    let path = if q.is_empty() {
+        "v1/subscriptions".to_string()
+    } else {
+        format!("v1/subscriptions?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_subscription_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_subscription",
+        "READ. One subscription in full: the record, every reminder/notice scheduled or sent (the \
+         legal record: kind, when, to whom, the exact subject and body), every renewal charge \
+         attempt (with idempotency key and outcome) and the terms the customer accepted.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The subscription id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_subscription(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/subscriptions/{id}")).await
+}
+
+fn subscription_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_subscription_report",
+        "READ. The subscriptions report: active subscriptions, monthly recurring revenue, new \
+         (last 30 days), canceled (last 30 days), recovered payments, plus whether auto-renewal \
+         is live for this workspace.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn subscription_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/subscriptions/report").await
+}
+
+fn cancel_subscription_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_cancel_subscription",
+        "WRITE. Cancel a subscription. Optional reason (one word or sentence). By default it \
+         takes effect at the end of the paid period (status Canceling; no further charge or \
+         reminder); send immediate=true to end it now. The win-back draft is saved 45 days out.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string" },
+            "reason": { "type": "string" },
+            "immediate": { "type": "boolean" }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn cancel_subscription(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let body = json!({
+        "reason": args.get("reason").cloned().unwrap_or(Value::Null),
+        "immediate": args.get("immediate").and_then(|v| v.as_bool()).unwrap_or(false),
+    });
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/subscriptions/{id}/cancel"),
+        body,
+    )
+    .await
+}
+
+fn approve_subscription_reminders_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_approve_subscription_reminders",
+        "WRITE. Approve every reminder message and its timing for a recurring catalogue item, so \
+         the item may go on sale. Send confirm=true only after reading the preview (the preview \
+         is the same copy the customer receives). The approved snapshot is kept on the item.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "confirm": { "type": "boolean" }
+        },
+        "required": ["product_id", "confirm"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn approve_subscription_reminders(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let body = json!({
+        "product_id": pid,
+        "confirm": args.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false),
+        "approved_by": "MCP tool",
+    });
+    forward(st, ctx, "POST", "v1/subscriptions/reminders/approve", body).await
 }

@@ -531,6 +531,68 @@ pub async fn start_worker(
     })?;
     sched.add(job_outbox).await?;
 
+    // Job 11: EVERY MINUTE, at :40 — subscription reminders (kanban t_80381fca, Card 15). Sends due
+    // service notices (renewal/trial/price/card/payment) after re-checking the record, and alerts the
+    // account owner when a sent notice's address hard-bounced. Idempotent: a notice is a row.
+    let db_subn = db.clone();
+    let job_subn = Job::new_async("40 * * * * *", move |_uuid, _lock| {
+        let db = db_subn.clone();
+        svc(async move {
+            match crate::subscriptions::service::send_due_notices(&db, None).await {
+                Ok(rep) => {
+                    if rep.notices_sent > 0 || rep.notices_failed > 0 {
+                        tracing::info!(
+                            sent = rep.notices_sent,
+                            skipped = rep.notices_skipped,
+                            failed = rep.notices_failed,
+                            "subscription reminders pass"
+                        );
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "subscription reminder pass failed"),
+            }
+            if let Ok(n) = crate::subscriptions::service::alert_bounced_notices(&db).await {
+                if n > 0 {
+                    tracing::info!(
+                        alerted = n,
+                        "subscription reminder bounces told to the owner"
+                    );
+                }
+            }
+        })
+    })?;
+    sched.add(job_subn).await?;
+
+    // Job 12: EVERY 5 MINUTES, at :50 — the renewal charge job (kanban t_80381fca, Card 15). Charges
+    // each due subscription once per renewal period (unique idempotency key), records the charge as
+    // a purchase, advances the period, and runs the day-1/3/5/7 retry ladder. Never charges outside
+    // the owner's own workspace until the renewal terms are on record.
+    let db_subb = db.clone();
+    let job_subb = Job::new_async("50 */5 * * * *", move |_uuid, _lock| {
+        let db = db_subb.clone();
+        svc(async move {
+            match crate::subscriptions::service::renewal_scan(&db, None).await {
+                Ok(rep) => {
+                    if rep.charges_succeeded > 0
+                        || rep.charges_failed > 0
+                        || rep.subscriptions_canceled > 0
+                        || rep.subscriptions_paused > 0
+                    {
+                        tracing::info!(
+                            charged = rep.charges_succeeded,
+                            failed = rep.charges_failed,
+                            canceled = rep.subscriptions_canceled,
+                            paused = rep.subscriptions_paused,
+                            "subscription renewal pass"
+                        );
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "subscription renewal pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_subb).await?;
+
     sched.start().await?;
     tracing::info!("Flawless Follow-up background worker started (10 cron jobs)");
 

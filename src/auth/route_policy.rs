@@ -750,6 +750,17 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // quote" create the contact, the deal and the draft quote. Public by the same unguessable
     // slug; an internal item answers 404 here too.
     "/api/public/products/:slug/request",
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the customer's own
+    // subscription page arms. The unguessable portal token in the path is the credential and
+    // answers ONE subscription of ONE workspace; the tenant always comes from the row.
+    "/api/public/subscriptions/:token",
+    "/api/public/subscriptions/:token/cancel-offer",
+    "/api/public/subscriptions/:token/cancel",
+    "/api/public/subscriptions/:token/pause",
+    "/api/public/subscriptions/:token/resume",
+    "/api/public/subscriptions/:token/change-plan",
+    "/api/public/subscriptions/:token/update-card",
+    "/api/public/subscriptions/:token/monthly-reminders",
     "/api/public/invoices/:code",
     "/api/public/invoices/:code/pay",
     // The one-click upsell's two buttons on the PAID invoice page (kanban t_2cfbb71f, Card 6C):
@@ -1113,6 +1124,24 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the invoice book and the shareable
     // checkout links over an issued key or a session. A read_only key reads the lists and one
     // invoice/link; every write is refused it by the one role gate.
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the subscription book, the
+    // reminder approval, the retention switches, the report and the customer-page invoices — over
+    // an issued workspace key or a session. Read-only keys read; every write is refused them.
+    "/api/v1/subscriptions",
+    "/api/v1/subscriptions/report",
+    "/api/v1/subscriptions/settings",
+    "/api/v1/subscriptions/reminders/preview",
+    "/api/v1/subscriptions/reminders/approve",
+    "/api/v1/subscriptions/retention",
+    "/api/v1/subscriptions/retention/:kind",
+    "/api/v1/subscriptions/run-due",
+    "/api/v1/subscriptions/:id",
+    "/api/v1/subscriptions/:id/cancel",
+    "/api/v1/subscriptions/:id/pause",
+    "/api/v1/subscriptions/:id/resume",
+    "/api/v1/subscriptions/:id/change-price",
+    "/api/v1/subscriptions/:id/renewal-date",
+    "/api/v1/subscriptions/:id/reminders",
     "/api/v1/invoices",
     "/api/v1/invoices/from-quote",
     "/api/v1/invoices/payment-links",
@@ -1277,6 +1306,14 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/esign/:id/download-link"),
     ("GET", "/api/v1/esign/:id/verify"),
     // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the reads a read_only key may make.
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the reads a read_only key
+    // may make; the writes on the same prefix are refused it.
+    ("GET", "/api/v1/subscriptions"),
+    ("GET", "/api/v1/subscriptions/report"),
+    ("GET", "/api/v1/subscriptions/settings"),
+    ("GET", "/api/v1/subscriptions/reminders/preview"),
+    ("GET", "/api/v1/subscriptions/retention"),
+    ("GET", "/api/v1/subscriptions/:id"),
     ("GET", "/api/v1/invoices"),
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
@@ -1870,6 +1907,19 @@ mod tests {
             prefix: "/api/v1/invoices",
             src: include_str!("../invoices/mod.rs"),
             func: "routes",
+        },
+        // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the issued-key nest and
+        // the customer's anonymous arms (its console nest and the page are left out — no allowlist
+        // names them, and a session-only surface is guarded by default).
+        Nest {
+            prefix: "/api/v1/subscriptions",
+            src: include_str!("../subscriptions/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/public/subscriptions",
+            src: include_str!("../subscriptions/mod.rs"),
+            func: "public_router",
         },
         Nest {
             prefix: "/api/public/invoices",
@@ -3249,17 +3299,24 @@ mod tests {
     /// under `/api`) and the two root-level pages `GET /shop/:slug` (the public gallery) and
     /// `GET /p/:slug` (one item's public page) (+2, outside `/api`) → 1002 / 967 (1002 = 967 + 35
     /// root-level).
+    ///
+    /// CARD 15 (kanban t_80381fca — subscriptions and renewal reminders) adds twenty-four as this
+    /// table reads it: `subscriptions::routes` (15 `.route(..)` calls, once under the issued-key
+    /// `/api/v1/subscriptions` nest — the console `/api/subscriptions` mount carries no allowlist
+    /// entry and is left out), `subscriptions::public_router` (8 under `/api/public/subscriptions`)
+    /// and the root-level customer page `GET /s/:token` (+1, outside `/api`) → 1028 / 991
+    /// (1028 = 991 + 37 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1004,
+            1028,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 968,
+            api, 991,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
@@ -3267,7 +3324,7 @@ mod tests {
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
         // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 36);
+        assert_eq!(mounted.len() - api, 37);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

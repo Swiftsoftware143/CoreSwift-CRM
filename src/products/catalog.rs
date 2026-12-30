@@ -1004,6 +1004,13 @@ pub async fn create_product(
         Some(v) => check_visibility(v)?,
         None => "private".to_string(),
     };
+    // SUBSCRIPTIONS (kanban t_80381fca, Card 15): a recurring item goes on sale only after its
+    // reminder messages and timing are approved (and, for customers, after the renewal terms are
+    // on record — Decision 4).
+    if visibility == "public" && interval != "one_off" {
+        crate::subscriptions::service::publish_reminder_gate(&state.db, tenant, None, &name)
+            .await?;
+    }
     let price_display = match b.price_display.as_deref() {
         Some(v) => check_price_display(v)?,
         None => {
@@ -1221,6 +1228,14 @@ pub async fn update_product(
         Some(v) => check_visibility(v)?,
         None => cur_visibility,
     };
+    // SUBSCRIPTIONS (kanban t_80381fca, Card 15): a recurring item goes on sale only after its
+    // reminder messages and timing are approved (and, for customers, after the renewal terms are
+    // on record — Decision 4). Checked on the effective values, so editing a public recurring item
+    // keeps requiring the approval.
+    if visibility == "public" && interval != "one_off" {
+        crate::subscriptions::service::publish_reminder_gate(&state.db, tenant, Some(id), &name)
+            .await?;
+    }
     let price_display = match b.price_display.as_deref() {
         Some(v) => check_price_display(v)?,
         None => cur_display,

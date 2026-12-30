@@ -142,6 +142,14 @@ pub async fn create_rule_inner(
         "EsignDeclined",
         "EsignNotSigned",
         "InvoiceSent",
+        // kanban t_80381fca (Card 15): the subscription triggers — started, renewing soon, renewed,
+        // payment failed, past due, canceled.
+        "SubscriptionStarted",
+        "SubscriptionRenewingSoon",
+        "SubscriptionRenewed",
+        "SubscriptionPaymentFailed",
+        "SubscriptionPastDue",
+        "SubscriptionCanceled",
         // kanban t_b921e0e6 (Card 6): the invoice triggers — paid, partly paid, and overdue after
         // the chosen number of days past the due date (trigger_config.days).
         "InvoicePaid",

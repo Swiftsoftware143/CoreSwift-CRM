@@ -67,6 +67,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         // INVOICES AND PAYMENTS (kanban t_b921e0e6, Card 6): the same handlers the console screen
         // calls. Read-only keys may read; every write is refused them by the one role gate.
         .nest("/invoices", crate::invoices::routes())
+        // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the same handlers the
+        // console screen calls. Read-only keys may read; every write is refused them by the one
+        // role gate.
+        .nest("/subscriptions", crate::subscriptions::routes())
         .nest(
             "/esign",
             crate::esign::routes().layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),

@@ -153,6 +153,7 @@ pub mod sender_identity;
 pub mod sequence_events;
 pub mod signatures;
 pub mod sql_json;
+pub mod subscriptions;
 pub mod support_widgets;
 pub mod tag_provision_handler;
 pub mod tags;
@@ -1872,6 +1873,11 @@ pub fn build_router(state: AppState) -> Router {
         // page is `/i/:code`, the checkout link `/buy/:code`, and their JSON doors are under
         // `/api/public/invoices` and `/api/public/pay-links` (PUBLIC_ROUTES).
         .nest("/api/invoices", invoices::router(state.clone()))
+        // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the console's
+        // subscription book, its reminder approval, retention switches, report and "run due now".
+        // The same handlers are the issued-key `/api/v1/subscriptions` door; the customer's own
+        // page is `/s/:token` + `/api/public/subscriptions` (PUBLIC_ROUTES).
+        .nest("/api/subscriptions", subscriptions::router(state.clone()))
         // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
         // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
         // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.
@@ -2067,6 +2073,13 @@ pub fn build_router(state: AppState) -> Router {
             "/i/:code",
             axum::routing::get(invoices::handlers::public_page),
         )
+        // THE CUSTOMER'S SUBSCRIPTION PAGE (kanban t_80381fca, Card 15): `/s/<portal token>` — see
+        // the plan, update the card, change plan, pause, resume, cancel online in one click from any
+        // reminder. The JSON arms live at `/api/public/subscriptions/:token/**` (PUBLIC_ROUTES).
+        .route(
+            "/s/:token",
+            axum::routing::get(subscriptions::handlers::public_page),
+        )
         // THE PAYMENT LINK CHECKOUT (kanban t_b921e0e6, Card 6): `/buy/<code>` — the 1/2/3 step
         // checkout page for a shareable link; JSON arms at `/api/public/pay-links/:code[/start]`.
         .route(
@@ -2156,6 +2169,18 @@ pub fn build_router(state: AppState) -> Router {
         .nest(
             "/api/public/esign",
             esign::public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
+        )
+        .nest(
+            "/api/public/subscriptions",
+            subscriptions::public_router()
                 .layer(axum::middleware::from_fn_with_state(
                     body_read_deadline,
                     body_deadline::body_read_deadline_middleware,
