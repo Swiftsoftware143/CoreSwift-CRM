@@ -1,0 +1,24 @@
+[package]
+name = "coreswift-import"
+version = "0.1.0"
+edition = "2021"
+description = "Switch-to-CoreSwift importer: upload a CRM export, map it, preview it, import it, undo it."
+
+[dependencies]
+axum = { version = "0.7", features = ["multipart"] }
+async-trait = "0.1"
+calamine = { version = "0.30", features = ["dates"] }
+chrono = { version = "0.4", features = ["serde"] }
+csv = "1"
+encoding_rs = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "multipart"] }

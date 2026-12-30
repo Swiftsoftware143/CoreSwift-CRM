@@ -46,6 +46,7 @@ pub mod calendar_sync;
 pub mod call_list;
 pub mod campaigns;
 pub mod canvas_host;
+pub mod import_host;
 pub mod checklists;
 pub mod client_portal;
 pub mod communications;
@@ -756,6 +757,10 @@ async fn main() -> anyhow::Result<()> {
     // kanban t_6b91f406: the graph is built by `build_router` (a pure function) so a deploy can
     // construct it WITHOUT serving -- `crm-swift check-routes` -- and refuse an overlapping mount
     // before the container is recreated. See the function's doc comment.
+    // THE UPLOAD IMPORTER'S STARTUP CHECK (David, 2026-12-30): does the wizard match this database,
+    // and is there an import a restart interrupted? Logged, never fatal.
+    crate::import_host::boot_checks(&state.db).await;
+
     let app = build_router(state.clone());
 
     // Start background worker for delayed actions, inactive trials, health recalculation
@@ -2413,4 +2418,32 @@ pub fn build_router(state: AppState) -> Router {
         "/automations/canvas",
         canvas.ui_router("/api/automations", "/automations/canvas"),
     )
+    // THE UPLOAD IMPORTER (David, 2026-12-30): the "Switch to CoreSwift" wizard at /import and its
+    // /api/imports/* routes. CoreSwift's own auth decides who is signed in, then import_account_mw
+    // puts the workspace and person on the request from the VERIFIED SESSION (never a body) and
+    // refuses a role that may not manage contacts.
+    .merge({
+        let import_auth = state.clone();
+        coreswift_import::router(state.db.clone())
+            .layer(axum::middleware::from_fn(
+                crate::import_host::import_account_mw,
+            ))
+            .layer(axum::middleware::from_fn(
+                move |req: axum::extract::Request, next: axum::middleware::Next| {
+                    let st = import_auth.clone();
+                    async move {
+                        match crate::auth::middleware::auth_middleware(
+                            axum::extract::State(st),
+                            req,
+                            next,
+                        )
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => axum::response::IntoResponse::into_response(e),
+                        }
+                    }
+                },
+            ))
+    })
 }

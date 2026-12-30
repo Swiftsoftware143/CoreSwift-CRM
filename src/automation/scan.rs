@@ -89,6 +89,10 @@ async fn evaluate_rule(db: &PgPool, rule: &AutomationRule) -> Result<usize, AppE
             sqlx::query_scalar(
                 r#"SELECT c.id FROM contacts c
                     WHERE c.tenant_id = $1 AND c.is_active
+                      -- AN IMPORT ON HOLD IS NOT ENROLLED (importer INSTALL.md; David 2026-12-30): a
+                      -- contact an unreleased import brought in stays invisible to the clock triggers
+                      -- until the user presses "Allow automations". Not backfilled afterwards.
+                      AND NOT import_on_hold(c.id)
                       AND (CASE WHEN c.metadata->>$2 ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
                                 THEN (c.metadata->>$2)::date END)
                           BETWEEN current_date AND current_date + make_interval(days => $3)
@@ -120,6 +124,10 @@ async fn evaluate_rule(db: &PgPool, rule: &AutomationRule) -> Result<usize, AppE
             sqlx::query_scalar(
                 r#"SELECT c.id FROM contacts c
                     WHERE c.tenant_id = $1 AND c.is_active
+                      -- AN IMPORT ON HOLD IS NOT ENROLLED (importer INSTALL.md; David 2026-12-30): a
+                      -- contact an unreleased import brought in stays invisible to the clock triggers
+                      -- until the user presses "Allow automations". Not backfilled afterwards.
+                      AND NOT import_on_hold(c.id)
                       AND COALESCE(c.last_contacted_at, c.created_at)
                           < now() - make_interval(days => $2)
                       AND NOT EXISTS (

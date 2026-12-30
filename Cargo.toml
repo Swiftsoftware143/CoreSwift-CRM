@@ -86,6 +86,8 @@ mcp-door = { git = "https://github.com/Swiftsoftware143/mcp-door", rev = "795033
 # 11 templates with AI setup, and the import path for today's rule-based automations. Vendored at
 # crates/flow-canvas and ported to this app's stack (axum 0.7 route syntax, sqlx 0.8).
 flow-canvas = { path = "crates/flow-canvas" }
+# coreswift-import — the "Switch to CoreSwift" upload wizard, ported to axum 0.7 / sqlx 0.8 (Card: importer).
+coreswift-import = { path = "crates/coreswift-import" }
 hmac = "0.12"
 hex = "0.4"
 lettre = { version = "0.11", default-features = false, features = ["tokio1-native-tls", "builder", "smtp-transport"] }
