@@ -431,6 +431,14 @@ pub async fn run_due(
     State(s): State<crate::AppState>,
     Extension(c): Extension<Claims>,
 ) -> ApiResult<Json<Value>> {
+    // Fleet rule 4.14 — NO MACHINE CREDENTIAL TOUCHES MONEY: the due pass can charge saved
+    // cards, so a durable API key (role `workspace` or `read_only`) is refused here in the
+    // fleet's one sentence; a signed-in person runs it from the console.
+    if matches!(c.role.as_str(), "workspace" | "read_only") {
+        return Err(AppError::ForbiddenReason(
+            crate::api_proxy::FINANCE_REFUSAL.to_string(),
+        ));
+    }
     let tenant = tenant_of(&c)?;
     let rep = service::run_jobs(&s.db, Some(tenant)).await?;
     Ok(Json(json!({ "ran": rep })))

@@ -576,8 +576,12 @@ pub async fn schedule_notices(db: &PgPool, sub: &SubRow) -> Result<(), AppError>
              VALUES ($1, $2, $3, $4, $5, $6, 'scheduled')
              ON CONFLICT (subscription_id, dedupe_key) DO UPDATE
                 SET scheduled_for = EXCLUDED.scheduled_for,
+                    status = CASE WHEN subscription_notices.status IN ('scheduled', 'cancelled')
+                                  THEN 'scheduled' ELSE subscription_notices.status END,
+                    reason = CASE WHEN subscription_notices.status = 'cancelled'
+                                  THEN NULL ELSE subscription_notices.reason END,
                     updated_at = NOW()
-              WHERE subscription_notices.status = 'scheduled'",
+              WHERE subscription_notices.status IN ('scheduled', 'cancelled')",
         )
         .bind(sub.tenant_id)
         .bind(sub.id)

@@ -101,6 +101,15 @@ pub fn finance_refused(path: &str) -> bool {
     if clean == "invoices" || clean.starts_with("invoices/") {
         return invoice_arm_moves_money(clean);
     }
+    // SUBSCRIPTIONS (kanban t_80381fca, Card 15): rule 4.14 holds for every subscription arm that
+    // charges a card or changes the billing state to a durable key. Reading the book, one
+    // subscription (its notices/charges/terms), the report, the settings, the reminder preview
+    // and the retention switches move no money (the same class as invoice setup), and approving
+    // an item's reminder copy is configuration. The renewal charge job (`run-due`) and the arms
+    // that move a billing date or cancel a plan stay closed to a key.
+    if clean == "subscriptions" || clean.starts_with("subscriptions/") {
+        return subscription_arm_moves_money(clean);
+    }
     if FINANCE_PREFIXES
         .iter()
         .any(|p| clean == *p || (clean.starts_with(p) && clean[p.len()..].starts_with('/')))
@@ -135,6 +144,25 @@ fn invoice_arm_moves_money(clean: &str) -> bool {
         // ...and so is sending one (it emails the pay link; nothing is charged).
         [_, "send"] => false,
         // /:id/payments, /:id/refund (and anything new that is not listed above) stay closed.
+        _ => true,
+    }
+}
+
+/// Which subscription arm a durable key may NOT call: the charge job and the arms that change a
+/// customer's billing state (cancel, pause, resume, a price change, a renewal-date move).
+fn subscription_arm_moves_money(clean: &str) -> bool {
+    let rest = clean.trim_start_matches("subscriptions").trim_matches('/');
+    let segs: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        // The book, the report, the settings, the retention switches, the reminder preview.
+        [] | ["report"] | ["settings"] | ["retention", ..] | ["reminders", "preview"] => false,
+        // Approving an item's reminder copy is configuration (like a coupon book), no money.
+        ["reminders", "approve"] => false,
+        // The due pass can charge saved cards — closed.
+        ["run-due"] => true,
+        // One subscription read.
+        [_] => false,
+        // run-due (charges cards), cancel, pause, resume, change-price, renewal-date stay closed.
         _ => true,
     }
 }
@@ -442,6 +470,13 @@ mod money_route_tests {
             // arms open — see `invoice_arm_moves_money`).
             "invoices/6a1c3f/payments",
             "invoices/6a1c3f/refund",
+            // Card 15: the renewal charge job and the billing-state arms stay closed to a key.
+            "subscriptions/run-due",
+            "subscriptions/6a1c3f/cancel",
+            "subscriptions/6a1c3f/pause",
+            "subscriptions/6a1c3f/resume",
+            "subscriptions/6a1c3f/change-price",
+            "subscriptions/6a1c3f/renewal-date",
             "affiliate/links",
             "v1/billing/checkout/session",
             // NESTED money surfaces (2026-12-11): where the customer pays and the credential the
@@ -460,6 +495,16 @@ mod money_route_tests {
             // Card 6: invoice setup (read, draft, send, checkout link) is not moving money.
             "invoices/6a1c3f",
             "invoices/6a1c3f/send",
+            // Card 15: the subscription book, its reads, the reminder copy approval and the
+            // retention switches move no money — the card's MCP tools ride a workspace key.
+            "subscriptions",
+            "subscriptions/6a1c3f",
+            "subscriptions/report",
+            "subscriptions/settings",
+            "subscriptions/reminders/preview",
+            "subscriptions/reminders/approve",
+            "subscriptions/retention",
+            "subscriptions/retention/first_30_days",
             "invoices/payment-links",
             // Card 6B: the discount code book is configuration (a code applied to an invoice moves
             // no money) — the MCP door's coupon tools ride a workspace key.

@@ -216,8 +216,8 @@ pub const OBJECT_WRITE_NAMES: [&str; 66] = [
     "coreswift_create_product_group",
     "coreswift_create_product_payment_link",
     // Subscriptions and renewal reminders (kanban t_80381fca, Card 15).
-    "coreswift_cancel_subscription",
     "coreswift_approve_subscription_reminders",
+    "coreswift_set_subscription_retention",
 ];
 
 macro_rules! add_tool {
@@ -446,7 +446,12 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     let reg = add_tool!(reg, state, list_subscriptions_spec(), list_subscriptions);
     let reg = add_tool!(reg, state, get_subscription_spec(), get_subscription);
     let reg = add_tool!(reg, state, subscription_report_spec(), subscription_report);
-    let reg = add_tool!(reg, state, cancel_subscription_spec(), cancel_subscription);
+    let reg = add_tool!(
+        reg,
+        state,
+        set_subscription_retention_spec(),
+        set_subscription_retention
+    );
     let reg = add_tool!(
         reg,
         state,
@@ -4354,37 +4359,57 @@ async fn subscription_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<
     forward_get(st, ctx, "v1/subscriptions/report").await
 }
 
-fn cancel_subscription_spec() -> ToolSpec {
+fn set_subscription_retention_spec() -> ToolSpec {
     ToolSpec::write(
-        "coreswift_cancel_subscription",
-        "WRITE. Cancel a subscription. Optional reason (one word or sentence). By default it \
-         takes effect at the end of the paid period (status Canceling; no further charge or \
-         reminder); send immediate=true to end it now. The win-back draft is saved 45 days out.",
+        "coreswift_set_subscription_retention",
+        "WRITE. Switch one keeping-them item on or off for this workspace: first_30_days, \
+         monthly_results, risk_alert, gift_6_month or gift_12_month. They start in DRAFT (off) \
+         until switched on.",
     )
     .schema(json!({
         "type": "object",
         "properties": {
-            "id": { "type": "string" },
-            "reason": { "type": "string" },
-            "immediate": { "type": "boolean" }
+            "kind": { "type": "string", "enum": ["first_30_days", "monthly_results", "risk_alert", "gift_6_month", "gift_12_month"] },
+            "enabled": { "type": "boolean" }
         },
-        "required": ["id"],
+        "required": ["kind", "enabled"],
         "additionalProperties": false
     }))
     .min_role(Role::Workspace)
 }
 
-async fn cancel_subscription(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
-    let id = id_arg(args, "id")?;
+async fn set_subscription_retention(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let kind = args
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::Invalid("kind is required".to_string()))?;
+    if ![
+        "first_30_days",
+        "monthly_results",
+        "risk_alert",
+        "gift_6_month",
+        "gift_12_month",
+    ]
+    .contains(&kind)
+    {
+        return Err(ToolError::Invalid(format!(
+            "unknown keeping-them item: {kind}"
+        )));
+    }
     let body = json!({
-        "reason": args.get("reason").cloned().unwrap_or(Value::Null),
-        "immediate": args.get("immediate").and_then(|v| v.as_bool()).unwrap_or(false),
+        "enabled": args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
     });
     forward(
         st,
         ctx,
         "POST",
-        &format!("v1/subscriptions/{id}/cancel"),
+        &format!("v1/subscriptions/retention/{kind}"),
         body,
     )
     .await
