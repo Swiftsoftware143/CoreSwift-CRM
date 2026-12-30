@@ -1,0 +1,52 @@
+//! THE DISPATCH ARM (kanban t_e5e36ed6, David 2026-12-30) — the fulfilment half of a booking.
+//!
+//! CoreSwift owns the BOOKING; dispatch owns the WORK. The directory (ZaarHub's "Best of" lane)
+//! writes a job here the moment one of its bookings is made, and reads the job's status back:
+//!
+//! * `POST /api/v1/jobs` — create one job from a booking, IDEMPOTENT per booking id
+//! * `GET  /api/v1/jobs/:id` — the job's status, proof and payout
+//! * `GET  /api/v1/jobs` — this workspace's jobs
+//! * `GET  /api/v1/contractors` — the subcontractors behind the "Best of" tab
+//! * `POST /api/v1/jobs/:id/assign | accept | en-route | start | proof | complete | payout/settle`
+//! * outbound `job.status_changed` on every move, onto the workspace's OWN signed webhooks (the
+//!   same delivery, retries and log that already carry `booking.created`) — so the directory
+//!   SUBSCRIBES and needs no inbound receiver of its own.
+//!
+//! SHIPS OFF: [`service::dispatch_enabled`] reads `tenants.settings -> dispatch -> enabled`
+//! (absent = off). While it is off every job door answers 503 with one plain sentence and the
+//! contractor list answers an empty list, so the directory can wire against honest answers before
+//! anything is switched on, and activation is a setting rather than a code change.
+//!
+//! The credential — a workspace's issued key or a console session — decides the workspace; no
+//! route here takes a workspace argument, so a key can never reach another account's jobs.
+
+pub mod handlers;
+pub mod service;
+
+use crate::AppState;
+use axum::{routing, Router};
+
+/// The issued-key / session surface, mounted under `/api/v1` (the fleet-standard prefix) inside
+/// [`crate::api_v1::router`], where ONE middleware accepts either credential.
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/jobs",
+            routing::get(handlers::list_jobs).post(handlers::create_job),
+        )
+        .route("/jobs/:id", routing::get(handlers::get_job))
+        .route("/jobs/:id/assign", routing::post(handlers::assign_job))
+        .route("/jobs/:id/accept", routing::post(handlers::accept_job))
+        .route("/jobs/:id/en-route", routing::post(handlers::en_route_job))
+        .route("/jobs/:id/start", routing::post(handlers::start_job))
+        .route("/jobs/:id/proof", routing::post(handlers::add_proof))
+        .route("/jobs/:id/complete", routing::post(handlers::complete_job))
+        .route(
+            "/jobs/:id/payout/settle",
+            routing::post(handlers::settle_payout),
+        )
+        .route(
+            "/contractors",
+            routing::get(handlers::list_contractors).post(handlers::create_contractor),
+        )
+}

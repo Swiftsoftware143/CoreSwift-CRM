@@ -78,6 +78,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the same handlers the console screen
         // calls. Read-only keys may read; every write is refused them by the one role gate.
         .nest("/bids", crate::bids::routes())
+        // THE DISPATCH ARM (kanban t_e5e36ed6): the job doors the directory writes a booking
+        // into — `/api/v1/jobs`, `/api/v1/jobs/:id`, `/api/v1/contractors` and the movement
+        // steps. Merged at the /api/v1 root because the agreed paths carry no extra segment;
+        // the one credential middleware above covers them, so the workspace is the key's.
+        .merge(crate::dispatch::routes())
         .nest(
             "/esign",
             crate::esign::routes().layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),

@@ -1156,6 +1156,20 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/bids",
     "/api/v1/bids/settings",
     "/api/v1/bids/:id",
+    // THE DISPATCH ARM (kanban t_e5e36ed6): the job doors the directory writes a booking into and
+    // every movement step behind them. A read_only key may read the job and the contractor list;
+    // every write (create, assign, the move steps, the payout door) is refused it by the one role
+    // gate. Nothing here is public: a job names a customer.
+    "/api/v1/jobs",
+    "/api/v1/jobs/:id",
+    "/api/v1/jobs/:id/assign",
+    "/api/v1/jobs/:id/accept",
+    "/api/v1/jobs/:id/en-route",
+    "/api/v1/jobs/:id/start",
+    "/api/v1/jobs/:id/proof",
+    "/api/v1/jobs/:id/complete",
+    "/api/v1/jobs/:id/payout/settle",
+    "/api/v1/contractors",
     "/api/v1/invoices",
     "/api/v1/invoices/from-quote",
     "/api/v1/invoices/payment-links",
@@ -1338,6 +1352,11 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/bids"),
     ("GET", "/api/v1/bids/settings"),
     ("GET", "/api/v1/bids/:id"),
+    // THE DISPATCH ARM (kanban t_e5e36ed6): the reads a read_only key may make; the creates and
+    // every status move on the same prefix are refused it.
+    ("GET", "/api/v1/jobs"),
+    ("GET", "/api/v1/jobs/:id"),
+    ("GET", "/api/v1/contractors"),
     ("GET", "/api/v1/invoices"),
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
@@ -1954,6 +1973,14 @@ mod tests {
         Nest {
             prefix: "/api/v1/bids",
             src: include_str!("../bids/mod.rs"),
+            func: "routes",
+        },
+        // THE DISPATCH ARM (kanban t_e5e36ed6): merged into the `/api/v1` guarded router, so its
+        // ten paths share that prefix and the one key-or-session middleware. No anonymous arm — a
+        // job names a customer — and no console nest yet, so nothing else is counted here.
+        Nest {
+            prefix: "/api/v1",
+            src: include_str!("../dispatch/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -3561,11 +3588,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1143,
+            1153,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1104,
+            api, 1114,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

@@ -65,6 +65,9 @@ pub mod data_mapping;
 pub mod dav;
 mod db;
 pub mod deals;
+/// THE DISPATCH ARM (kanban t_e5e36ed6): the fulfilment half of a booking — jobs, contractors,
+/// the forward-only status machine and the outbound `job.status_changed`.
+pub mod dispatch;
 mod docs_serve;
 pub mod domain_redirects;
 pub mod email;
