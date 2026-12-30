@@ -746,6 +746,68 @@ pub async fn fire_tag_added(db: &PgPool, tenant: Uuid, contact_id: Uuid, tag_id:
     .await;
 }
 
+/// A booking happened: the canvas' `booking` start block (Card 22, INSTALL.md step 5). Read from the
+/// order's own rows so the ids are the real ones; an order with no contact (a walk-in slot) fires
+/// nothing, because the canvas starts per CONTACT and there is nobody to start it for.
+pub async fn fire_booking(db: &PgPool, order_id: Uuid, event: flow_canvas::nodes::BookingEvent) {
+    let row: Option<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "SELECT tenant_id, contact_id, calendar_id FROM booking_orders WHERE id = $1",
+    )
+    .bind(order_id)
+    .fetch_optional(db)
+    .await
+    .unwrap_or(None);
+    let Some((tenant, Some(contact_id), Some(calendar_id))) = row else {
+        return;
+    };
+    let first: Option<(Option<Uuid>, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "SELECT id, starts_at FROM booking_bookings WHERE order_id = $1 ORDER BY starts_at NULLS LAST LIMIT 1",
+    )
+    .bind(order_id)
+    .fetch_optional(db)
+    .await
+    .unwrap_or(None);
+    let (booking_id, starts_at) = match first {
+        Some((id, at)) => (id.map(|i| i.to_string()), at),
+        None => (None, None),
+    };
+    fire(
+        tenant,
+        flow_canvas::TriggerEvent::Booking {
+            contact_id: contact_id.to_string(),
+            calendar_id: calendar_id.to_string(),
+            event,
+            booking_id,
+            starts_at,
+        },
+    )
+    .await;
+}
+
+/// A deal moved stage: the canvas' `deal_stage_changed` start block (Card 22, INSTALL.md step 5).
+/// Both stage ids are the real ones — the one it was in and the one it now sits in. A deal with no
+/// contact fires nothing: the canvas starts per contact, and there is nobody to start it for.
+pub async fn fire_deal_stage(
+    tenant: Uuid,
+    contact_id: Uuid,
+    deal_id: Uuid,
+    pipeline_id: Uuid,
+    from_stage: Option<Uuid>,
+    to_stage: Uuid,
+) {
+    fire(
+        tenant,
+        flow_canvas::TriggerEvent::DealStageChanged {
+            contact_id: contact_id.to_string(),
+            deal_id: deal_id.to_string(),
+            pipeline_id: pipeline_id.to_string(),
+            from_stage: from_stage.map(|s| s.to_string()),
+            to_stage: to_stage.to_string(),
+        },
+    )
+    .await;
+}
+
 /// Put the caller in the request as the canvas wants them: the workspace and the person, taken from
 /// the session the app's own auth middleware already verified — never from a request body.
 pub async fn canvas_user_mw(

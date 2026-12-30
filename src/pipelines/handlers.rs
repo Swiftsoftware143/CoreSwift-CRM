@@ -440,6 +440,19 @@ pub async fn move_opportunity(
     sqlx::query(
         "UPDATE opportunities SET stage_id = $1, is_won = $2, is_lost = $3, probability = $4, updated_at = NOW() WHERE id = $5"
     ).bind(stage_id).bind(stage.is_won).bind(stage.is_lost).bind(stage.probability).bind(opportunity_id).execute(&state.db).await?;
+    // THE CANVAS HEARS THE STAGE MOVE (Card 22, INSTALL.md step 5): from the stage it was in to the
+    // one it now sits in. A deal with no contact fires nothing — the canvas starts per contact.
+    if let Some(cid) = opp.contact_id {
+        crate::canvas_host::fire_deal_stage(
+            tenant_id,
+            cid,
+            opportunity_id,
+            pipeline_id,
+            Some(prev_stage),
+            stage_id,
+        )
+        .await;
+    }
     // Feed the ledger (kanban C8) when the move closed the deal as WON. Idempotent, and a deal with no
     // contact or no value records nothing rather than inventing an owner.
     if stage.is_won {

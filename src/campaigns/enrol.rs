@@ -604,6 +604,8 @@ pub async fn on_booking_no_show(db: &PgPool, order_id: Uuid) -> Result<usize, sq
 /// Call-site shape for the confirmation hook: a booking must never be refused because a sequence
 /// could not be started, but a failure is logged instead of looking like "nobody was due a chase".
 pub async fn fire_booking_confirmed(db: &PgPool, order_id: Uuid) {
+    // The canvas hears the booking too (Card 22, INSTALL.md step 5) — same order, one place.
+    crate::canvas_host::fire_booking(db, order_id, flow_canvas::nodes::BookingEvent::Booked).await;
     match on_booking_confirmed(db, order_id).await {
         Ok((0, 0)) => {}
         Ok((stopped, enrolled)) => tracing::info!(
@@ -622,6 +624,7 @@ pub async fn fire_booking_confirmed(db: &PgPool, order_id: Uuid) {
 
 /// Call-site shape for the no-show hook.
 pub async fn fire_booking_no_show(db: &PgPool, order_id: Uuid) {
+    crate::canvas_host::fire_booking(db, order_id, flow_canvas::nodes::BookingEvent::NoShow).await;
     match on_booking_no_show(db, order_id).await {
         Ok(0) => {}
         Ok(n) => tracing::info!(order = %order_id, enrolments = n, "booking no-show enrolment"),

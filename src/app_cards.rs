@@ -40,7 +40,7 @@ const SISTERS: [Sister; 4] = [
     },
     Sister {
         slug: "swift-agent-hub",
-        name: "Agent Hub",
+        name: "SwiftAgentHub",
         line: "AI agents that answer, qualify and follow up on every lead for you.",
         signup_url: "https://agents.mcontrol.fyi",
     },
