@@ -83,6 +83,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         // steps. Merged at the /api/v1 root because the agreed paths carry no extra segment;
         // the one credential middleware above covers them, so the workspace is the key's.
         .merge(crate::dispatch::routes())
+        // THE DISPATCH SWITCH: whether dispatch is on for this account and the acceptance
+        // deadline. On `/dispatch/settings` so an agent cannot mistake it for account settings.
+        .nest("/dispatch", crate::dispatch::settings_router())
         .nest(
             "/esign",
             crate::esign::routes().layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),

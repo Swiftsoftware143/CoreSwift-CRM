@@ -54,6 +54,79 @@ pub async fn dispatch_enabled(db: &PgPool, tenant_id: Uuid) -> bool {
         .unwrap_or(false)
 }
 
+/// The per-account dispatch settings, read from `tenants.settings -> dispatch`.
+///
+/// `enabled` is ABSENT until the owner switches it on (absent = off, for every account including a
+/// brand-new one). `accept_minutes` is how long a subcontractor has to accept a job before the
+/// board paints it red — a setting, never a constant in the code.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct DispatchSettings {
+    pub enabled: bool,
+    pub accept_minutes: i64,
+}
+
+impl Default for DispatchSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            accept_minutes: 60,
+        }
+    }
+}
+
+/// Never below 5 minutes: a deadline shorter than that would paint every job red before anybody
+/// could have seen the text message.
+pub const MIN_ACCEPT_MINUTES: i64 = 5;
+/// A day is long enough to be meaningless as an acceptance deadline.
+pub const MAX_ACCEPT_MINUTES: i64 = 1440;
+
+pub async fn read_settings(db: &PgPool, tenant_id: Uuid) -> DispatchSettings {
+    let raw: Option<Value> = sqlx::query_scalar("SELECT settings FROM tenants WHERE id = $1")
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    let mut out = DispatchSettings::default();
+    if let Some(d) = raw.as_ref().and_then(|s| s.get("dispatch")) {
+        if let Some(e) = d.get("enabled").and_then(|v| v.as_bool()) {
+            out.enabled = e;
+        }
+        if let Some(m) = d.get("accept_minutes").and_then(|v| v.as_i64()) {
+            out.accept_minutes = m.clamp(MIN_ACCEPT_MINUTES, MAX_ACCEPT_MINUTES);
+        }
+    }
+    out
+}
+
+/// Write both settings back onto the account in ONE jsonb merge, so a save can never leave the
+/// account with `enabled` from one save and `accept_minutes` from another.
+pub async fn write_settings(
+    db: &PgPool,
+    tenant_id: Uuid,
+    s: &DispatchSettings,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE tenants
+            SET settings = jsonb_set(
+                    COALESCE(settings, '{}'::jsonb),
+                    '{dispatch}',
+                    jsonb_build_object('enabled', $2::boolean, 'accept_minutes', $3::bigint),
+                    true),
+                updated_at = now()
+          WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .bind(s.enabled)
+    .bind(
+        s.accept_minutes
+            .clamp(MIN_ACCEPT_MINUTES, MAX_ACCEPT_MINUTES),
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Refuse the caller with the plain sentence while dispatch is off.
 pub async fn require_enabled(db: &PgPool, tenant_id: Uuid) -> Result<(), AppError> {
     if dispatch_enabled(db, tenant_id).await {
@@ -84,7 +157,7 @@ pub async fn load_job(
 ) -> Result<Option<Value>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT id, booking_id, customer, niche, scheduled_at, location, status,
-                  subcontractor_id, paid, created_at, updated_at
+                  subcontractor_id, paid, accept_by, created_at, updated_at
              FROM dispatch_jobs
             WHERE id = $1 AND tenant_id = $2"#,
     )
@@ -143,10 +216,19 @@ pub async fn load_job(
         "status": row.get::<String, _>("status"),
         "subcontractor_id": row.get::<Option<Uuid>, _>("subcontractor_id"),
         "paid": row.get::<bool, _>("paid"),
+        "accept_by": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("accept_by"),
         "proof": { "photos": photos, "gps": gps },
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
         "updated_at": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
     });
+
+    // RED on the owner's board: sent to a subcontractor and still not accepted when the deadline
+    // passed. Computed here so every door (board, job read, the directory) agrees on the answer.
+    let overdue = row.get::<String, _>("status") == "assigned"
+        && row
+            .get::<Option<chrono::DateTime<chrono::Utc>>, _>("accept_by")
+            .is_some_and(|t| t < chrono::Utc::now());
+    out["acceptance_overdue"] = json!(overdue);
 
     if let Some(p) = payout {
         out["payout"] = json!({
@@ -198,11 +280,23 @@ pub async fn move_job(
         )));
     }
 
+    // Sending the job to a subcontractor STARTS THE ACCEPTANCE CLOCK (gate 1): the deadline is the
+    // account's own `accept_minutes`, written on the row so the board can paint it red without
+    // recomputing anything.
+    let accept_minutes = if to == "assigned" {
+        read_settings(db, tenant_id).await.accept_minutes
+    } else {
+        0
+    };
+
     sqlx::query(
         "UPDATE dispatch_jobs
             SET status = $3,
                 subcontractor_id = COALESCE($4, subcontractor_id),
                 paid = CASE WHEN $3 = 'paid' THEN true ELSE paid END,
+                accept_by = CASE WHEN $3 = 'assigned'
+                                 THEN now() + make_interval(mins => $5::int)
+                                 ELSE accept_by END,
                 updated_at = now()
           WHERE id = $1 AND tenant_id = $2",
     )
@@ -210,6 +304,7 @@ pub async fn move_job(
     .bind(tenant_id)
     .bind(to)
     .bind(subcontractor)
+    .bind(accept_minutes as i32)
     .execute(&mut *tx)
     .await?;
 

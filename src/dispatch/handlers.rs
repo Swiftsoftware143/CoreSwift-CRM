@@ -544,6 +544,57 @@ pub async fn settle_payout(
 }
 
 // -------------------------------------------------------------------------------------------------
+// THE SWITCH — the owner's own setting, on a screen and over a key
+// -------------------------------------------------------------------------------------------------
+
+/// `GET /api/v1/dispatch/settings` (and `/api/dispatch/settings`) — whether dispatch is on for this
+/// account and how long a subcontractor has to accept.
+pub async fn get_settings(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let settings = service::read_settings(&s.db, tenant).await;
+    Ok(Json(json!({
+        "settings": settings,
+        "defaults": service::DispatchSettings::default(),
+        "bounds": { "min_accept_minutes": service::MIN_ACCEPT_MINUTES, "max_accept_minutes": service::MAX_ACCEPT_MINUTES },
+    })))
+}
+
+/// `PUT /api/v1/dispatch/settings` — THE TOGGLE. Switching dispatch on is this call, not a deploy:
+/// the moment it is on, the job doors answer 200 for this account instead of the 503 sentence.
+#[derive(Debug, Deserialize)]
+pub struct SettingsBody {
+    pub enabled: Option<bool>,
+    pub accept_minutes: Option<i64>,
+}
+
+pub async fn put_settings(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Json(body): Json<SettingsBody>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let mut next = service::read_settings(&s.db, tenant).await;
+    if let Some(e) = body.enabled {
+        next.enabled = e;
+    }
+    if let Some(m) = body.accept_minutes {
+        if !(service::MIN_ACCEPT_MINUTES..=service::MAX_ACCEPT_MINUTES).contains(&m) {
+            return Err(AppError::Validation(format!(
+                "accept_minutes must be between {} and {}.",
+                service::MIN_ACCEPT_MINUTES,
+                service::MAX_ACCEPT_MINUTES
+            )));
+        }
+        next.accept_minutes = m;
+    }
+    service::write_settings(&s.db, tenant, &next).await?;
+    Ok(Json(json!({ "settings": next })))
+}
+
+// -------------------------------------------------------------------------------------------------
 // CONTRACTORS
 // -------------------------------------------------------------------------------------------------
 

@@ -857,6 +857,9 @@ const MENU = [
     // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book sorted by the next
     // deadline, its reminder days and the owner's own tasks.
     { id:'bids', icon:'🏛', label:'Government Bids' },
+    // THE DISPATCH ARM (kanban t_e5e36ed6): the switch, the subcontractors and the colour-coded
+    // job board — the screen for the /api/v1/jobs doors.
+    { id:'dispatch', icon:'🚚', label:'Dispatch' },
   ]},
 ];
 

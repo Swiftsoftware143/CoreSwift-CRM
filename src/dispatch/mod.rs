@@ -24,7 +24,7 @@ pub mod handlers;
 pub mod service;
 
 use crate::AppState;
-use axum::{routing, Router};
+use axum::{middleware, routing, Router};
 
 /// The issued-key / session surface, mounted under `/api/v1` (the fleet-standard prefix) inside
 /// [`crate::api_v1::router`], where ONE middleware accepts either credential.
@@ -49,4 +49,26 @@ pub fn routes() -> Router<AppState> {
             "/contractors",
             routing::get(handlers::list_contractors).post(handlers::create_contractor),
         )
+}
+
+/// The per-account SWITCH (kanban t_e5e36ed6): whether dispatch is on for this account and how long
+/// a subcontractor has to accept a job. It sits on its own `/dispatch/settings` path under the
+/// issued-key surface so an agent reading it cannot mistake it for account-wide settings, and on
+/// `/api/dispatch/settings` for the console — one handler, two doors.
+pub fn settings_router() -> Router<AppState> {
+    Router::new().route(
+        "/settings",
+        routing::get(handlers::get_settings).put(handlers::put_settings),
+    )
+}
+
+/// The console mount (`/api/dispatch`): a signed-in session only — the same handlers the issued-key
+/// surface calls, so the screen can never do something the API cannot (or the reverse).
+pub fn router(state: AppState) -> Router<AppState> {
+    routes()
+        .merge(settings_router())
+        .layer(middleware::from_fn_with_state(
+            state,
+            crate::auth::middleware::auth_middleware,
+        ))
 }

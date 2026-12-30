@@ -1192,6 +1192,10 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/jobs/:id/complete",
     "/api/v1/jobs/:id/payout/settle",
     "/api/v1/contractors",
+    // THE DISPATCH SWITCH (kanban t_e5e36ed6): whether dispatch is on for this account and how long
+    // a subcontractor has to accept a job — read over a key, written over a key by a key that is
+    // allowed to write (a read_only key reads it and is refused the PUT by the one role gate).
+    "/api/v1/dispatch/settings",
     "/api/v1/invoices",
     "/api/v1/invoices/from-quote",
     "/api/v1/invoices/payment-links",
@@ -1389,6 +1393,7 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/:id"),
     ("GET", "/api/v1/contractors"),
+    ("GET", "/api/v1/dispatch/settings"),
     ("GET", "/api/v1/invoices"),
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
@@ -2021,6 +2026,18 @@ mod tests {
             prefix: "/api/v1",
             src: include_str!("../dispatch/mod.rs"),
             func: "routes",
+        },
+        // The dispatch switch: its own `/dispatch/settings` nest under the issued-key surface.
+        Nest {
+            prefix: "/api/v1/dispatch",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "settings_router",
+        },
+        // The console mount of the same handlers — the owner's dispatch board and its switch.
+        Nest {
+            prefix: "/api/dispatch",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "router",
         },
         Nest {
             prefix: "/api/public/subscriptions",
@@ -3637,11 +3654,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1187,
+            1209,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1148,
+            api, 1170,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus
