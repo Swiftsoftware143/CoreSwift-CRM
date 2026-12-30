@@ -34,7 +34,7 @@ async function lsLoadNewsletter() {
     box.innerHTML = '<h3 style="margin:0 0 8px;font-size:15px">Newsletter subscribers</h3>' +
       '<p style="margin:0 0 8px;color:var(--text-secondary);font-size:13px">Each city list has its own public subscribe page. Counts below are the live members of the list it feeds.</p>' +
       dataTable(['Publication', 'City', 'Subscribers', 'Public subscribe page'], rows,
-        'No newsletter lists are mapped for this workspace.');
+        'No newsletter lists are mapped for this account.');
   } catch (e) { /* the lists table carries the error */ box.innerHTML = ''; }
 }
 async function loadListsTab() {
@@ -46,10 +46,10 @@ async function loadListsTab() {
     const rows = lists.map(function (l) {
       const dyn = l.list_type === 'dynamic';
       // THE LIST'S OWN SENDER (kanban t_198daf74): what a broadcast to this list sends as when the
-      // request names nothing. Blank = the workspace identity.
+      // request names nothing. Blank = the account identity.
       const sender = l.from_address || l.from_name
         ? ((l.from_name ? fh(l.from_name) + ' ' : '') + (l.from_address ? '&lt;' + fh(l.from_address) + '&gt;' : '')).trim()
-        : '<span class="badge badge-muted">Workspace sender</span>';
+        : '<span class="badge badge-muted">Account sender</span>';
       return [
         fh(l.name),
         l.member_count !== null && l.member_count !== undefined ? l.member_count : '—',
@@ -251,14 +251,14 @@ async function lsEvaluateNow() {
   } catch (e) { toast('Evaluate failed: ' + e.message, 'error'); }
 }
 
-// The list's own sender default (kanban t_198daf74). Empty both = the workspace identity; the
-// address must sit on a domain this workspace has verified, and the server says so in the toast.
+// The list's own sender default (kanban t_198daf74). Empty both = the account identity; the
+// address must sit on a domain this account has verified, and the server says so in the toast.
 async function lsSender(listId) {
   let l = {};
   try { l = await API.get('/lists/' + listId); } catch (e) { l = {}; }
   showModal('Sender for this list',
     '<p class="config-desc" style="margin:0 0 10px">What a broadcast to this list sends as when the ' +
-      'broadcast screen leaves the sender empty. Leave both blank to use the workspace identity.</p>' +
+      'broadcast screen leaves the sender empty. Leave both blank to use the account identity.</p>' +
     '<div class="form-group"><label>From name</label>' +
       '<input type="text" id="lsFromName" placeholder="David Giraudy, Publisher, Boca Luxe Ledger" value="' +
       escapeHtml(l.from_name || '') + '"></div>' +
@@ -274,7 +274,7 @@ async function lsSaveSender(listId) {
   try {
     await API.patch('/lists/' + listId, { from_address: addr, from_name: name });
     closeModal();
-    toast((addr || name) ? 'List sender saved' : 'This list uses the workspace sender', 'success');
+    toast((addr || name) ? 'List sender saved' : 'This list uses the account sender', 'success');
     loadListsTab();
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }
@@ -442,12 +442,12 @@ function lsPaintWelcome() {
   var smsNote = '<div style="font-size:12px;color:var(--text-secondary);margin:6px 0">' +
     (sms.connected
       ? 'Texts go through the fleet SMS gateway (MissedCall Respondr). Only a contact with a recorded opt-in is texted; STOP is honoured by the gateway.'
-      : 'SMS gateway not connected for this workspace: ' + fh(sms.reason || 'unknown reason') + '. A text will not leave until it is connected.') +
+      : 'SMS gateway not connected for this account: ' + fh(sms.reason || 'unknown reason') + '. A text will not leave until it is connected.') +
     '<br>$' + price.toFixed(2) + ' per text · this month ' + (w.sms_sent_this_month || 0) + ' sent · monthly ceiling $' + cap.toFixed(2) +
     ' · quiet hours ' + (w.quiet_hours ? w.quiet_hours.start : 9) + ':00–' + (w.quiet_hours ? w.quiet_hours.end : 20) + ':00 in the contact\'s timezone (a text outside it waits for the morning).' +
     '</div>';
   body.innerHTML =
-    '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 8px">A welcome goes out after someone joins this list — once per person per channel in this workspace, so a person already welcomed by email on another list is not welcome-mailed again here. Editing here never changes another list.</p>' +
+    '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 8px">A welcome goes out after someone joins this list — once per person per channel in this account, so a person already welcomed by email on another list is not welcome-mailed again here. Editing here never changes another list.</p>' +
     lsChannelPanel('email', 'Welcome email', 'email', w.email, '') +
     lsChannelPanel('sms', 'Welcome text', 'sms', w.sms, smsNote);
 }

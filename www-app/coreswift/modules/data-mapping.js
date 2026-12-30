@@ -69,7 +69,7 @@ async function dmInit() {
       DM.dirty = false;
       // A SOURCE IS ONLY A SOURCE IF THIS ACCOUNT CAN READ IT (measured 2026-11-18). The
       // destinations list is the fleet's APP CATALOGUE, not this account's connections: a Free
-      // workspace with nothing connected used to land here with `funnelswift` pre-selected, fire
+      // account with nothing connected used to land here with `funnelswift` pre-selected, fire
       // /data-mapping/schema?app=funnelswift, and paint the backend's 400 as a red "Fields
       // unavailable" card — a dead end whose next step (connect the app) was never named. Ask each
       // catalogue entry for its fields and keep the first one that ANSWERS; when none does, the
@@ -168,7 +168,7 @@ async function dmFindUsableSource() {
 }
 
 /**
- * Is this app connected to the CALLER's workspace? `GET /native/apps/<slug>/status` is the
+ * Is this app connected to the CALLER's account? `GET /native/apps/<slug>/status` is the
  * connector's own answer (`connected: true|false`), so asking it costs one small read and keeps
  * `/data-mapping/schema` (which refuses with a 400 for an unconnected app) off the wire entirely.
  * A status route that cannot answer is treated as "try the schema", never as "not connected".

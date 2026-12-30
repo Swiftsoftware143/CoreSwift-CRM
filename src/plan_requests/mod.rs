@@ -438,10 +438,10 @@ pub async fn create_plan_request(
     .await?;
     let workspace_line = match workspace {
         Some((name, slug)) if !name.is_empty() && !slug.is_empty() => {
-            format!("Workspace: {name} ({slug})")
+            format!("Account: {name} ({slug})")
         }
-        Some((name, _)) if !name.is_empty() => format!("Workspace: {name}"),
-        _ => "Workspace: (this workspace)".to_string(),
+        Some((name, _)) if !name.is_empty() => format!("Account: {name}"),
+        _ => "Account: (this account)".to_string(),
     };
 
     let note = body
@@ -563,7 +563,7 @@ pub async fn create_plan_request(
     .execute(&s.db)
     .await?;
     tracing::info!(plan = %plan_slug, tenant = %tenant_id, cycle = %requested_cycle,
-        "plan request already open for this workspace — interval refreshed, not filed twice");
+        "plan request already open for this account — interval refreshed, not filed twice");
     Ok((
         axum::http::StatusCode::OK,
         Json(json!({
@@ -627,7 +627,7 @@ pub async fn withdraw_plan_request(
     .await?;
     let Some((status,)) = row else {
         return Err(AppError::NotFound(
-            "That request is not in this workspace's list.".into(),
+            "That request is not in this account's list.".into(),
         ));
     };
     if status != "open" {

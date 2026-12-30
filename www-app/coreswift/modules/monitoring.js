@@ -95,7 +95,7 @@ async function loadMonitoringTab() {
           return [fh(t.name), fh(t.metric), fh(t.operator), t.value, fh(t.risk_level),
             '<button class="btn btn-ghost btn-xs" onclick="monDeleteThreshold(\'' + t.id + '\')">Delete</button>'];
         }), 'No thresholds configured.'), '');
-    // The account-health card. The workspace's profiles come from the app itself now (t_d075e1d8):
+    // The account-health card. The account's profiles come from the app itself now (t_d075e1d8):
     // the screen used to ask the operator to paste a profile id copied from the database, which is not
     // something a customer can do. With no profiles the card says so in plain words instead of
     // offering controls that can only fail.
@@ -121,8 +121,8 @@ async function loadMonitoringTab() {
       'A milestone is added to the profile\'s activity and lifts its health score.</p>' +
       '<div id="monProfileOut" style="margin-top:12px"></div>')
       :
-      ('<p style="color:var(--text-secondary);margin:0">No business profiles in this workspace yet. ' +
-       'A profile shows up here as soon as one is created for this workspace.</p>'), '');
+      ('<p style="color:var(--text-secondary);margin:0">No business profiles in this account yet. ' +
+       'A profile shows up here as soon as one is created for this account.</p>'), '');
     el.innerHTML = h;
   } catch (e) { famErr(el, 'Monitoring', e); }
 }

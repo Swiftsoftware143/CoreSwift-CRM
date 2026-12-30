@@ -3051,7 +3051,7 @@ fn create_invoice_spec() -> ToolSpec {
             "deal_id": { "type": "string" },
             "currency": { "type": "string" },
             "discount_cents": { "type": "integer", "minimum": 0 },
-            "coupon_code": { "type": "string", "description": "A discount code from this workspace." },
+            "coupon_code": { "type": "string", "description": "A discount code from this account." },
             "tax_rate_percent": { "type": "number", "minimum": 0 },
             "deposit_cents": { "type": "integer", "minimum": 0 },
             "deposit_percent": { "type": "number", "minimum": 0, "maximum": 100 },
@@ -4749,7 +4749,7 @@ fn create_bid_spec() -> ToolSpec {
             "deadline_tz": { "type": "string", "description": "IANA zone, e.g. America/New_York (default)." },
             "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
             "notes": { "type": "string" },
-            "contact_id": { "type": "string", "description": "The agency contact (a contact id in this workspace). Never messaged automatically." }
+            "contact_id": { "type": "string", "description": "The agency contact (a contact id in this account). Never messaged automatically." }
         },
         "required": ["title"],
         "additionalProperties": false
@@ -4785,7 +4785,7 @@ fn update_bid_spec() -> ToolSpec {
             "deadline_tz": { "type": "string" },
             "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
             "notes": { "type": "string" },
-            "contact_id": { "type": "string", "description": "A contact id in this workspace; empty string clears it." }
+            "contact_id": { "type": "string", "description": "A contact id in this account; empty string clears it." }
         },
         "required": ["id"],
         "additionalProperties": false

@@ -12,7 +12,7 @@
  * tag that lands only on a completion signal (or after N survey clicks); and bot filtering.
  *
  * KANBAN t_8a0575be (2026-12-28): the catalogue is now PER TENANT (rename a type, change its
- * default tag, switch it off, or add your own — one workspace never changes another's). The tag
+ * default tag, switch it off, or add your own — one account never changes another's). The tag
  * field is a type-ahead: type to filter the account's tags, tick several, or create one on the
  * spot when nothing matches; a preference link takes a Topic instead and tags interest-<topic>.
  *
@@ -259,7 +259,7 @@ function tlSetCategory(slug) {
   }
   const topicRow = document.getElementById('tlTopicRow');
   if (topicRow) topicRow.style.display = (slug === 'preference') ? '' : 'none';
-  // The type's default click tag pre-ticks itself — created on this workspace when missing —
+  // The type's default click tag pre-ticks itself — created on this account when missing —
   // except preference/custom, which name none (a preference link tags interest-<topic> instead).
   if (cat.click_tag_name && slug !== 'preference' && slug !== 'custom') {
     const key = tlKeyOf(cat.click_tag_name);
@@ -509,9 +509,9 @@ function tlDeleteLink(id) {
 }
 
 
-// Link types (kanban t_8a0575be): THIS workspace's own copy of the catalogue. Every row is
+// Link types (kanban t_8a0575be): THIS account's own copy of the catalogue. Every row is
 // editable — rename it, change its default click or completion tag, set the completion
-// threshold, or switch it off — and one workspace's edits never touch another's. The launch
+// threshold, or switch it off — and one account's edits never touch another's. The launch
 // eight are always in the picker; the rest switch on here and then appear in the link-type
 // dropdown with their own default click tag.
 async function tlRenderTypes() {
@@ -543,8 +543,8 @@ async function tlRenderTypes() {
     ];
   });
   el.innerHTML = card('Link types (' + on.length + ' in the picker of ' + cats.length + ')',
-    '<p style="color:var(--text-secondary);margin:0 0 10px">Every type here is this workspace’s own copy — rename it, ' +
-    'change its default click or completion tag, set the completion threshold, or switch it off, and no other workspace is ' +
+    '<p style="color:var(--text-secondary);margin:0 0 10px">Every type here is this account’s own copy — rename it, ' +
+    'change its default click or completion tag, set the completion threshold, or switch it off, and no other account is ' +
     'affected. The link-type dropdown starts with Survey, Offer, Booking, Content, Download, Outgoing, Preference choice and ' +
     'Custom. Switch on any other type and it joins the dropdown with its own default tag — for example Quiz tags people ' +
     '“Clicked Quiz”. Switching a type off hides it from the dropdown; links already using it keep working.</p>' +

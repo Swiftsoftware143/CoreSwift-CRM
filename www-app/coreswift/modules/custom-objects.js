@@ -6,7 +6,7 @@
 
 
 // ═══ CUSTOM OBJECTS (console screen for /api/objects/**) ═══════════════════════════════════════
-// The no-code backend shipped with NO screen on either console: a workspace could define objects,
+// The no-code backend shipped with NO screen on either console: an account could define objects,
 // fields and records only by hand with a token or through an agent's MCP tool. This is that screen —
 // list, create, add a field, browse and edit records, and the two addresses an outside app needs.
 const CO = { objects: [], slug: null, schema: null, records: [], total: 0, busy: false };

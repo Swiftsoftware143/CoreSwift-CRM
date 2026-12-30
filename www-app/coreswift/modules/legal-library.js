@@ -6,7 +6,7 @@
  *   - every campaign / lead-capture form INHERITS the account default — no copy-paste;
  *   - a per-item override is possible and the item keeps the account default until it overrides
  *     one document (return to default clears it).
- * Every action calls the same /api/legal-library route the workspace API key and MCP tools reach.
+ * Every action calls the same /api/legal-library route the account API key and MCP tools reach.
  */
 const LEGAL_LIB = { documents: [], is_portfolio: false, items: [] };
 

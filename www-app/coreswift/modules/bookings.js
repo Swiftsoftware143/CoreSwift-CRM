@@ -128,8 +128,8 @@ document.addEventListener('click', function (ev) {
  * BOOKING ENGINE console page
  * ------------------------------------------------------------------------------------------
  * One engine, three calendar types. The type is chosen at creation, in plain words, because not
- * every workspace sells newsletter slots. Everything below talks to /api/booking (operator) and
- * shows the /api/public/booking/<slug> link the workspace can hand to customers.
+ * every account sells newsletter slots. Everything below talks to /api/booking (operator) and
+ * shows the /api/public/booking/<slug> link the account can hand to customers.
  * ========================================================================================== */
 
 window.BK = { list: [], current: null, detail: null, type: 'appointment' };
@@ -262,7 +262,7 @@ async function bkOpenOrder(id) {
     '<button class="btn btn-ghost" onclick="bkAttendance(\'' + escapeHtml(String(o.id || '')) + '\',\'no_show\')">Mark no-show</button>');
 }
 
-// MARK JOB DONE on a booking (kanban t_7b2f3629): starts the workspace's JobDone automation (review
+// MARK JOB DONE on a booking (kanban t_7b2f3629): starts the account's JobDone automation (review
 // request, its reminder, then the referral request). Pressing it twice changes nothing.
 async function bkMarkJobDone(orderId) {
   if (!orderId) return;

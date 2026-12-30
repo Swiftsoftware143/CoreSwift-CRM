@@ -265,7 +265,7 @@ fn id_arg(args: &Value, name: &str) -> Result<String, ToolError> {
         .ok_or_else(|| ToolError::Invalid(format!("{name} is required")))?;
     uuid::Uuid::parse_str(raw).map_err(|_| {
         ToolError::Invalid(format!(
-            "{name} must be the uuid this workspace's list returns"
+            "{name} must be the uuid this account's list returns"
         ))
     })?;
     Ok(raw.to_string())
@@ -422,7 +422,7 @@ fn list_tracked_links_spec() -> ToolSpec {
 fn create_tracked_link_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_tracked_link",
-        "WRITE. Create (or re-save) a tracked link. `category` is the link type from this workspace's own catalogue (survey | offer | booking | content | download | outgoing | preference | custom, plus any custom type the workspace added — see coreswift_list_link_catalog) and pre-fills its default click tag when no tags are named. `tag_ids` names existing tags; `tag_names` finds-or-creates each tag by name and merges it with `tag_ids` (deduped by tag id — no second near-duplicate spelling is minted). For a `preference` link, `topic` becomes the `interest-<topic>` tag instead of typing the prefix. Naming ANY of `tag_ids`/`tag_names`/`topic` skips the category's default click tag. `automation_rule_id` optionally starts an automation on a real click (entered once per contact). `completion_tag_id` / `completion_after_clicks` are the clicked-vs-completed rule. Bot/scanner clicks never tag or start automations. The same destination updates the same row; unsubscribe links are never tracked.",
+        "WRITE. Create (or re-save) a tracked link. `category` is the link type from this account's own catalogue (survey | offer | booking | content | download | outgoing | preference | custom, plus any custom type the account added — see coreswift_list_link_catalog) and pre-fills its default click tag when no tags are named. `tag_ids` names existing tags; `tag_names` finds-or-creates each tag by name and merges it with `tag_ids` (deduped by tag id — no second near-duplicate spelling is minted). For a `preference` link, `topic` becomes the `interest-<topic>` tag instead of typing the prefix. Naming ANY of `tag_ids`/`tag_names`/`topic` skips the category's default click tag. `automation_rule_id` optionally starts an automation on a real click (entered once per contact). `completion_tag_id` / `completion_after_clicks` are the clicked-vs-completed rule. Bot/scanner clicks never tag or start automations. The same destination updates the same row; unsubscribe links are never tracked.",
     )
     .schema(json!({
         "type": "object",

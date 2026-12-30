@@ -14,7 +14,7 @@ async function loadAnalyticsTab() {
   const el = document.getElementById('anContent');
   if (!el) return;
   try {
-    // The /api/v1 routes (kanban t_21b29b36) — the SAME handlers, mounted where a workspace's issued
+    // The /api/v1 routes (kanban t_21b29b36) — the SAME handlers, mounted where an account's issued
     // key is a credential too, so every number this screen shows is also readable by a CEO's agent.
     const contacts = await API.get('/v1/analytics/contacts');
     const pipes = famList(await API.get('/v1/analytics/pipelines'), 'pipelines');

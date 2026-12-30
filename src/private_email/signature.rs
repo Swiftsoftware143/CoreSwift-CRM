@@ -738,7 +738,7 @@ pub async fn preview_mailbox_signature(
     let mode = req.mode.trim().to_ascii_lowercase();
     if !matches!(mode.as_str(), "inherit" | "library" | "custom" | "off") {
         return Err(AppError::Validation(
-            "Choose one of: the workspace default, a signature from the Library, one written for this address, or no signature."
+            "Choose one of: the account default, a signature from the Library, one written for this address, or no signature."
                 .into(),
         ));
     }
@@ -839,7 +839,7 @@ pub async fn preview_mailbox_signature(
         "resolved": resolved.signature,
         "ps_text": resolved.ps,
         "pss_text": resolved.pss,
-        "detail": "A blank field uses the workspace value for that field. The P.S. and P.P.S. print only when typed.",
+        "detail": "A blank field uses the account value for that field. The P.S. and P.P.S. print only when typed.",
     })))
 }
 
@@ -875,7 +875,7 @@ pub async fn put_signature(
     let mode = req.mode.trim().to_lowercase();
     if !matches!(mode.as_str(), "inherit" | "library" | "custom" | "off") {
         return Err(AppError::Validation(
-            "Choose one of: use the workspace signature, a signature from the Library, write one for this address, or no signature."
+            "Choose one of: use the account signature, a signature from the Library, write one for this address, or no signature."
                 .into(),
         ));
     }
@@ -902,7 +902,7 @@ pub async fn put_signature(
         .await?;
         let Some((id,)) = updated else {
             return Err(AppError::NotFound(
-                "That address is not one of this workspace's mailboxes.".into(),
+                "That address is not one of this account's mailboxes.".into(),
             ));
         };
         return Ok(Json(json!({
@@ -970,7 +970,7 @@ pub async fn put_signature(
 
     let Some((id,)) = updated else {
         return Err(AppError::NotFound(
-            "That address is not one of this workspace's mailboxes.".into(),
+            "That address is not one of this account's mailboxes.".into(),
         ));
     };
 
@@ -981,8 +981,8 @@ pub async fn put_signature(
         "mode": mode,
         "detail": match mode.as_str() {
             "off" => "Saved. This address will send without a signature.",
-            "custom" => "Saved. This address uses its own signature, with the workspace default filling any blank field.",
-            _ => "Saved. This address uses the workspace signature.",
+            "custom" => "Saved. This address uses its own signature, with the account default filling any blank field.",
+            _ => "Saved. This address uses the account signature.",
         },
     })))
 }
@@ -1054,7 +1054,7 @@ pub async fn put_workspace_signature(
         && req.line.is_none();
     if named_nothing && !req.clear {
         return Err(AppError::Validation(
-            "send the signature fields you want to change; an empty body would blank the workspace signature.              Send clear: true if you do want it blank."
+            "send the signature fields you want to change; an empty body would blank the account signature.              Send clear: true if you do want it blank."
                 .into(),
         ));
     }
@@ -1103,7 +1103,7 @@ pub async fn put_workspace_signature(
         "signature": workspace.signature,
         "has_signature": !workspace.signature.is_blank(),
         "detail": if workspace.signature.is_blank() {
-            "Saved. The workspace has no signature, so a blank field stays blank in every message."
+            "Saved. The account has no signature, so a blank field stays blank in every message."
         } else {
             "Saved. This signature is now the default for every address, under your logo."
         },
@@ -1142,7 +1142,7 @@ async fn load_mailbox_choice(
     .fetch_optional(db)
     .await?
     .ok_or_else(|| {
-        AppError::NotFound("That address is not one of this workspace's mailboxes.".into())
+        AppError::NotFound("That address is not one of this account's mailboxes.".into())
     })?;
 
     use sqlx::Row;

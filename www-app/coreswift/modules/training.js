@@ -1,6 +1,6 @@
 /* CoreSwift console module: training
  * The CUSTOMER half of the training library (kanban t_98a8cc86). The API has shipped the three
- * routes since t_e0d1f5d5 and no customer screen called any of them, so a paid workspace could only
+ * routes since t_e0d1f5d5 and no customer screen called any of them, so a paid account could only
  * watch the course with curl. This module is the screen:
  *
  *   GET  /api/training/videos              -> the catalogue plus THIS user's progress

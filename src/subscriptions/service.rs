@@ -410,7 +410,7 @@ pub async fn settings_json(db: &PgPool, tenant: Uuid) -> Value {
     let allowed = portfolio || (live_flag && approved_at.is_some());
     let reason = if allowed {
         if portfolio {
-            "This is the owner's own workspace, so auto-renewing subscriptions run here for testing until the renewal terms are confirmed.".to_string()
+            "This is the owner's own account, so auto-renewing subscriptions run here for testing until the renewal terms are confirmed.".to_string()
         } else {
             "The renewal terms are on record, so auto-renewal is live for customers.".to_string()
         }
@@ -1448,7 +1448,7 @@ async fn attempt_charge(db: &PgPool, charge_id: Uuid, rep: &mut JobReport) -> Re
             .await
         }
         Ok(None) => Err(AppError::ServiceUnavailable(format!(
-            "The payment processor ({}) is not connected on this workspace.",
+            "The payment processor ({}) is not connected on this account.",
             provider
         ))),
         Err(e) => Err(AppError::Database(e)),

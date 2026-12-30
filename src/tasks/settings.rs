@@ -111,9 +111,7 @@ pub async fn write(
     .fetch_optional(db)
     .await?;
     if updated.is_none() {
-        return Err(AppError::NotFound(format!(
-            "Workspace {tenant_id} not found"
-        )));
+        return Err(AppError::NotFound(format!("Account {tenant_id} not found")));
     }
     Ok(settings.clone())
 }

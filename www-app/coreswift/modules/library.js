@@ -46,7 +46,7 @@ TAB_RENDERERS['library'] = function libraryRenderer() {
     STATE.libraryTab = libraryDefaultTab();
   }
   return pageHeader('Library',
-      'The things this workspace writes once and reuses: the legal text every surface reads, the templates, the signatures and the reference screens. Pick a tab — each one is a real screen.',
+      'The things this account writes once and reuses: the legal text every surface reads, the templates, the signatures and the reference screens. Pick a tab — each one is a real screen.',
       '<button class="btn btn-secondary btn-sm" onclick="libraryOpenTab()">\u21bb Reload</button>') +
     '<div class="lib-tabs" role="tablist" aria-label="Library tabs" onkeydown="libraryTabKey(event)"' +
       ' style="display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--border);margin:0 0 16px">' +

@@ -241,7 +241,7 @@ pub async fn set_removal(db: &PgPool, tenant_id: Uuid, remove: bool) -> Result<b
 
     if rows == 0 {
         return Err(AppError::BadRequest(
-            "This workspace has no active plan, so the badge setting cannot be changed here."
+            "This account has no active plan, so the badge setting cannot be changed here."
                 .to_string(),
         ));
     }

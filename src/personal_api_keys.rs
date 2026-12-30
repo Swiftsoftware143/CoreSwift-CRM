@@ -71,7 +71,7 @@ pub fn is_key_role(role: &str) -> bool {
 /// The one sentence every door uses when a key that may not delete asks to delete. 403 at the
 /// caller, never a 500: the key is real and valid — it is the ROLE that refuses, and the caller is
 /// told which key to use instead.
-pub const NO_DELETE_REFUSAL: &str = "this key may not delete — use a workspace key to delete";
+pub const NO_DELETE_REFUSAL: &str = "this key may not delete — use an account key to delete";
 
 /// Mint one key for a tenant and INSERT it on the caller's connection.
 ///
@@ -128,7 +128,7 @@ pub async fn mint_with_role(
     };
     let Some(user_id) = user_id else {
         return Err(AppError::BadRequest(
-            "this workspace has no active user to own an API key — add one before minting"
+            "this account has no active user to own an API key — add one before minting"
                 .to_string(),
         ));
     };
@@ -244,13 +244,13 @@ pub async fn mint_account_key_best_effort(
         Ok(Some(minted)) => tracing::info!(
             tenant_id = %tenant_id,
             prefix = %minted.prefix,
-            "account key minted for a newly created workspace"
+            "account key minted for a newly created account"
         ),
         Ok(None) => {}
         Err(e) => tracing::error!(
             tenant_id = %tenant_id,
             error = %e,
-            "account key NOT minted for a newly created workspace — the keyless sweep will repair it"
+            "account key NOT minted for a newly created account — the keyless sweep will repair it"
         ),
     }
 }

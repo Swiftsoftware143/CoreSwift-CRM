@@ -166,7 +166,7 @@ pub async fn authenticate_bearer(state: &AppState, token: &str) -> Result<Claims
         tracing::warn!(
             workspace = %claims.aid,
             user = %claims.sub,
-            "rejected a token whose workspace no longer exists"
+            "rejected a token whose account no longer exists"
         );
         return Err(AppError::Unauthorized);
     }
@@ -437,7 +437,7 @@ pub fn is_account_admin(role: &str) -> bool {
 /// provider keys) where a `member` holding the tenant id must not be able to manage — or even
 /// enumerate — the workspace's credentials.
 pub fn require_account_admin(c: &Claims) -> Result<(), AppError> {
-    require_account_admin_for(c, "manage workspace credentials")
+    require_account_admin_for(c, "manage account credentials")
 }
 
 /// The same refusal with a surface-specific sentence. A `member` works INSIDE the account (the

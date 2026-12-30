@@ -7,7 +7,7 @@
 
 // ========== SYNC TAB RENDERERS (no API calls needed) ==========
 // Fleet MCP slot (docs/fleet-mcp-nav-convention.md). The entity list below is the REAL set the MCP
-// server exposes for a CoreSwift workspace credential: /opt/swift/mcp/src/main.rs gives every
+// server exposes for a CoreSwift account credential: /opt/swift/mcp/src/main.rs gives every
 // AppSpec key a <key>_summary and a <key>_search (the third, <key>_list_tenants, is ADMIN ONLY and
 // is never offered to an account token), and four bespoke read tools sit beside them. Verified
 // against the spec table on 2026-11-13 — the panel used to name only the three original tools, so a
@@ -61,7 +61,7 @@ const MCP_ENTITY_SPECS = [
   ['coreswift_tag_categories', 'tag categories'],
   ['coreswift_tags', 'tags'],
   ['coreswift_team', 'team members'],
-  ['coreswift_tenant_link_categories', 'link types (each workspace\'s own editable link-type catalogue)'],
+  ['coreswift_tenant_link_categories', 'link types (each account\'s own editable link-type catalogue)'],
   ['coreswift_ticket_inboxes', 'ticket inboxes'],
   ['coreswift_ticket_messages', 'ticket messages'],
   ['coreswift_tickets', 'tickets'],
@@ -309,7 +309,7 @@ async function mcpLoadKey() {
     const keys = (d && d.keys) || [];
     // THE STRONGEST KEY COMES FIRST (David, 2026-11-27). An account with several keys is a menu nobody
     // asked for: an operator picks the first row it finds and then wonders why a write was refused. The
-    // list is ordered by CAPABILITY - full workspace, then read+write-no-delete, then read-only - and the
+    // list is ordered by CAPABILITY - full account, then read+write-no-delete, then read-only - and the
     // strongest is labelled in the row so "which one do I use" answers itself.
     const rank = { workspace: 0, read_write_no_delete: 1, read_only: 2 };
     const active = keys.filter(k => k.is_active)

@@ -191,7 +191,7 @@ fn held_because(cost_cents: i64, spends: bool, limits: &Limits) -> Option<String
     }
     if cost_cents > limits.per_action_cents || cost_cents > limits.ceiling_cents {
         return Some(format!(
-            "costs {} cents, above this workspace's per-action limit of {} cents (ceiling {} cents)",
+            "costs {} cents, above this account's per-action limit of {} cents (ceiling {} cents)",
             cost_cents, limits.per_action_cents, limits.ceiling_cents
         ));
     }
@@ -214,14 +214,14 @@ async fn propose_action(
             .await?;
     let Some((spends,)) = kind else {
         return Err(AppError::Validation(format!(
-            "'{}' is not an action this workspace can take. The catalogue is GET /api/agent/kinds.",
+            "'{}' is not an action this account can take. The catalogue is GET /api/agent/kinds.",
             body.kind
         )));
     };
 
     if !limits.enabled {
         return Err(AppError::ForbiddenReason(
-            "The agent is switched off for this workspace. Turn it on in Agent → limits first."
+            "The agent is switched off for this account. Turn it on in Agent → limits first."
                 .into(),
         ));
     }
@@ -238,9 +238,7 @@ async fn propose_action(
                 .fetch_optional(&s.db)
                 .await?;
         if owned.is_none() {
-            return Err(AppError::NotFound(
-                "No such ticket in this workspace.".into(),
-            ));
+            return Err(AppError::NotFound("No such ticket in this account.".into()));
         }
     }
 
@@ -499,7 +497,7 @@ async fn run_kind(
                     .fetch_optional(db)
                     .await?;
             if owned.is_none() {
-                return Err(AppError::NotFound("No such ticket in this workspace.".into()));
+                return Err(AppError::NotFound("No such ticket in this account.".into()));
             }
 
             sqlx::query(
@@ -538,7 +536,7 @@ async fn run_kind(
             .await?;
 
             done.map(|(p,)| json!({ "ticket_id": ticket, "priority": p }))
-                .ok_or_else(|| AppError::NotFound("No such ticket in this workspace.".into()))
+                .ok_or_else(|| AppError::NotFound("No such ticket in this account.".into()))
         }
 
         "escalate" => {
@@ -563,7 +561,7 @@ async fn run_kind(
             .await?;
 
             if done.is_none() {
-                return Err(AppError::NotFound("No such ticket in this workspace.".into()));
+                return Err(AppError::NotFound("No such ticket in this account.".into()));
             }
 
             sqlx::query(

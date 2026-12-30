@@ -699,7 +699,7 @@ async function pvDeletePurchase(contactId, purchaseId) {
 
 // ── PURCHASES BOUGHT THROUGH ANOTHER APP: the admin-editable SKU→product map ──────────────────
 // GET /api/products/mappings answers { mappings: [...], unmapped: [...] }. mappings rows are joined
-// to the workspace's product (product_name, product_interval, product_price_cents); unmapped rows are
+// to the account's product (product_name, product_interval, product_price_cents); unmapped rows are
 // ledger rows that matched no map, with the seller's own label and a purchase count. The ONE add/edit
 // form below is reused for "Map to…" (pre-filled) and "Change product" (edit mode) — nothing duplicated.
 

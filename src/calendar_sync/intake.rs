@@ -243,7 +243,7 @@ async fn create_locked(
                 .fetch_optional(db)
                 .await?
                 .ok_or_else(|| {
-                    AppError::NotFound(format!("no booking calendar with the address '{raw}' on this workspace"))
+                    AppError::NotFound(format!("no booking calendar with the address '{raw}' on this account"))
                 })?,
             }
         }

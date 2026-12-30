@@ -282,7 +282,7 @@ pub async fn create_sponsorship(
     .map_err(AppError::Database)?;
     if !cal_ok {
         return Err(AppError::Validation(
-            "That calendar is not an ad-slot calendar of this workspace".into(),
+            "That calendar is not an ad-slot calendar of this account".into(),
         ));
     }
     let start = match b

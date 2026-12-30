@@ -33,7 +33,7 @@ fn clean_name(raw: &str) -> Result<String, AppError> {
     let stripped = crate::security::free_text::strip_nul(raw);
     let n = stripped.trim();
     if n.is_empty() {
-        return Err(AppError::Validation("A workspace needs a name.".into()));
+        return Err(AppError::Validation("An account needs a name.".into()));
     }
     if n.chars().count() > 120 {
         return Err(AppError::Validation(
@@ -70,22 +70,22 @@ async fn delete_blocked_reason(db: &sqlx::PgPool, tid: Uuid) -> Result<Option<St
             .fetch_optional(db)
             .await
             .map_err(AppError::Database)?
-            .ok_or_else(|| AppError::NotFound("Workspace not found.".into()))?;
+            .ok_or_else(|| AppError::NotFound("Account not found.".into()))?;
     if let Some(marker) = crate::tenant_purge::protected_marker(&tname, &tslug) {
         return Ok(Some(format!(
-            "This is a portfolio business ('{marker}') and its workspaces cannot be deleted."
+            "This is a portfolio business ('{marker}') and its accounts cannot be deleted."
         )));
     }
     if tportfolio.unwrap_or(false) {
         return Ok(Some(
-            "This is a portfolio business and its workspaces cannot be deleted.".to_string(),
+            "This is a portfolio business and its accounts cannot be deleted.".to_string(),
         ));
     }
     if let Some(company) =
         crate::tenant_purge::portfolio_registry_hit(db, tid, &tname, &tslug).await?
     {
         return Ok(Some(format!(
-            "This is the portfolio business '{company}' and its workspaces cannot be deleted."
+            "This is the portfolio business '{company}' and its accounts cannot be deleted."
         )));
     }
     Ok(None)
@@ -159,7 +159,7 @@ pub async fn create_workspace(
     if let Some(cap) = ceiling {
         if count >= cap {
             return Err(AppError::UpgradeRequired(format!(
-                "Your plan includes {cap} workspace(s). Upgrade to add more."
+                "Your plan includes {cap} account(s). Upgrade to add more."
             )));
         }
     }
@@ -174,7 +174,7 @@ pub async fn create_workspace(
     .map_err(AppError::Database)?;
     if dup.is_some() {
         return Err(AppError::Duplicate(
-            "You already have a workspace with that name.".into(),
+            "You already have an account with that name.".into(),
         ));
     }
 
@@ -218,7 +218,7 @@ pub async fn rename_workspace(
     .map_err(AppError::Database)?;
     if dup.is_some() {
         return Err(AppError::Duplicate(
-            "You already have a workspace with that name.".into(),
+            "You already have an account with that name.".into(),
         ));
     }
 
@@ -232,7 +232,7 @@ pub async fn rename_workspace(
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::Database)?
-    .ok_or_else(|| AppError::NotFound("Workspace not found.".into()))?;
+    .ok_or_else(|| AppError::NotFound("Account not found.".into()))?;
 
     Ok(Json(json!({ "workspace": row_json(&row) })))
 }
@@ -256,7 +256,7 @@ pub async fn set_default_workspace(
             .await
             .map_err(AppError::Database)?;
     if exists.is_none() {
-        return Err(AppError::NotFound("Workspace not found.".into()));
+        return Err(AppError::NotFound("Account not found.".into()));
     }
 
     // ONE PRESS AT A TIME PER ACCOUNT (kanban t_e534aa46). The clear and the set are two separate
@@ -289,7 +289,7 @@ pub async fn set_default_workspace(
         Ok(_) => {}
         Err(sqlx::Error::Database(db)) if db.constraint() == Some("ux_workspaces_one_default") => {
             return Err(AppError::Duplicate(
-                "Another workspace was made the default at the same moment. Try again.".into(),
+                "Another account was made the default at the same moment. Try again.".into(),
             ));
         }
         Err(e) => return Err(AppError::Database(e)),
@@ -320,15 +320,15 @@ pub async fn delete_workspace(
             .fetch_optional(&state.db)
             .await
             .map_err(AppError::Database)?
-            .ok_or_else(|| AppError::NotFound("Workspace not found.".into()))?;
+            .ok_or_else(|| AppError::NotFound("Account not found.".into()))?;
     if let Some(marker) = crate::tenant_purge::protected_marker(&tname, &tslug) {
         return Err(AppError::Conflict(format!(
-            "This is a portfolio business ('{marker}') and its workspaces cannot be deleted."
+            "This is a portfolio business ('{marker}') and its accounts cannot be deleted."
         )));
     }
     if tportfolio.unwrap_or(false) {
         return Err(AppError::Conflict(
-            "This is a portfolio business and its workspaces cannot be deleted.".into(),
+            "This is a portfolio business and its accounts cannot be deleted.".into(),
         ));
     }
     // The registry the hub's portfolio sync writes is the authority; the marker list is a fallback,
@@ -338,7 +338,7 @@ pub async fn delete_workspace(
         crate::tenant_purge::portfolio_registry_hit(&state.db, tid, &tname, &tslug).await?
     {
         return Err(AppError::Conflict(format!(
-            "This is the portfolio business '{company}' and its workspaces cannot be deleted."
+            "This is the portfolio business '{company}' and its accounts cannot be deleted."
         )));
     }
 
@@ -350,14 +350,14 @@ pub async fn delete_workspace(
 
     if rows.len() <= 1 {
         return Err(AppError::BadRequest(
-            "An account must always keep at least one workspace.".into(),
+            "An account must always keep at least one account.".into(),
         ));
     }
 
     let target = rows
         .iter()
         .find(|r| r.get::<Uuid, _>("id") == id)
-        .ok_or_else(|| AppError::NotFound("Workspace not found.".into()))?;
+        .ok_or_else(|| AppError::NotFound("Account not found.".into()))?;
     let was_default = target.get::<bool, _>("is_default");
 
     // Refuse deleting the workspace the caller is currently signed into: the session's `wsid`, or —
@@ -375,7 +375,7 @@ pub async fn delete_workspace(
         });
     if signed_in == Some(id) {
         return Err(AppError::Conflict(
-            "You are signed into this workspace. Switch to a different workspace before deleting it."
+            "You are signed into this account. Switch to a different account before deleting it."
                 .into(),
         ));
     }
@@ -413,7 +413,7 @@ pub async fn delete_workspace(
                 if db.constraint() == Some("ux_workspaces_one_default") =>
             {
                 return Err(AppError::Duplicate(
-                    "Another workspace was made the default at the same moment. Try again.".into(),
+                    "Another account was made the default at the same moment. Try again.".into(),
                 ));
             }
             Err(e) => return Err(AppError::Database(e)),
@@ -446,7 +446,7 @@ pub async fn switch_workspace(
             .fetch_optional(&state.db)
             .await
             .map_err(AppError::Database)?
-            .ok_or_else(|| AppError::NotFound("Workspace not found.".into()))?;
+            .ok_or_else(|| AppError::NotFound("Account not found.".into()))?;
 
     let now = Utc::now().timestamp() as usize;
     let access_claims = Claims {

@@ -234,7 +234,7 @@ pub fn workspace_role(raw: Option<&str>) -> Result<String, AppError> {
         None | Some("") | Some("member") => Ok("member".to_string()),
         Some("admin") => Ok("admin".to_string()),
         Some(other) => Err(AppError::Validation(format!(
-            "role: '{other}' is not a role a workspace can hand out. Use 'member' or 'admin'."
+            "role: '{other}' is not a role an account can hand out. Use 'member' or 'admin'."
         ))),
     }
 }
@@ -267,7 +267,7 @@ pub async fn mint_member(
     .map_err(AppError::Database)?;
     if already.is_some() {
         return Err(AppError::Duplicate(format!(
-            "{email} is already part of this workspace."
+            "{email} is already part of this account."
         )));
     }
 
@@ -510,7 +510,7 @@ pub async fn remove_member(
     let me = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
     if user_id == me {
         return Err(AppError::BadRequest(
-            "That is your own login. Sign out instead of removing yourself from the workspace."
+            "That is your own login. Sign out instead of removing yourself from the account."
                 .into(),
         ));
     }
@@ -526,9 +526,8 @@ pub async fn remove_member(
     .fetch_optional(&state.db)
     .await
     .map_err(AppError::Database)?;
-    let email = target.ok_or_else(|| {
-        AppError::NotFound("That teammate is not active in this workspace.".into())
-    })?;
+    let email = target
+        .ok_or_else(|| AppError::NotFound("That teammate is not active in this account.".into()))?;
 
     // The revocation, the unassignments and the deactivated key commit TOGETHER: a half-done removal
     // would either leave a live session on an unassigned inbox or an assignment on a person who

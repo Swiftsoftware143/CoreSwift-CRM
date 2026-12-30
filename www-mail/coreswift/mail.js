@@ -11,7 +11,7 @@
  *   folders Inbox/Unread/Favorites/Drafts/Sent/Archive/Spam/Trash with three-dot menus that differ
  *   per folder; labels with a colour and a three-dot menu; Compose with a From selector; a reader
  *   with reply/reply-all/forward/star/archive/delete/assign/summarise; an address filter including
- *   MISC; and mail is ACCOUNT-level, never workspace-level.
+ *   MISC; and mail is ACCOUNT-level, never account-level.
  *
  * NO OPTION APPEARS UNLESS IT WORKS. Anything the server cannot do (AI summaries with no provider
  * key, an inbox on a domain that is not receiving yet) is not drawn as a live control.
@@ -1016,7 +1016,7 @@
   // writer sees exactly what leaves. It starts ticked — the owner's rule is "compose opens with both
   // already in place, the user types subject and body only" — and unticking it drops the signature for
   // this one message. Picking a different From reloads the block, because the signature is per
-  // mailbox with a workspace default.
+  // mailbox with a account default.
   function composeModal(mode) {
     mode = mode || 'new';
     var m = S.sel;
@@ -1232,10 +1232,10 @@
   }
 
   // ── Signature editor (kanban t_b671a0f7) ─────────────────────────────────────────────────────
-  // The LOGO and the workspace default are set in the CRM's Email Branding screen (one place in the
-  // workspace). This editor is the per-mailbox half: give one address its own wording, or turn the
+  // The LOGO and the account default are set in the CRM's Email Branding screen (one place in the
+  // account). This editor is the per-mailbox half: give one address its own wording, or turn the
   // signature off for it. Everything shown here is read from the server's own answer, and the fields
-  // below are the address's own values — a blank field falls back to the workspace default, which the
+  // below are the address's own values — a blank field falls back to the account default, which the
   // hint says in plain words so nobody wonders why a blank box still prints.
   function signatureModal() {
     if (!S.boxes || !S.boxes.length) { toast('Create an inbox first — a signature belongs to an address', 'error'); return; }
@@ -1248,10 +1248,10 @@
     }
 
     modal('Signature',
-      '<p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Your company logo and the workspace signature are set in Email Branding in the CRM. Here you choose what one address does.</p>'
+      '<p style="margin:0 0 12px;font-size:13px;color:var(--muted)">Your company logo and the account signature are set in Email Branding in the CRM. Here you choose what one address does.</p>'
       + '<label class="f">Address</label><select id="sMailbox">' + opts + '</select>'
       + '<label class="f">This address sends</label><select id="sMode">'
-      + '<option value="inherit">With the workspace signature</option>'
+      + '<option value="inherit">With the account signature</option>'
       + '<option value="library">With a signature from the Library (chosen on your Mailboxes screen)</option>'
       + '<option value="custom">With its own signature below</option>'
       + '<option value="off">Without a signature</option></select>'
@@ -1291,10 +1291,10 @@
             $('sFields').innerHTML = fieldsHtml(own);
             var hint = $('sHint');
             hint.textContent = (d && d.mode === 'custom')
-              ? 'A blank field uses the workspace value for that field. The workspace signature is set in Email Branding in the CRM.'
+              ? 'A blank field uses the account value for that field. The account signature is set in Email Branding in the CRM.'
               : ((d && d.mode === 'library')
                 ? 'This address prints the Library signature chosen for it on your Mailboxes screen. Pick a different Library signature there.'
-                : 'The workspace signature and logo are set in Email Branding in the CRM. This address does not have its own wording.');
+                : 'The account signature and logo are set in Email Branding in the CRM. This address does not have its own wording.');
             var prev = $('sPreview');
             prev.innerHTML = (d && d.html)
               ? '<div style="font-size:11px;color:var(--muted);margin-bottom:4px">What goes under the message today</div><div style="border:1px solid var(--line);border-radius:8px;padding:12px;background:#fff">' + d.html + '</div>'

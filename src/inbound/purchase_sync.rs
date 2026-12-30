@@ -295,7 +295,7 @@ pub async fn handle_purchase(
     let door = resolve_door(&s, &headers).await?;
 
     let tenant_id = Uuid::parse_str(req.tenant_id.trim())
-        .map_err(|_| AppError::BadRequest("tenant_id: must be a workspace id (uuid)".into()))?;
+        .map_err(|_| AppError::BadRequest("tenant_id: must be an account id (uuid)".into()))?;
 
     // A workspace key is scoped to its OWN workspace: the tenant comes from the credential, and a
     // body that names a different one is refused rather than silently redirected. 403 (the caller
@@ -371,7 +371,7 @@ pub async fn sync_purchase(
         .await?;
     if exists.is_none() {
         return Err(AppError::NotFound(format!(
-            "tenant_id: no workspace {tenant_id} here — a purchase never creates one"
+            "tenant_id: no account {tenant_id} here — a purchase never creates one"
         )));
     }
 
@@ -1148,11 +1148,11 @@ async fn close_subscription_on_event(
         tracing::warn!(
             tenant = %tenant_id,
             subscription = %sub_ref,
-            "subscription closing event names a subscription this workspace never recorded — ignored"
+            "subscription closing event names a subscription this account never recorded — ignored"
         );
         return Ok(json!({
             "status": "ignored",
-            "reason": format!("no subscription '{sub_ref}' for source_app '{source_app_raw}' on this workspace"),
+            "reason": format!("no subscription '{sub_ref}' for source_app '{source_app_raw}' on this account"),
             "subscription_id": sub_ref,
         }));
     };
@@ -1255,7 +1255,7 @@ pub async fn record_plan_purchase(
     .await?;
     let Some((email, first_name, last_name, company)) = owner else {
         return Err(AppError::NotFound(
-            "buyer.email: the workspace has no active user to bill an owner card for".into(),
+            "buyer.email: the account has no active user to bill an owner card for".into(),
         ));
     };
     let workspace: Option<String> = sqlx::query_scalar("SELECT name FROM tenants WHERE id = $1")

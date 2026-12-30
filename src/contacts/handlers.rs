@@ -283,7 +283,7 @@ pub async fn create(
                             "code": 409,
                             "error": true,
                             "message": format!(
-                                "That email already belongs to a contact in this workspace: {} {}",
+                                "That email already belongs to a contact in this account: {} {}",
                                 existing_contact.first_name,
                                 existing_contact.last_name
                             ),

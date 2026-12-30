@@ -301,7 +301,7 @@ pub async fn update_mailbox(
         let m = m.trim().to_ascii_lowercase();
         if !matches!(m.as_str(), "inherit" | "library" | "custom" | "off") {
             return Err(AppError::Validation(
-                "Choose one of: the workspace default, a signature from the Library, one written for this address, or no signature.".into(),
+                "Choose one of: the account default, a signature from the Library, one written for this address, or no signature.".into(),
             ));
         }
         sig_mode = Some(m);
@@ -316,7 +316,7 @@ pub async fn update_mailbox(
                 .map_err(AppError::Database)?;
         if owned.is_none() {
             return Err(AppError::Validation(
-                "That signature is not in this workspace's library.".into(),
+                "That signature is not in this account's library.".into(),
             ));
         }
     }
@@ -333,7 +333,7 @@ pub async fn update_mailbox(
         .map_err(AppError::Database)?;
         if current.flatten().is_none() {
             return Err(AppError::Validation(
-                "Pick a signature from the Library for this address, or choose the workspace default.".into(),
+                "Pick a signature from the Library for this address, or choose the account default.".into(),
             ));
         }
     }

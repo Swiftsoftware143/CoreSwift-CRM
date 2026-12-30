@@ -37,21 +37,21 @@ window.bcLoad = async function () {
       '</select></div>' +
       '<div class="form-group"><label>Subject</label><input id="bcSubject" type="text" placeholder="What the message is about"></div>' +
       '<div class="form-group"><label>Message</label><textarea id="bcBody" rows="8" placeholder="Write it once. Every recipient gets their own copy."></textarea></div>' +
-      // THE SIGNATURE, PICKED HERE (kanban t_f88afff0). Blank = the workspace default. Whatever is
+      // THE SIGNATURE, PICKED HERE (kanban t_f88afff0). Blank = the account default. Whatever is
       // chosen is appended as the message is queued, with the Business Profile merge fields filled
       // per recipient, so the block is never typed into the body.
       '<div class="form-group"><label>Signature</label>' +
-        '<select id="bcSignature" onchange="bcSigChanged()"><option value="">Workspace default</option></select>' +
+        '<select id="bcSignature" onchange="bcSigChanged()"><option value="">Account default</option></select>' +
         '<div id="bcSigNote" class="muted" style="font-size:12px;margin-top:4px"></div>' +
         '<iframe id="bcSigPreview" sandbox="" style="display:none;width:100%;height:150px;border:1px solid var(--border,#333);border-radius:8px;background:#fff;margin-top:6px"></iframe>' +
       '</div>' +
       // THE SENDER (kanban t_198daf74): what recipients see as the From. Both empty = the list's own
-      // sender when the audience is a list, else the workspace identity — the server resolves it and
+      // sender when the audience is a list, else the account identity — the server resolves it and
       // reports which one it used under the buttons.
       '<div class="form-group"><label>From name</label>' +
-        '<input id="bcFromName" type="text" placeholder="Leave empty for the list or workspace sender — e.g. David Giraudy, Publisher, Boca Luxe Ledger"></div>' +
+        '<input id="bcFromName" type="text" placeholder="Leave empty for the list or account sender — e.g. David Giraudy, Publisher, Boca Luxe Ledger"></div>' +
       '<div class="form-group"><label>From address</label>' +
-        '<input id="bcFromAddr" type="text" placeholder="Leave empty for the list or workspace sender — e.g. david@yourdomain.com"></div>' +
+        '<input id="bcFromAddr" type="text" placeholder="Leave empty for the list or account sender — e.g. david@yourdomain.com"></div>' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
         '<button class="btn btn-secondary btn-sm" onclick="bcPreview()">Who would get this?</button>' +
         '<button class="btn btn-primary btn-sm" onclick="bcSend()">Send it now</button>' +
@@ -64,14 +64,14 @@ window.bcLoad = async function () {
 };
 
 // The signature library, offered in the composer. A failure here never blocks the send: the
-// workspace default is what the backend applies when nothing is chosen.
+// account default is what the backend applies when nothing is chosen.
 window.bcLoadSignatures = async function () {
   const sel = document.getElementById('bcSignature');
   if (!sel) return;
   try {
     const d = await API.get('/signatures');
     const rows = (d && d.signatures) || [];
-    sel.innerHTML = '<option value="">Workspace default</option>' + rows.map(function (s) {
+    sel.innerHTML = '<option value="">Account default</option>' + rows.map(function (s) {
       return '<option value="' + escapeHtmlAttr(s.id) + '">' + escapeHtml(s.name) + (s.is_default ? ' (default)' : '') + '</option>';
     }).join('');
     const note = document.getElementById('bcSigNote');
@@ -80,7 +80,7 @@ window.bcLoadSignatures = async function () {
         ? 'The default is added to every message unless you pick another above.'
         : 'No signature is set yet — add one on the Signatures screen.';
     }
-  } catch (e) { /* leave the single "Workspace default" option */ }
+  } catch (e) { /* leave the single "Account default" option */ }
 };
 
 window.bcSigChanged = async function () {
@@ -118,11 +118,11 @@ function bcAudience() {
   const base = kind === 'tag'
     ? { tag_id: (document.getElementById('bcTag') || {}).value }
     : { list_id: (document.getElementById('bcList') || {}).value };
-  // '' means "let the backend resolve the workspace default" — never send an empty id.
+  // '' means "let the backend resolve the account default" — never send an empty id.
   if (sig) base.signature_id = sig;
   const fromName = ((document.getElementById('bcFromName') || {}).value || '').trim();
   const fromAddr = ((document.getElementById('bcFromAddr') || {}).value || '').trim();
-  // Empty = let the server inherit the list's own sender, then the workspace identity.
+  // Empty = let the server inherit the list's own sender, then the account identity.
   if (fromName) base.from_name = fromName;
   if (fromAddr) base.from_address = fromAddr;
   return base;
@@ -137,7 +137,7 @@ function bcSenderLine(sd) {
     : null;
   const src = sd.source === 'list' ? ' (the list\'s own sender)'
     : sd.source === 'request' ? ' (set here)' : '';
-  return who ? ' Sending as ' + who + src + '.' : ' Sending as the workspace identity.';
+  return who ? ' Sending as ' + who + src + '.' : ' Sending as the account identity.';
 }
 
 window.bcPreview = async function () {

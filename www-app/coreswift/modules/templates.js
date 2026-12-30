@@ -296,7 +296,7 @@ function tplRenameCategory(id, name, rank) {
     '<div class="form-group"><label>Lowest plan that may install this pack</label>' +
     '<select id="tplCatRank">' + opts + '</select>' +
     '<small style="color:var(--text-secondary)">A pack assigned to a higher plan cannot be installed ' +
-      'by a workspace on a lower plan — the refusal names the plan.</small></div>',
+      'by an account on a lower plan — the refusal names the plan.</small></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="tplSaveCategory(\'' + id + '\')">Save</button>');
 }

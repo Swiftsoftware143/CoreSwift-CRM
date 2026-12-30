@@ -23,7 +23,7 @@ function opsShell() {
     '</div></div>' +
     '<div id="opsResult"></div>' +
     card('Test rows',
-      '<p style="color:var(--text-secondary);margin:0 0 10px">Rows that PROVE from themselves that they are test data: a non-routable address, a machine-minted local part, or a workspace stamped as a harness. A row that is merely unused, empty or oddly named is reported and kept — a name shape is not proof.</p>' +
+      '<p style="color:var(--text-secondary);margin:0 0 10px">Rows that PROVE from themselves that they are test data: a non-routable address, a machine-minted local part, or an account stamped as a harness. A row that is merely unused, empty or oddly named is reported and kept — a name shape is not proof.</p>' +
       '<button type="button" class="btn btn-secondary" id="trPreview" onclick="opsTestRowsPreview()">Preview what would be removed</button>' +
       '<span id="trWhen" style="margin-left:10px;font-size:12px;color:var(--text-secondary)"></span>' +
       '<div id="trBody" style="margin-top:14px"></div>');
@@ -172,7 +172,7 @@ async function provisioningSave() {
 // POST /api/v1/admin/test-rows is the standing "remove test rows" control (David, 2026-11-30: "My rule
 // always makes exceptions for test data"), and its only caller was curl — the operator who owns the
 // decision had no screen. This card IS that screen and it renders the SERVER's own answer: the tier
-// counts, each workspace's refusal reason, and the harness-stamped workspaces it reports. Nothing is
+// counts, each account's refusal reason, and the harness-stamped accounts it reports. Nothing is
 // decided here: the delete arm is behind the server's own typed phrase and appears only when the dry
 // run hands back ids it will accept.
 function trTable(headers, rows) {
@@ -212,7 +212,7 @@ function trSummary(d) {
     'Tier B (machine identity): <strong>' + n(t.tier_b) + '</strong> · ' +
     'Tier C (reported only): <strong>' + n(t.tier_c) + '</strong> · ' +
     'Machinery kept: <strong>' + n(t.protected) + '</strong> · ' +
-    'Harness workspaces: <strong>' + n(d.probe_workspace_count) + '</strong></p>' +
+    'Harness accounts: <strong>' + n(d.probe_workspace_count) + '</strong></p>' +
     '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 12px">' + escapeHtml(d.note || '') + '</p>';
 }
 
@@ -229,15 +229,15 @@ function trWorkspaceBlock(d) {
             String(c.tier_a || 0), String(c.tier_b || 0), String(c.tier_c || 0),
             status];
   });
-  return '<h3 style="margin:14px 0 6px;font-size:14px">Contacts, by workspace</h3>' +
-    trTable(['Workspace', 'Tier A', 'Tier B', 'Tier C', 'What happens'], rows);
+  return '<h3 style="margin:14px 0 6px;font-size:14px">Contacts, by account</h3>' +
+    trTable(['Account', 'Tier A', 'Tier B', 'Tier C', 'What happens'], rows);
 }
 
 function trProbeBlock(d) {
   var ps = d.probe_workspaces || [];
   if (!ps.length) {
-    return '<h3 style="margin:14px 0 6px;font-size:14px">Harness workspaces</h3>' +
-      '<p style="color:var(--text-secondary);margin:0">No workspace on this account is stamped as a harness.</p>';
+    return '<h3 style="margin:14px 0 6px;font-size:14px">Harness accounts</h3>' +
+      '<p style="color:var(--text-secondary);margin:0">No account on this account is stamped as a harness.</p>';
   }
   var rows = ps.map(function (w) {
     var state = w.deletable
@@ -250,14 +250,14 @@ function trProbeBlock(d) {
     return [escapeHtml(w.workspace || w.slug || '—'), String(w.members || 0), String(w.contacts || 0),
             state, escapeHtml(w.why || ''), act];
   });
-  return '<h3 style="margin:14px 0 6px;font-size:14px">Harness workspaces</h3>' +
-    '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 6px">A harness workspace is one this fleet stamped as a probe. Retiring it deletes it and everything inside it — the server refuses a portfolio company and the workspace you are signed in as.</p>' +
-    trTable(['Workspace', 'People', 'Contacts', 'Removal', 'Why the server says so', ''], rows);
+  return '<h3 style="margin:14px 0 6px;font-size:14px">Harness accounts</h3>' +
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 6px">A harness account is one this fleet stamped as a probe. Retiring it deletes it and everything inside it — the server refuses a portfolio company and the account you are signed in as.</p>' +
+    trTable(['Account', 'People', 'Contacts', 'Removal', 'Why the server says so', ''], rows);
 }
 
 function trDeleteArm() {
   if (!OPS.tr.ids.length) {
-    return '<p style="color:var(--text-secondary);margin:12px 0 0">No contact row on this list can be removed right now, so the delete control is hidden. A row in a workspace where a person signs in is refused wholesale, and machinery is never removed.</p>';
+    return '<p style="color:var(--text-secondary);margin:12px 0 0">No contact row on this list can be removed right now, so the delete control is hidden. A row in an account where a person signs in is refused wholesale, and machinery is never removed.</p>';
   }
   return '<div style="margin-top:14px;padding:12px;border:1px solid #fca5a5;border-radius:8px;background:#fef2f2">' +
     '<h3 style="margin:0 0 6px;font-size:14px">Remove the ' + OPS.tr.ids.length + ' row(s) that prove themselves test data</h3>' +
@@ -298,11 +298,11 @@ async function opsTestRowsDelete() {
 // RETIRE A HARNESS WORKSPACE (2026-12-11). The census has always REPORTED these as removable while the
 // only door that could act (POST /api/admin/tenants/bulk-delete) had no caller in the console — so the
 // operator could see "removable" and had no way to remove it. This is that caller. The server owns every
-// guard: it refuses a portfolio company and the workspace the caller is signed in as, and it answers
+// guard: it refuses a portfolio company and the account the caller is signed in as, and it answers
 // per id, so a refusal names the row that was kept instead of sinking the batch.
 async function opsRetireWorkspace(id, name) {
   if (!id) return;
-  confirmThen('Retire the test workspace "' + name + '"? Everything inside it is deleted with it. A portfolio company, or the workspace you are signed in as, is always refused.', function () {
+  confirmThen('Retire the test account "' + name + '"? Everything inside it is deleted with it. A portfolio company, or the account you are signed in as, is always refused.', function () {
     opsRetireWorkspaceRun(id, name);
   });
 }

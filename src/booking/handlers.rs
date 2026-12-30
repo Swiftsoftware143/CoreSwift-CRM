@@ -2081,7 +2081,7 @@ pub async fn public_deposit(
         provider,
         amount_cents = total_cents,
         provider_session = %charge.session_id,
-        "booking deposit created by the workspace's processor"
+        "booking deposit created by the account's processor"
     );
 
     Ok(Json(serde_json::json!({

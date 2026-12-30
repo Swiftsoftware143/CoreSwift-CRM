@@ -94,7 +94,7 @@ async function loadFeatureMatrix() {
     });
     h += '</tbody></table></div>' +
       '<p style="color:var(--text-secondary);margin-top:14px;max-width:820px">' +
-      'A <strong>ticked</strong> box grants the capability to every workspace on that plan. An ' +
+      'A <strong>ticked</strong> box grants the capability to every account on that plan. An ' +
       '<strong>unset</strong> box means the plan carries no entry at all, and the server <em>refuses</em> ' +
       'it (fail-closed) — so the sentence a company gets and the box you tick always agree. ' +
       'Changes save immediately and apply to the next request.</p>';
@@ -163,7 +163,7 @@ function fpPayInstructionsSection() {
     'While a plan has no payment page, these are the only payment instructions a buyer sees: they ' +
     'are published on your public price list and shown in the client’s plan ladder under ' +
     '<strong>How to pay for a paid plan</strong>. Put your real details here (bank transfer, Zelle, ' +
-    'cheque, an invoice address); you switch the workspace onto the plan once the money lands.</p>' +
+    'cheque, an invoice address); you switch the account onto the plan once the money lands.</p>' +
     '<textarea id="fpPayInstr" rows="4" style="width:100%;padding:10px;border:1px solid var(--border,#333);' +
     'border-radius:6px;background:transparent;color:inherit;font-family:inherit;box-sizing:border-box" ' +
     'placeholder="e.g. Pay by Zelle to billing@yourcompany.com and reply to this request with the reference."></textarea>' +
@@ -241,7 +241,7 @@ async function toggleFeature(el) {
   }
 }
 
-// ── One workspace: the per-workspace override (David, 2026-11-30) ────────────────────────────
+// ── One account: the per-workspace override (David, 2026-11-30) ────────────────────────────
 // The list is the SERVER's resolution (`GET /api/admin/tenants/:id/entitlements`), not a second
 // opinion drawn here: the state shown is the state the door will answer with, and the source says
 // WHY (override, plan module, plan feature, or no plan at all).
@@ -256,7 +256,7 @@ async function loadEntTenantOptions() {
       ENT_TENANTS = (d && d.tenants) || [];
     } catch (_) { ENT_TENANTS = []; }
   }
-  sel.innerHTML = '<option value="">— pick a workspace —</option>' + ENT_TENANTS.map(function (t) {
+  sel.innerHTML = '<option value="">— pick an account —</option>' + ENT_TENANTS.map(function (t) {
     return '<option value="' + escapeHtmlAttr(t.id) + '">' + escapeHtml(t.name || t.slug || t.id) + '</option>';
   }).join('');
 }
@@ -267,7 +267,7 @@ async function loadEntitlements() {
   const ref = document.getElementById('entResolved');
   if (!sel || !box) return;
   const id = sel.value;
-  if (!id) { box.textContent = 'Pick a workspace to see what it is entitled to.'; if (ref) ref.textContent = ''; return; }
+  if (!id) { box.textContent = 'Pick an account to see what it is entitled to.'; if (ref) ref.textContent = ''; return; }
   box.textContent = 'Loading…';
   try {
     const d = await API.get('/admin/tenants/' + encodeURIComponent(id) + '/entitlements');
@@ -322,7 +322,7 @@ async function setOverride(tenantId, key, enabled) {
     if (enabled === null) body.clear = true;
     const d = await API.post('/admin/tenants/' + encodeURIComponent(tenantId) + '/overrides', body);
     const r = (d && d.resolved) || {};
-    toast(plainKey(key) + ' ' + (r.enabled ? 'granted' : 'refused') + ' for this workspace (' + plainSource(r.source) + ')', 'success');
+    toast(plainKey(key) + ' ' + (r.enabled ? 'granted' : 'refused') + ' for this account (' + plainSource(r.source) + ')', 'success');
     await loadEntitlements();
   } catch (e) {
     toast('Override failed: ' + e.message, 'error');
@@ -348,7 +348,7 @@ async function loadUsage() {
     const hasCeiling = (typeof u.contacts_limit === 'number');
     const over = (u.contacts_over_limit === true);
     // Every count on this line agrees with its noun. The tickets arm below has always done this;
-    // the rest of the line printed "1 users" for every workspace — i.e. every workspace at signup.
+    // the rest of the line printed "1 users" for every account — i.e. every account at signup.
     const cnt = (n, one, many) => Number(n || 0) + ' ' + (Number(n || 0) === 1 ? one : many);
     const contactsTxt = hasCeiling
       ? (contacts + '/' + u.contacts_limit + ' ' + (Number(u.contacts_limit) === 1 ? 'contact' : 'contacts'))
@@ -376,7 +376,7 @@ async function loadUsage() {
 // 2. The help desk's PUBLIC INTAKE (kanban t_969f576a, decision (a)): the intake arms are NOT
 //    plan-gated while the ticket queue IS, so an account whose plan excludes Support tickets can
 //    collect customer requests it cannot read. The decision was to keep accepting them — the caller
-//    is the workspace's OWN customer, and refusing would lose the request outright — and to end the
+//    is the account's OWN customer, and refusing would lose the request outright — and to end the
 //    silence instead, which is what this notice does.
 // Both are driven by the SAME GET /api/auth/me/usage readout the dropdown renders, so a notice can
 // never disagree with the number the gate enforces; each clears itself when its state goes away.
@@ -386,7 +386,7 @@ function renderPlanNotices(u, over) {
   let html = '';
   if (over) {
     html += card('⚠ Over your plan\u2019s contact limit',
-      '<p style="color:var(--text-secondary);margin-bottom:10px">This account holds <strong>' + (u.contacts || 0) + ' of ' + u.contacts_limit + '</strong> contacts. Leads captured by your connected apps keep arriving, so the count can pass the limit — but a new contact you add here, or by CSV import, is refused until the workspace is under the limit or on a bigger plan.</p>',
+      '<p style="color:var(--text-secondary);margin-bottom:10px">This account holds <strong>' + (u.contacts || 0) + ' of ' + u.contacts_limit + '</strong> contacts. Leads captured by your connected apps keep arriving, so the count can pass the limit — but a new contact you add here, or by CSV import, is refused until the account is under the limit or on a bigger plan.</p>',
       '<button class="btn btn-primary btn-sm" onclick="switchTab(&#39;billing&#39;)">💳 See plans</button>');
   }
   if (u.support_intake_unreadable === true) {
@@ -403,7 +403,7 @@ function renderPlanNotices(u, over) {
 // Inbox is a STANDALONE $1/mo door, not an add-on: upgrading to a CRM plan ENDS the $1 line in
 // the same action, so a customer is never billed $30 and never holds two subscriptions.
 // GET /api/billing/summary is the ONE read behind this card — the amount due comes from the plan
-// the workspace is on; "your $1 ended" comes from the append-only ledger the database keeps, where
+// the account is on; "your $1 ended" comes from the append-only ledger the database keeps, where
 // a partial unique index makes more than one OPEN line physically impossible.
 function planLabel(slug) {
   const s = String(slug || '');
@@ -411,7 +411,7 @@ function planLabel(slug) {
 }
 
 // A stored period end that is already in the PAST must never be printed as an upcoming event.
-// Measured 2026-11-19: every workspace whose paid period had ended was told "The next charge is on
+// Measured 2026-11-19: every account whose paid period had ended was told "The next charge is on
 // <a date two weeks ago>" — the sentence asserts a future the calendar has already passed.
 function periodEndInPast(iso) {
   if (!iso) return false;
@@ -431,7 +431,7 @@ function periodEndDate(iso) {
 // nothing, so a buyer on Free had no way to tell whether their ask survived, and pressing again
 // is what they did. The upgrade modal already read the rows back; this paints the same rows,
 // in plain words, under the bill. The server scopes them on the session's own claim, so nothing
-// here can show another workspace's asks. A failed read paints NOTHING: a network blip must
+// here can show another account's asks. A failed read paints NOTHING: a network blip must
 // never look like "your request is gone".
 async function loadMyPlanRequests() {
   const el = document.getElementById('myPlanRequests');
@@ -476,7 +476,7 @@ async function loadMyPlanRequests() {
 }
 
 /* Withdraw your own plan request (2026-12-10). The server refuses an id that is not this
- * workspace's, and refuses one the team has already acted on; both answers are shown as they
+ * account's, and refuses one the team has already acted on; both answers are shown as they
  * come back rather than being papered over. */
 function withdrawPlanRequest(id) {
   if (!id) return;
@@ -499,8 +499,8 @@ async function loadBillState() {
       try { return iso ? new Date(iso).toLocaleDateString() : ''; } catch (e) { return ''; }
     };
     const prev = b && b.previous_line;
-    // THE SAME PLAN ENDED AND CARRIED ON (measured 2026-12-06 on the platform's own workspace):
-    // re-seating a request for the plan a workspace ALREADY has closes the current ledger line and
+    // THE SAME PLAN ENDED AND CARRIED ON (measured 2026-12-06 on the platform's own account):
+    // re-seating a request for the plan an account ALREADY has closes the current ledger line and
     // opens a fresh one for the same plan, so `previous_line` arrives with move='canceled' while
     // `plan` is that very same plan and still active. The card then said "Your $149.00 Agency
     // subscription ended on 12/6/2026" directly above "Status active — current period ends
@@ -540,7 +540,7 @@ async function loadBillState() {
       return;
     }
     // WHAT THE APP MAY PROMISE ABOUT MONEY (2026-12-03). This card used to end with
-    // "The next charge is on <date>" for every paid workspace - including the ones on this
+    // "The next charge is on <date>" for every paid account - including the ones on this
     // platform, where NO card rail exists: GET /billing/plans answers card_checkout:false and
     // GET /billing/readiness can_sell:false with configured_processors:[]. Nothing can be
     // charged automatically, so that sentence promised a charge that could never happen. Ask the
@@ -572,7 +572,7 @@ async function loadBillState() {
       + '<div class="stat-value">' + escapeHtml(String(b.one_subscription === false ? (b.open_lines || 0) : 1)) + '</div>'
       + '<div class="stat-label">Subscription' + (b.one_subscription === false ? 's' : '') + '</div></div>'
       + '</div>'
-      + '<p class="config-desc" style="margin-top:10px"><strong>One subscription.</strong> A workspace holds '
+      + '<p class="config-desc" style="margin-top:10px"><strong>One subscription.</strong> An account holds '
       + 'one plan at a time, so nothing is ever charged on top of this amount.' + escapeHtml(next) + '</p>'
       + prevHtml);
   } catch (e) {
@@ -593,11 +593,11 @@ async function loadBillState() {
 // OPERATOR write (plan_id + feature_overrides are entitlement writes and there is no payment path
 // in this app — checkout was retired 2026-09-25), and the tenants' own tokens answered 403.
 // For every live row the stat could only ever print the free seat's literal default ('monthly'),
-// i.e. it advertised a billing arrangement the workspace does not have. Cancel stays: cancelling
+// i.e. it advertised a billing arrangement the account does not have. Cancel stays: cancelling
 // to Free is a tenant-scoped action (is_tenant_billing_owner) and still works.
 // kanban t_36824987 — a Free seat's OWN tenant_plans row is status='active' (all three live
 // tenant_plans rows are free|active|monthly), so `status` alone CANNOT tell a paid subscription from
-// the Free plan: the card used to offer an already-Free workspace a Cancel button whose confirm()
+// the Free plan: the card used to offer an already-Free account a Cancel button whose confirm()
 // read "This account drops to the Free plan immediately." — a paid subscription that does not exist.
 // Which plan is Free is resolved HERE, from the plan list itself (`slug` is its only stable handle)
 // and never from STATE.planId/planName: checkPlan() is async and runs beside this loader, and the
@@ -674,7 +674,7 @@ async function loadCredits() {
     const pct = allowance > 0 ? Math.min(100, Math.round((consumed / allowance) * 100)) : 0;
     // A fake "0 of 0" is worse than no number (2026-12-01): the server now says whether the plan
     // actually meters credits (`metered`) and whether AI is on it (`ai_included`). An Agency
-    // workspace was shown "0 remaining / 0 of 0 used" while its plan included AI and nothing
+    // account was shown "0 remaining / 0 of 0 used" while its plan included AI and nothing
     // consumed a credit, so the card states the real situation instead of a zero.
     const metered = b.metered === true;
     const aiIncluded = b.ai_included === true;
@@ -739,7 +739,7 @@ const PLAN_FEATURE_COPY = {
   ai_enabled: () => 'AI assistant',
   automation_enabled: () => 'Automation rules',
   private_email: () => 'Your own private email domain',
-  agency_workspace: () => 'Agency workspace',
+  agency_workspace: () => 'Agency account',
   pipelines: (n) => (n === 1 ? '1 pipeline' : 'Up to ' + PLAN_NUM(n) + ' pipelines'),
   integrations: (n) => (n === 1 ? '1 integration' : 'Up to ' + PLAN_NUM(n) + ' integrations'),
   email_domains: (n) => (n === 1 ? '1 email domain' : 'Up to ' + PLAN_NUM(n) + ' email domains'),
@@ -809,20 +809,20 @@ TAB_RENDERERS['features-plans'] = () => {
       // ONE WORKSPACE (David, 2026-11-30): the same gate, overridden for a single customer without
       // touching the plan. Writes `tenant_plans.feature_overrides` — resolution step 1, which wins
       // over the plan — so the button and the door cannot disagree.
-      card('One workspace — grant or refuse a feature',
-        '<p class="form-hint" style="margin-top:0">Use this when one company needs a capability their plan does not sell, or must lose one their plan does. It writes the per-workspace override the app checks before the plan, and it changes no other workspace.</p>' +
-        '<div class="form-group"><label for="entTenant">Workspace</label><select id="entTenant" data-ops="entitlement-tenant" onchange="loadEntitlements()"></select></div>' +
-        '<div id="entList" data-ops="entitlement-list" class="form-hint">Pick a workspace to see what it is entitled to.</div>') +
+      card('One account — grant or refuse a feature',
+        '<p class="form-hint" style="margin-top:0">Use this when one company needs a capability their plan does not sell, or must lose one their plan does. It writes the per-workspace override the app checks before the plan, and it changes no other account.</p>' +
+        '<div class="form-group"><label for="entTenant">Account</label><select id="entTenant" data-ops="entitlement-tenant" onchange="loadEntitlements()"></select></div>' +
+        '<div id="entList" data-ops="entitlement-list" class="form-hint">Pick an account to see what it is entitled to.</div>') +
       '<br>' +
       card('Per-plan feature map (reference)',
-        '<p class="form-hint" style="margin-top:0">Every registered key as the resolver answers it for this workspace, with the source of the answer (override beats plan; no plan grants everything).</p>' +
+        '<p class="form-hint" style="margin-top:0">Every registered key as the resolver answers it for this account, with the source of the answer (override beats plan; no plan grants everything).</p>' +
         '<div id="entResolved" class="form-hint"></div>') +
       '<br>' +
       // CARD 19 — HOW MANY BOOKING CALENDARS EACH PLAN MAY CREATE (David, 2026-12-29). The number the
       // calendar-create door reads; leave a box empty for no ceiling. A change takes effect on the
       // very next create attempt — no deploy.
       card('How many booking calendars each plan may create',
-        '<p class="form-hint" style="margin-top:0">Leave a box empty for no limit. 0 means that plan sells no booking calendars. A workspace on the plan can create this many calendars, and the next attempt after a change follows the new number straight away.</p>' +
+        '<p class="form-hint" style="margin-top:0">Leave a box empty for no limit. 0 means that plan sells no booking calendars. An account on the plan can create this many calendars, and the next attempt after a change follows the new number straight away.</p>' +
         '<div id="planCalWrap" data-ops="plan-calendar-limits" class="form-hint">Loading…</div>');
     // A RENDERER RUNS BEFORE ITS HTML IS INSERTED (`renderTab` assigns `container.innerHTML = fn()`,
     // so `#fpWrap` does not exist while this function is still returning). Calling the loader directly
@@ -836,9 +836,9 @@ TAB_RENDERERS['features-plans'] = () => {
   };
 
 // One press on a tier in the plan list files the SAME ask the comparison modal files
-// (`POST /api/v1/plan-requests`, scoped to the caller's workspace by the server). The sentence under
+// (`POST /api/v1/plan-requests`, scoped to the caller's account by the server). The sentence under
 // the card branches on what the server actually did: the row is always in the queue, but the operator
-// alert is withheld for a test identity, for the operator's own workspace, and while sending is
+// alert is withheld for a test identity, for the operator's own account, and while sending is
 // paused — so the copy never promises an email that did not go out (same rule as the modal).
 /** `$30.53` from cents. Display only — every amount this screen shows comes from the server. */
 function centsMoney(cents) {
@@ -899,9 +899,9 @@ async function billingRequestPlan(btn) {
       note: 'Asked from the Plans & Billing plan list while on ' + (STATE.planName || 'no plan') + ' today.'
         + (onInbox
           ? ' IMPORTANT: this upgrade must cancel the $1 Inbox subscription in the same step — the '
-            + 'workspace must never be billed $1 on top of the new plan.'
+            + 'account must never be billed $1 on top of the new plan.'
           : '')
-        + ' Workspace: ' + (user.account_name || user.company || '(unnamed)') + '.'
+        + ' Account: ' + (user.account_name || user.company || '(unnamed)') + '.'
     });
     btn.textContent = '✓ Request sent';
     const already_filed = String((d && d.status) || '') === 'existing';
@@ -943,7 +943,7 @@ TAB_LOADERS['billing'] = async () => {
       const plansRes = await API.get('/billing/plans');
       const plans = famList(plansRes, 'plans');
       // Whether a card rail exists at all. When it does not (this install's state today), the money
-      // is arranged by a person, so the tier a workspace is ALREADY on must offer that ask too.
+      // is arranged by a person, so the tier an account is ALREADY on must offer that ask too.
       const cardCheckout = !!(plansRes && plansRes.card_checkout === true);
       // TWO RAILS (David, 2026-12-11). Each rail is offered only when it can take money: the server
       // answers `rails.card.available` / `rails.paypal.available`, and the two prices come back in
@@ -956,12 +956,12 @@ TAB_LOADERS['billing'] = async () => {
       // with their feature bullets and NO action at all: the only door was the "Upgrade Now" banner,
       // while the guide told every customer that "each tier that is not yours carries Request this
       // plan" and that a tier with an annual price shows it under the monthly one. Measured live as a
-      // Free workspace: the whole Billing screen exposed three buttons (Upgrade Now, Dismiss, Cancel),
+      // Free account: the whole Billing screen exposed three buttons (Upgrade Now, Dismiss, Cancel),
       // no tier carried an ask, and no card showed the yearly price the catalogue sells. Each card now
       // says which tier is CURRENT, shows its annual price, and a non-current tier files the same
       // `POST /api/v1/plan-requests` the comparison modal files — one press, no modal.
       // THE TIER YOU ARE ON NEEDS A DOOR TOO (2026-12-06). Every NON-current card files an ask, but
-      // the tier the workspace is already on rendered no action at all — so a customer whose paid
+      // the tier the account is already on rendered no action at all — so a customer whose paid
       // period had ended, on an install with no card rail, had no way to say "keep me on this plan";
       // the only route was the contact form. One subscription read now answers both facts: which plan
       // is current, and when its paid period ends. A failed read paints no renew ask (nothing claimed).
@@ -972,7 +972,7 @@ TAB_LOADERS['billing'] = async () => {
       // A person arranges the money whenever no card rail exists, and always once the paid period
       // has run out with no renewal recorded - the customer must be able to ask for either.
       const renewNeeded = !cardCheckout || periodEndInPast(periodEnd);
-      // Tiers this workspace has ALREADY asked for, so a repeat press says "already with our team"
+      // Tiers this account has ALREADY asked for, so a repeat press says "already with our team"
       // instead of filing a second identical ask. Same read the modal's "Your plan requests" box uses.
       const asked = {};
       try {
@@ -992,9 +992,9 @@ TAB_LOADERS['billing'] = async () => {
           const isCurrent = !!(currentId && String(p.id) === currentId);
           const already = asked[slug];
           // A $0 TIER IS NOT A PURCHASE (2026-12-03). Every non-current card carried "Request this
-          // plan", so a paid workspace's Free card offered an action the server refuses — a buy
+          // plan", so a paid account's Free card offered an action the server refuses — a buy
           // screen with a button that cannot work, answering the customer with a developer sentence.
-          // Free is included with every account (Cancel subscription returns a paid workspace to it),
+          // Free is included with every account (Cancel subscription returns a paid account to it),
           // so a $0 card says that instead of asking.
           const priced = price > 0 || yearly > 0;
           // The two numbers, straight from the server (cents). Fall back to the bare price only when
@@ -1039,7 +1039,7 @@ TAB_LOADERS['billing'] = async () => {
               : (already
                 ? `<div class="form-hint" data-plan-asked="1" style="margin-top:10px">Asked — ${already === 'contacted' ? 'our team has been in touch' : 'it is with our team'}.</div>`
                 : (!priced
-                  ? `<div class="form-hint" data-plan-free="1" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid workspace here.</div>`
+                  ? `<div class="form-hint" data-plan-free="1" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid account here.</div>`
                   : `<div data-billing-buy="1">${railButtons}</div>` + requestButton
                     + (yearly > 0 && !railButtons
                       ? ` <button class="btn btn-ghost btn-sm" data-billing-request-plan="${escapeHtml(slug)}" data-plan-name="${escapeHtml(String(p.name || ''))}" data-pay-interval="year" style="margin-top:10px">Request yearly — $${yearly}/yr</button>`

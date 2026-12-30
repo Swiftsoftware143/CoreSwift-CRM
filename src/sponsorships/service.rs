@@ -569,7 +569,7 @@ pub async fn send_due_reminders(db: &PgPool, only_tenant: Option<Uuid>) -> Resul
                 db,
                 &rem,
                 &sp,
-                "no reminder message is loaded for this workspace",
+                "no reminder message is loaded for this account",
                 &["message copy".to_string()],
             )
             .await;

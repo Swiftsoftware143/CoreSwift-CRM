@@ -48,8 +48,8 @@ CSS_FILE = os.path.join(SHELL_DIR, "assets", "console.css")
 BACKEND_SRC = os.path.join(REPO, "src")
 
 SECTIONS = [
-    ("MENU", "Workspace", "The everyday screens: contacts, sales, marketing, automation."),
-    ("SETTINGS_MENU", "Settings", "The workspace's own configuration."),
+    ("MENU", "Account", "The everyday screens: contacts, sales, marketing, automation."),
+    ("SETTINGS_MENU", "Settings", "The account's own configuration."),
     ("ADMIN_MENU", "Platform (operator)", "Operator-only screens."),
     ("BOTTOM_MENU", "More", "Screens that sit at the foot of the sidebar."),
 ]

@@ -167,7 +167,7 @@ pub async fn handle_tag_provision(
     // the reason instead of a 5xx to retry.
     if email.is_empty() {
         tracing::info!(
-            "tag_provision: refused (no_email) tag={} first={} last={} company={} — a workspace needs the address its owner signs in with",
+            "tag_provision: refused (no_email) tag={} first={} last={} company={} — an account needs the address its owner signs in with",
             req.tag.name,
             first_name,
             last_name,
@@ -178,7 +178,7 @@ pub async fn handle_tag_provision(
             Json(json!({
                 "status": "refused",
                 "reason": "no_email",
-                "detail": "A free workspace needs an email address — it is the login its owner signs in with. The lead was not provisioned."
+                "detail": "A free account needs an email address — it is the login its owner signs in with. The lead was not provisioned."
             })),
         ));
     }
@@ -238,7 +238,7 @@ pub async fn handle_tag_provision(
 
     if let Some((holder_tenant_id, holder_user_id)) = existing_holder {
         tracing::info!(
-            "tag_provision: email already holds an account user={} tenant={} — no workspace minted",
+            "tag_provision: email already holds an account user={} tenant={} — no account minted",
             holder_user_id,
             holder_tenant_id
         );

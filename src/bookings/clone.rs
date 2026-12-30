@@ -123,7 +123,7 @@ pub async fn clone_calendar_for(
                 .await?
                 .ok_or_else(|| {
                     AppError::Validation(
-                        "That workspace is not on this account, so the copy was not made.".into(),
+                        "That account is not on this account, so the copy was not made.".into(),
                     )
                 })?
         }
@@ -137,7 +137,7 @@ pub async fn clone_calendar_for(
         .await?
         .ok_or_else(|| {
             AppError::Validation(
-                "This account has no workspace yet, so there is nowhere to put the copy.".into(),
+                "This account has no account yet, so there is nowhere to put the copy.".into(),
             )
         })?,
     };

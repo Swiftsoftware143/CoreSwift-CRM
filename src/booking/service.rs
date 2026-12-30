@@ -95,7 +95,7 @@ pub async fn calendar_by_slug(
     let first = rows.next().ok_or(BookingError::NotFound("calendar"))?;
     if rows.next().is_some() {
         return Err(BookingError::conflict(
-            "that calendar name exists in more than one workspace — open it from the workspace's own address, or with the workspace in the link",
+            "that calendar name exists in more than one account — open it from the account's own address, or with the account in the link",
         ));
     }
     Ok(first)

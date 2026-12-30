@@ -281,7 +281,7 @@ pub(crate) async fn enforce_caps(
 ) -> Result<(), AppError> {
     if !def.enabled {
         return Err(AppError::ServiceUnavailable(format!(
-            "The {} is switched off for this workspace, so nothing was drafted.",
+            "The {} is switched off for this account, so nothing was drafted.",
             def.display_name
         )));
     }

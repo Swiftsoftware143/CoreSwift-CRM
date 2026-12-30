@@ -78,7 +78,7 @@ pub async fn ensure_all(db: &PgPool) -> Result<usize, sqlx::Error> {
             Err(e) => {
                 let _ = tx.rollback().await;
                 tracing::warn!(tenant = %id, error = %e,
-                    "the default scoring criteria could not be seeded for this workspace");
+                    "the default scoring criteria could not be seeded for this account");
             }
         }
     }

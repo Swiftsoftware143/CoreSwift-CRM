@@ -109,7 +109,7 @@ pub async fn apply_event(
     };
     if input.contact_id.is_some() && contact.is_none() {
         return Err(AppError::NotFound(
-            "That contact is not in this workspace.".into(),
+            "That contact is not in this account.".into(),
         ));
     }
     let contact_id = contact.as_ref().map(|c| c.0);
@@ -369,7 +369,7 @@ pub async fn doors(
     };
     let token = token.ok_or_else(|| {
         AppError::ServiceUnavailable(
-            "This workspace has no event token yet; reload the page and it will be minted.".into(),
+            "This account has no event token yet; reload the page and it will be minted.".into(),
         )
     })?;
     let base = "https://app.coreswiftcrm.com";

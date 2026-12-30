@@ -241,7 +241,7 @@ function templateModal(heading, preset, save) {
     '<span style="font-size:12px;color:var(--text-secondary)">Loading fields…</span></div>' +
     '<div style="font-size:12px;color:var(--text-secondary);margin-top:6px">' +
     'Click a field to place it at the cursor in the body. These are filled from the contact the ' +
-    'automation fires for (and your workspace brand); anything else is sent as plain text.</div></div>',
+    'automation fires for (and your account brand); anything else is sent as plain text.</div></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" id="tplSave">Save</button>');
   tplLoadMergeFields();

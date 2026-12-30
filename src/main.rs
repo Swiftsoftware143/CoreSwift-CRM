@@ -466,7 +466,7 @@ async fn main() -> anyhow::Result<()> {
         Ok((minted, unrecoverable)) => tracing::info!(
             minted,
             unrecoverable,
-            "personal API key backfill complete — every workspace holds a key"
+            "personal API key backfill complete — every account holds a key"
         ),
         Err(e) => tracing::warn!(error = %e, "personal API key backfill skipped"),
     }

@@ -1256,12 +1256,12 @@ pub async fn purge_tenant_with_pool(db: &sqlx::PgPool, tenant_id: Uuid) -> Resul
         .bind(tenant_id)
         .fetch_one(db)
         .await
-        .map_err(|e| format!("could not count the workspace's portal files: {e}"))?;
+        .map_err(|e| format!("could not count the account's portal files: {e}"))?;
     match R2::from_env() {
         Some(r2) => r2.purge_prefix(&format!("tenants/{tenant_id}/")).await,
         None if rows == 0 => Ok(0),
         None => Err(
-            "file storage is not configured on this deployment, so the workspace's portal documents cannot be purged"
+            "file storage is not configured on this deployment, so the account's portal documents cannot be purged"
                 .to_string(),
         ),
     }
@@ -1388,7 +1388,7 @@ pub async fn admin_save_settings(
     .await?;
     if let Some((name,)) = taken {
         return Err(AppError::Conflict(format!(
-            "That domain is already the portal address of another workspace ({name})."
+            "That domain is already the portal address of another account ({name})."
         )));
     }
     sqlx::query(
@@ -1635,7 +1635,7 @@ pub async fn admin_invite(
     };
     if !is_client(&s.db, tenant_id, &email).await? {
         return Err(AppError::NotFound(
-            "That address is not a contact of this workspace, so there is no portal to invite them to."
+            "That address is not a contact of this account, so there is no portal to invite them to."
                 .into(),
         ));
     }

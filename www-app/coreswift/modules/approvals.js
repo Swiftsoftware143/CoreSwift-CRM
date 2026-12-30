@@ -88,7 +88,7 @@ function apAgentStrip() {
     '<p style="margin:0 0 8px;color:var(--text-secondary);font-size:13px">' +
       'The caps here are the caps the app enforces: an agent that has used its daily drafts, or its monthly tokens, is refused with a sentence instead of writing another one.' +
     '</p>' +
-    dataTable(['Agent', 'Drafts (24h)', 'Cap left', 'Waiting', 'Approved today', 'Sent today', 'Declined today', 'Tokens this month', 'Est. spend today'], rows, 'No agents configured for this workspace.'),
+    dataTable(['Agent', 'Drafts (24h)', 'Cap left', 'Waiting', 'Approved today', 'Sent today', 'Declined today', 'Tokens this month', 'Est. spend today'], rows, 'No agents configured for this account.'),
     '', 'apAgentStrip');
 }
 

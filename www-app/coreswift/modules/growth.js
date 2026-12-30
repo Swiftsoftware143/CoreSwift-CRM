@@ -46,7 +46,7 @@ TAB_RENDERERS['growth'] = function growthRenderer() {
       '<button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="growthAddTrigger()">Add trigger</button> ' +
       '<button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="growthTestTrigger()">Test it against the chosen contact</button>') +
     sec('gEnrich', 'Lead enrichment',
-      'Fills a contact\u2019s EMPTY company details from the email domain and this workspace\u2019s own company record: website from the domain, industry from a word in the domain or company name, size only from a stored company record. A typed value is reported as kept.',
+      'Fills a contact\u2019s EMPTY company details from the email domain and this account\u2019s own company record: website from the domain, industry from a word in the domain or company name, size only from a stored company record. A typed value is reported as kept.',
       contactSel + ' <button class="btn btn-primary btn-sm" onclick="growthEnrich()">Enrich this contact</button>') +
     sec('gFit', 'AI fit scoring',
       'Scores how well a contact fits from its free text and capture answers (budget, urgency, decision-maker title, size, industry, a refusal) and moves the existing lead score by the result, with the reason in words.',
@@ -194,7 +194,7 @@ function growthRenderSync(sync) {
   const el = document.getElementById('gSyncList');
   if (!el) return;
   const rows = (sync && sync.tags) || [];
-  if (!rows.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No tags in this workspace.</span>'; return; }
+  if (!rows.length) { el.innerHTML = '<span style="color:var(--text-secondary)">No tags in this account.</span>'; return; }
   el.innerHTML = rows.map(t =>
     '<label style="display:inline-block;min-width:220px;margin:2px 10px 2px 0"><input type="checkbox" style="width:auto" ' + (t.enabled ? 'checked' : '') +
     ' onchange="growthSetSync(\'' + escapeHtml(t.name).replace(/'/g, "\\'") + '\', this.checked)"> ' + escapeHtml(t.name) + '</label>'

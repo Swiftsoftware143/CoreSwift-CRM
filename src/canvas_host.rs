@@ -24,7 +24,7 @@ pub struct CoreSwiftHost {
 
 /// A tenant id arrives as a string from the session; CoreSwift's ids are UUIDs.
 fn tid(s: &str) -> Result<Uuid, HostError> {
-    Uuid::parse_str(s).map_err(|_| HostError::fatal(format!("'{s}' is not a workspace id")))
+    Uuid::parse_str(s).map_err(|_| HostError::fatal(format!("'{s}' is not an account id")))
 }
 fn cid(s: &str) -> Result<Uuid, HostError> {
     Uuid::parse_str(s).map_err(|_| HostError::fatal(format!("'{s}' is not a contact id")))
@@ -162,7 +162,7 @@ impl CrmHost for CoreSwiftHost {
         // account may not have made yet, and the dropdown only lists what exists today.
         let (tenant_id, contact) = (tid(tenant)?, cid(contact_id)?);
         if self.contact(tenant, contact_id).await?.is_none() {
-            return Err(HostError::fatal("that contact is not in this workspace"));
+            return Err(HostError::fatal("that contact is not in this account"));
         }
         let tag_id = self.tag_id(tenant_id, tag).await?;
         sqlx::query(

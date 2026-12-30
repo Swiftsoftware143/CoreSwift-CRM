@@ -47,7 +47,7 @@ pub async fn list_pipelines(
             match crate::deals::writer::ensure_pipeline(&state, tenant_id, None, None).await {
                 Ok((pid, created)) => {
                     tracing::info!(
-                        "pipelines: workspace {} had no pipeline — default seeded (created={created}, id={pid})",
+                        "pipelines: account {} had no pipeline — default seeded (created={created}, id={pid})",
                         tenant_id
                     );
                     pipelines = sqlx::query_as::<_, Pipeline>(

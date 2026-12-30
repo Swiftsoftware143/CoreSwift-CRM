@@ -4,26 +4,31 @@
 //! link types and their default click/completion tag names. Every workspace reads and edits its
 //! OWN copy in `tenant_link_categories` (migration 332), so switching a type on/off, renaming a
 //! default tag, or adding a custom type in one workspace can never change another workspace's
-//! catalogue. The concrete tag names the template carries (`clicked-survey`, `takes-surveys`, ...)
-//! are minted per tenant as `tags.is_system = true` rows — visible defaults, not a second
-//! hard-coded list in Rust.
+//! catalogue.
+//!
+//! NO TAGS ARE SEEDED HERE (David 2026-12-28, kanban t_e17a40cb): a brand-new account carries only
+//! the `hot` tag, and the concrete click/completion tag names the template carries
+//! (`clicked-survey`, `takes-surveys`, ...) are created WHEN THEY ARE FIRST USED — a tracked link
+//! of that type find-or-creates its category tag in `tracked_links::handlers::ensure_tag`, as
+//! `tags.is_system = true`. Seeding the whole vocabulary up front was pure scaffolding.
 //!
 //! This module is the same shape as [`crate::tags::temperature`]:
 //!   * [`seed_for_tenant_tx`] runs INSIDE the signup transaction, so a brand-new account arrives
-//!     with its own catalogue and system tags;
-//!   * [`ensure_all`] is the worker sweep for every other door that mints a tenant;
+//!     with its own link-type catalogue (no tag rows);
+//!   * [`ensure_all`] is the worker sweep for every other door that mints a tenant (catalogue only);
 //!   * neither ever overwrites a tenant's existing `tenant_link_categories` row — it may already be
-//!     edited — and the tag upsert only ever turns `is_system` ON, never off.
+//!     edited.
 
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-/// Seed one workspace's link-type catalogue and system tags, inside the caller's transaction.
+/// Seed one workspace's link-type CATALOGUE, inside the caller's transaction. No tag rows: a
+/// brand-new account has only the `hot` tag (kanban t_e17a40cb); each link type's click tag is
+/// minted on demand by the first link of that type.
 ///
 /// Returns how many `tenant_link_categories` rows were INSERTED (0 when the workspace already had
 /// every template row). Additive on purpose: an existing tenant row is left untouched by
-/// `ON CONFLICT ... DO NOTHING`, and an existing tag is only ever promoted to `is_system = true`,
-/// never renamed or recoloured.
+/// `ON CONFLICT ... DO NOTHING`.
 pub async fn seed_for_tenant_tx(
     conn: &mut PgConnection,
     tenant_id: Uuid,
@@ -42,31 +47,10 @@ pub async fn seed_for_tenant_tx(
     .await?
     .rows_affected() as usize;
 
-    // The concrete tag names the template currently names (click + completion), skipping the
-    // preference pattern placeholder and anything blank. Upsert as a system tag: an existing tag
-    // under that name keeps its id (so its assignments follow) and is simply marked system.
-    sqlx::query(
-        "WITH template_tag_names AS (
-             SELECT DISTINCT click_tag_name AS name FROM link_categories
-              WHERE click_tag_name IS NOT NULL AND btrim(click_tag_name) <> ''
-                AND click_tag_name NOT LIKE '%[%'
-             UNION
-             SELECT DISTINCT completion_tag_name AS name FROM link_categories
-              WHERE completion_tag_name IS NOT NULL AND btrim(completion_tag_name) <> ''
-                AND completion_tag_name NOT LIKE '%[%'
-         )
-         INSERT INTO tags (id, tenant_id, name, is_system)
-         SELECT gen_random_uuid(), $1, tt.name, true FROM template_tag_names tt
-         ON CONFLICT (tenant_id, name) DO UPDATE SET is_system = true",
-    )
-    .bind(tenant_id)
-    .execute(&mut *conn)
-    .await?;
-
     Ok(categories_inserted)
 }
 
-/// Seed one workspace's catalogue and system tags in its own short transaction (the pool shape).
+/// Seed one workspace's catalogue (no tags) in its own short transaction (the pool shape).
 pub async fn ensure_for_tenant(db: &PgPool, tenant_id: Uuid) -> Result<usize, sqlx::Error> {
     let mut tx = db.begin().await?;
     let n = seed_for_tenant_tx(&mut tx, tenant_id).await?;
@@ -103,7 +87,7 @@ pub async fn ensure_all(db: &PgPool) -> Result<usize, sqlx::Error> {
             Err(e) => {
                 let _ = tx.rollback().await;
                 tracing::warn!(tenant = %id, error = %e,
-                    "the link-type catalogue could not be seeded for this workspace");
+                    "the link-type catalogue could not be seeded for this account");
             }
         }
     }

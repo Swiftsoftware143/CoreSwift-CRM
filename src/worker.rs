@@ -285,30 +285,14 @@ pub async fn start_worker(
     })?;
     sched.add(job3b).await?;
 
-    // Job 3d: Every 10 minutes — seed the default lead-temperature tags (hot / warm) in every
-    // active workspace that is missing either of them (kanban t_6eb0d9fc). Signup seeds inside
-    // its own transaction; this sweep covers every other door that mints a tenant, so "every
-    // account has the default tags" is a property of the DATA and not of nine call sites.
-    let db3d = db.clone();
-    let job3d = Job::new_async("0 7/10 * * * *", move |_uuid, _lock| {
-        let db = db3d.clone();
-        svc(async move {
-            match crate::tags::temperature::ensure_all(&db).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(
-                    seeded = n,
-                    "temperature tags: seeded default tags in workspaces missing them"
-                ),
-                Err(e) => tracing::error!(error = %e, "temperature tags: sweep failed this tick"),
-            }
-        })
-    })?;
-    sched.add(job3d).await?;
+    // (Job 3d — the 10-minute lead-temperature tag sweep — is RETIRED: David 2026-12-28, kanban
+    //  t_e17a40cb. A brand-new account is minted with ONLY the `hot` tag by signup, and no tag is
+    //  backfilled into any existing/portfolio account by code.)
 
-    // Job 3e: Every 10 minutes — seed the per-tenant link-type catalogue + its system tags in
-    // every active workspace that has none. Signup seeds inside its own transaction; this sweep
-    // covers every other door that mints a tenant, the same "property of the DATA, not of nine
-    // call sites" shape as Job 3d above.
+    // Job 3e: Every 10 minutes — seed the per-tenant link-type CATALOGUE in every active
+    // workspace that has none (the settings catalogue only — NO tags are minted: a link's click
+    // tag is created the first time a link of that type is made, kanban t_e17a40cb). Signup seeds
+    // inside its own transaction; this sweep covers every other door that mints a tenant.
     let db3e = db.clone();
     let job3e = Job::new_async("0 9/10 * * * *", move |_uuid, _lock| {
         let db = db3e.clone();
@@ -317,9 +301,11 @@ pub async fn start_worker(
                 Ok(0) => {}
                 Ok(n) => tracing::info!(
                     seeded = n,
-                    "link-type catalogue: seeded the default catalogue + system tags in workspaces missing them"
+                    "link-type catalogue: seeded the default catalogue in accounts missing them"
                 ),
-                Err(e) => tracing::error!(error = %e, "link-type catalogue: sweep failed this tick"),
+                Err(e) => {
+                    tracing::error!(error = %e, "link-type catalogue: sweep failed this tick")
+                }
             }
         })
     })?;
@@ -336,7 +322,7 @@ pub async fn start_worker(
                 Ok(0) => {}
                 Ok(n) => tracing::info!(
                     seeded = n,
-                    "lead scoring: seeded the default scoring criteria in workspaces missing them"
+                    "lead scoring: seeded the default scoring criteria in accounts missing them"
                 ),
                 Err(e) => tracing::error!(error = %e, "lead scoring: seed sweep failed this tick"),
             }
@@ -359,7 +345,7 @@ pub async fn start_worker(
                 Ok(sweep) if sweep.minted == 0 => {}
                 Ok(sweep) => tracing::info!(
                     minted = sweep.minted,
-                    "account keys: keyed workspaces that had none"
+                    "account keys: keyed accounts that had none"
                 ),
                 Err(e) => tracing::error!(error = %e, "account keys: sweep failed this tick"),
             }

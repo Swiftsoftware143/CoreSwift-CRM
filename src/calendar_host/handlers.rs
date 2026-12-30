@@ -99,7 +99,7 @@ pub async fn get_host(
     let system = system_domain(&s);
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     let account_slug: Option<String> = sqlx::query_scalar("SELECT slug FROM tenants WHERE id = $1")
         .bind(tenant_id)
         .fetch_optional(&s.db)
@@ -172,7 +172,7 @@ pub async fn set_subdomain(
     }
     let current = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     let previous = current.subdomain.clone();
 
     let update = sqlx::query(
@@ -221,7 +221,7 @@ pub async fn set_subdomain(
 
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     Ok(Json(host_payload(&host, &system)))
 }
 
@@ -281,7 +281,7 @@ pub async fn set_custom_domain(
     }
     ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     let update = sqlx::query(
         r#"UPDATE calendar_hosts
            SET custom_domain = $1,
@@ -302,7 +302,7 @@ pub async fn set_custom_domain(
             // account's own system address, which keeps working no matter what DNS is pointed.
             let current = ensure_for_tenant(&s.db, tenant_id)
                 .await?
-                .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+                .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
             let fallback = public_url(&current.subdomain, None, &system);
             return Err(AppError::Conflict(taken_message_with_suggestion(
                 &domain,
@@ -313,7 +313,7 @@ pub async fn set_custom_domain(
     }
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     // A domain that is merely SAVED is not the address yet: clear any redirect left by a previous
     // verified domain so the system address keeps serving the calendar while DNS is being pointed.
     if let Err(e) =
@@ -335,7 +335,7 @@ pub async fn clear_custom_domain(
     let system = system_domain(&s);
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     sqlx::query(
         r#"UPDATE calendar_hosts
            SET custom_domain = NULL,
@@ -359,7 +359,7 @@ pub async fn clear_custom_domain(
     crate::domain_redirects::apply_hook().await;
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     Ok(Json(host_payload(&host, &system)))
 }
 
@@ -375,7 +375,7 @@ pub async fn check_custom_domain(
     let system = system_domain(&s);
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
     let Some(domain) = host.custom_domain.clone() else {
         return Err(AppError::Validation(
             "Add a domain first, then check it".into(),
@@ -417,7 +417,7 @@ pub async fn check_custom_domain(
                             (
                                 "pending",
                                 Some(
-                                    "That address answered, but not with a calendar. Point it at this workspace's calendar address, then check again."
+                                    "That address answered, but not with a calendar. Point it at this account's calendar address, then check again."
                                         .into(),
                                 ),
                             )
@@ -425,7 +425,7 @@ pub async fn check_custom_domain(
                             (
                                 "pending",
                                 Some(
-                                    "That address currently shows a different workspace's calendar."
+                                    "That address currently shows a different account's calendar."
                                         .into(),
                                 ),
                             )
@@ -467,7 +467,7 @@ pub async fn check_custom_domain(
 
     let host = ensure_for_tenant(&s.db, tenant_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("This workspace no longer exists".into()))?;
+        .ok_or_else(|| AppError::NotFound("This account no longer exists".into()))?;
 
     // VERIFIED means the system address now sends visitors to the customer's own domain, with the
     // path preserved (nginx answers it). While it is pending the system address keeps serving the

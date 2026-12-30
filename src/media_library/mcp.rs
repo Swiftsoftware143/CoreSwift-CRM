@@ -85,7 +85,7 @@ async fn list(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolErro
 fn get_spec() -> ToolSpec {
     ToolSpec::read(
         "coreswift_get_media_asset",
-        "READ. One image in this workspace's media library by its id.",
+        "READ. One image in this account's media library by its id.",
     )
     .schema(json!({
         "type": "object",
@@ -113,7 +113,7 @@ fn upload_spec() -> ToolSpec {
     .schema(json!({
         "type": "object",
         "properties": {
-            "name": {"type": "string", "description": "A short name unique in this workspace."},
+            "name": {"type": "string", "description": "A short name unique in this account."},
             "purpose": {"type": "string", "enum": ["logo", "email_image", "avatar", "general"]},
             "is_published": {"type": "boolean", "description": "true = public link works; false = draft."},
             "data_base64": {"type": "string", "description": "The image bytes as standard base64 (a data: URL is accepted)."}

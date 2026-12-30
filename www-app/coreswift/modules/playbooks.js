@@ -3,7 +3,7 @@
  * WHY THIS FILE EXISTS: `src/playbooks/` shipped a complete, plan-gated, versioned definition store
  * (list / read / create / append-a-version, with a cycle check that refuses a loop by naming it) and
  * NOTHING in either console ever called it. Measured 2026-12-09: GET /api/playbooks answered
- * {"playbooks":[]} for the operator's own workspace — the feature was unreachable, so no customer
+ * {"playbooks":[]} for the operator's own account — the feature was unreachable, so no customer
  * could ever create one. A backend route with no UI is a defect, not a feature.
  *
  * The screen is the store's own vocabulary, in plain English: a playbook has a goal, who it applies

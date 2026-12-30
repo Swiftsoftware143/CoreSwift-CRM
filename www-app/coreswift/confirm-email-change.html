@@ -113,7 +113,7 @@ a.btn{display:inline-block;margin-top:4px;background:#38bdf8;color:#0b1220;text-
   try { if (token) window.history.replaceState({}, '', window.location.pathname); } catch (e) {}
   if (!token) {
     lede.textContent = 'This link is incomplete.';
-    show('err', 'The confirmation code is missing from the link. Open the link from your email again, or ask for a new one from Profile in your workspace.');
+    show('err', 'The confirmation code is missing from the link. Open the link from your email again, or ask for a new one from Profile in your account.');
     return;
   }
   fetch('/api/auth/email-change/confirm', {

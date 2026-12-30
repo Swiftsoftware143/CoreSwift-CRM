@@ -1679,7 +1679,7 @@ pub async fn set_currency(
     }
     if req.currency.is_none() && req.reporting_currency.is_none() {
         return Err(AppError::Validation(
-            "send `currency` (the workspace default) and/or `reporting_currency`".to_string(),
+            "send `currency` (the account default) and/or `reporting_currency`".to_string(),
         ));
     }
     let default = req.currency.as_deref().map(fx::normalize_iso).transpose()?;

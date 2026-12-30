@@ -300,9 +300,7 @@ pub async fn save_settings(
     .await
     .map_err(AppError::Database)?;
     if updated.is_none() {
-        return Err(AppError::NotFound(format!(
-            "Workspace {tenant_id} not found"
-        )));
+        return Err(AppError::NotFound(format!("Account {tenant_id} not found")));
     }
     Ok(change.clone())
 }
@@ -1082,7 +1080,7 @@ async fn check_contact(db: &PgPool, tenant_id: Uuid, raw: &str) -> Result<Option
     .map_err(AppError::Database)?;
     if !ok {
         return Err(AppError::Validation(
-            "That contact is not in this workspace".into(),
+            "That contact is not in this account".into(),
         ));
     }
     Ok(Some(id))

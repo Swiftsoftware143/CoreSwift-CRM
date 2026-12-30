@@ -235,7 +235,7 @@
   // template tokens reached a visitor — measured live 2026-11-29: the tab read the brand token
   // beside "Support", the header showed the placeholder, and the sign-in form posted to
   // /s/<tenant>/support with the placeholder still in the address, which can never work. There is
-  // no workspace to talk to in that state,
+  // no account to talk to in that state,
   // so say what the page is for instead of rendering a form that cannot succeed.
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i.test(TENANT || '')) {
     document.title = 'Support portal · CoreSwift CRM';

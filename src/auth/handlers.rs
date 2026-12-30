@@ -147,7 +147,7 @@ pub async fn register(
             // console/mobile happen to know it is `account_name`; a third-party caller reads the
             // message, so the message must carry the truth. `workspace_name` remains the name of
             // the derived value inside auth::signup — that is internal and unchanged.
-            "account_name: is required — name your workspace (for example your company name); it becomes the address your team and customers use".to_string(),
+            "account_name: is required — name your account (for example your company name); it becomes the address your team and customers use".to_string(),
         ));
     }
 
@@ -2058,7 +2058,7 @@ pub async fn erase_data(
     let session_tenant = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
     if session_tenant != tenant_id {
         return Err(AppError::ForbiddenReason(
-            "This session is not signed in to the workspace this account belongs to.".into(),
+            "This session is not signed in to the account this account belongs to.".into(),
         ));
     }
 
@@ -2088,7 +2088,7 @@ pub async fn erase_data(
         tenant = %tenant_id,
         audit = %report.audit_id,
         billing_docs_kept = report.billing_documents_retained,
-        "account erased: workspace and its data destroyed, billing documents retained"
+        "account erased: account and its data destroyed, billing documents retained"
     );
 
     Ok(Json(report.to_json()))

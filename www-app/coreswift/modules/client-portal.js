@@ -128,9 +128,9 @@ function cportalPaint(data) {
         '</div></div>';
       if (!entitled) {
         h += '<div class="card" style="margin-bottom:16px;border-left:3px solid var(--warning)"><div class="card-body">' +
-          '<strong>The client portal is not included in this workspace\'s plan.</strong>' +
+          '<strong>The client portal is not included in this account\'s plan.</strong>' +
           '<p style="color:var(--text-secondary);font-size:13px;margin:6px 0 0">Inviting a client is refused until the portal is on your plan. ' +
-          'Your platform operator can add it to your plan, or grant it to this workspace alone — nothing here can be worked around by trying again.</p>' +
+          'Your platform operator can add it to your plan, or grant it to this account alone — nothing here can be worked around by trying again.</p>' +
           '</div></div>';
       }
       addressBox.innerHTML = h;
@@ -149,7 +149,7 @@ function cportalPaint(data) {
     let h = '<div class="card" style="margin-top:16px"><div class="card-body">' +
       '<h3 style="margin:0 0 4px">Who sent what, and when</h3>' +
       '<p style="color:var(--text-secondary);font-size:13px;margin:0 0 10px">' +
-        'Every invite, resend, copied link and revocation in this workspace, newest first. ' +
+        'Every invite, resend, copied link and revocation in this account, newest first. ' +
         'This is the answer to “did we send it?” — a person and a time, not a guess.</p>';
     if (!rows.length) {
       h += '<p style="color:var(--text-secondary);margin:0">Nothing sent yet.</p>';
@@ -274,7 +274,7 @@ async function loadClientPortalTab() {
     const d = await API.get('/portal-admin/clients');
     cportalPaint(d);
   } catch (e) {
-    // A workspace without the feature is TOLD so (402 carries the server's sentence); anything else
+    // An account without the feature is TOLD so (402 carries the server's sentence); anything else
     // is a real failure and is named as one — the two must not look the same.
     if (panel) {
       panel.innerHTML = '<div class="card"><div class="card-body"><p style="margin:0">' +

@@ -149,7 +149,7 @@ async function saveSiteConfig() {
 
 // ── Email branding (kanban t_feab8aff, ported from t_c06a32eb) ────────────────────────────────
 // Per-TENANT logo + display name on every transactional mail this account sends. The text half
-// is the workspace's OWN settings document (key `email_branding` inside `tenants.settings`, read
+// is the account's OWN settings document (key `email_branding` inside `tenants.settings`, read
 // and written by /api/account/:id/settings); the logo BYTES live in `tenant_logos` and are served
 // by the PUBLIC GET /api/branding/logo/:id — a mail client fetches that <img> with no credential.
 // An account with neither a name nor a logo gets byte-identical mail to before this feature.
@@ -201,16 +201,16 @@ TAB_RENDERERS['branding'] = () => {
     '<button class="btn btn-ghost" data-ops="branding-remove" onclick="removeBrandingLogo()">Remove logo</button>') +
   '<br>' +
   card('Portal address', '' +
-    '<p class="form-hint" style="margin-top:0">The address your clients sign in at. One address per workspace; it is the same one the portal is served on.</p>' +
+    '<p class="form-hint" style="margin-top:0">The address your clients sign in at. One address per account; it is the same one the portal is served on.</p>' +
     '<div class="form-group"><label for="portalDomain">Your domain</label>' +
       '<input type="text" id="portalDomain" maxlength="253" placeholder="yourbusiness.com">' +
       '<span class="form-hint">We serve the portal at <code>portal.yourbusiness.com</code>. A DNS record pointing <code>portal</code> at this service is the only other step.</span></div>' +
     '<div id="portalAddressNote" class="form-hint"></div>',
     '<button class="btn btn-secondary" data-ops="branding-portal-save" onclick="savePortalAddress()">Save portal address</button>') +
   '<br>' +
-  // THE SIGNATURE (kanban t_b671a0f7). One row per workspace, EDITED here rather than copied into
+  // THE SIGNATURE (kanban t_b671a0f7). One row per account, EDITED here rather than copied into
   // the branding columns: one store, one screen.
-  card('Signature (workspace default)', '' +
+  card('Signature (account default)', '' +
     '<p class="form-hint" style="margin-top:0">This sits under your logo on every message. An address can use its own wording instead, in the mail client&rsquo;s Signature button.</p>' +
     '<div class="form-group"><label>Name</label><input type="text" id="sigName" maxlength="120" placeholder="e.g. David Giraudy"></div>' +
     '<div class="form-group"><label>Title</label><input type="text" id="sigTitle" maxlength="120" placeholder="e.g. Managing Partner"></div>' +
@@ -260,13 +260,13 @@ async function loadBrandingTab() {
     if (grad) grad.checked = !!d.gradient;
     paintStyleSwatches(d.style || null);
     renderBrandLogoPreview(d.logo_url || '');
-    // The portal address, and WHY the card is inert when the feature is not sold to this workspace.
+    // The portal address, and WHY the card is inert when the feature is not sold to this account.
     set('portalDomain', (d.portal && d.portal.domain) || '');
     const pn = document.getElementById('portalAddressNote');
     if (pn) {
       pn.textContent = d.portal_entitled
         ? ((d.portal && d.portal.url) ? ('Live now at ' + d.portal.url) : 'Not set yet — your clients have no portal address.')
-        : 'The client portal is not included in this workspace\u2019s plan, so an address would not open. Ask your provider to add it.';
+        : 'The client portal is not included in this account\u2019s plan, so an address would not open. Ask your provider to add it.';
     }
     const where = document.getElementById('brandWhereList');
     if (where) {
@@ -443,7 +443,7 @@ function renderBrandLogoPreview(logoPath) {
   loadBrandPreview();
 }
 
-// ── Signature (workspace default, kanban t_b671a0f7) ────────────────────────────────────────
+// ── Signature (account default, kanban t_b671a0f7) ────────────────────────────────────────
 // The panel renders what the SERVER stores (GET /private-email/signature/workspace) and its preview is
 // the SERVER's own rendered block, so it cannot describe a signature the mailer would not emit.
 async function loadSignatureFields() {
@@ -480,7 +480,7 @@ async function saveSignature() {
   };
   // An all-blank form is a deliberate CLEAR, and the server refuses to treat "nothing was sent" as one.
   // Saying so explicitly is what tells the difference (2026-11-25: a probe with an empty body wiped a
-  // workspace signature, which is why the guard exists).
+  // account signature, which is why the guard exists).
   const allBlank = !payload.full_name && !payload.job_title && !payload.company && !payload.phone && !payload.line;
   if (allBlank) payload.clear = true;
   if (box) box.textContent = 'Saving\u2026';
@@ -529,7 +529,7 @@ async function saveBranding() {
   }
 }
 
-// The portal address — `portal_hosts`, one row per workspace, the same row the portal is served on.
+// The portal address — `portal_hosts`, one row per account, the same row the portal is served on.
 // The server's sentence is printed verbatim, so the console cannot claim an address it did not store.
 async function savePortalAddress() {
   const status = document.getElementById('brandingStatus');

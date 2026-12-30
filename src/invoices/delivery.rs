@@ -1262,7 +1262,7 @@ pub async fn get_delivery_handler(
         .fetch_optional(&s.db)
         .await?;
     let r =
-        r.ok_or_else(|| AppError::NotFound("No delivery with that id in this workspace.".into()))?;
+        r.ok_or_else(|| AppError::NotFound("No delivery with that id in this account.".into()))?;
     let a = AccessRow {
         id: r.id,
         tenant_id: r.tenant_id,
@@ -1350,7 +1350,7 @@ pub async fn revoke_handler(
                 "That download access is already revoked.".into(),
             )),
             None => Err(AppError::NotFound(
-                "No delivery with that id in this workspace.".into(),
+                "No delivery with that id in this account.".into(),
             )),
         };
     };
@@ -1373,8 +1373,8 @@ pub async fn restore_handler(
             .bind(id)
             .fetch_optional(&s.db)
             .await?;
-    let cur = cur
-        .ok_or_else(|| AppError::NotFound("No delivery with that id in this workspace.".into()))?;
+    let cur =
+        cur.ok_or_else(|| AppError::NotFound("No delivery with that id in this account.".into()))?;
     let Some(inv) = sqlx::query_as::<_, InvoiceRow>(
         "SELECT * FROM public.invoices WHERE id = $1 AND tenant_id = $2",
     )
@@ -1425,8 +1425,8 @@ pub async fn resend_handler(
             .bind(id)
             .fetch_optional(&s.db)
             .await?;
-    let acc = acc
-        .ok_or_else(|| AppError::NotFound("No delivery with that id in this workspace.".into()))?;
+    let acc =
+        acc.ok_or_else(|| AppError::NotFound("No delivery with that id in this account.".into()))?;
     if acc.status != "active" {
         return Err(AppError::Conflict(
             "That download access is revoked — restore it before resending the receipt.".into(),
@@ -1523,9 +1523,7 @@ pub async fn save_product_delivery_handler(
             .bind(t)
             .fetch_optional(&s.db)
             .await?
-            .ok_or_else(|| {
-                AppError::NotFound("No product with that id in this workspace.".into())
-            })?;
+            .ok_or_else(|| AppError::NotFound("No product with that id in this account.".into()))?;
     let next_step = input
         .next_step
         .map(|n| crate::security::free_text::strip_nul(n.trim()))
@@ -1576,9 +1574,7 @@ async fn ensure_delivery_row(
             .bind(tenant)
             .fetch_optional(db)
             .await?
-            .ok_or_else(|| {
-                AppError::NotFound("No product with that id in this workspace.".into())
-            })?;
+            .ok_or_else(|| AppError::NotFound("No product with that id in this account.".into()))?;
     let _ = name;
     let row: ProductDeliveryRow = sqlx::query_as(
         "INSERT INTO public.product_deliveries (tenant_id, product_id)
@@ -1838,7 +1834,7 @@ pub async fn remove_file_handler(
     .await?;
     let Some(row) = row else {
         return Err(AppError::NotFound(
-            "No file with that id in this workspace.".into(),
+            "No file with that id in this account.".into(),
         ));
     };
     if let (Some(r2), Some(key)) = (crate::media_library::store(), row.r2_key.as_deref()) {

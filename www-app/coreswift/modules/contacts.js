@@ -41,7 +41,7 @@ function showAddContactModal() {
 
 function ctModalValue(id) { const el = document.getElementById(id); return el ? el.value.trim() : ''; }
 
-// POST /api/contacts, then (if the email is already in this workspace) ASK. Measured 2026-12-07:
+// POST /api/contacts, then (if the email is already in this account) ASK. Measured 2026-12-07:
 // the create door merged by email on every call, so pasting a new name against an address that
 // already existed RENAMED that contact (request names win the COALESCE) and the form said
 // "Contact created". The server now answers 409 + the existing contact unless the caller opts in
@@ -89,7 +89,7 @@ async function saveNewContact() {
     CT_PENDING_MERGE = body;
     showModal('That email already has a contact',
       '<p style="color:var(--text-secondary);font-size:13px;margin-top:0">' +
-        escapeHtml(ex.email || '') + ' belongs to <strong>' + escapeHtml(who) + '</strong> in this workspace.</p>' +
+        escapeHtml(ex.email || '') + ' belongs to <strong>' + escapeHtml(who) + '</strong> in this account.</p>' +
       '<p style="color:var(--text-secondary);font-size:13px">Open that contact to edit them, or update it with ' +
         'what you typed here (their name becomes ' + escapeHtml(first + ' ' + last) + ').</p>',
       '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
@@ -1209,7 +1209,7 @@ TAB_RENDERERS['companies'] = () => {
 /* tab registry entry moved out of the base literal */
 TAB_LOADERS['contacts'] = async () => {
     // SERVER-PAGED list (2026-12-01). This loader used to fetch `/contacts` with no page
-    // argument and render `contacts.slice(0, 50)`, so a workspace with more than 50 contacts
+    // argument and render `contacts.slice(0, 50)`, so an account with more than 50 contacts
     // could never SEE or SEARCH the rest: the table stopped at 50 and the search box filtered
     // only the rows already on screen. GET /api/contacts now answers `total` beside the page,
     // and the search box asks the server (/contacts/search) instead of hiding DOM rows.

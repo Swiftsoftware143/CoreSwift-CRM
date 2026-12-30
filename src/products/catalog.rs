@@ -2657,7 +2657,7 @@ pub async fn seed_examples_tx(
         },
         Ex {
             name: "CRM account",
-            description: "A CoreSwift CRM workspace for your team: contacts, deals, invoices and automations, billed monthly.",
+            description: "A CoreSwift CRM account for your team: contacts, deals, invoices and automations, billed monthly.",
             item_type: "software",
             category: "Software",
             display: "start_free",

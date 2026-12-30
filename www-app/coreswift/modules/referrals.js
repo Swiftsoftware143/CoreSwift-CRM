@@ -1,15 +1,15 @@
 /* CoreSwift console module: referrals (kanban t_7b2f3629)
  *
- * The referral programme of one workspace:
+ * The referral programme of one account:
  *   - what earns the reward: the referred person books, or the referred person buys
- *   - the reward: one of this workspace's OWN IncentiveSwift campaigns (the same dropdown the
+ *   - the reward: one of this account's OWN IncentiveSwift campaigns (the same dropdown the
  *     automation editor uses; unconnected = the referral request still works with no reward)
  *   - the ready-made "Job done" automation, OFF until the operator turns it on:
  *     review request after 1 day, one reminder after 4 days, referral request after 7 days
  *   - one personal referral link per customer, and the list of who referred whom
  *
- * Everything it reads and writes is this workspace's own rows (the server takes the account from
- * the session/credential — no screen value is trusted as a workspace).
+ * Everything it reads and writes is this account's own rows (the server takes the account from
+ * the session/credential — no screen value is trusted as an account).
  */
 
 let REF_DATA = null;
@@ -29,7 +29,7 @@ async function refLoad() {
     if (el) el.innerHTML = '<div class="config-desc">Could not load referrals: ' + escapeHtml((e && e.message) || String(e)) + '</div>';
     return;
   }
-  // The IncentiveSwift campaign list is the workspace's own connected account's active campaigns —
+  // The IncentiveSwift campaign list is the account's own connected account's active campaigns —
   // the SAME list the automation step's dropdown reads.
   REF_IS_CAMPAIGNS = [];
   REF_IS_CONNECTED = false;
@@ -87,7 +87,7 @@ function refRender() {
         '<select id="refCampaign"' + (REF_IS_CONNECTED ? '' : ' disabled') + '>' + refCampaignOptions(s.incentiveswift_campaign_id) + '</select>' +
         '<div class="config-desc">' + (REF_IS_CONNECTED
           ? (REF_IS_CAMPAIGNS.length
-              ? 'One of this workspace\'s own connected IncentiveSwift campaigns.'
+              ? 'One of this account\'s own connected IncentiveSwift campaigns.'
               : 'IncentiveSwift is connected but has no active campaign right now — the referral request still works without a reward.')
           : 'IncentiveSwift is not connected. The referral link and the referral request still work — there is just no reward to give until you connect it and pick a campaign.') +
         '</div></div>' +

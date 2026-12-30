@@ -273,7 +273,7 @@ pub async fn complete_nmi_return(
         .filter(Slot::configured)
         .ok_or_else(|| {
             AppError::ServiceUnavailable(
-                "NMI is not connected on this workspace, so the card could not be completed."
+                "NMI is not connected on this account, so the card could not be completed."
                     .to_string(),
             )
         })?;

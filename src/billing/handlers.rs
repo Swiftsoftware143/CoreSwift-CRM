@@ -1094,8 +1094,7 @@ pub async fn assign_tenant_plan(
 
         match owner {
             None => {
-                notified_reason =
-                    Some("this workspace has no owner address to write to".to_string());
+                notified_reason = Some("this account has no owner address to write to".to_string());
             }
             Some((owner_id, owner_email, owner_name, owner_is_operator)) => {
                 let price = price_monthly.to_f64();
@@ -1146,8 +1145,7 @@ pub async fn assign_tenant_plan(
                         tenant = %tenant_id,
                         "plan-activated email WITHHELD: the recipient is a synthetic (harness) identity"
                     );
-                    notified_reason =
-                        Some("this workspace's address is a test identity".to_string());
+                    notified_reason = Some("this account's address is a test identity".to_string());
                 } else if owner_is_operator {
                     tracing::info!(
                         recipient = %owner_email,
@@ -1155,7 +1153,7 @@ pub async fn assign_tenant_plan(
                         "plan-activated email WITHHELD: the owner is a platform operator"
                     );
                     notified_reason =
-                        Some("the workspace belongs to a platform operator".to_string());
+                        Some("the account belongs to a platform operator".to_string());
                 } else {
                     let vars = json!({
                         "name": owner_name,
@@ -1187,7 +1185,7 @@ pub async fn assign_tenant_plan(
             }
         }
     } else {
-        notified_reason = Some("the workspace was already on this plan".to_string());
+        notified_reason = Some("the account was already on this plan".to_string());
     }
 
     tracing::info!(

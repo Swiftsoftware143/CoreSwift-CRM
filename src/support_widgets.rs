@@ -810,7 +810,7 @@ pub async fn widget_submit(
         tracing::warn!(
             ticket = %ticket_id,
             error = %e,
-            "widget request filed, but the workspace notice was not written"
+            "widget request filed, but the account notice was not written"
         );
     }
     tx.commit().await?;

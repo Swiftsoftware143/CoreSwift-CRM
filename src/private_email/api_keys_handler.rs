@@ -63,7 +63,7 @@ pub async fn list_api_keys(
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::auth::middleware::require_account_admin_for(
         &claims,
-        "manage the workspace's sending key",
+        "manage the account's sending key",
     )?;
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
     let rows = sqlx::query_as::<_, ApiKeyRow>(
@@ -104,7 +104,7 @@ pub async fn add_api_key(
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::auth::middleware::require_account_admin_for(
         &claims,
-        "manage the workspace's sending key",
+        "manage the account's sending key",
     )?;
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
 
@@ -179,7 +179,7 @@ pub async fn delete_api_key(
 ) -> ApiResult<Json<serde_json::Value>> {
     crate::auth::middleware::require_account_admin_for(
         &claims,
-        "manage the workspace's sending key",
+        "manage the account's sending key",
     )?;
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
 

@@ -1344,7 +1344,7 @@ pub async fn purchase_number(
         // operator moves numbers between workspaces (POST /api/admin/telnyx-numbers).
         tracing::warn!(
             %tenant_id, %existing_id, %number,
-            "refused: number already assigned to another workspace"
+            "refused: number already assigned to another account"
         );
         return Err(AppError::Validation(format!(
             "{} is already assigned to another workspace. Ask support to move it, or add your own \

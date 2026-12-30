@@ -213,7 +213,7 @@ pub async fn ingest_inbound(
                 tracing::warn!(
                     ticket = %ticket_id,
                     error = %e,
-                    "customer reply filed, but the workspace notice was not written"
+                    "customer reply filed, but the account notice was not written"
                 );
             }
 
@@ -282,7 +282,7 @@ pub async fn ingest_inbound(
         tracing::warn!(
             ticket = %ticket_id,
             error = %e,
-            "ticket opened from inbound mail, but the workspace notice was not written"
+            "ticket opened from inbound mail, but the account notice was not written"
         );
     }
 

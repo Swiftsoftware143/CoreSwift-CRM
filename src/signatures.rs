@@ -720,8 +720,8 @@ pub async fn list_handler(
         "count": rows.len(),
         "preview": preview,
         "tokens": crate::merge_tokens::CATALOG,
-        "resolution": "an automation's own signature wins, then the broadcast's, then the workspace default, then none",
-        "note": "The logo is the workspace's one branding logo, shared by every signature that shows one.",
+        "resolution": "an automation's own signature wins, then the broadcast's, then the account default, then none",
+        "note": "The logo is the account's one branding logo, shared by every signature that shows one.",
     })))
 }
 
@@ -742,7 +742,7 @@ pub async fn create_handler(
             .map_err(AppError::Database)?;
     if existing >= 50 {
         return Err(AppError::Validation(
-            "This workspace already has 50 signatures — delete one before adding another.".into(),
+            "This account already has 50 signatures — delete one before adding another.".into(),
         ));
     }
 
@@ -778,7 +778,7 @@ pub async fn create_handler(
         "id": id,
         "is_default": make_default,
         "detail": if make_default {
-            "Signature saved and set as the workspace default — the inbox and broadcasts use it."
+            "Signature saved and set as the account default — the inbox and broadcasts use it."
         } else {
             "Signature saved. Choose it on an automation or in a broadcast, or make it the default."
         },
@@ -825,7 +825,7 @@ pub async fn update_handler(
     let Some(row) = updated else {
         tx.rollback().await.ok();
         return Err(AppError::NotFound(
-            "That signature is not on this workspace.".into(),
+            "That signature is not on this account.".into(),
         ));
     };
     tx.commit().await.map_err(AppError::Database)?;
@@ -854,14 +854,14 @@ pub async fn delete_handler(
         .rows_affected();
     if affected == 0 {
         return Err(AppError::NotFound(
-            "That signature is not on this workspace.".into(),
+            "That signature is not on this account.".into(),
         ));
     }
     // An automation pointing at a deleted signature falls back to the chain (broadcast → default),
     // which is why no cleanup pass is needed: `resolve_chain` looks the row up every time.
     Ok(Json(json!({
         "deleted": true,
-        "detail": "Signature deleted. Anything that used it now falls back to the workspace default.",
+        "detail": "Signature deleted. Anything that used it now falls back to the account default.",
     })))
 }
 
@@ -883,7 +883,7 @@ pub async fn set_default_handler(
     let Some(_) = exists else {
         tx.rollback().await.ok();
         return Err(AppError::NotFound(
-            "That signature is not on this workspace.".into(),
+            "That signature is not on this account.".into(),
         ));
     };
     sqlx::query("UPDATE email_signatures SET is_default = (id = $2) WHERE tenant_id = $1")
@@ -896,7 +896,7 @@ pub async fn set_default_handler(
     Ok(Json(json!({
         "saved": true,
         "default_id": id,
-        "detail": "This is now the workspace default — the inbox and broadcasts use it unless they pick another.",
+        "detail": "This is now the account default — the inbox and broadcasts use it unless they pick another.",
     })))
 }
 
@@ -939,7 +939,7 @@ pub async fn resolve_handler(
         .map_err(AppError::Database)?;
         let Some(cfg) = cfg else {
             return Err(AppError::NotFound(
-                "That automation is not on this workspace.".into(),
+                "That automation is not on this account.".into(),
             ));
         };
         automation_signature_id = cfg
@@ -959,7 +959,7 @@ pub async fn resolve_handler(
             "source": "none",
             "signature": Value::Null,
             "html": "",
-            "detail": "No signature is set for this workspace, so nothing is appended.",
+            "detail": "No signature is set for this account, so nothing is appended.",
         })));
     };
 
@@ -1059,7 +1059,7 @@ pub async fn preview_handler(
         "unresolved": unresolved,
         "logo_shown": logo.is_some(),
         "note": if logo.is_none() && req.show_logo {
-            "No logo is uploaded for this workspace yet, so the signature renders without one."
+            "No logo is uploaded for this account yet, so the signature renders without one."
         } else {
             ""
         },

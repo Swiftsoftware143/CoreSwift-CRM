@@ -149,7 +149,7 @@ pub async fn describe_object(
         "record_count": record_count,
         // The two addresses an outside app needs, stated here so nobody has to guess them.
         "rest_base": format!("/api/objects/{}", obj.slug),
-        "mcp": { "transport": "HTTP POST", "path": "/api/mcp", "auth": "Authorization: Bearer <workspace api key>" },
+        "mcp": { "transport": "HTTP POST", "path": "/api/mcp", "auth": "Authorization: Bearer <account api key>" },
     })))
 }
 

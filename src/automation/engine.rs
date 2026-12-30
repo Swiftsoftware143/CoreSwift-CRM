@@ -143,7 +143,7 @@ pub async fn fire_rule(
         {
             tracing::info!(
                 rule = %rule.id, contact = %entity_id,
-                "welcome automation already handled this contact in this workspace — not queued again"
+                "welcome automation already handled this contact in this account — not queued again"
             );
             return Ok(FireOutcome::Scheduled);
         }
@@ -360,7 +360,7 @@ pub async fn sms_gateway_ready(db: &PgPool, tenant_id: Uuid) -> Value {
         None => json!({
             "connected": false,
             "base_url": Value::Null,
-            "reason": "this workspace has not connected the fleet SMS gateway (MissedCall Respondr)",
+            "reason": "this account has not connected the fleet SMS gateway (MissedCall Respondr)",
         }),
     }
 }

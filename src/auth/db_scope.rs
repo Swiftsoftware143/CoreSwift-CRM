@@ -88,7 +88,7 @@ pub async fn db_scope_middleware(
                     tracing::warn!(
                         workspace = %claims.aid,
                         path = %path,
-                        "session carries no usable workspace id — running fail-closed"
+                        "session carries no usable account id — running fail-closed"
                     );
                 }
                 return tenant_context::scope(tenant, next.run(req)).await;

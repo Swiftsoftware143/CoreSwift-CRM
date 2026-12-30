@@ -256,17 +256,17 @@
   // The calendar's name is the LAST segment of three supported shapes, so one page serves all of
   // them and a link keeps working wherever it is opened:
   //   booking.coreswiftcrm.com/book/<name>     the module's own address
-  //   <workspace>.coreswiftcrm.com/b/<name>    the workspace's address, in a folder
+  //   <your-account>.coreswiftcrm.com/b/<name>    the account's address, in a folder
   //   <own domain>/b/<name>                    a customer's own domain
   function slugFromPath() {
     var p = location.pathname.replace(/\/+$/, '');
     if (/^\/book\/manage\//.test(p)) return { ws: '', name: '' };  // manage handles its own path
-    // two segments: /b/<workspace>/<name> — the shared address, where a name may repeat
+    // two segments: /b/<your-account>/<name> — the shared address, where a name may repeat
     var two = p.match(/\/b\/([^/]+)\/([^/]+)$/);
     if (two) return { ws: decodeURIComponent(two[1]), name: decodeURIComponent(two[2]) };
-    // one segment: /book/<name> or /b/<name> — the workspace is implied by the host, unless the link
+    // one segment: /book/<name> or /b/<name> — the account is implied by the host, unless the link
     // names it explicitly. THE INTEGRATION CATALOGUE (kanban t_70fd9e01) hands out
-    // /book/<name>?w=<workspace>: several workspaces publish on this one host, so a link has to say
+    // /book/<name>?w=<your-account>: several accounts publish on this one host, so a link has to say
     // which company's calendar it opens or a repeated name could resolve to the wrong one.
     var one = p.match(/\/(?:book|b)\/([^/]+)$/);
     if (one) {
@@ -278,7 +278,7 @@
   }
   var ADDR = slugFromPath();
   var SLUG = ADDR.name;
-  // the workspace travels as ?w= when the address could be ambiguous, and nowhere else
+  // the account travels as ?w= when the address could be ambiguous, and nowhere else
   var WSQ = ADDR.ws ? ('w=' + encodeURIComponent(ADDR.ws)) : '';
   var STATE = {
     form: [], cal: null, avail: [], picked: {}, quote: null, filter: 'all', busy: false, limits: null,
@@ -498,7 +498,7 @@
       document.title = slugName ? 'Book with ' + slugName + ' \u2014 appointment times' : 'Book an appointment';
       // THE PUBLIC LANDING PAGE NAMED THE BUSINESS BY ITS DATABASE SLUG, and its tab title was the
       // bare word "Book" (measured 2026-11-30 on booking.coreswiftcrm.com: heading "Book with
-      // swiftsoftware", document.title "Book"). The name the owner actually set is the workspace
+      // swiftsoftware", document.title "Book"). The name the owner actually set is the account
       // brand, one calendar-detail fetch away; use it for the heading and the tab/link-preview title
       // when it exists, and keep the slug heading when that fetch fails.
       if (list.length) {
@@ -548,7 +548,7 @@
       // the endpoint answers {calendar, resources, bundles, branding}; a bare calendar object is
       // accepted too. THE BRANDING WAS DROPPED HERE (measured 2026-12-05): it lives beside
       // `calendar`, not inside it, so the page read an empty object and painted the default indigo
-      // while the API had answered the workspace's real colour.
+      // while the API had answered the account's real colour.
       var cal = payload.calendar || payload;
       if (!cal.resources && payload.resources) cal.resources = payload.resources;
       if (!cal.bundles && payload.bundles) cal.bundles = payload.bundles;
@@ -641,10 +641,10 @@
       } catch (e) { /* never break the page for a courtesy line */ }
       // THE WORKSPACE'S OWN LOOK (2026-11-23). A reader arriving from a newsletter should not land on
       // a generic indigo form: the brand colour, name and logo the owner already set are applied here.
-      // Anything unset is left alone, so a workspace with no branding keeps the default page.
+      // Anything unset is left alone, so an account with no branding keeps the default page.
       (function applyBranding() {
         // THE SERVER'S PALETTE, PAINTED AS-IS. `b.style` is generated from ONE chosen colour (the
-        // workspace's, or this calendar's override) with every label contrast-checked; the flat keys
+        // account's, or this calendar's override) with every label contrast-checked; the flat keys
         // are the older shape and keep working for a page cached against an older API.
         var theme = (cal.settings && cal.settings.theme) || {};
         var b = cal.branding || {};
@@ -1096,7 +1096,7 @@
         //     carries a Pay now button that opens the same sheet.
         var total = order.total_cents || 0;
         STATE.lastItems = items;
-        // THE DEPOSIT ON THE OWNER'S OWN PROCESSOR (kanban t_d1a19cf8). When the workspace has a
+        // THE DEPOSIT ON THE OWNER'S OWN PROCESSOR (kanban t_d1a19cf8). When the account has a
         // payment processor configured, the deposit is a real payment created by it (Stripe / NMI /
         // Electronic Payments) and the booking flips to paid from that processor's signed webhook.
         // The owner's pasted checkout link stays the fallback: if no processor answers, this returns
@@ -1132,7 +1132,7 @@
    * buyer is asked to pay can never come from a second guess in JavaScript. A line with no checkout is
    * simply not in this list, and the thank-you page says plainly that nothing has been charged.
    */
-  /* The deposit, on the workspace's own processor. Never blocks the booking: a workspace with no
+  /* The deposit, on the account's own processor. Never blocks the booking: an account with no
    * processor, or a processor that refuses, leaves the pasted-link panel exactly as it was. */
   function bkDeposit(order, total) {
     if (!order || !order.id || !total) return Promise.resolve(null);
@@ -1289,7 +1289,7 @@
 <script>
 /* ARCHITECTURE 4.18 — the powered-by badge on the BOOKING page too. Both lines are DERIVED from
    the payload the server builds (crate::badge): the product line, and the claim line for this
-   surface. `badge` is null when the workspace's plan includes removal. The page never types these
+   surface. `badge` is null when the account's plan includes removal. The page never types these
    words itself, and a failed read paints nothing rather than inventing a badge. */
 (function () {
   function esc(s) {
@@ -1301,8 +1301,8 @@
   // THE BADGE IS READ FROM THE BOOKING DOOR (measured 2026-12-11). This page is served by hosts that
   // proxy ONLY /api/public/booking/, so the calendar host's /api/public/calendar/site answered
   // nginx's 404 here and this footer never painted. /api/public/booking/badge is the same server-side
-  // derivation on the door this page can actually reach; it resolves the workspace from ?w=, from the
-  // address's pinned workspace, or from the host itself.
+  // derivation on the door this page can actually reach; it resolves the account from ?w=, from the
+  // address's pinned account, or from the host itself.
   var wm = /[?&]w=([^&]+)/.exec(window.location.search);
   var badgeUrl = '/api/public/booking/badge' + (wm ? '?w=' + wm[1] : '');
   fetch(badgeUrl, { headers: { 'Accept': 'application/json' } })

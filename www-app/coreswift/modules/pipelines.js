@@ -12,14 +12,14 @@
 //
 // WHY the PUBLIC contact intake and not the tenant ticket route: checkout and the plan writers are
 // retired here (tenant tokens get 403 from POST/PATCH /api/billing/subscription) and the tenant
-// ticket route is plan-gated AND tenant-scoped — measured live 2026-10-22 on a fresh Free workspace:
+// ticket route is plan-gated AND tenant-scoped — measured live 2026-10-22 on a fresh Free account:
 //   POST /api/tickets -> 402 {"message":"Support tickets is not available on your current plan..."}
 // and every ticket read is `WHERE tenant_id = <caller's own>` (src/tickets/handlers.rs), so a request
 // filed in the customer's own store would be a black hole: the operator's Support Tickets screen only
-// ever lists the OPERATOR's own workspace. CoreSwift's tickets are a tenant's support desk for ITS
+// ever lists the OPERATOR's own account. CoreSwift's tickets are a tenant's support desk for ITS
 // customers, not a platform inbox.
 // WHICH INTAKE (measured 2026-11-11): /api/public/support-request, the same route the app's own
-// contact page uses. It writes the ticket with NO workspace (the queue labels it "Website visitor"
+// contact page uses. It writes the ticket with NO account (the queue labels it "Website visitor"
 // and the platform admin's list carries it — `tenant_id IS NULL` is one of the arms the operator's
 // read includes), and it QUEUES THE OPERATOR ALERT: "A support request needs an answer: ...".
 // The older /api/public/contact intake wrote the row and told nobody — measured live on a probe
@@ -41,7 +41,7 @@ const PLAN_REQUEST_INTAKE = '/api/public/support-request';
 // USD and reports in USD — nobody is asked to choose one first, and a first deal is never refused.
 let PL_DATA = [];
 let PL_FILTER = { q: '', owner_id: '', stage_id: '', source: '', status: '', from: '', to: '', rotting: false };
-let PL_REPORT = [];          // the workspace DEFAULT currency (what a new deal is priced in)
+let PL_REPORT = [];          // the account DEFAULT currency (what a new deal is priced in)
 let PL_REPORTING = null;         // what reports are computed in
 let PL_CURRENCY_SOURCE = null;   // 'workspace' (chosen here) or 'standing_default' (USD by rule)
 let PL_ISO = [];                 // the real ISO 4217 codes the server accepts
@@ -102,11 +102,11 @@ function pipelinesShell() {
   // ONE screen, reached from two entries: Sales > Pipelines & Deals (pipeline setup) and the
   // top-level Deals tab David asked for on 2026-11-20 ("a whole separate tab that says deals").
   // The header used to say "Pipelines & Deals" on BOTH, so opening Deals showed a screen titled
-  // something else (t_f621aa30). Title follows the door; the content is one workspace either way.
+  // something else (t_f621aa30). Title follows the door; the content is one account either way.
   const asDeals = STATE.activeTab === 'deals';
   return pageHeader(asDeals ? 'Deals' : 'Pipelines & Deals',
     asDeals
-      ? 'Every deal this workspace is working — its stage, its owner, its money'
+      ? 'Every deal this account is working — its stage, its owner, its money'
       : 'Every deal your account is working — by stage, by owner, by currency',
     '<button class="btn btn-primary btn-sm" onclick="plNewPipeline()">+ New Pipeline</button>' +
     '<button class="btn btn-secondary btn-sm" onclick="plCsvImportPick()">⬆ Import deals</button>' +
@@ -187,7 +187,7 @@ async function loadPipelinesTab() {
   const el = document.getElementById('plContent');
   if (!el) return;
   try {
-    // Team (owner pickers) and the workspace currency are read once per tab visit; both are needed
+    // Team (owner pickers) and the account currency are read once per tab visit; both are needed
     // before a single deal can be created or filtered by owner.
     if (!PL_TEAM.length) {
       try { PL_TEAM = (await API.get('/deals/team')).people || []; } catch (_) {}
@@ -206,7 +206,7 @@ async function loadPipelinesTab() {
     if (noteEl) {
       noteEl.innerHTML = PL_CURRENCY
         ? 'Default currency: <strong>' + escapeHtml(PL_CURRENCY) + '</strong>' +
-          (PL_CURRENCY_SOURCE === 'standing_default' ? ' <span class="config-desc">(the standing default — set another per workspace)</span>' : '') +
+          (PL_CURRENCY_SOURCE === 'standing_default' ? ' <span class="config-desc">(the standing default — set another per account)</span>' : '') +
           ' · reports in <strong>' + escapeHtml(PL_REPORTING || PL_CURRENCY) + '</strong> · <a href="#" onclick="plDealSettings();return false">change</a> · <a href="#" onclick="plRefreshRates();return false">refresh rates</a>'
         : '';
     }
@@ -373,8 +373,8 @@ async function plShowReport() {
         '<div><div class="config-desc">Avg days to close</div><strong>' + (rep.avg_days_to_close || 0) + '</strong></div>' +
         '<div><div class="config-desc">Rotting (' + rep.rot_days + 'd)</div><strong>' + rep.rotting_count + '</strong></div>' +
       '</div>';
-    // The same pipeline in the workspace's REPORTING currency, computed from each deal's stored
-    // rate. This is the one figure a mixed-currency workspace reads (David's condition 6).
+    // The same pipeline in the account's REPORTING currency, computed from each deal's stored
+    // rate. This is the one figure a mixed-currency account reads (David's condition 6).
     const rm = rep.reporting;
     if (rm && rm.currency) {
       body += '<div style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:6px">' +
@@ -404,7 +404,7 @@ async function plOpenDeal(id) {
 }
 
 // MARK JOB DONE (kanban t_7b2f3629): the same one mark the bookings screen has. It starts the
-// workspace's JobDone automation (the ready-made one asks for a review after 1 day, reminds once
+// account's JobDone automation (the ready-made one asks for a review after 1 day, reminds once
 // after 4 days, then asks for a referral after 7 days). Pressing it twice starts nothing twice.
 async function plMarkJobDone() {
   if (!PL_DETAIL) return;
@@ -708,16 +708,16 @@ function plDealWriterHelp() {
       'PATCH /api/external/deals/&lt;external_ref&gt;/stage — move a deal.<br>' +
       'POST /api/external/deals/&lt;external_ref&gt;/status — mark it open, won or lost.<br>' +
       'The response says <code>created: true</code> or <code>false</code>, so a re-send is visible, not silent.</div></div>' +
-    '<div class="form-group"><label>Workspace currency</label><div class="config-desc">' +
+    '<div class="form-group"><label>Account currency</label><div class="config-desc">' +
       'A deal takes its currency from the account unless the push states one. Current: <strong id="plCurLabel">' +
       (PL_CURRENCY || 'not set') + '</strong></div>' +
       '<div style="display:flex;gap:6px;margin-top:6px">' +
         '<input type="text" id="plCurrencyInput" maxlength="3" placeholder="USD" style="width:90px;padding:6px;background:var(--bg-secondary);border:1px solid var(--border);border-radius:6px;color:var(--text-primary)">' +
-        '<button class="btn btn-secondary btn-sm" onclick="plSaveCurrency()">Set workspace currency</button></div></div>',
+        '<button class="btn btn-secondary btn-sm" onclick="plSaveCurrency()">Set account currency</button></div></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Close</button>', true);
 }
 
-// ── deals settings: the workspace's two currencies, and the rate table they read ───────────
+// ── deals settings: the account's two currencies, and the rate table they read ───────────
 // David's amendment (2026-11-20): an account states a DEFAULT currency (what a new deal is priced
 // in) and a REPORTING currency (what its reports are computed in). Both are picked from the real
 // ISO 4217 list, and the panel shows the rates the deals will store today.
@@ -741,7 +741,7 @@ async function plDealSettings() {
   showModal('Deals settings',
     '<div class="form-group"><label>Default currency — what a new deal is priced in</label>' +
       '<select id="dlDefaultCur">' + plCurrencyOptions(PL_CURRENCY) + '</select>' +
-      '<div class="config-desc">A deal that names no currency takes this one. <strong>USD is the standing default</strong> — an account that has not chosen here is a dollar workspace, and a first deal is never refused for the want of a default.</div></div>' +
+      '<div class="config-desc">A deal that names no currency takes this one. <strong>USD is the standing default</strong> — an account that has not chosen here is billed in dollars, and a first deal is never refused for the want of a default.</div></div>' +
     '<div class="form-group"><label>Reporting currency — what totals and reports compute in</label>' +
       '<select id="dlReportingCur">' + plCurrencyOptions(PL_REPORTING || PL_CURRENCY) + '</select>' +
       '<div class="config-desc">Every deal stores the rate that converts it into this currency, on the day it was written. Changing this re-quotes open history from the rate that was true on each deal\'s own date — it never re-prices from today\'s market.</div></div>' +
@@ -889,7 +889,7 @@ async function plAddDeal(pid, presetStageId) {
       opts += '<option value="' + c.id + '">' + escapeHtml(nm) + '</option>';
     });
   } catch (_) {}
-  // The workspace's own companies feed the datalist. A name that is not on the list is allowed:
+  // The account's own companies feed the datalist. A name that is not on the list is allowed:
   // the deal writer find-or-creates it, so one company is never split across two spellings.
   let companyOpts = '';
   try {
@@ -901,7 +901,7 @@ async function plAddDeal(pid, presetStageId) {
   const cur = PL_CURRENCY || '';
   showModal('New Deal',
     '<div class="form-group"><label>Deal name</label><input type="text" id="dlName"></div>' +
-    // WHERE THE DEAL CAME FROM (David, 2026-11-21): the workspace names its own sources, so a deal says
+    // WHERE THE DEAL CAME FROM (David, 2026-11-21): the account names its own sources, so a deal says
     // "Website Quote Form" without anyone retyping it, and the filter matches the same words.
     '<div class="form-group"><label>Source</label><select id="dlSource">' +
       '<option value="">Not recorded</option>' +
@@ -919,8 +919,8 @@ async function plAddDeal(pid, presetStageId) {
       '<datalist id="dlCompanyList">' + companyOpts + '</datalist></div>' +
     '<div class="form-group"><label>Stage</label><select id="dlStage">' + stageOpts + '</select></div>' +
     '<div class="form-group"><label>Value</label><input type="number" id="dlValue" step="0.01"></div>' +
-    // Currency is chosen per deal from the real ISO list. It starts at the workspace default, which
-    // is USD unless the workspace set another one — the standing default (David, 2026-11-20), so
+    // Currency is chosen per deal from the real ISO list. It starts at the account default, which
+    // is USD unless the account set another one — the standing default (David, 2026-11-20), so
     // there is always a code here and a first deal is never refused.
     '<div class="form-group"><label>Currency</label><select id="dlCur">' + plCurrencyOptions(cur) + '</select>' +
       (cur ? '' : '<div class="config-desc">Using the standing default currency, USD.</div>') + '</div>' +
@@ -935,7 +935,7 @@ async function plAddDeal(pid, presetStageId) {
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="plCreateDeal(\'' + pid + '\')">Create</button>');
 }
-// The workspace's own deal sources, loaded once. Empty means the workspace named none, and the form
+// The account's own deal sources, loaded once. Empty means the account named none, and the form
 // simply offers "Not recorded" rather than inventing a list for somebody else's business.
 let PL_SOURCES = null;
 window.PL_SOURCES = [];
@@ -943,8 +943,8 @@ async function plLoadSources() {
   if (PL_SOURCES) return PL_SOURCES;
   PL_SOURCES = [];
   try {
-    // The workspace's own settings, read with the workspace id from the session's own claim. An
-    // account id is not guessed from the account list: the token says which workspace this is.
+    // The account's own settings, read with the account id from the session's own claim. An
+    // account id is not guessed from the account list: the token says which account this is.
     var aid = '';
     try {
       var tk = localStorage.getItem('crm_token') || '';
@@ -1169,7 +1169,7 @@ function plMoveDealAsync(pid, oppId, stageId) {
 
 // ---- wiring overrides: replace the placeholder/fake renderers and loaders ----
 TAB_RENDERERS['pipelines'] = pipelinesShell;
-// The Deals tab opens the deals workspace itself (same screen, its own entry in the menu).
+// The Deals tab opens the deals account itself (same screen, its own entry in the menu).
 
 // ── DEAL CUSTOM FIELDS (2026-11-21) ───────────────────────────────────────────────────────────────
 // GET/POST/PATCH/DELETE /api/deals/custom-fields has existed since the deal writer and had NO caller
@@ -1365,7 +1365,7 @@ TAB_LOADERS['deals'] = function () { loadPipelinesTab(); dlLoadFields(); dlLoadL
 // restore. Both go through the SAME ctCsvFetch helper as the contacts pair (raw fetch + the tenant's
 // bearer token), and the importer resolves the export's own column names — name, contact, company,
 // pipeline, stage, value, probability, expected_close — so no mapping dialog is needed. A row needs a
-// name; pipeline and stage fall back to the workspace's first pipeline that has a stage.
+// name; pipeline and stage fall back to the account's first pipeline that has a stage.
 let PL_CSV_PENDING = null;
 
 function plCsvImportPick() {

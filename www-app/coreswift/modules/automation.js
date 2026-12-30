@@ -199,10 +199,10 @@ function showAddRuleModal(){
     '<div class="form-group" id="ruleCfgTemplate" style="display:none"><label>Email/SMS template</label>' +
       '<select id="ruleTemplate" onchange="ruleConfigChanged()">' + rulePickerOpts('templates') + '</select>' +
       '<small id="ruleTplSubject" style="color:var(--text-secondary)"></small></div>' +
-    // EACH AUTOMATION CAN CARRY ITS OWN SIGNATURE (David, 2026-12-08). Blank = the workspace default,
+    // EACH AUTOMATION CAN CARRY ITS OWN SIGNATURE (David, 2026-12-08). Blank = the account default,
     // which is what most rules want; a sales rule and a support rule can now end differently.
     '<div class="form-group" id="ruleCfgSignature" style="display:none"><label>Signature</label>' +
-      '<select id="ruleSignature"><option value="">Workspace default</option>' +
+      '<select id="ruleSignature"><option value="">Account default</option>' +
         (RULE_PICKERS.signatures || []).map(function (sg) { return '<option value="' + escapeHtmlAttr(sg.id) + '">' + escapeHtml(sg.name) + (sg.is_default ? ' (default)' : '') + '</option>'; }).join('') +
       '</select><small style="color:var(--text-secondary)">Only for email. Each automation may use a different signature.</small></div>' +
     '<div class="form-group" id="ruleCfgActionTag" style="display:none"><label>Tag to apply</label>' +
@@ -240,7 +240,7 @@ function showAddRuleModal(){
     '<div class="form-group"><label>Priority when messages are waiting</label>' +
       '<select id="newRulePriority"><option value="high">High</option><option value="normal" selected>Normal</option><option value="low">Low</option></select>' +
       '<small style="color:var(--text-secondary)">When the message cap holds several messages for the same person: High goes first, then Normal, then Low, and the oldest first inside each.</small></div>' +
-    '<p style="color:var(--text-secondary);font-size:13px;margin:0">Draft rules never run. A rule only acts on what happens after you switch it on — nothing is sent for events from before that. An email step sends only when this workspace&#39;s own sending is set up; if it is not, the notice at the top of this page says what to fix.</p>',
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0">Draft rules never run. A rule only acts on what happens after you switch it on — nothing is sent for events from before that. An email step sends only when this account&#39;s own sending is set up; if it is not, the notice at the top of this page says what to fix.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-ghost" id="newRuleDraft" onclick="createAutomationRule(true)">Save as draft</button>' +
     '<button class="btn btn-primary" id="newRuleActivate" onclick="createAutomationRule(false)">Save &amp; activate</button>');
@@ -503,7 +503,7 @@ async function loadRulesTab(){
     el.innerHTML=rows.length?('<div class="config-list">'+rows.join('')+'</div>'):'<p style="color:var(--text-secondary)">No rules yet. Use &ldquo;+ New Rule&rdquo;.</p>';
   } catch(e){
     if (e && e.planGate) {
-      // THE BUILDER'S OWN GATE, STATED IN PLACE (measured 2026-12-06 on a Free workspace: the screen
+      // THE BUILDER'S OWN GATE, STATED IN PLACE (measured 2026-12-06 on a Free account: the screen
       // offered "+ New Rule" and the full How-It-Works explainer, and a rule authored there was
       // refused 402 ONLY at save — so the form looked usable and could never work). The cadence panel
       // ABOVE is not plan-gated and keeps running on every plan, so the two builder controls are
@@ -572,13 +572,13 @@ async function ruleLoadScheduled() {
 /* tab registry entry moved out of the base literal */
 // ── Your follow-up cadence: ON by default, rules not AI (David, 2026-12-04) ─────────────────────
 // The product point, in his words: "a CRM should not make a customer BUILD a workflow to get
-// ordinary sales behaviour." Every workspace arrives with these steps already running; the screen
+// ordinary sales behaviour." Every account arrives with these steps already running; the screen
 // exists so the customer can SEE that, retime it, pause it — and see which steps cost AI credits
 // (none of the defaults do) and why.
 //
 // Wired to the real backend: GET /api/cadence, PATCH /api/cadence/steps/:id,
 // POST /api/cadence/steps/restore (src/cadence/handlers.rs). That router is deliberately NOT behind
-// the automation plan gate, so a free workspace can read and edit its cadence even though building
+// the automation plan gate, so a free account can read and edit its cadence even though building
 // its own rules is a paid capability.
 let CADENCE_CACHE = null;
 
@@ -606,14 +606,14 @@ function cadencePanelHtml(c) {
   const steps = (c && c.steps) || [];
   const body = steps.length
     ? '<div class="config-list">' + steps.map(cadenceStepRow).join('') + '</div>'
-    : '<p style="color:var(--text-secondary)">No cadence steps on this workspace yet.</p>';
+    : '<p style="color:var(--text-secondary)">No cadence steps on this account yet.</p>';
   const missing = (c && c.missing_steps) || [];
   const restore = missing.length
     ? '<p style="margin-top:10px;color:var(--text-secondary)">' + missing.length + ' default step' + (missing.length === 1 ? ' is' : 's are') +
-      ' missing from this workspace. <button class="btn btn-secondary btn-sm" onclick="cadenceRestore()">Put the default steps back</button></p>'
+      ' missing from this account. <button class="btn btn-secondary btn-sm" onclick="cadenceRestore()">Put the default steps back</button></p>'
     : '';
   return card('Your follow-up cadence — already running',
-    '<p style="color:var(--text-secondary);margin:0 0 12px">CoreSwift starts every workspace with these steps switched on. Each one is a <strong>rule</strong>: it checks something that already happened (a new contact, ' +
+    '<p style="color:var(--text-secondary);margin:0 0 12px">CoreSwift starts every account with these steps switched on. Each one is a <strong>rule</strong>: it checks something that already happened (a new contact, ' +
     'three days passing, a reply that did not arrive, an email opened) and, when the answer is yes, puts a task in front of a person. Nothing here uses AI credits, and you never have to build anything — change a wait or pause a step if you want to.</p>' +
     body + restore, '');
 }
@@ -643,8 +643,8 @@ function cadenceCostHtml(c) {
 function cadenceByokHtml(c) {
   const ai = (c && c.ai) || {};
   const state = ai.own_key
-    ? 'This workspace already has its own AI key: AI steps run on your key and your provider bills you directly.'
-    : 'This workspace has no AI key of its own yet, so ' + escapeHtml(ai.no_key_sentence || 'AI features need an AI provider key on this account.');
+    ? 'This account already has its own AI key: AI steps run on your key and your provider bills you directly.'
+    : 'This account has no AI key of its own yet, so ' + escapeHtml(ai.no_key_sentence || 'AI features need an AI provider key on this account.');
   return card('Bring your own AI key — we do not mark up or resell credits',
     '<p style="color:var(--text-secondary);margin:0 0 10px">Add your own AI key under <strong>Settings &rarr; AI</strong>. We do not resell AI credits and we add no markup: ' +
     'when a step uses AI it runs on <strong>your</strong> key, at your provider&rsquo;s price, and you can see every call — its tokens and which key paid — on the <strong>AI usage</strong> panel of the AI Assistant screen. ' +

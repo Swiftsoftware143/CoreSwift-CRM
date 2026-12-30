@@ -974,7 +974,7 @@ pub async fn session_status(
     .await?;
     let Some((rail, status, amount_cents, list_cents, discount_cents, paid_at)) = row else {
         return Err(AppError::NotFound(
-            "No payment with that reference on this workspace.".to_string(),
+            "No payment with that reference on this account.".to_string(),
         ));
     };
     // THE RECEIPT SAYS WHAT THE BUYER PAID AND ON WHICH RAIL — never the gateway's name, which is a

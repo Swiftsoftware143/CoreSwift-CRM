@@ -550,7 +550,7 @@ pub async fn put_welcome(
             .await
             .map_err(|e| match e {
                 sqlx::Error::RowNotFound => AppError::Validation(format!(
-                    "the {key} template named does not belong to this workspace"
+                    "the {key} template named does not belong to this account"
                 )),
                 other => AppError::Database(other),
             })?;
