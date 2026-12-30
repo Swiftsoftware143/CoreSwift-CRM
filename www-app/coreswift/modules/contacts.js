@@ -1039,7 +1039,43 @@ async function csvExportContacts() {
   }
 }
 
+// kanban t_65f5eed1 — THE CONTACT CARD IS NOT A WALL OF TAGS. The card shows the first 3 tags
+// and the TRUE total ("See all 12 tags"); pressing that expands the same list in place — nothing
+// navigates away and the link timeline below stays visible without expanding. The count is
+// `mine.length`, i.e. every tag assigned to the contact, not the hidden remainder.
+const CT_TAG_PREVIEW = 3;
+let CT_TAGS_MINE = [];
+let CT_TAGS_EXPANDED = false;
+
+function ctTagBadgesHtml(cid) {
+  const mine = CT_TAGS_MINE || [];
+  if (!mine.length) return '<span class="config-desc">No tags on this contact yet.</span>';
+  const shown = CT_TAGS_EXPANDED ? mine : mine.slice(0, CT_TAG_PREVIEW);
+  let h = shown.map(function (m) {
+    return '<span class="badge" style="background:' + escapeHtmlAttr(m.color || '#6366f1') +
+      ';color:' + csBadgeInk(m.color) + ';padding:6px 12px">' + escapeHtml(m.name || m.tag_id) +
+      (m.assignment_id ? ' <a href="#" style="color:inherit" onclick="ctUnassignTag(\'' +
+        escapeHtmlAttr(cid) + '\',\'' + escapeHtmlAttr(m.assignment_id) +
+        '\');return false" title="Remove tag">✕</a>' : '') +
+      '</span>';
+  }).join('');
+  if (mine.length > CT_TAG_PREVIEW) {
+    h += '<a href="#" id="ctTagsToggle" role="button" style="align-self:center;font-size:13px;white-space:nowrap" ' +
+      'onclick="ctToggleTags(\'' + escapeHtmlAttr(cid) + '\');return false">' +
+      (CT_TAGS_EXPANDED ? 'Show fewer tags' : 'See all ' + mine.length + ' tags') + '</a>';
+  }
+  return h;
+}
+
+function ctToggleTags(cid) {
+  CT_TAGS_EXPANDED = !CT_TAGS_EXPANDED;
+  const el = document.getElementById('ctTagBadges');
+  if (el) el.innerHTML = ctTagBadgesHtml(cid);
+}
+
 async function ctOpenTags(cid) {
+  CT_TAGS_EXPANDED = false;
+  CT_TAGS_MINE = [];
   showModal('Tags on this contact',
     '<div id="ctTagsBody"><div class="loading-wrap"><div class="spinner"></div> Loading tags...</div></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
@@ -1073,15 +1109,10 @@ async function ctLoadTags(cid) {
 
   const assignedIds = mine.map(function (m) { return m.tag_id; });
   const avail = all.filter(function (t) { return assignedIds.indexOf(t.id) < 0; });
+  CT_TAGS_MINE = mine;
   body.innerHTML =
-    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
-      (mine.length ? mine.map(function (m) {
-        return '<span class="badge" style="background:' + escapeHtmlAttr(m.color || '#6366f1') +
-          ';color:' + csBadgeInk(m.color) + ';padding:6px 12px">' + escapeHtml(m.name || m.tag_id) +
-          (m.assignment_id ? ' <a href="#" style="color:inherit" onclick="ctUnassignTag(\'' + escapeHtmlAttr(cid) + '\',\'' +
-            escapeHtmlAttr(m.assignment_id) + '\');return false" title="Remove tag">✕</a>' : '') +
-          '</span>';
-      }).join('') : '<span class="config-desc">No tags on this contact yet.</span>') +
+    '<div id="ctTagBadges" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
+      ctTagBadgesHtml(cid) +
     '</div>' +
     '<div style="display:flex;gap:8px;align-items:flex-end">' +
       '<div style="flex:1"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Add a tag</label>' +
@@ -1109,37 +1140,31 @@ async function ctLoadLinkActivity(cid) {
   let d;
   try { d = await API.get('/tracked-links/contact/' + encodeURIComponent(cid) + '/activity'); }
   catch (e) { el.innerHTML = '<div class="config-desc">Could not load link activity: ' + escapeHtml(e.message) + '</div>'; return; }
-  const links = (d && Array.isArray(d.links_clicked)) ? d.links_clicked : [];
-  const autos = (d && Array.isArray(d.automations)) ? d.automations : [];
-  let html = '<h4 style="margin:0 0 8px">Links clicked</h4>';
-  if (links.length) {
-    const rows = links.map(function (l) {
-      return [
-        escapeHtml(String(l.label || l.target_url || 'Link')),
-        escapeHtml(String(l.category || 'custom')),
-        String(l.clicks || 0),
-        l.completed ? '<span class="badge" style="background:#059669;color:#fff">Completed</span>' : '<span style="color:var(--text-muted)">Clicked</span>',
-        l.last_clicked_at ? new Date(l.last_clicked_at).toLocaleString() : '—'
-      ];
-    });
-    html += dataTable(['Link', 'Type', 'Clicks', 'Status', 'Last click'], rows, '');
+  const tl = (d && Array.isArray(d.timeline)) ? d.timeline : [];
+  let html = '<h4 style="margin:0 0 4px">Timeline</h4>' +
+    '<p style="color:var(--text-secondary);font-size:12px;margin:0 0 8px">Every click, completion and automation entry for this contact, oldest first — the reason and the time are on each line.</p>';
+  if (tl.length) {
+    html += '<div id="ctTimeline">' + tl.map(function (e) {
+      const when = e.at ? new Date(e.at).toLocaleString() : '—';
+      const mark = e.kind === 'click' ? 'Click' : e.kind === 'completion' ? 'Completed' :
+        e.kind === 'tag_replaced' ? 'Tag replaced' : e.kind === 'automation' ? 'Automation' : String(e.kind || '');
+      const colour = e.kind === 'completion' ? '#059669' : e.kind === 'automation' ? '#6366f1' :
+        e.kind === 'tag_replaced' ? '#b45309' : '#64748b';
+      const extra = (e.kind === 'automation' && e.exited_at)
+        ? ' · stopped ' + new Date(e.exited_at).toLocaleString() +
+          (e.exit_reason ? ' (' + e.exit_reason + ')' : '')
+        : '';
+      return '<div class="ct-tl-row" style="display:flex;gap:10px;padding:6px 0;border-bottom:1px solid var(--border)">' +
+        '<div style="min-width:150px;color:var(--text-secondary);font-size:12px">' + escapeHtml(when) + '</div>' +
+        '<div style="flex:1;font-size:13px">' +
+          '<span class="badge" style="background:' + colour + ';color:#fff;margin-right:6px">' + escapeHtml(mark) + '</span>' +
+          '<strong>' + escapeHtml(String(e.label || '')) + '</strong>' +
+          (e.detail ? ' — ' + escapeHtml(String(e.detail)) : '') +
+          escapeHtml(extra) +
+        '</div></div>';
+    }).join('') + '</div>';
   } else {
     html += '<div class="config-desc">No tracked-link clicks on this contact yet.</div>';
-  }
-  html += '<h4 style="margin:16px 0 8px">Automations entered</h4>';
-  if (autos.length) {
-    const rows = autos.map(function (a) {
-      const via = a.entered_via === 'link' ? 'Link clicked' : (a.entered_via === 'action' ? 'Another automation' : 'Trigger');
-      return [
-        escapeHtml(String(a.name || 'Automation')),
-        escapeHtml(via),
-        a.entered_at ? new Date(a.entered_at).toLocaleString() : '—',
-        a.exited_at ? 'Stopped ' + new Date(a.exited_at).toLocaleString() : 'Active'
-      ];
-    });
-    html += dataTable(['Automation', 'Why entered', 'Entered', 'Status'], rows, '');
-  } else {
-    html += '<div class="config-desc">No automation has been entered for this contact yet.</div>';
   }
   el.innerHTML = html;
 }
