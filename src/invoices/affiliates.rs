@@ -1131,18 +1131,20 @@ pub async fn sync_invoice(
     .await
     .map_err(AppError::Database)?
     .flatten();
+    // The rate the commission row RECORDS: the product's own rate when the item carries one,
+    // otherwise the affiliate's. The stored row names the rate that was actually earned.
+    let (eff_kind, eff_bp, eff_amount) = match product_bp {
+        Some(bp) => ("percent".to_string(), Some(bp), None),
+        None => (
+            aff.commission_kind.clone(),
+            aff.commission_bp,
+            aff.commission_amount_cents,
+        ),
+    };
     let entitlement = if self_purchase {
         0
     } else {
-        match product_bp {
-            Some(bp) => commission_on("percent", Some(bp), None, net),
-            None => commission_on(
-                &aff.commission_kind,
-                aff.commission_bp,
-                aff.commission_amount_cents,
-                net,
-            ),
-        }
+        commission_on(&eff_kind, eff_bp, eff_amount, net)
     };
     let existing: Option<CommissionRow> = sqlx::query_as(
         "SELECT * FROM affiliate_commissions WHERE tenant_id = $1 AND invoice_id = $2",
@@ -1170,9 +1172,9 @@ pub async fn sync_invoice(
                 .bind(invoice_id)
                 .bind(inv.contact_id)
                 .bind(&inv.currency)
-                .bind(&aff.commission_kind)
-                .bind(aff.commission_bp)
-                .bind(aff.commission_amount_cents)
+                .bind(&eff_kind)
+                .bind(eff_bp)
+                .bind(eff_amount)
                 .bind("An affiliate cannot earn on their own purchase.")
                 .execute(&mut *tx)
                 .await
@@ -1192,9 +1194,9 @@ pub async fn sync_invoice(
                 .bind(inv.contact_id)
                 .bind(&inv.currency)
                 .bind(net)
-                .bind(&aff.commission_kind)
-                .bind(aff.commission_bp)
-                .bind(aff.commission_amount_cents)
+                .bind(&eff_kind)
+                .bind(eff_bp)
+                .bind(eff_amount)
                 .bind(entitlement)
                 .execute(&mut *tx)
                 .await
