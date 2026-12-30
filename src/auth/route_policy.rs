@@ -1090,6 +1090,20 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/invoices/:id/void",
     "/api/v1/invoices/:id/payments",
     "/api/v1/invoices/:id/refund",
+    // DIGITAL DELIVERY (kanban t_134285b1, Card 6F): the same handlers the Deliveries cards call,
+    // reached by an issued workspace key — the product deliverables book and the per-purchase
+    // download access. A read_only key reads the GETs (is_read_only_allowed rides is_api_key_route)
+    // and is refused every write; a read_write_no_delete key sees no DELETE here but one.
+    "/api/v1/invoices/deliverables",
+    "/api/v1/invoices/deliverables/files/:file_id",
+    "/api/v1/invoices/deliverables/:product_id",
+    "/api/v1/invoices/deliverables/:product_id/files",
+    "/api/v1/invoices/deliverables/:product_id/links",
+    "/api/v1/invoices/deliveries",
+    "/api/v1/invoices/deliveries/:id",
+    "/api/v1/invoices/deliveries/:id/revoke",
+    "/api/v1/invoices/deliveries/:id/restore",
+    "/api/v1/invoices/deliveries/:id/resend",
     // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the four-step setup that creates a
     // NORMAL automation in draft, the preview count and the report, over an issued key or a
     // session. A read_only key reads the options, preview, list and report; every write on the
