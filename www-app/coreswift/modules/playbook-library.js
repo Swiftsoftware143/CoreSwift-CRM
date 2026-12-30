@@ -23,6 +23,7 @@ let PLB_UPDATES = null;
 let PLB_INTO = '';
 let PLB_CHECK_WHO = '';
 let PLB_GATE_WHO = '';
+let PLB_REPORT = null;
 
 function plbShell() {
   return pageHeader('Playbook library',
@@ -49,6 +50,7 @@ async function plbLoad() {
     try { PLB_UPDATES = await API.get('/playbook-library/updates'); } catch (_) { PLB_UPDATES = null; }
     try { PLB_ACCOUNTS = await API.get('/playbook-library/accounts'); } catch (_) { PLB_ACCOUNTS = null; }
     try { PLB_GATES = await API.get('/playbook-library/gates'); } catch (_) { PLB_GATES = null; }
+    try { PLB_REPORT = await API.get('/playbook-library/report'); } catch (e) { PLB_REPORT = { error: (e && e.message) || 'The playbook results report is on Professional and up.' }; }
     plbRender();
   } catch (e) {
     const wrap = document.getElementById('plbWrap');
@@ -261,6 +263,22 @@ function plbUpdatesHtml() {
     }).join('') + '</div>';
 }
 
+function plbReportHtml() {
+  if (!PLB_REPORT) return '';
+  if (PLB_REPORT.error) {
+    return '<div class="panel" style="margin-bottom:12px"><h3 style="margin-top:0">Your results</h3>' +
+      '<p class="config-desc">' + plbEsc(PLB_REPORT.error) + '</p></div>';
+  }
+  const rows = PLB_REPORT.playbooks || [];
+  if (!rows.length) return '';
+  return '<div class="panel" style="margin-bottom:12px"><h3 style="margin-top:0">Your results</h3>' +
+    '<p class="config-desc">Each installed playbook\u2019s own numbers: messages still due, finished and stopped.</p>' +
+    rows.map(function (r) {
+      return '<div>' + plbEsc(r.name) + ' \u2014 ' + (r.activated ? 'on' : 'draft') +
+        ' \u00b7 ' + r.running + ' running, ' + r.finished + ' finished, ' + r.stopped + ' stopped</div>';
+    }).join('') + '</div>';
+}
+
 function plbGatesHtml() {
   if (!PLB_GATES || !PLB_GATES.gates) return '';
   return '<div class="panel" style="margin-bottom:12px"><h3 style="margin-top:0">Release gates (admin)</h3>' +
@@ -277,7 +295,7 @@ function plbRender() {
   const wrap = document.getElementById('plbWrap');
   if (!wrap || !PLB_DATA) return;
   const msg = PLB_MSG ? '<div role="status" aria-live="polite" style="margin-bottom:10px;color:' + (PLB_MSG_BAD ? 'var(--danger,#b42318)' : 'var(--success,#0f7b3e)') + '">' + plbEsc(PLB_MSG) + '</div>' : '';
-  wrap.innerHTML = msg + plbAnswersPanel() + plbUpdatesHtml() + plbGatesHtml() + plbCatRow() + plbFilterRow() +
+  wrap.innerHTML = msg + plbAnswersPanel() + plbUpdatesHtml() + plbReportHtml() + plbGatesHtml() + plbCatRow() + plbFilterRow() +
     '<p class="config-desc" id="plbCount"></p>' + plbPackCards() +
     '<div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">' +
       '<div id="plbList" style="flex:1 1 300px;min-width:260px"></div>' +
