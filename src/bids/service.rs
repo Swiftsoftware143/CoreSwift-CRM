@@ -663,6 +663,22 @@ pub async fn reconcile_bid_tasks(db: &PgPool, tenant_id: Uuid, bid: &Bid) -> Res
                 _ => {}
             }
         }
+        // A reminder day that is no longer in the workspace's settings: its task goes (the owner
+        // changed the days, so the old offset is not wanted any more).
+        for (r_kind, r_days, r_anchor) in &open {
+            if r_kind == kind && *r_days != 0 && !days.contains(r_days) {
+                clear_plan_row(
+                    db,
+                    tenant_id,
+                    bid.id,
+                    r_kind,
+                    *r_days,
+                    *r_anchor,
+                    "that reminder day is no longer in the settings",
+                )
+                .await?;
+            }
+        }
         // The task created RIGHT AWAY for a bid added late (or a deadline that already passed).
         let catchup = open
             .iter()
