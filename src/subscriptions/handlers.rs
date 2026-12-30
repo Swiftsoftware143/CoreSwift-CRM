@@ -41,15 +41,15 @@ pub async fn list_subscriptions(
         .unwrap_or_default()
         .trim()
         .to_lowercase();
-    let sql = format!(
-        "SELECT {cols} FROM subscriptions WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 500",
-        cols = service::SUB_COLS
-    );
-    let subs: Vec<SubRow> = sqlx::query_as::<_, SubRow>(&sql)
-        .bind(tenant)
-        .fetch_all(&s.db)
-        .await
-        .map_err(AppError::Database)?;
+    let subs: Vec<SubRow> = sqlx::query_as::<_, SubRow>(concat!(
+        "SELECT ",
+        service::sub_cols!(),
+        " FROM subscriptions WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 500"
+    ))
+    .bind(tenant)
+    .fetch_all(&s.db)
+    .await
+    .map_err(AppError::Database)?;
     let mut out = Vec::new();
     for sub in subs {
         if !status.is_empty() {

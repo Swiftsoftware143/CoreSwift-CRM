@@ -71,13 +71,18 @@ pub fn reminder_catalog() -> Value {
 
 // ── Rows ───────────────────────────────────────────────────────────────────────────────────────
 
-pub const SUB_COLS: &str = "id, tenant_id, contact_id, product_id, product_name, sku, source_app, \
+macro_rules! sub_cols {
+    () => {
+        "id, tenant_id, contact_id, product_id, product_name, sku, source_app, \
 external_ref, interval, amount_cents, currency, status, end_reason, started_at, last_cycle_at, \
 current_period_start, current_period_end, ended_at, created_at, updated_at, trial_end, card_last4, \
 card_brand, card_exp_month, card_exp_year, payment_provider, vault_id, auto_renew, reminders_enabled, \
 monthly_reminder_requested, next_amount_cents, price_change_at, cancel_at_period_end, cancel_reason, \
 cancel_requested_at, paused_at, pause_reason, past_due_since, portal_token, terms_version, \
-terms_accepted_at";
+terms_accepted_at"
+    };
+}
+pub(crate) use sub_cols;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct SubRow {
@@ -281,33 +286,42 @@ fn card_expiry_end(month: i16, year: i16) -> Option<DateTime<Utc>> {
 }
 
 pub async fn load(db: &PgPool, tenant: Uuid, id: Uuid) -> Result<SubRow, AppError> {
-    let sql = format!("SELECT {SUB_COLS} FROM subscriptions WHERE tenant_id = $1 AND id = $2");
-    sqlx::query_as::<_, SubRow>(&sql)
-        .bind(tenant)
-        .bind(id)
-        .fetch_optional(db)
-        .await
-        .map_err(AppError::Database)?
-        .ok_or_else(|| AppError::NotFound("That subscription was not found.".into()))
+    sqlx::query_as::<_, SubRow>(concat!(
+        "SELECT ",
+        sub_cols!(),
+        " FROM subscriptions WHERE tenant_id = $1 AND id = $2"
+    ))
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?
+    .ok_or_else(|| AppError::NotFound("That subscription was not found.".into()))
 }
 
 pub async fn load_by_id(db: &PgPool, id: Uuid) -> Result<SubRow, AppError> {
-    let sql = format!("SELECT {SUB_COLS} FROM subscriptions WHERE id = $1");
-    sqlx::query_as::<_, SubRow>(&sql)
-        .bind(id)
-        .fetch_optional(db)
-        .await
-        .map_err(AppError::Database)?
-        .ok_or_else(|| AppError::NotFound("That subscription was not found.".into()))
+    sqlx::query_as::<_, SubRow>(concat!(
+        "SELECT ",
+        sub_cols!(),
+        " FROM subscriptions WHERE id = $1"
+    ))
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)?
+    .ok_or_else(|| AppError::NotFound("That subscription was not found.".into()))
 }
 
 pub async fn load_by_token(db: &PgPool, token: Uuid) -> Result<Option<SubRow>, AppError> {
-    let sql = format!("SELECT {SUB_COLS} FROM subscriptions WHERE portal_token = $1");
-    sqlx::query_as::<_, SubRow>(&sql)
-        .bind(token)
-        .fetch_optional(db)
-        .await
-        .map_err(AppError::Database)
+    sqlx::query_as::<_, SubRow>(concat!(
+        "SELECT ",
+        sub_cols!(),
+        " FROM subscriptions WHERE portal_token = $1"
+    ))
+    .bind(token)
+    .fetch_optional(db)
+    .await
+    .map_err(AppError::Database)
 }
 
 pub async fn contact_info(db: &PgPool, contact_id: Uuid) -> (String, Option<String>) {
@@ -1242,13 +1256,14 @@ pub async fn renewal_scan(db: &PgPool, only_tenant: Option<Uuid>) -> Result<JobR
 
     // 1. Canceling subscriptions that have reached the end of the paid period: end now, no charge.
     let ending: Vec<SubRow> = {
-        let sql = format!(
-            "SELECT {SUB_COLS} FROM subscriptions
+        sqlx::query_as::<_, SubRow>(concat!(
+            "SELECT ",
+            sub_cols!(),
+            " FROM subscriptions
               WHERE cancel_at_period_end = true AND status IN ('active', 'trialing', 'canceling', 'past_due')
                 AND current_period_end <= $1
                 AND ($2::uuid IS NULL OR tenant_id = $2)"
-        );
-        sqlx::query_as::<_, SubRow>(&sql)
+        ))
             .bind(now)
             .bind(only_tenant)
             .fetch_all(db)
@@ -1262,8 +1277,10 @@ pub async fn renewal_scan(db: &PgPool, only_tenant: Option<Uuid>) -> Result<JobR
 
     // 2. Fresh renewals due today.
     let due: Vec<SubRow> = {
-        let sql = format!(
-            "SELECT {SUB_COLS} FROM subscriptions
+        sqlx::query_as::<_, SubRow>(concat!(
+            "SELECT ",
+            sub_cols!(),
+            " FROM subscriptions
               WHERE status IN ('active', 'trialing') AND auto_renew = true
                 AND amount_cents > 0 AND vault_id IS NOT NULL AND vault_id <> ''
                 AND current_period_end <= $1 AND cancel_at_period_end = false
@@ -1271,13 +1288,12 @@ pub async fn renewal_scan(db: &PgPool, only_tenant: Option<Uuid>) -> Result<JobR
                 AND ($2::uuid IS NULL OR tenant_id = $2)
               ORDER BY current_period_end
               LIMIT 200"
-        );
-        sqlx::query_as::<_, SubRow>(&sql)
-            .bind(now)
-            .bind(only_tenant)
-            .fetch_all(db)
-            .await
-            .map_err(AppError::Database)?
+        ))
+        .bind(now)
+        .bind(only_tenant)
+        .fetch_all(db)
+        .await
+        .map_err(AppError::Database)?
     };
     for sub in due {
         if !auto_renew_allowed(db, sub.tenant_id).await {
@@ -2292,12 +2308,15 @@ pub fn mrr_cents(subs: &[SubRow]) -> i64 {
 }
 
 pub async fn report(db: &PgPool, tenant: Uuid) -> Result<Value, AppError> {
-    let sql = format!("SELECT {SUB_COLS} FROM subscriptions WHERE tenant_id = $1");
-    let subs: Vec<SubRow> = sqlx::query_as::<_, SubRow>(&sql)
-        .bind(tenant)
-        .fetch_all(db)
-        .await
-        .map_err(AppError::Database)?;
+    let subs: Vec<SubRow> = sqlx::query_as::<_, SubRow>(concat!(
+        "SELECT ",
+        sub_cols!(),
+        " FROM subscriptions WHERE tenant_id = $1"
+    ))
+    .bind(tenant)
+    .fetch_all(db)
+    .await
+    .map_err(AppError::Database)?;
     let now = Utc::now();
     let month_start = now - Duration::days(30);
     let count = |s: &SubRow, st: &str| s.status == st;
