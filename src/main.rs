@@ -2083,6 +2083,22 @@ pub fn build_router(state: AppState) -> Router {
             "/d/:code/f/:file_id",
             axum::routing::get(invoices::delivery::download_hop),
         )
+        // PRODUCT CATALOGUE PUBLIC DOORS (kanban t_f7f2e9da, Card 13): `/shop/<account slug>` is
+        // the account's public gallery (public items only, filterable by group), `/p/<slug>` is
+        // one item's public page (public or private-by-slug; internal is 404) and
+        // `/api/public/products/<slug>` its JSON (named in PUBLIC_ROUTES).
+        .route(
+            "/shop/:slug",
+            axum::routing::get(products::catalog::public_shop_page),
+        )
+        .route(
+            "/p/:slug",
+            axum::routing::get(products::catalog::public_item_page),
+        )
+        .route(
+            "/api/public/products/:slug",
+            axum::routing::get(products::catalog::public_item_json),
+        )
         .nest(
             "/api/public/affiliates",
             invoices::affiliates_public_router()

@@ -32,6 +32,10 @@ pub struct LinkRow {
     pub label: String,
     pub description: Option<String>,
     pub product_id: Option<Uuid>,
+    /// The product price row this link sells (Card 13); NULL for a free-form link.
+    pub price_id: Option<Uuid>,
+    /// The product option (variant) this link sells; NULL for the plain price.
+    pub variant_id: Option<Uuid>,
     pub amount_cents: i64,
     pub currency: String,
     pub checkout_steps: i16,
@@ -112,6 +116,33 @@ pub fn link_state(link: &LinkRow) -> (&'static str, Option<String>) {
     ("open", None)
 }
 
+/// Why a product link is closed because of the PRODUCT (Card 13): an archived product takes no
+/// new checkouts while existing purchases and subscriptions keep working; an internal item has no
+/// public checkout at all. `None` = the product (if any) is fine.
+pub async fn product_closed_message(db: &PgPool, link: &LinkRow) -> Option<String> {
+    let pid = link.product_id?;
+    let row: Option<(bool, String)> = sqlx::query_as(
+        "SELECT is_active, visibility FROM products WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(pid)
+    .bind(link.tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some((false, _)) => Some(
+            "This product has been archived, so this payment link is closed for new checkouts. \
+             Purchases already made keep working."
+                .to_string(),
+        ),
+        Some((true, v)) if v == "internal" => {
+            Some("This item is internal, so it has no public checkout.".to_string())
+        }
+        _ => None,
+    }
+}
+
 pub fn link_json(link: &LinkRow) -> Value {
     let (state, closed) = link_state(link);
     json!({
@@ -119,6 +150,8 @@ pub fn link_json(link: &LinkRow) -> Value {
         "label": link.label,
         "description": link.description,
         "product_id": link.product_id,
+        "price_id": link.price_id,
+        "variant_id": link.variant_id,
         "amount_cents": link.amount_cents,
         "currency": link.currency,
         "checkout_steps": link.checkout_steps,
@@ -681,6 +714,11 @@ pub async fn start_link_checkout(
         return Err(AppError::Conflict(
             closed.unwrap_or_else(|| "This payment link is closed.".to_string()),
         ));
+    }
+    // Card 13: an archived product takes no NEW checkouts (its purchases and subscriptions keep
+    // working); an internal item has no public checkout.
+    if let Some(msg) = product_closed_message(&state.db, link).await {
+        return Err(AppError::Conflict(msg));
     }
     let (email, name) = validate_buyer(link, buyer)?;
     let contact_id = ensure_buyer_contact(&state.db, link.tenant_id, buyer, &email, &name).await?;

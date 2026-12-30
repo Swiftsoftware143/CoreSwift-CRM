@@ -52,7 +52,10 @@ const MAX_PRICE_CENTS: i64 = 10_000_000;
 pub struct OfferRow {
     pub id: Uuid,
     pub tenant_id: Uuid,
-    pub payment_link_id: Uuid,
+    /// The link this offer hangs off; NULL when it hangs off a PRODUCT instead (Card 13).
+    pub payment_link_id: Option<Uuid>,
+    /// Card 13: the product this offer is offered WITH (every link selling it).
+    pub host_product_id: Option<Uuid>,
     pub kind: String,
     pub product_id: Option<Uuid>,
     pub title: String,
@@ -99,6 +102,9 @@ where
 pub struct OfferInput {
     #[serde(default)]
     pub payment_link_id: Option<Uuid>,
+    /// Card 13: the product this offer is offered with (instead of one link).
+    #[serde(default)]
+    pub host_product_id: Option<Uuid>,
     /// `bump` or `upsell`.
     #[serde(default)]
     pub kind: Option<String>,
@@ -143,6 +149,7 @@ pub fn offer_json(
     json!({
         "id": o.id,
         "payment_link_id": o.payment_link_id,
+        "host_product_id": o.host_product_id,
         "link_label": link_label,
         "kind": o.kind,
         "kind_label": if o.kind == KIND_BUMP {
@@ -183,14 +190,17 @@ pub async fn list_offers(db: &PgPool, tenant: Uuid) -> Result<Vec<Value>, AppErr
 
 /// One offer with the link's label/currency and the product name painted beside it.
 pub async fn offer_json_detail(db: &PgPool, o: &OfferRow) -> Result<Value, AppError> {
-    let link: Option<(String, String)> = sqlx::query_as(
-        "SELECT label, currency FROM payment_links WHERE id = $1 AND tenant_id = $2",
-    )
-    .bind(o.payment_link_id)
-    .bind(o.tenant_id)
-    .fetch_optional(db)
-    .await
-    .map_err(AppError::Database)?;
+    let link: Option<(String, String)> = match o.payment_link_id {
+        Some(lid) => sqlx::query_as(
+            "SELECT label, currency FROM payment_links WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(lid)
+        .bind(o.tenant_id)
+        .fetch_optional(db)
+        .await
+        .map_err(AppError::Database)?,
+        None => None,
+    };
     let pname: Option<String> = match o.product_id {
         Some(pid) => sqlx::query_scalar::<_, String>(
             "SELECT name FROM products WHERE id = $1 AND tenant_id = $2",
@@ -203,7 +213,20 @@ pub async fn offer_json_detail(db: &PgPool, o: &OfferRow) -> Result<Value, AppEr
         .flatten(),
         None => None,
     };
-    let (label, currency) = link.unwrap_or_else(|| (String::new(), "USD".to_string()));
+    let host_label: Option<(String, String)> = match (link.is_none(), o.host_product_id) {
+        (true, Some(hid)) => sqlx::query_as(
+            "SELECT 'Item: ' || name, currency FROM products WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(hid)
+        .bind(o.tenant_id)
+        .fetch_optional(db)
+        .await
+        .map_err(AppError::Database)?,
+        _ => None,
+    };
+    let (label, currency) = link
+        .or(host_label)
+        .unwrap_or_else(|| (String::new(), "USD".to_string()));
     Ok(offer_json(
         o,
         &currency,
@@ -235,7 +258,10 @@ pub async fn active_offers_for_link(
 ) -> Result<Vec<OfferRow>, AppError> {
     sqlx::query_as::<_, OfferRow>(
         "SELECT * FROM checkout_offers
-          WHERE tenant_id = $1 AND payment_link_id = $2 AND kind = $3 AND is_active IS TRUE
+          WHERE tenant_id = $1 AND kind = $3 AND is_active IS TRUE
+            AND (payment_link_id = $2
+                 OR (payment_link_id IS NULL AND host_product_id =
+                     (SELECT product_id FROM payment_links WHERE id = $2 AND tenant_id = $1)))
           ORDER BY position ASC, created_at ASC",
     )
     .bind(tenant)
@@ -301,22 +327,45 @@ pub async fn create_offer(
     actor: Option<Uuid>,
     input: OfferInput,
 ) -> Result<OfferRow, AppError> {
-    let link_id = input.payment_link_id.ok_or_else(|| {
-        AppError::Validation("Choose the payment link this offer appears on.".into())
-    })?;
-    let link: Option<(String, Uuid)> = sqlx::query_as(
-        "SELECT label, tenant_id FROM payment_links WHERE id = $1 AND tenant_id = $2",
-    )
-    .bind(link_id)
-    .bind(tenant)
-    .fetch_optional(db)
-    .await
-    .map_err(AppError::Database)?;
-    let Some((_, _)) = link else {
-        return Err(AppError::Validation(
-            "That payment link is not on this account.".into(),
-        ));
+    let host_product_id = input.host_product_id;
+    let link_id = match (input.payment_link_id, host_product_id) {
+        (Some(l), _) => Some(l),
+        (None, Some(_)) => None,
+        (None, None) => {
+            return Err(AppError::Validation(
+                "Choose the payment link or the product this offer appears on.".into(),
+            ))
+        }
     };
+    if let Some(lid) = link_id {
+        let link: Option<(String, Uuid)> = sqlx::query_as(
+            "SELECT label, tenant_id FROM payment_links WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(lid)
+        .bind(tenant)
+        .fetch_optional(db)
+        .await
+        .map_err(AppError::Database)?;
+        let Some((_, _)) = link else {
+            return Err(AppError::Validation(
+                "That payment link is not on this account.".into(),
+            ));
+        };
+    }
+    if let Some(hid) = host_product_id {
+        let ok: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM products WHERE id = $1 AND tenant_id = $2")
+                .bind(hid)
+                .bind(tenant)
+                .fetch_optional(db)
+                .await
+                .map_err(AppError::Database)?;
+        if ok.is_none() {
+            return Err(AppError::Validation(
+                "That product is not on this account.".into(),
+            ));
+        }
+    }
     let kind = valid_kind(input.kind.as_deref().unwrap_or(""))?;
     let title = opt_text(&input.title, 120).ok_or_else(|| {
         AppError::Validation("Give the offer a name, like 'Add the printed version'.".into())
@@ -328,13 +377,14 @@ pub async fn create_offer(
     let decline_label = input.decline_label.and_then(|v| opt_text(&v, 60));
     let row: OfferRow = sqlx::query_as(
         "INSERT INTO checkout_offers
-            (tenant_id, payment_link_id, kind, product_id, title, description, price_cents,
-             button_label, decline_label, position, is_active, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10,0),COALESCE($11,true),$12)
+            (tenant_id, payment_link_id, host_product_id, kind, product_id, title, description,
+             price_cents, button_label, decline_label, position, is_active, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,COALESCE($11,0),COALESCE($12,true),$13)
          RETURNING *",
     )
     .bind(tenant)
     .bind(link_id)
+    .bind(host_product_id)
     .bind(&kind)
     .bind(product_id)
     .bind(&title)
@@ -472,7 +522,10 @@ pub async fn resolve_bumps(
     }
     let rows: Vec<OfferRow> = sqlx::query_as(
         "SELECT * FROM checkout_offers
-          WHERE tenant_id = $1 AND payment_link_id = $2 AND kind = 'bump' AND is_active IS TRUE
+          WHERE tenant_id = $1 AND kind = 'bump' AND is_active IS TRUE
+            AND (payment_link_id = $2
+                 OR (payment_link_id IS NULL AND host_product_id =
+                     (SELECT product_id FROM payment_links WHERE id = $2 AND tenant_id = $1)))
             AND id = ANY($3)
           ORDER BY position ASC, created_at ASC",
     )
@@ -547,6 +600,32 @@ pub async fn stored_card(db: &PgPool, tenant: Uuid, invoice_id: Uuid) -> Option<
     .ok()
     .flatten();
     row
+}
+
+/// Does this offer belong to this invoice's checkout? Either it hangs off the invoice's own link,
+/// or it hangs off the PRODUCT that link sells (Card 13: an offer offered with a product).
+async fn offer_applies_to_invoice(db: &PgPool, inv: &InvoiceRow, offer: &OfferRow) -> bool {
+    if offer.kind != KIND_UPSELL {
+        return false;
+    }
+    if offer.payment_link_id.is_some() && offer.payment_link_id == inv.payment_link_id {
+        return true;
+    }
+    if offer.payment_link_id.is_none() {
+        if let (Some(host), Some(lid)) = (offer.host_product_id, inv.payment_link_id) {
+            let prod: Option<Option<Uuid>> = sqlx::query_scalar(
+                "SELECT product_id FROM payment_links WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(lid)
+            .bind(inv.tenant_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten();
+            return prod.flatten() == Some(host);
+        }
+    }
+    false
 }
 
 /// The upsells the invoice page should show now (empty for anything but a paid link invoice).
@@ -637,7 +716,7 @@ pub async fn accept_upsell(
         .await?
         .ok_or_else(|| AppError::NotFound("That invoice was not found.".into()))?;
     let offer = get_offer(db, inv.tenant_id, offer_id).await?;
-    if offer.kind != KIND_UPSELL || Some(offer.payment_link_id) != inv.payment_link_id {
+    if !offer_applies_to_invoice(db, &inv, &offer).await {
         return Err(AppError::NotFound(
             "That offer is not part of this order.".into(),
         ));
@@ -928,7 +1007,7 @@ pub async fn decline_upsell(
         .await?
         .ok_or_else(|| AppError::NotFound("That invoice was not found.".into()))?;
     let offer = get_offer(db, inv.tenant_id, offer_id).await?;
-    if offer.kind != KIND_UPSELL || Some(offer.payment_link_id) != inv.payment_link_id {
+    if !offer_applies_to_invoice(db, &inv, &offer).await {
         return Err(AppError::NotFound(
             "That offer is not part of this order.".into(),
         ));
@@ -1052,8 +1131,10 @@ pub async fn link_wants_vault(db: &PgPool, inv: &InvoiceRow) -> bool {
     };
     sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM checkout_offers
-                        WHERE tenant_id = $1 AND payment_link_id = $2
-                          AND kind = 'upsell' AND is_active IS TRUE)",
+                        WHERE tenant_id = $1 AND kind = 'upsell' AND is_active IS TRUE
+                          AND (payment_link_id = $2
+                               OR (payment_link_id IS NULL AND host_product_id =
+                                   (SELECT product_id FROM payment_links WHERE id = $2 AND tenant_id = $1))))",
     )
     .bind(inv.tenant_id)
     .bind(link_id)

@@ -871,10 +871,11 @@ pub(crate) async fn write_purchase_row(
             (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
              interval, source, external_ref, paid_at, note, checkout_steps, payment_link_id,
              coupon_id, coupon_code, discount_cents, pre_discount_cents,
-             parent_purchase_id, checkout_offer_id, offer_kind)
+             parent_purchase_id, checkout_offer_id, offer_kind, group_id)
          VALUES ($1,$2,$3,$4,$5,$6,$7,'one_off','invoice',$8,
                  CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11,
-                 $12, $13, $14, $15, $16, $17, $18)
+                 $12, $13, $14, $15, $16, $17, $18,
+                 (SELECT p.group_id FROM products p WHERE p.id = $3 AND p.tenant_id = $1))
          ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL
          DO UPDATE SET amount_cents = EXCLUDED.amount_cents, status = EXCLUDED.status,
                        currency = EXCLUDED.currency,
@@ -888,6 +889,7 @@ pub(crate) async fn write_purchase_row(
                        parent_purchase_id = COALESCE(purchases.parent_purchase_id, EXCLUDED.parent_purchase_id),
                        checkout_offer_id = EXCLUDED.checkout_offer_id,
                        offer_kind = EXCLUDED.offer_kind,
+                       group_id = COALESCE(purchases.group_id, EXCLUDED.group_id),
                        updated_at = NOW()",
     )
     .bind(inv.tenant_id)
@@ -942,15 +944,17 @@ pub(crate) async fn write_purchase_row(
                 (tenant_id, contact_id, product_id, product_name, amount_cents, currency, status,
                  interval, source, external_ref, paid_at, note, checkout_steps, payment_link_id,
                  discount_cents, pre_discount_cents, parent_purchase_id, checkout_offer_id,
-                 offer_kind)
+                 offer_kind, group_id)
              VALUES ($1,$2,$3,$4,$5,$6,$7,'one_off','invoice',$8,
                      CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11,
-                     0, $12, $13, $14, 'bump')
+                     0, $12, $13, $14, 'bump',
+                     (SELECT p.group_id FROM products p WHERE p.id = $3 AND p.tenant_id = $1))
              ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL
              DO UPDATE SET amount_cents = EXCLUDED.amount_cents, status = EXCLUDED.status,
                            product_name = EXCLUDED.product_name,
                            paid_at = COALESCE(purchases.paid_at, EXCLUDED.paid_at),
                            parent_purchase_id = COALESCE(purchases.parent_purchase_id, EXCLUDED.parent_purchase_id),
+                           group_id = COALESCE(purchases.group_id, EXCLUDED.group_id),
                            updated_at = NOW()",
         )
         .bind(inv.tenant_id)

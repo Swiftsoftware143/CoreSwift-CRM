@@ -446,6 +446,39 @@ pub async fn create_account(
         }
     }
 
+    // ── 1h. the product gallery examples (Card 13) ─────────────────────────────────────────────
+    // A BRAND-NEW account opens the gallery and SEES what the features look like: four example
+    // items (each labelled Example, internal, never counted in revenue, editable or removable in
+    // one click) in the account's default group. Skipped for an invite join / adoption, and the
+    // seeder itself refuses any account that already has its own products.
+    let brand_new_account =
+        req.invite_token.is_none() && req.into_tenant.is_none() && invite_role.is_none();
+    if brand_new_account
+        && sqlx::query("SAVEPOINT product_examples")
+            .execute(&mut *conn)
+            .await
+            .is_ok()
+    {
+        match crate::products::catalog::seed_examples_tx(&mut *conn, tenant_id, &tenant_name).await
+        {
+            Ok(_) => {
+                let _ = sqlx::query("RELEASE SAVEPOINT product_examples")
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Err(e) => {
+                tracing::error!(tenant = %tenant_id, error = %e,
+                    "the product gallery examples could not be seeded for a new workspace");
+                let _ = sqlx::query("ROLLBACK TO SAVEPOINT product_examples")
+                    .execute(&mut *conn)
+                    .await;
+                let _ = sqlx::query("RELEASE SAVEPOINT product_examples")
+                    .execute(&mut *conn)
+                    .await;
+            }
+        }
+    }
+
     // ── 2. the other unique index on `users`: (tenant_id, email) ───────────────────────────────
     // This is the message that tells a team member they already belong to THIS workspace.
     let existing = sqlx::query_scalar::<_, i64>(

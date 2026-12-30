@@ -1049,9 +1049,15 @@ pub async fn public_link(
         .await?
         .ok_or_else(|| AppError::NotFound("That payment link was not found.".into()))?;
     let (business, _, _) = branding_of(&s.db, link.tenant_id).await;
-    Ok(Json(
-        json!({ "link": links::public_link_json(&link, &business) }),
-    ))
+    let mut j = links::public_link_json(&link, &business);
+    // Card 13: an archived product closes its links for new checkouts; an internal item never sells.
+    if let Some(msg) = links::product_closed_message(&s.db, &link).await {
+        if let Some(o) = j.as_object_mut() {
+            o.insert("state".into(), json!("closed"));
+            o.insert("closed_message".into(), json!(msg));
+        }
+    }
+    Ok(Json(json!({ "link": j })))
 }
 
 /// `POST /api/public/pay-links/:code/coupon` — price a discount code on this checkout BEFORE the
@@ -1070,6 +1076,9 @@ pub async fn public_link_coupon(
         return Err(AppError::Conflict(
             closed.unwrap_or_else(|| "This payment link is closed.".into()),
         ));
+    }
+    if let Some(msg) = links::product_closed_message(&s.db, &link).await {
+        return Err(AppError::Conflict(msg));
     }
     if let Some(obj) = body.as_object() {
         for k in obj.keys() {

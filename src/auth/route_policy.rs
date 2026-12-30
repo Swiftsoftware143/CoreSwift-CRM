@@ -735,6 +735,9 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // the 64-hex code in the path is the credential: it answers ONE invoice or ONE link of ONE
     // workspace. The NMI return hop carries the payment id, completes the tokenized sale and
     // redirects back; the signed receiver is what confirms the money.
+    // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the public item read by its unguessable
+    // slug (public or private-by-slug; an internal item answers 404).
+    "/api/public/products/:slug",
     "/api/public/invoices/:code",
     "/api/public/invoices/:code/pay",
     // The one-click upsell's two buttons on the PAID invoice page (kanban t_2cfbb71f, Card 6C):
@@ -1064,6 +1067,26 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/quotes/:id/send",
     "/api/v1/quotes/:id/revise",
     "/api/v1/quotes/:id/pdf",
+    // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the gallery, groups, prices, variants,
+    // images, payment links per price, item report and group revenue. A read_only key reads; every
+    // write is refused it by the one role gate.
+    "/api/v1/products",
+    "/api/v1/products/groups",
+    "/api/v1/products/groups/:id",
+    "/api/v1/products/prices/:price_id",
+    "/api/v1/products/variants/:variant_id",
+    "/api/v1/products/images/:image_id",
+    "/api/v1/products/revenue",
+    "/api/v1/products/examples",
+    "/api/v1/products/mappings",
+    "/api/v1/products/mappings/:id",
+    "/api/v1/products/:id",
+    "/api/v1/products/:id/prices",
+    "/api/v1/products/:id/variants",
+    "/api/v1/products/:id/images",
+    "/api/v1/products/:id/payment-links",
+    "/api/v1/products/:id/tracked-link",
+    "/api/v1/products/:id/report",
     // E-SIGNATURES (kanban t_f606caf8, Card 5): the signature requests over an issued key or a
     // session. A read_only key reads the list, one request and its verify result; every write is
     // refused by the one role gate.
@@ -2161,6 +2184,13 @@ mod tests {
             src: include_str!("../tags/mod.rs"),
             func: "routes",
         },
+        // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the gallery handlers mounted a second
+        // time at /api/v1/products so an issued key reaches the same surface the console calls.
+        Nest {
+            prefix: "/api/v1/products",
+            src: include_str!("../products/mod.rs"),
+            func: "routes",
+        },
         Nest {
             prefix: "/api/v1/analytics",
             src: include_str!("../analytics/mod.rs"),
@@ -3199,17 +3229,25 @@ mod tests {
     /// `/api/public/pay-links`) and the two root-level pages `GET /d/:code` (the buyer's
     /// thank-you + download page) and `GET /d/:code/f/:file_id` (the expiring signed hop)
     /// (+2, outside `/api`) → 982 / 949 (982 = 949 + 33 root-level).
+    ///
+    /// CARD 13 (kanban t_f7f2e9da — product catalogue) adds twenty: the product router's seventeen
+    /// leaves (+17 inside `/api/products`, mounted a second time at `/api/v1/products` for an
+    /// issued key — the leaves are counted once per exposed path, so `/api/v1/products/**` is a
+    /// second set of 17 under `/api`), the public item JSON `GET /api/public/products/:slug` (+1
+    /// under `/api`) and the two root-level pages `GET /shop/:slug` (the public gallery) and
+    /// `GET /p/:slug` (one item's public page) (+2, outside `/api`) → 1002 / 967 (1002 = 967 + 35
+    /// root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            982,
+            1002,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 949,
+            api, 967,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
@@ -3217,7 +3255,7 @@ mod tests {
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
         // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 33);
+        assert_eq!(mounted.len() - api, 35);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are
