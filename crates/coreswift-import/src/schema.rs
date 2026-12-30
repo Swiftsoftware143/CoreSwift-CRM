@@ -622,7 +622,8 @@ pub async fn remove_notes(
 /// person or the system has used the contact since: the row was edited after
 /// the import's own stamp, OR it has notes the import did not write, OR it has
 /// history anywhere in the account — a message, a booking, a deal, a task, a
-/// logged call, a ticket or a custom-field value.
+/// logged call or a ticket. (A custom-field value is NOT history: the import
+/// itself writes those, and they are removed with the contact.)
 pub async fn used_since(
     c: &mut PgConnection,
     tenant: Uuid,
@@ -635,7 +636,6 @@ pub async fn used_since(
              OR EXISTS (SELECT 1 FROM contacts k WHERE k.id=$1 AND EXISTS (
                     SELECT 1 FROM unnest(string_to_array(coalesce(k.notes,''), E'\\n')) AS l
                      WHERE btrim(l) <> '' AND NOT (btrim(l) = ANY($4))))
-             OR EXISTS (SELECT 1 FROM contact_field_values v WHERE v.contact_id=$1)
              OR EXISTS (SELECT 1 FROM contact_message_log m WHERE m.contact_id=$1)
              OR EXISTS (SELECT 1 FROM booking_orders o WHERE o.contact_id=$1)
              OR EXISTS (SELECT 1 FROM opportunities d WHERE d.contact_id=$1)

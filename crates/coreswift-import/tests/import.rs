@@ -59,8 +59,16 @@ impl App {
     }
     async fn one<T>(&self, q: &str) -> T where T: Send + Unpin + sqlx::Type<sqlx::Postgres> + for<'a> sqlx::Decode<'a, sqlx::Postgres> { sqlx::query_scalar(q).fetch_one(&self.pool).await.unwrap() }
     async fn text(&self, q: &str) -> Option<String> { self.one(q).await }
+    /// A contact that was already in the account. Consent is written where CoreSwift keeps it:
+    /// `unsubscribed` is a row in `email_suppressions` (and `sms_opt_in=false`), anything else is
+    /// left as CoreSwift starts it.
     async fn seed(&self, first: Option<&str>, email: Option<&str>, phone: Option<&str>, status: &str) -> Uuid {
-        sqlx::query_scalar("INSERT INTO contacts (tenant_id,first_name,email,phone,email_status) VALUES ($1,$2,$3,$4,$5) RETURNING id").bind(self.tenant).bind(first).bind(email).bind(phone).bind(status).fetch_one(&self.pool).await.unwrap()
+        let id: Uuid = sqlx::query_scalar("INSERT INTO contacts (tenant_id,first_name,email,phone) VALUES ($1,$2,$3,$4) RETURNING id").bind(self.tenant).bind(first).bind(email).bind(phone).fetch_one(&self.pool).await.unwrap();
+        if status == "unsubscribed" {
+            // Email only: CoreSwift's SMS consent is its own flag and this seed says nothing about it.
+            sqlx::query("INSERT INTO email_suppressions (tenant_id,address,mail_class,reason,source) VALUES ($1,lower($2),'all','seeded','test')").bind(self.tenant).bind(email).execute(&self.pool).await.unwrap();
+        }
+        id
     }
 }
 fn action<'a>(j: &'a Value, header: &str) -> &'a Value { &j["columns"].as_array().unwrap().iter().find(|c| c["header"] == header).unwrap()["action"] }
@@ -69,15 +77,15 @@ fn action<'a>(j: &'a Value, header: &str) -> &'a Value { &j["columns"].as_array(
 async fn schema_check_names_what_is_wrong() {
     let a = App::new().await;
     assert!(coreswift_import::verify(&a.pool).await.unwrap().is_empty());
-    a.pool.execute("ALTER TABLE contacts RENAME job_title TO title; DROP TABLE contact_notes").await.unwrap();
+    a.pool.execute("ALTER TABLE contacts RENAME job_title TO title; DROP TABLE tag_assignments").await.unwrap();
     let p = coreswift_import::verify(&a.pool).await.unwrap();
-    assert!(p.contains(&"column `contacts.job_title` not found".into()) && p.contains(&"table `contact_notes` not found".into()), "{p:?}");
+    assert!(p.contains(&"column `contacts.job_title` not found".into()) && p.contains(&"table `tag_assignments` not found".into()), "{p:?}");
 }
 
 #[tokio::test]
 async fn maps_known_columns_and_creates_fields_for_the_rest() {
     let a = App::new().await;
-    sqlx::query("INSERT INTO custom_fields (tenant_id,key,label,field_type) VALUES ($1,'favorite_color','Favorite Color','text')").bind(a.tenant).execute(&a.pool).await.unwrap();
+    sqlx::query("INSERT INTO contact_custom_fields (tenant_id,key,label,field_type) VALUES ($1,'favorite_color','Favorite Color','text')").bind(a.tenant).execute(&a.pool).await.unwrap();
     let csv = "Record ID,First Name,Last Name,Email,Mobile Phone Number,Phone Number,favorite color,Renewal Date,Deal Size,VIP,SSN,Blank\n\
                0012,Ana,Diaz,ANA@Example.com,407-555-0101,(407) 555-0100,Blue,12/31/2026,\"$1,200\",Yes,123-45-6789,\n\
                0013,Bo,Lee,bo@example.com,,407.555.0102,Red,1/5/2027,50,No,,\n";
@@ -91,12 +99,12 @@ async fn maps_known_columns_and_creates_fields_for_the_rest() {
     assert_eq!(action(&j, "VIP")["kind"], "yes_no");
     assert_eq!(action(&j, "SSN")["to"], "skip");
     assert_eq!(action(&j, "Blank")["to"], "skip");
-    assert_eq!(a.one::<i64>("SELECT count(*) FROM custom_fields").await, 1, "uploading alone creates nothing");
+    assert_eq!(a.one::<i64>("SELECT count(*) FROM contact_custom_fields").await, 1, "uploading alone creates nothing");
 
     let (id, p, r) = a.import("hubspot", csv, json!({ "tag": "Imported from HubSpot" })).await;
     assert_eq!((p["new"].as_i64(), r["created"].as_i64(), r["new_fields"].as_i64()), (Some(2), Some(2), Some(5)));
     assert_eq!(a.text("SELECT phone FROM contacts WHERE email='ana@example.com'").await.unwrap(), "+14075550100");
-    let v = |f: &str| format!("SELECT value FROM contact_custom_values v JOIN custom_fields f ON f.id=v.field_id JOIN contacts c ON c.id=v.contact_id WHERE c.first_name='Ana' AND f.label ILIKE '{f}'");
+    let v = |f: &str| format!("SELECT value FROM contact_field_values v JOIN contact_custom_fields f ON f.id=v.field_id JOIN contacts c ON c.id=v.contact_id WHERE c.first_name='Ana' AND f.label ILIKE '{f}'");
     assert_eq!(a.text(&v("Renewal Date")).await.unwrap(), "2026-12-31");
     assert_eq!(a.text(&v("Deal Size")).await.unwrap(), "1200");
     assert_eq!(a.text(&v("Record ID")).await.unwrap(), "0012");
@@ -106,11 +114,11 @@ async fn maps_known_columns_and_creates_fields_for_the_rest() {
     // Same file again: nothing changes, no second set of fields.
     let (_, _, r) = a.import("hubspot", csv, json!({ "tag": "Imported from HubSpot" })).await;
     assert_eq!((r["created"].as_i64(), r["updated"].as_i64(), r["unchanged"].as_i64()), (Some(0), Some(0), Some(2)));
-    assert_eq!(a.one::<i64>("SELECT count(*) FROM custom_fields").await, 6);
+    assert_eq!(a.one::<i64>("SELECT count(*) FROM contact_custom_fields").await, 6);
 
     a.req("POST", &format!("/{id}/undo"), None).await;
     assert_eq!(a.wait(&id).await["status"], "undone");
-    let left: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM contacts),(SELECT count(*) FROM tags),(SELECT count(*) FROM custom_fields)").fetch_one(&a.pool).await.unwrap();
+    let left: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM contacts),(SELECT count(*) FROM tags),(SELECT count(*) FROM contact_custom_fields)").fetch_one(&a.pool).await.unwrap();
     assert_eq!(left, (0, 0, 1), "undo leaves only the field that was there before");
 }
 
@@ -158,8 +166,10 @@ async fn opt_outs_always_carry_over_and_nobody_is_resubscribed() {
     a.seed(Some("Was"), Some("was@x.co"), None, "subscribed").await;
     let csv = "Email,DND,Unsubscribed from all email,Email Opt In\nout@x.co,,,yes\nwas@x.co,,true,\ndnd@x.co,TRUE,,\nodd@x.co,permanently,,\nplain@x.co,false,,\nyes@x.co,,,yes\nboth@x.co,,yes,yes\n";
     let (id, _, _) = a.import("highlevel", csv, json!({ "duplicates": "skip" })).await;
-    let s = |e: &str| format!("SELECT email_status||'/'||sms_status FROM contacts WHERE email='{e}@x.co'");
-    for (e, want) in [("out", "unsubscribed/unknown"), ("was", "unsubscribed/unknown"), ("dnd", "unsubscribed/unsubscribed"), ("odd", "unsubscribed/unsubscribed"), ("plain", "unknown/unknown"), ("yes", "subscribed/unknown"), ("both", "unsubscribed/unknown")] {
+    // CoreSwift's own truth: email is opted out when there is a suppression row (no row = email is
+    // allowed — CoreSwift has no separate "subscribed" marker), SMS is the sms_opt_in boolean.
+    let s = |e: &str| format!("SELECT (CASE WHEN EXISTS (SELECT 1 FROM email_suppressions p WHERE p.tenant_id=c.tenant_id AND lower(p.address)=lower(c.email)) THEN 'unsubscribed' ELSE 'unknown' END)||'/'||CASE WHEN c.sms_opt_in IS TRUE THEN 'subscribed' WHEN c.sms_opt_in IS FALSE THEN 'unsubscribed' ELSE 'unknown' END FROM contacts c WHERE c.email='{e}@x.co'");
+    for (e, want) in [("out", "unsubscribed/unknown"), ("was", "unsubscribed/unknown"), ("dnd", "unsubscribed/unsubscribed"), ("odd", "unsubscribed/unsubscribed"), ("plain", "unknown/unknown"), ("yes", "unknown/unknown"), ("both", "unsubscribed/unknown")] {
         assert_eq!(a.text(&s(e)).await.unwrap(), want, "{e}");
     }
     a.req("POST", &format!("/{id}/undo"), None).await;
@@ -189,13 +199,13 @@ async fn automations_are_held_until_released() {
 async fn bad_rows_are_reported_not_fatal() {
     let a = App::new().await;
     a.pool.execute("ALTER TABLE contacts ADD CHECK (city <> 'Nowhere')").await.unwrap();
-    sqlx::query("INSERT INTO custom_fields (tenant_id,key,label,field_type) VALUES ($1,'age','Age','number')").bind(a.tenant).execute(&a.pool).await.unwrap();
+    sqlx::query("INSERT INTO contact_custom_fields (tenant_id,key,label,field_type) VALUES ($1,'age','Age','number')").bind(a.tenant).execute(&a.pool).await.unwrap();
     let csv = "Name,Email,Phone,City,Age,Memo\nAda Lovelace King,not-an-email,407-555-0100 x12,Orlando,36,ok\n,,,Miami,,=cmd()\nBad Row,b@x.co,,Nowhere,,\nCy,c@x.co,12345,,forty,\n";
     let (id, p, r) = a.import("other", csv, json!({})).await;
     assert_eq!(p["skipped"], 1);
     assert_eq!((r["created"].as_i64(), r["skipped"].as_i64()), (Some(2), Some(2)));
     assert_eq!(a.text("SELECT first_name||'|'||last_name||'|'||phone FROM contacts WHERE first_name='Ada'").await.unwrap(), "Ada|Lovelace King|+14075550100");
-    assert_eq!(a.text("SELECT body FROM contact_notes").await.unwrap(), "Age: forty", "a value that doesn't fit is kept as a note");
+    assert_eq!(a.text("SELECT notes FROM contacts WHERE first_name='Cy'").await.unwrap(), "Age: forty", "a value that doesn't fit is kept as a note");
     let t = a.http.get(format!("{}/{id}/issues.csv", a.url)).header("x-tenant", a.tenant.to_string()).send().await.unwrap().text().await.unwrap();
     assert!(t.contains("'=cmd()") && t.lines().next().unwrap().contains("Memo") && t.contains("\n3,No,"), "{t}");
 }
@@ -205,7 +215,7 @@ async fn accounts_cannot_see_each_other() {
     let mut a = App::new().await;
     a.seed(Some("Mine"), Some("same@x.co"), None, "unknown").await;
     let (id, _, _) = a.import("other", "Email\nz@x.co\n", json!({})).await;
-    let f: Uuid = sqlx::query_scalar("INSERT INTO custom_fields (tenant_id,key,label,field_type) VALUES ($1,'k','Theirs','text') RETURNING id").bind(a.tenant).fetch_one(&a.pool).await.unwrap();
+    let f: Uuid = sqlx::query_scalar("INSERT INTO contact_custom_fields (tenant_id,key,label,field_type) VALUES ($1,'k','Theirs','text') RETURNING id").bind(a.tenant).fetch_one(&a.pool).await.unwrap();
     a.tenant = Uuid::new_v4();
     assert_eq!(a.req("GET", &format!("/{id}"), None).await.0, 404);
     assert_eq!(a.req("GET", &format!("/{id}/issues.csv"), None).await.0, 404);
@@ -261,6 +271,6 @@ async fn a_restart_continues_without_doubling() {
     coreswift_import::resume(&a.pool).await.unwrap(); // two servers waking at once
     let r = a.wait(&id).await;
     assert_eq!((r["status"].as_str(), r["created"].as_i64()), (Some("done"), Some(3000)));
-    let n: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM contacts),(SELECT count(*) FROM contact_custom_values),(SELECT count(*) FROM custom_fields)").fetch_one(&a.pool).await.unwrap();
+    let n: (i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM contacts),(SELECT count(*) FROM contact_field_values),(SELECT count(*) FROM contact_custom_fields)").fetch_one(&a.pool).await.unwrap();
     assert_eq!(n, (3000, 3000, 1));
 }

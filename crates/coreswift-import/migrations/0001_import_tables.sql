@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS import_changes (
     custom_before jsonb NOT NULL DEFAULT '{}',
     custom_after  jsonb NOT NULL DEFAULT '{}',
     tags_added    uuid[] NOT NULL DEFAULT '{}',
-    notes_added   uuid[] NOT NULL DEFAULT '{}',
+    notes_added   text[] NOT NULL DEFAULT '{}',
     stamp         timestamptz NOT NULL,
     PRIMARY KEY (job_id, contact_id)
 );
