@@ -948,7 +948,9 @@ pub(crate) async fn write_purchase_row(
              VALUES ($1,$2,$3,$4,$5,$6,$7,'one_off','invoice',$8,
                      CASE WHEN $7 = 'paid' THEN NOW() ELSE NULL END, $9, $10, $11,
                      0, $12, $13, $14, 'bump',
-                     (SELECT p.group_id FROM products p WHERE p.id = $3 AND p.tenant_id = $1))
+                     COALESCE(
+                       (SELECT p.group_id FROM products p WHERE p.id = $3 AND p.tenant_id = $1),
+                       (SELECT b.group_id FROM purchases b WHERE b.id = $13 AND b.tenant_id = $1)))
              ON CONFLICT (tenant_id, source, external_ref) WHERE external_ref IS NOT NULL
              DO UPDATE SET amount_cents = EXCLUDED.amount_cents, status = EXCLUDED.status,
                            product_name = EXCLUDED.product_name,

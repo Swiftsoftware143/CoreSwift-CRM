@@ -2444,18 +2444,20 @@ pub async fn revenue_report(
 ) -> ApiResult<Json<Value>> {
     let tenant = tenant_of(&c)?;
     let rows = sqlx::query(
-        "SELECT g.id AS group_id, g.name AS group_name, p.id AS product_id, p.name AS product_name,
+        "SELECT COALESCE(pu.group_id, p.group_id) AS group_id, g.name AS group_name,
+                p.id AS product_id, COALESCE(p.name, pu.product_name) AS product_name,
                 pu.currency, count(*) AS sales_count,
                 COALESCE(SUM(pu.amount_cents), 0)::bigint AS revenue_cents
            FROM purchases pu
-           JOIN products p ON p.id = pu.product_id AND p.tenant_id = pu.tenant_id
-           JOIN product_groups g ON g.id = p.group_id AND g.tenant_id = pu.tenant_id
-          WHERE pu.tenant_id = $1 AND pu.status = 'paid' AND p.is_example = false
-            AND ($2::uuid IS NULL OR g.id = $2)
+           LEFT JOIN products p ON p.id = pu.product_id AND p.tenant_id = pu.tenant_id
+           JOIN product_groups g
+             ON g.id = COALESCE(pu.group_id, p.group_id) AND g.tenant_id = pu.tenant_id
+          WHERE pu.tenant_id = $1 AND pu.status = 'paid'
+            AND COALESCE(p.is_example, false) = false
+            AND ($2::uuid IS NULL OR COALESCE(pu.group_id, p.group_id) = $2)
             AND ($3::uuid IS NULL OR p.id = $3)
-            AND (pu.group_id IS NULL OR pu.group_id = g.id)
-          GROUP BY g.id, g.name, p.id, p.name, pu.currency
-          ORDER BY g.name, p.name",
+          GROUP BY 1, g.name, p.id, COALESCE(p.name, pu.product_name), pu.currency
+          ORDER BY g.name, 4",
     )
     .bind(tenant)
     .bind(q.group_id)
