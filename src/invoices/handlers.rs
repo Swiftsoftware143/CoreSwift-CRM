@@ -1153,6 +1153,10 @@ pub async fn public_link_page(State(s): State<AppState>, Path(code): Path<String
             )
         }
     };
+    // Card 13: an archived product closes its checkout page too (not only the Pay press).
+    if let Some(msg) = links::product_closed_message(&s.db, &link).await {
+        return not_active_page("This payment link is closed", &msg);
+    }
     let (business, primary, logo) = branding_of(&s.db, link.tenant_id).await;
     let bumps = crate::invoices::offers::active_offers_for_link(
         &s.db,

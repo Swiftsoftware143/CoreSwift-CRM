@@ -2676,6 +2676,25 @@ pub async fn seed_examples_tx(
         ids.insert(ex.name, id);
         created += 1;
     }
+    // The Same-day delivery example carries the two options the mockup shows ("Standard, Rush").
+    if let Some(delivery_id) = ids.get("Same-day delivery").copied() {
+        for (pos, (label, amount)) in [("Standard", None::<i64>), ("Rush", Some(6500i64))]
+            .into_iter()
+            .enumerate()
+        {
+            sqlx::query(
+                "INSERT INTO product_variants (tenant_id, product_id, option_name, label, amount_cents, position)
+                 VALUES ($1,$2,'Delivery',$3,$4,$5) ON CONFLICT DO NOTHING",
+            )
+            .bind(tenant_id)
+            .bind(delivery_id)
+            .bind(label)
+            .bind(amount)
+            .bind(pos as i32)
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
     // "Suggest next": each example's suggestion resolves to another example row, so the field
     // shows what a linked next purchase looks like.
     for ex in &examples {
