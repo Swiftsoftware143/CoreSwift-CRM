@@ -1199,15 +1199,29 @@ async function invLoadDeliverables() {
     el.innerHTML = '<p class="config-desc" style="margin:0">No products yet — add a product first (Sales → Products).</p>';
     return;
   }
-  let h = '<table class="data-table"><thead><tr><th>Product</th><th>Price</th><th>Digital delivery</th><th>Files</th><th></th></tr></thead><tbody>';
-  INV_STATE.dlProducts.forEach(function (p) {
+  const configured = INV_STATE.dlProducts.filter(function (p) { return p.configured; });
+  const others = INV_STATE.dlProducts.filter(function (p) { return !p.configured; });
+  let h = '';
+  if (others.length) {
+    h += '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:10px">' +
+      '<div class="form-group"><label for="dlPick">Give another product a digital deliverable</label><select id="dlPick">' +
+      others.map(function (p) { return '<option value="' + escapeHtmlAttr(p.product_id) + '">' + escapeHtml(p.product_name || '') + ' — ' + escapeHtml(p.price_label || '') + '</option>'; }).join('') +
+      '</select></div><div><button class="btn btn-primary btn-sm" onclick="invDlOpen((document.getElementById(\'dlPick\') || {}).value)">Set up this product</button></div></div>';
+  }
+  if (!configured.length) {
+    h += '<p class="config-desc" style="margin:0">No product has a digital deliverable yet. Pick one above to set it up.</p>';
+    el.innerHTML = h;
+    return;
+  }
+  h += '<table class="data-table"><thead><tr><th>Product</th><th>Price</th><th>Digital delivery</th><th>Files</th><th></th></tr></thead><tbody>';
+  configured.forEach(function (p) {
     const state = p.enabled ? '<span class="badge badge-success">On</span>' + (p.gate_page ? ' <span class="config-desc">private page</span>' : ' <span class="config-desc">also on thank-you page</span>')
-      : (p.configured ? '<span class="badge badge-muted">Off</span>' : '<span class="config-desc">Not set up</span>');
+      : '<span class="badge badge-muted">Off</span>';
     h += '<tr><td><strong>' + escapeHtml(p.product_name || '') + '</strong></td>' +
       '<td>' + escapeHtml(p.price_label || '') + '</td>' +
       '<td>' + state + '</td>' +
       '<td>' + ((p.files || []).length) + '</td>' +
-      '<td><a href="#" onclick="invDlOpen(\'' + escapeHtmlAttr(p.product_id) + '\');return false">' + (p.configured ? 'Edit' : 'Set up') + '</a></td></tr>';
+      '<td><a href="#" onclick="invDlOpen(\'' + escapeHtmlAttr(p.product_id) + '\');return false">Edit</a></td></tr>';
   });
   h += '</tbody></table>';
   el.innerHTML = h;
