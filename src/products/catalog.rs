@@ -610,7 +610,7 @@ pub async fn get_product(state: &AppState, tenant: Uuid, id: Uuid) -> Result<Val
 
     // The coupons restricted to this product.
     let coupon_rows = sqlx::query(
-        "SELECT id, code, kind, value_cents, percent_bp, is_active FROM coupons
+        "SELECT id, code, kind, percent_bp, amount_cents, is_active FROM coupons
           WHERE tenant_id = $1 AND product_id = $2 ORDER BY created_at DESC",
     )
     .bind(tenant)
@@ -624,6 +624,9 @@ pub async fn get_product(state: &AppState, tenant: Uuid, id: Uuid) -> Result<Val
                 json!({
                     "id": r.try_get::<Uuid, _>("id").ok(),
                     "code": r.try_get::<String, _>("code").ok(),
+                    "kind": r.try_get::<String, _>("kind").ok(),
+                    "percent_bp": r.try_get::<Option<i32>, _>("percent_bp").ok().flatten(),
+                    "amount_cents": r.try_get::<Option<i64>, _>("amount_cents").ok().flatten(),
                     "is_active": r.try_get::<bool, _>("is_active").unwrap_or(true),
                 })
             })
@@ -3024,6 +3027,11 @@ pub async fn public_item_page(
         };
         opts.push_str(&format!("<span class=\"opt\">{}</span>", esc(&line)));
     }
+    let opts_block = if opts.is_empty() {
+        String::new()
+    } else {
+        format!("<div style=\"margin-top:12px\"><label>Options</label><div>{opts}</div></div>")
+    };
     let addon_block = if addons.trim().is_empty() {
         String::new()
     } else {
@@ -3075,7 +3083,7 @@ pub async fn public_item_page(
          <div class=\"hero\"><div style=\"flex:1;min-width:240px\"><h1>{name}</h1>\
          <div><span class=\"pill\">{t}</span></div>\
          <div class=\"price\" style=\"margin:12px 0\">{summary}</div>\
-         <div>{desc}</div>{addon_block}\
+         <div>{desc}</div>{opts_block}{addon_block}\
          <div style=\"margin-top:18px\">{cta}</div></div>\
          <div style=\"flex:1;min-width:240px\">{img}</div></div></div>",
         business = esc(&business),
@@ -3087,6 +3095,7 @@ pub async fn public_item_page(
         } else {
             desc.to_string()
         },
+        opts_block = opts_block,
         addon_block = addon_block,
         cta = cta,
         img = img,
