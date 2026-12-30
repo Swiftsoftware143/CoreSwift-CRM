@@ -126,7 +126,12 @@ fn invoice_arm_moves_money(clean: &str) -> bool {
         // The affiliate book (kanban t_7ed58583, Card 6E): partners, their links, the ledger and
         // the payout record are setup and bookkeeping — a payout RECORDS money sent elsewhere,
         // CoreSwift never moves it. The signed-in console keeps every arm.
-        | ["affiliates", ..] | [_] => false,
+        | ["affiliates", ..]
+        // The digital delivery book and the per-purchase download access (kanban t_134285b1,
+        // Card 6F): a product's files, a purchase's private page, revoke / restore / resend the
+        // receipt. None of these charges or refunds anybody — the money arms stay closed above.
+        | ["deliverables", ..] | ["deliveries", ..]
+        | [_] => false,
         // ...and so is sending one (it emails the pay link; nothing is charged).
         [_, "send"] => false,
         // /:id/payments, /:id/refund (and anything new that is not listed above) stay closed.
@@ -461,6 +466,16 @@ mod money_route_tests {
             "invoices/coupons",
             "invoices/coupons/6a1c3f",
             "v1/invoices/coupons/6a1c3f",
+            // Card 6F: the delivery book and the per-purchase download access move no money.
+            "v1/invoices/deliverables",
+            "v1/invoices/deliverables/6a1c3f",
+            "v1/invoices/deliverables/6a1c3f/files",
+            "v1/invoices/deliverables/6a1c3f/links",
+            "v1/invoices/deliveries",
+            "v1/invoices/deliveries/6a1c3f",
+            "v1/invoices/deliveries/6a1c3f/revoke",
+            "v1/invoices/deliveries/6a1c3f/restore",
+            "v1/invoices/deliveries/6a1c3f/resend",
             "v1/invoices",
             "billing/plans/slug/professional",
             "billing/plans/6a1c3f",
