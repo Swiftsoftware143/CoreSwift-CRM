@@ -1443,17 +1443,31 @@ pub async fn accept_update(db: &PgPool, tenant: Uuid, code: &str) -> Result<Valu
     let kind_counter = |msgs: &[LibMsg], upto: usize, kind: &str| -> usize {
         msgs[..upto].iter().filter(|m| m.kind == kind).count()
     };
-    let step_ids: Vec<Uuid> = if let Some(cid) = install.campaign_id {
-        sqlx::query_scalar(
-            "SELECT id FROM email_campaign_steps WHERE campaign_id = $1 AND tenant_id = $2 ORDER BY step_order",
-        )
-        .bind(cid)
-        .bind(tenant)
-        .fetch_all(db)
-        .await?
-    } else {
-        Vec::new()
-    };
+    // The campaign's steps split by KIND, each list in install order: a Text message is paired
+    // with the Text step, an Email with the Email step — never by the mixed step number.
+    let (email_step_ids, text_step_ids): (Vec<Uuid>, Vec<Uuid>) =
+        if let Some(cid) = install.campaign_id {
+            let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+                "SELECT id, purpose FROM email_campaign_steps \
+                  WHERE campaign_id = $1 AND tenant_id = $2 ORDER BY step_order",
+            )
+            .bind(cid)
+            .bind(tenant)
+            .fetch_all(db)
+            .await?;
+            let mut email = Vec::new();
+            let mut text = Vec::new();
+            for (id, purpose) in rows {
+                if purpose.as_deref() == Some("Text") {
+                    text.push(id);
+                } else {
+                    email.push(id);
+                }
+            }
+            (email, text)
+        } else {
+            (Vec::new(), Vec::new())
+        };
     let task_ids: Vec<Uuid> = install
         .item_ids
         .get("task_ids")
@@ -1545,7 +1559,12 @@ pub async fn accept_update(db: &PgPool, tenant: Uuid, code: &str) -> Result<Valu
         };
         match n.kind.as_str() {
             "Email" | "Text" => {
-                if let Some(step_id) = step_ids.get(old_same_kind_idx) {
+                let step_list = if n.kind == "Text" {
+                    &text_step_ids
+                } else {
+                    &email_step_ids
+                };
+                if let Some(step_id) = step_list.get(old_same_kind_idx) {
                     let current: Option<(Option<String>, String)> = sqlx::query_as(
                         "SELECT subject, body FROM email_campaign_steps WHERE id = $1 AND tenant_id = $2",
                     )
