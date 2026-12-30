@@ -74,6 +74,15 @@ fn byte_opt(v: &Option<Option<String>>) -> Option<Option<String>> {
     v.as_ref().map(|inner| opt_text(inner))
 }
 
+/// Deserialise a present `stock_remaining` field as-is, keeping JSON `null` visible to `stock_or`
+/// (serde's `Option` turns `null` into `None`, the same value as an absent field).
+fn stock_field<'de, D>(d: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Value::deserialize(d)?))
+}
+
 /// Read the owner's stock field. `None` (field absent) keeps what the row held; JSON `null` stops
 /// tracking (unlimited); a whole number is how many are left (0 = sold out). Negative or fractional
 /// is refused in words rather than stored.
@@ -956,8 +965,9 @@ pub struct ProductBody {
     pub affiliate_commission_bp: Option<Option<i32>>,
     /// How many are left (Card 14). Absent = unchanged; `null` = stop tracking (unlimited); a
     /// number = units left (0 = sold out). Read by `stock_or` — never trusted from the browser
-    /// checkout, this is the OWNER's field.
-    #[serde(default)]
+    /// checkout, this is the OWNER's field. Deserialised through `stock_field` because serde's
+    /// `Option` swallows a JSON `null` as "absent", which would make clearing the limit impossible.
+    #[serde(default, deserialize_with = "stock_field")]
     pub stock_remaining: Option<serde_json::Value>,
     /// Convenience on create: one image address saved as the cover.
     #[serde(default)]
