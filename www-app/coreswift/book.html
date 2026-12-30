@@ -561,6 +561,22 @@
       // used to paint an absent price as "Free". A hidden price prints nothing at all.
       STATE.priceDisplay = payload.price_display || cal.price_display || 'shown';
       STATE.cal = cal;
+      // THE REBOOK LINK LANDS ON THE RIGHT PLACEMENT (kanban t_a3ccbad0, Card 16): a sponsorship
+      // reminder links back to this city's calendar with ?placement=<name or id>. Preselect that
+      // position's pill so the visitor sees their own spot's open dates first. An unknown or
+      // missing name changes nothing at all.
+      (function preselectPlacement() {
+        try {
+          var q = new URLSearchParams(location.search);
+          var want = (q.get('placement') || q.get('p') || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          if (!want) return;
+          var hit = (cal.resources || []).filter(function (r) {
+            return String(r.id || '').toLowerCase() === want ||
+              String(r.name || '').trim().toLowerCase().replace(/\s+/g, ' ') === want;
+          })[0];
+          if (hit) STATE.filter = hit.id;
+        } catch (e) { /* the page works without the preselect */ }
+      })();
       // The questions this calendar asks. A failure here must not stop a booking: the server enforces
       // the mandatory ones anyway, and an empty list simply means "no extra questions".
       try {

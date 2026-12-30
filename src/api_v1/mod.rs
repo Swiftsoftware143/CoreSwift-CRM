@@ -71,6 +71,10 @@ pub fn router(state: AppState) -> Router<AppState> {
         // console screen calls. Read-only keys may read; every write is refused them by the one
         // role gate.
         .nest("/subscriptions", crate::subscriptions::routes())
+        // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the same handlers the
+        // console screen calls. Read-only keys may read; every write is refused them by the one
+        // role gate.
+        .nest("/sponsorships", crate::sponsorships::routes())
         .nest(
             "/esign",
             crate::esign::routes().layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),

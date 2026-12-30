@@ -150,6 +150,10 @@ pub async fn create_rule_inner(
         "SubscriptionPaymentFailed",
         "SubscriptionPastDue",
         "SubscriptionCanceled",
+        // kanban t_a3ccbad0 (Card 16): the sponsorship triggers — the last booked day arrived
+        // without a rebooking, and the same sponsor booked the same city with a later end date.
+        "SponsorshipEnding",
+        "SponsorshipRebooked",
         // kanban t_b921e0e6 (Card 6): the invoice triggers — paid, partly paid, and overdue after
         // the chosen number of days past the due date (trigger_config.days).
         "InvoicePaid",

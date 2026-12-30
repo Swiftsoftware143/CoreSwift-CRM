@@ -593,6 +593,52 @@ pub async fn start_worker(
     })?;
     sched.add(job_subb).await?;
 
+    // Job 13: EVERY MINUTE, at :45 — sponsorship ending reminders (kanban t_a3ccbad0, Card 16).
+    // Sends the 30 and 7 day reminders that are due, after re-checking the sponsorship record; a
+    // message with a blank field is HELD (never sent) and a task is raised for David.
+    let db_spn = db.clone();
+    let job_spn = Job::new_async("45 * * * * *", move |_uuid, _lock| {
+        let db = db_spn.clone();
+        svc(async move {
+            match crate::sponsorships::service::send_due_reminders(&db, None).await {
+                Ok(n) => {
+                    if n > 0 {
+                        tracing::info!(sent = n, "sponsorship reminders pass");
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "sponsorship reminder pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_spn).await?;
+
+    // Job 14: EVERY 5 MINUTES, at :55 — the sponsorship reconcile pass (kanban t_a3ccbad0, Card 16).
+    // Re-reads each sponsorship from its live bookings, moves the status (upcoming / active / ended /
+    // rebooked), schedules or cancels the ending reminders, fires SponsorshipEnding on the last
+    // booked day, and the day after, adds a sponsor who did not rebook to Lapsed Sponsors with the
+    // city tag. Idempotent.
+    let db_spr = db.clone();
+    let job_spr = Job::new_async("55 */5 * * * *", move |_uuid, _lock| {
+        let db = db_spr.clone();
+        svc(async move {
+            match crate::sponsorships::service::reconcile(&db, None).await {
+                Ok(rep) => {
+                    if rep.ended > 0 || rep.rebooked > 0 || rep.reminders_sent > 0 {
+                        tracing::info!(
+                            active = rep.active,
+                            ended = rep.ended,
+                            rebooked = rep.rebooked,
+                            lapsed = rep.lapsed,
+                            "sponsorship reconcile pass"
+                        );
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "sponsorship reconcile pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_spr).await?;
+
     sched.start().await?;
     tracing::info!("Flawless Follow-up background worker started (10 cron jobs)");
 

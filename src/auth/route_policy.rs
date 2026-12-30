@@ -1142,6 +1142,14 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/subscriptions/:id/change-price",
     "/api/v1/subscriptions/:id/renewal-date",
     "/api/v1/subscriptions/:id/reminders",
+    // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the sponsorship book, the
+    // report, one record and its reminders — over an issued workspace key or a session. Read-only
+    // keys read; every write (record a sponsorship, move an end date, run the due pass) is refused.
+    "/api/v1/sponsorships",
+    "/api/v1/sponsorships/report",
+    "/api/v1/sponsorships/run-due",
+    "/api/v1/sponsorships/:id",
+    "/api/v1/sponsorships/:id/end-date",
     "/api/v1/invoices",
     "/api/v1/invoices/from-quote",
     "/api/v1/invoices/payment-links",
@@ -1314,6 +1322,11 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/subscriptions/reminders/preview"),
     ("GET", "/api/v1/subscriptions/retention"),
     ("GET", "/api/v1/subscriptions/:id"),
+    // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the reads a read_only key may
+    // make; the writes on the same prefix are refused it.
+    ("GET", "/api/v1/sponsorships"),
+    ("GET", "/api/v1/sponsorships/report"),
+    ("GET", "/api/v1/sponsorships/:id"),
     ("GET", "/api/v1/invoices"),
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
@@ -1914,6 +1927,14 @@ mod tests {
         Nest {
             prefix: "/api/v1/subscriptions",
             src: include_str!("../subscriptions/mod.rs"),
+            func: "routes",
+        },
+        // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the issued-key nest (its
+        // console nest is left out — no allowlist names it, and a session-only surface is guarded by
+        // default). No anonymous arm: the reminders are sent by the scheduler, never by a visitor.
+        Nest {
+            prefix: "/api/v1/sponsorships",
+            src: include_str!("../sponsorships/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -3306,17 +3327,22 @@ mod tests {
     /// entry and is left out), `subscriptions::public_router` (8 under `/api/public/subscriptions`)
     /// and the root-level customer page `GET /s/:token` (+1, outside `/api`) → 1028 / 991
     /// (1028 = 991 + 37 root-level).
+    ///
+    /// CARD 16 (kanban t_a3ccbad0 — sponsorship records and rebooking) adds five as this table
+    /// reads it: `sponsorships::routes` (5 `.route(..)` calls, once under the issued-key
+    /// `/api/v1/sponsorships` nest — the console `/api/sponsorships` mount carries no allowlist
+    /// entry and is left out; no anonymous arm exists) → 1033 / 996 (1033 = 996 + 37 root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1028,
+            1033,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 991,
+            api, 996,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus

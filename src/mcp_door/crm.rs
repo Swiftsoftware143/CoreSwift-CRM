@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 49] = [
+pub const OBJECT_READ_NAMES: [&str; 52] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -111,10 +111,15 @@ pub const OBJECT_READ_NAMES: [&str; 49] = [
     "coreswift_list_subscriptions",
     "coreswift_get_subscription",
     "coreswift_subscription_report",
+    // Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16): the sponsorship book, one
+    // record in full (its ending reminders and events) and the report.
+    "coreswift_list_sponsorships",
+    "coreswift_get_sponsorship",
+    "coreswift_sponsorship_report",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 66] = [
+pub const OBJECT_WRITE_NAMES: [&str; 68] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -218,6 +223,9 @@ pub const OBJECT_WRITE_NAMES: [&str; 66] = [
     // Subscriptions and renewal reminders (kanban t_80381fca, Card 15).
     "coreswift_approve_subscription_reminders",
     "coreswift_set_subscription_retention",
+    // Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16).
+    "coreswift_create_sponsorship",
+    "coreswift_set_sponsorship_end_date",
 ];
 
 macro_rules! add_tool {
@@ -457,6 +465,17 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         state,
         approve_subscription_reminders_spec(),
         approve_subscription_reminders
+    );
+    // Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16).
+    let reg = add_tool!(reg, state, list_sponsorships_spec(), list_sponsorships);
+    let reg = add_tool!(reg, state, get_sponsorship_spec(), get_sponsorship);
+    let reg = add_tool!(reg, state, sponsorship_report_spec(), sponsorship_report);
+    let reg = add_tool!(reg, state, create_sponsorship_spec(), create_sponsorship);
+    let reg = add_tool!(
+        reg,
+        state,
+        set_sponsorship_end_date_spec(),
+        set_sponsorship_end_date
     );
     let reg = add_tool!(
         reg,
@@ -4446,4 +4465,157 @@ async fn approve_subscription_reminders(
         "approved_by": "MCP tool",
     });
     forward(st, ctx, "POST", "v1/subscriptions/reminders/approve", body).await
+}
+
+// ── Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16) ────────────────────────────
+
+fn list_sponsorships_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_sponsorships",
+        "READ. This workspace's sponsorship records (newest end date first): sponsor, city, \
+         placement, start date, end date, status (upcoming / active / ended / rebooked), the \
+         rebook link, how many ending reminders are scheduled or sent, and the report.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["upcoming", "active", "ended", "rebooked"] },
+            "city": { "type": "string", "description": "Only this city (e.g. Boca Raton)." },
+            "q": { "type": "string", "description": "Search sponsor, city or placement." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_sponsorships(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    for key in ["status", "city", "q"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            q.push(format!("{key}={}", super::url_encode(v.trim())));
+        }
+    }
+    let path = if q.is_empty() {
+        "v1/sponsorships".to_string()
+    } else {
+        format!("v1/sponsorships?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_sponsorship_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_sponsorship",
+        "READ. One sponsorship in full: the record (city, placement, start and end date, \
+         status), its ending reminders (30 and 7 days before the end date — scheduled, sent, \
+         held with the reason, or cancelled), the rebook link, and what happened to it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The sponsorship id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_sponsorship(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/sponsorships/{id}")).await
+}
+
+fn sponsorship_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_sponsorship_report",
+        "READ. The sponsorship report: active, upcoming, ended and rebooked sponsorships, how \
+         many sponsors are on the Lapsed Sponsors list, reminders scheduled / sent / held, and \
+         how many sponsorships have no end date (those send no email).",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn sponsorship_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/sponsorships/report").await
+}
+
+fn create_sponsorship_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_sponsorship",
+        "WRITE. Record a sponsorship by hand for one city (an ad-slot calendar) and one \
+         placement. Ad-slot bookings record themselves; use this for a sponsorship sold \
+         offline. The end date is optional: without one nothing is emailed and a task is \
+         created for the owner.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "calendar_id": { "type": "string", "description": "The city's ad-slot calendar id." },
+            "resource_id": { "type": "string", "description": "The placement (position) id on that calendar." },
+            "sponsor_email": { "type": "string", "description": "The sponsor's email address." },
+            "sponsor_name": { "type": "string" },
+            "start_date": { "type": "string", "description": "YYYY-MM-DD (optional)." },
+            "end_date": { "type": "string", "description": "YYYY-MM-DD (optional)." }
+        },
+        "required": ["calendar_id", "resource_id", "sponsor_email"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_sponsorship(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let body = json!({
+        "calendar_id": id_arg(args, "calendar_id")?,
+        "resource_id": id_arg(args, "resource_id")?,
+        "sponsor_email": required(args, "sponsor_email")?,
+        "sponsor_name": args.get("sponsor_name").and_then(|v| v.as_str()).unwrap_or(""),
+        "start_date": args.get("start_date").and_then(|v| v.as_str()),
+        "end_date": args.get("end_date").and_then(|v| v.as_str()),
+    });
+    forward(st, ctx, "POST", "v1/sponsorships", body).await
+}
+
+fn set_sponsorship_end_date_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_sponsorship_end_date",
+        "WRITE. Set or move one sponsorship's end date (YYYY-MM-DD; send an empty string to \
+         clear it). The ending reminders move with it. Clearing the date cancels the reminders \
+         and asks the owner for a date. A sponsorship never renews or charges.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The sponsorship id (uuid)." },
+            "end_date": { "type": "string", "description": "YYYY-MM-DD, or empty to clear it." }
+        },
+        "required": ["id", "end_date"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_sponsorship_end_date(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let raw = required(args, "end_date")?;
+    let body = if raw.trim().is_empty() {
+        json!({ "end_date": null })
+    } else {
+        json!({ "end_date": raw.trim() })
+    };
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/sponsorships/{id}/end-date"),
+        body,
+    )
+    .await
 }

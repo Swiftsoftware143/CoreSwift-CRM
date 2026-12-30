@@ -2397,6 +2397,14 @@ pub async fn create_order(
         crate::booking::capture::apply_all(pool, cal, cid, &ctx).await;
     }
 
+    // SPONSORSHIP RECORDS (kanban t_a3ccbad0, Card 16): an ad-slot booking creates or refreshes the
+    // sponsor's record for that city and placement (end date = the last booked slot) and its two
+    // ending reminders. Best effort AFTER the booking stands: a record failure never loses a sale.
+    if let Err(e) = crate::sponsorships::service::sync_for_order(pool, order.id).await {
+        tracing::warn!(order = %order.id, error = %e,
+            "the booking stands but its sponsorship record could not be refreshed");
+    }
+
     Ok(OrderWithBookings {
         order,
         bookings,
@@ -2527,6 +2535,12 @@ pub async fn confirm_order(
     .await?;
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // A CONFIRMED AD-SLOT BOOKING IS THE SPONSORSHIP (kanban t_a3ccbad0, Card 16): the record and
+    // its ending reminders are refreshed from the live bookings.
+    if let Err(e) = crate::sponsorships::service::sync_for_order(pool, order.id).await {
+        tracing::warn!(order = %order.id, error = %e,
+            "the confirmed booking stands but its sponsorship record could not be refreshed");
+    }
     // BOOKED (kanban t_1f2acf89): stop this contact's sales follow-ups, then start the appointment
     // reminders anchored on the booked time.
     if let Some(cid) = order.contact_id {
@@ -2607,6 +2621,12 @@ pub async fn cancel_order(
     }
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // A CANCELLED AD-SLOT BOOKING NO LONGER HOLDS ITS DATES (kanban t_a3ccbad0, Card 16): the
+    // sponsorship's end date and its ending reminders are recomputed from what is still booked.
+    if let Err(e) = crate::sponsorships::service::sync_for_order(pool, order.id).await {
+        tracing::warn!(order = %order.id, error = %e,
+            "the cancelled booking stands but its sponsorship record could not be refreshed");
+    }
     // CANCELLED (kanban t_1f2acf89): the appointment's reminders go with it.
     if let Some(cid) = order.contact_id {
         crate::automation::stop_rules::on_booking_cancelled(pool, order.tenant_id, cid).await;

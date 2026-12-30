@@ -154,6 +154,8 @@ pub mod sequence_events;
 pub mod signatures;
 pub mod sql_json;
 pub mod subscriptions;
+// SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16).
+pub mod sponsorships;
 pub mod support_widgets;
 pub mod tag_provision_handler;
 pub mod tags;
@@ -1878,6 +1880,10 @@ pub fn build_router(state: AppState) -> Router {
         // The same handlers are the issued-key `/api/v1/subscriptions` door; the customer's own
         // page is `/s/:token` + `/api/public/subscriptions` (PUBLIC_ROUTES).
         .nest("/api/subscriptions", subscriptions::router(state.clone()))
+        // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the sponsorship book,
+        // its ending reminders, the rebook link, the Lapsed Sponsors list and "run due now". The
+        // same handlers are the issued-key `/api/v1/sponsorships` door.
+        .nest("/api/sponsorships", sponsorships::router(state.clone()))
         // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
         // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
         // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.
