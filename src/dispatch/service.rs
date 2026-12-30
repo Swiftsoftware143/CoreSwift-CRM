@@ -341,6 +341,11 @@ pub async fn emit_status_changed(db: &PgPool, tenant_id: Uuid, job: &Value, from
         "status": to,
         "subcontractor_id": job.get("subcontractor_id").cloned().unwrap_or(Value::Null),
         "niche": job.get("niche").cloned().unwrap_or(Value::Null),
+        // The whole job record travels with the event so the subscriber never has to call back to
+        // fill its own row: the directory's receiver reads customer, location and niche off the
+        // payload (its upsert would otherwise store a job with no customer on it).
+        "customer": job.get("customer").cloned().unwrap_or(Value::Null),
+        "location": job.get("location").cloned().unwrap_or(Value::Null),
         "scheduled_at": job.get("scheduled_at").cloned().unwrap_or(Value::Null),
         "paid": job.get("paid").cloned().unwrap_or(Value::Bool(false)),
         "occurred_at": chrono::Utc::now(),
