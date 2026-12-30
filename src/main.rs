@@ -139,6 +139,7 @@ pub mod personal_api_keys;
 pub mod pipelines;
 pub mod plan_requests;
 pub mod plans;
+pub mod playbook_library;
 pub mod playbooks;
 pub mod portfolio;
 pub mod private_email;
@@ -452,6 +453,14 @@ async fn main() -> anyhow::Result<()> {
     match crate::legal_library::ensure_samples_all(&owner_db).await {
         Ok(n) => tracing::info!(inserted = n, "legal library sample pre-population complete"),
         Err(e) => tracing::warn!(error = %e, "legal library sample pre-population skipped"),
+    }
+
+    // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69): seed the shared catalogue (80 playbooks, 9
+    // categories, 16 packs). Idempotent; a changed definition bumps its version so an account
+    // previews and accepts the update instead of having it pushed.
+    match crate::playbook_library::service::seed_catalog(&owner_db).await {
+        Ok(n) => tracing::info!(rows = n, "playbook library catalogue seeded"),
+        Err(e) => tracing::warn!(error = %e, "playbook library catalogue seed skipped"),
     }
 
     // Seal any provider key still stored in plaintext (CS-21). Idempotent and non-fatal: every read
@@ -1692,6 +1701,12 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/incentiveswift", incentiveswift::router(state.clone()))
         .nest("/api/templates", templates::handlers::router(state.clone()))
         .nest("/api/playbooks", playbooks::router(state.clone()))
+        // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): 80 playbooks, 9 categories, 16 packs.
+        // The same handlers are reachable with a workspace key under /api/v1/playbook-library.
+        .nest(
+            "/api/playbook-library",
+            playbook_library::router(state.clone()),
+        )
         .nest(
             "/api/sequence-events",
             sequence_events::router(state.clone()),

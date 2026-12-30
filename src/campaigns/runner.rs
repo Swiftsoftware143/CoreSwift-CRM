@@ -352,6 +352,88 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         // that has ended (paused / drafted / past its end date / gone) never sends: the step is
         // flagged with the reason, THIS message is paused, the campaign is paused so no other
         // enrolment mails a dead link, and the workspace is told.
+        // ── THE PLAYBOOK LIBRARY GUARD (kanban t_0a9c4d69, Card 18) ─────────────────────────────
+        // What the library protects is enforced on the REAL send path, not only on the install:
+        //  * Pause — wiring/bank instructions or private health/case details in the copy: the step
+        //    is flagged (`guard_issue`), the enrolment and the campaign are paused. Nothing of
+        //    this message leaves.
+        //  * Wait — a review request while the customer has an open problem, or a general sales
+        //    follow-up while an industry playbook is already following up: the step is left due and
+        //    re-checked on the next pass (held, never dropped).
+        match crate::playbook_library::guard::outbound_check(
+            db,
+            d.tenant_id,
+            d.campaign_id,
+            d.entity_id,
+            subject.as_deref().unwrap_or(""),
+            body.as_deref().unwrap_or(""),
+        )
+        .await
+        {
+            Ok(crate::playbook_library::guard::Outbound::Allow) => {
+                let _ = sqlx::query(
+                    "UPDATE email_campaign_steps SET guard_issue = NULL \
+                      WHERE id = $1 AND tenant_id = $2 AND guard_issue IS NOT NULL",
+                )
+                .bind(step_id)
+                .bind(d.tenant_id)
+                .execute(db)
+                .await;
+            }
+            Ok(crate::playbook_library::guard::Outbound::Wait(reason)) => {
+                tracing::info!(
+                    campaign = %d.campaign_name,
+                    enrolment = %d.enrolment_id,
+                    reason,
+                    "playbook library guard: the step is held for now"
+                );
+                continue;
+            }
+            Ok(crate::playbook_library::guard::Outbound::Pause(issue)) => {
+                let _ = sqlx::query(
+                    "UPDATE email_campaign_steps SET guard_issue = $2 WHERE id = $1 AND tenant_id = $3",
+                )
+                .bind(step_id)
+                .bind(&issue)
+                .bind(d.tenant_id)
+                .execute(db)
+                .await;
+                let _ = sqlx::query(
+                    "UPDATE email_campaign_enrollments \
+                        SET status = 'paused', stop_reason = $2, branch_from_step = NULL \
+                      WHERE id = $1",
+                )
+                .bind(d.enrolment_id)
+                .bind(&issue)
+                .execute(db)
+                .await;
+                let _ = sqlx::query(
+                    "UPDATE email_campaigns SET status = 'paused', updated_at = now() \
+                      WHERE id = $1 AND tenant_id = $2 AND status = 'active'",
+                )
+                .bind(d.campaign_id)
+                .bind(d.tenant_id)
+                .execute(db)
+                .await;
+                report.stopped += 1;
+                tracing::warn!(
+                    campaign = %d.campaign_name,
+                    enrolment = %d.enrolment_id,
+                    issue = %issue,
+                    "playbook library guard refused a message — the step and its campaign are paused"
+                );
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    campaign = %d.campaign_name,
+                    error = %e,
+                    "playbook library guard could not be read; the step waits for the next tick"
+                );
+                continue;
+            }
+        }
+
         let raw_body = body.as_deref().unwrap_or("").to_string();
         let resolved_links =
             crate::incentiveswift::render::resolve_step_links(db, d.tenant_id, step_id, &raw_body)

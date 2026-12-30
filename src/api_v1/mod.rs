@@ -89,6 +89,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
+        // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the same handlers the console
+        // screen calls. Read-only keys read; every write is refused them by the one role gate.
+        .nest("/playbook-library", crate::playbook_library::routes())
         .nest("/sequence-events", crate::sequence_events::routes())
         .merge(contacts_router())
         .layer(middleware::from_fn_with_state(

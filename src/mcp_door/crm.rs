@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 56] = [
+pub const OBJECT_READ_NAMES: [&str; 63] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -123,10 +123,19 @@ pub const OBJECT_READ_NAMES: [&str; 56] = [
     // Lead scoring (kanban t_30a87823): the rule book and one contact's score.
     "coreswift_list_scoring_rules",
     "coreswift_contact_score",
+    // The playbook library v5 (kanban t_0a9c4d69, Card 18): the catalogue, one playbook, one pack,
+    // this account's answers, the pending updates, the results report and the admin account list.
+    "coreswift_library_catalog",
+    "coreswift_library_playbook",
+    "coreswift_library_pack",
+    "coreswift_library_answers",
+    "coreswift_library_updates",
+    "coreswift_library_report",
+    "coreswift_library_accounts",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 73] = [
+pub const OBJECT_WRITE_NAMES: [&str; 82] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -241,6 +250,16 @@ pub const OBJECT_WRITE_NAMES: [&str; 73] = [
     // Lead scoring (kanban t_30a87823).
     "coreswift_create_scoring_rule",
     "coreswift_update_scoring_rule",
+    // The playbook library v5 (kanban t_0a9c4d69, Card 18).
+    "coreswift_library_save_answers",
+    "coreswift_library_install_playbook",
+    "coreswift_library_install_pack",
+    "coreswift_library_turn_on_playbook",
+    "coreswift_library_turn_off_playbook",
+    "coreswift_library_confirm_check",
+    "coreswift_library_accept_update",
+    "coreswift_library_confirm_gate",
+    "coreswift_library_set_tier",
 ];
 
 macro_rules! add_tool {
@@ -509,6 +528,63 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         report_marketing_text_spec(),
         report_marketing_text
     );
+    // The playbook library v5 (kanban t_0a9c4d69, Card 18).
+    let reg = add_tool!(reg, state, library_catalog_spec(), library_catalog);
+    let reg = add_tool!(reg, state, library_playbook_spec(), library_playbook);
+    let reg = add_tool!(reg, state, library_pack_spec(), library_pack);
+    let reg = add_tool!(reg, state, library_answers_spec(), library_answers);
+    let reg = add_tool!(reg, state, library_updates_spec(), library_updates);
+    let reg = add_tool!(reg, state, library_report_spec(), library_report);
+    let reg = add_tool!(reg, state, library_accounts_spec(), library_accounts);
+    let reg = add_tool!(
+        reg,
+        state,
+        library_save_answers_spec(),
+        library_save_answers
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_install_playbook_spec(),
+        library_install_playbook
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_install_pack_spec(),
+        library_install_pack
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_turn_on_playbook_spec(),
+        library_turn_on_playbook
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_turn_off_playbook_spec(),
+        library_turn_off_playbook
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_confirm_check_spec(),
+        library_confirm_check
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_accept_update_spec(),
+        library_accept_update
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_confirm_gate_spec(),
+        library_confirm_gate
+    );
+    let reg = add_tool!(reg, state, library_set_tier_spec(), library_set_tier);
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -4980,6 +5056,494 @@ async fn update_scoring_rule(st: &AppState, ctx: &Ctx, args: &Value) -> Result<V
         "PATCH",
         &format!("scoring/rules/{rule_id}"),
         Value::Object(obj),
+    )
+    .await
+}
+
+// ── THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18) ─────────────────────────────────────
+// The same handlers the console screen calls: browse the shared library (80 playbooks, 9
+// categories, 16 packs), save the account's answers once, install a playbook or a pack as DRAFTS,
+// confirm a Check-first note (who + when), and turn an installed playbook on or off. Nothing here
+// sends: turn-on is the one door that can, and it refuses in words when a gate is unmet.
+
+fn lib_slug_arg(args: &Value, key: &str) -> Result<String, ToolError> {
+    let code = required(args, key)?;
+    if code.is_empty()
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ToolError::Invalid(format!(
+            "{key} must be a library code such as 'courier' or 'contract-to-closing'"
+        )));
+    }
+    Ok(code)
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn into_payload(args: &Value) -> Value {
+    match args
+        .get("into")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => json!({ "into": id }),
+        None => json!({}),
+    }
+}
+
+fn library_catalog_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_catalog",
+        "READ. The playbook library as this account sees it: 9 categories with their counts, the \
+         playbooks (goal, industry, pipeline, automations, stops, report, Check-first note, plan \
+         tier, locked reason, installed/activated state), the packs, and this account's saved \
+         answers. Optional filters: category, industry, goal, q. Changes nothing.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "category": { "type": "string", "description": "e.g. 'Home services'." },
+            "industry": { "type": "string", "description": "e.g. 'Courier'." },
+            "goal": { "type": "string", "description": "e.g. 'Get customers'." },
+            "q": { "type": "string", "description": "Words to look for." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_catalog(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut path = "v1/playbook-library/catalog".to_string();
+    let mut parts: Vec<String> = Vec::new();
+    for key in ["category", "industry", "goal", "q"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            parts.push(format!("{key}={}", pct_encode(v)));
+        }
+    }
+    if !parts.is_empty() {
+        path.push('?');
+        path.push_str(&parts.join("&"));
+    }
+    forward_get(st, ctx, &path).await
+}
+
+fn library_playbook_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_playbook",
+        "READ. One playbook from the library: its goal, pipeline stages, automations, stops, report \
+         and every message rendered with THIS account's saved answers, plus whether it is installed, \
+         activated, locked by plan tier, and the one sentence that would block turning it on.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string", "description": "e.g. 'contract-to-closing' (from coreswift_library_catalog)." }
+        },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_playbook(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward_get(st, ctx, &format!("v1/playbook-library/playbooks/{code}")).await
+}
+
+fn library_pack_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_pack",
+        "READ. One pack from the library: every playbook it installs (shared definitions, never \
+         copies), whether it is already installed, and whether a release gate still hides it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "pack_code": { "type": "string", "description": "e.g. 'courier'." }
+        },
+        "required": ["pack_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_pack(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "pack_code")?;
+    forward_get(st, ctx, &format!("v1/playbook-library/packs/{code}")).await
+}
+
+fn library_answers_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_answers",
+        "READ. This account's four saved answers (business name, main service, booking link, who \
+         messages come from) and the industry it chose — the values every installed message reuses.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_answers(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/answers").await
+}
+
+fn library_updates_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_updates",
+        "READ. Installed playbooks whose shared definition changed since this account installed it: \
+         what would change, message by message. Nothing is applied until coreswift_library_accept_update.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_updates(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/updates").await
+}
+
+fn library_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_report",
+        "READ. This account's own results for each installed playbook (running, finished, stopped). \
+         The results report is on Professional and up.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/report").await
+}
+
+fn library_accounts_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_accounts",
+        "READ (platform admin). The accounts an admin can install a playbook into with `into` — \
+         the 'Install into' picker.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_accounts(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/accounts").await
+}
+
+fn library_save_answers_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_save_answers",
+        "WRITE. Save this account's four answers once (business name, main service, booking link, who \
+         messages come from) and optionally its industry. Every playbook installed afterwards fills \
+         them into its messages. Nothing is sent.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "business": { "type": "string" },
+            "service": { "type": "string" },
+            "link": { "type": "string" },
+            "sender": { "type": "string" },
+            "industry": { "type": "string", "description": "One of the library's industries, e.g. 'Courier', 'Real estate', 'Dental and medical'." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_save_answers(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut obj = serde_json::Map::new();
+    for key in ["business", "service", "link", "sender", "industry"] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            obj.insert(key.to_string(), json!(v));
+        }
+    }
+    if obj.is_empty() {
+        return Err(ToolError::Invalid(
+            "send at least one answer to save".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PUT",
+        "v1/playbook-library/answers",
+        Value::Object(obj),
+    )
+    .await
+}
+
+fn library_install_playbook_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_install_playbook",
+        "WRITE. Install ONE playbook into this account as DRAFTS: its pipeline and stages, one draft \
+         campaign (email and text steps filled from the account's saved answers), its team tasks and \
+         its draft messages. Installing the same playbook twice adds nothing. Nothing is sent. A \
+         platform admin may pass `into` (another account's id) to place it there instead.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string", "description": "From coreswift_library_catalog." },
+            "into": { "type": "string", "description": "Platform admin only: the account to install into." }
+        },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_install_playbook(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/install"),
+        into_payload(args),
+    )
+    .await
+}
+
+fn library_install_pack_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_install_pack",
+        "WRITE. Install a whole pack as DRAFTS (Courier 10, Government contracting 7, Home services \
+         14, Real estate 10, Law office 8, Dental and medical 8, Pharmacy 6, Restaurant 8 …). A pack \
+         already installed adds nothing. Nothing is sent. A platform admin may pass `into`.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "pack_code": { "type": "string", "description": "From coreswift_library_catalog." },
+            "into": { "type": "string", "description": "Platform admin only: the account to install into." }
+        },
+        "required": ["pack_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_install_pack(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "pack_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/packs/{code}/install"),
+        into_payload(args),
+    )
+    .await
+}
+
+fn library_turn_on_playbook_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_turn_on_playbook",
+        "WRITE — THIS IS THE ONE DOOR THAT CAN MAKE AN INSTALLED PLAYBOOK SEND. Refused in words \
+         when: the answers are missing, the Check-first note is not confirmed (who + when), the plan \
+         tier does not include it, a message carries wiring/bank instructions or private \
+         health/case details, a referral reward is not allowed in this industry, or the playbook is \
+         a government-contracting one (those never send automatically).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string" }
+        },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_turn_on_playbook(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/turn-on"),
+        json!({}),
+    )
+    .await
+}
+
+fn library_turn_off_playbook_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_turn_off_playbook",
+        "WRITE. Turn an installed playbook back to DRAFT: its campaign stops sending and its \
+         installed copy is kept.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "playbook_code": { "type": "string" } },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_turn_off_playbook(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/turn-off"),
+        json!({}),
+    )
+    .await
+}
+
+fn library_confirm_check_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_confirm_check",
+        "WRITE. Record that a person confirmed this playbook's Check-first note (who checked it and \
+         when — sent as `who`). An unconfirmed note blocks turning the playbook on.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string" },
+            "who": { "type": "string", "description": "The person who checked it." }
+        },
+        "required": ["playbook_code", "who"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_confirm_check(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    let who = required(args, "who")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/confirm-check"),
+        json!({ "who": who }),
+    )
+    .await
+}
+
+fn library_accept_update_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_accept_update",
+        "WRITE. Accept the newer shared wording for one installed playbook. A message the account \
+         EDITED is kept as it is; only unedited messages take the new wording.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "playbook_code": { "type": "string" } },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_accept_update(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/updates/{code}/accept"),
+        json!({}),
+    )
+    .await
+}
+
+fn library_confirm_gate_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_confirm_gate",
+        "WRITE (platform admin). Record the owner's confirmation of a release gate — \
+         `legal_privacy_review` opens the Law office, Dental and medical and Pharmacy packs. Sent \
+         with who confirmed it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "gate": { "type": "string", "description": "e.g. 'legal_privacy_review'." },
+            "who": { "type": "string" }
+        },
+        "required": ["gate", "who"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_confirm_gate(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let gate = lib_slug_arg(args, "gate")?;
+    let who = required(args, "who")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/gates/{gate}/confirm"),
+        json!({ "who": who }),
+    )
+    .await
+}
+
+fn library_set_tier_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_set_tier",
+        "WRITE (platform admin). Move one playbook to another plan tier without a release: 0 = every \
+         plan, 1 = Starter and up, 2 = Professional and up, 3 = Enterprise and Agency.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string" },
+            "min_plan_rank": { "type": "integer", "minimum": 0, "maximum": 3 }
+        },
+        "required": ["playbook_code", "min_plan_rank"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_set_tier(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    let rank = args
+        .get("min_plan_rank")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| ToolError::Invalid("min_plan_rank is required (0 to 3)".to_string()))?;
+    forward(
+        st,
+        ctx,
+        "PUT",
+        &format!("v1/playbook-library/playbooks/{code}/tier"),
+        json!({ "min_plan_rank": rank }),
     )
     .await
 }

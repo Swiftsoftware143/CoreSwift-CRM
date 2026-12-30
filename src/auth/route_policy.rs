@@ -1156,6 +1156,28 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/bids",
     "/api/v1/bids/settings",
     "/api/v1/bids/:id",
+    // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the shared library (80 playbooks, 9
+    // categories, 16 packs) over an issued workspace key or a session. Read-only keys read the
+    // catalogue, a playbook, a pack, the answers, the updates and the report; every write
+    // (install, turn on/off, save answers, confirm a Check-first note, accept an update, the admin
+    // gates, the tier map and the account picker) is refused them by the one role gate.
+    "/api/v1/playbook-library/catalog",
+    "/api/v1/playbook-library/answers",
+    "/api/v1/playbook-library/packs",
+    "/api/v1/playbook-library/packs/:code",
+    "/api/v1/playbook-library/packs/:code/install",
+    "/api/v1/playbook-library/playbooks/:code",
+    "/api/v1/playbook-library/playbooks/:code/install",
+    "/api/v1/playbook-library/playbooks/:code/turn-on",
+    "/api/v1/playbook-library/playbooks/:code/turn-off",
+    "/api/v1/playbook-library/playbooks/:code/confirm-check",
+    "/api/v1/playbook-library/playbooks/:code/tier",
+    "/api/v1/playbook-library/updates",
+    "/api/v1/playbook-library/updates/:code/accept",
+    "/api/v1/playbook-library/report",
+    "/api/v1/playbook-library/gates",
+    "/api/v1/playbook-library/gates/:gate/confirm",
+    "/api/v1/playbook-library/accounts",
     // THE DISPATCH ARM (kanban t_e5e36ed6): the job doors the directory writes a booking into and
     // every movement step behind them. A read_only key may read the job and the contractor list;
     // every write (create, assign, the move steps, the payout door) is refused it by the one role
@@ -1352,6 +1374,16 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/bids"),
     ("GET", "/api/v1/bids/settings"),
     ("GET", "/api/v1/bids/:id"),
+    // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the reads a read_only key may make;
+    // every write on the same prefix is refused it.
+    ("GET", "/api/v1/playbook-library/catalog"),
+    ("GET", "/api/v1/playbook-library/answers"),
+    ("GET", "/api/v1/playbook-library/packs"),
+    ("GET", "/api/v1/playbook-library/packs/:code"),
+    ("GET", "/api/v1/playbook-library/playbooks/:code"),
+    ("GET", "/api/v1/playbook-library/updates"),
+    ("GET", "/api/v1/playbook-library/report"),
+    ("GET", "/api/v1/playbook-library/gates"),
     // THE DISPATCH ARM (kanban t_e5e36ed6): the reads a read_only key may make; the creates and
     // every status move on the same prefix are refused it.
     ("GET", "/api/v1/jobs"),
@@ -1975,6 +2007,13 @@ mod tests {
             src: include_str!("../bids/mod.rs"),
             func: "routes",
         },
+        // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the issued-key nest. No anonymous
+        // arm — the library carries no customer data, but an install names an account.
+        Nest {
+            prefix: "/api/v1/playbook-library",
+            src: include_str!("../playbook_library/mod.rs"),
+            func: "routes",
+        },
         // THE DISPATCH ARM (kanban t_e5e36ed6): merged into the `/api/v1` guarded router, so its
         // ten paths share that prefix and the one key-or-session middleware. No anonymous arm — a
         // job names a customer — and no console nest yet, so nothing else is counted here.
@@ -2470,6 +2509,11 @@ mod tests {
         Nest {
             prefix: "/api/bids",
             src: include_str!("../bids/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/playbook-library",
+            src: include_str!("../playbook_library/mod.rs"),
             func: "router",
         },
         Nest {
@@ -3582,17 +3626,22 @@ mod tests {
     /// and `POST /api/booking/bookings/:id/creative/review` (the retired advertiser-creative flow —
     /// the sponsor's own decision at `/api/public/booking/ad/:token/decision` replaced it) →
     /// 1143 mounted / 1104 on `/api**` (1143 = 1104 + 39 root-level).
+    /// THE PLAYBOOK LIBRARY v5 (2026-12-30, kanban t_0a9c4d69 — Card 18) adds 34 as this table
+    /// reads it: `playbook_library::routes` (17 `.route(..)` calls) once under the issued-key
+    /// `/api/v1/playbook-library` nest AND once under the console `/api/playbook-library` nest →
+    /// 1187 mounted / 1148 on `/api**` (1187 = 1148 + 39 root-level, unchanged). Re-measured from
+    /// the router, never incremented by hand.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1153,
+            1187,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1114,
+            api, 1148,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus
