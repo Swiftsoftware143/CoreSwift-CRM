@@ -1130,7 +1130,7 @@ struct DeliveryListRow {
     products: Option<String>,
 }
 
-const LIST_SQL: &str = "SELECT a.id, a.tenant_id, a.invoice_id, a.contact_id, a.access_code, a.status,
+const DELIVERIES_SQL_STATUS: &str = "SELECT a.id, a.tenant_id, a.invoice_id, a.contact_id, a.access_code, a.status,
         a.revoked_at, a.revoked_reason, a.revoked_by, a.receipt_sent_at, a.last_access_at,
         a.created_at, a.updated_at,
         i.invoice_number, i.status AS invoice_status, i.currency, i.total_cents, i.paid_cents,
@@ -1148,7 +1148,47 @@ const LIST_SQL: &str = "SELECT a.id, a.tenant_id, a.invoice_id, a.contact_id, a.
                                      AND ii.product_id IS NOT NULL)) AS products
    FROM public.delivery_access a
    JOIN public.invoices i ON i.id = a.invoice_id AND i.tenant_id = a.tenant_id
-   JOIN public.contacts c ON c.id = a.contact_id AND c.tenant_id = a.tenant_id";
+   JOIN public.contacts c ON c.id = a.contact_id AND c.tenant_id = a.tenant_id WHERE a.tenant_id = $1 AND a.status = $2 ORDER BY a.created_at DESC LIMIT 200";
+
+const DELIVERIES_SQL_TENANT: &str = "SELECT a.id, a.tenant_id, a.invoice_id, a.contact_id, a.access_code, a.status,
+        a.revoked_at, a.revoked_reason, a.revoked_by, a.receipt_sent_at, a.last_access_at,
+        a.created_at, a.updated_at,
+        i.invoice_number, i.status AS invoice_status, i.currency, i.total_cents, i.paid_cents,
+        i.refunded_cents,
+        COALESCE(NULLIF(btrim(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')), ''), c.email, 'Buyer') AS buyer_name,
+        c.email AS buyer_email,
+        (SELECT count(*) FROM public.delivery_downloads d
+          WHERE d.access_id = a.id AND d.tenant_id = a.tenant_id)::bigint AS downloads,
+        (SELECT string_agg(DISTINCT p.name, ', ')
+           FROM public.product_deliveries pd
+           JOIN public.products p ON p.id = pd.product_id AND p.tenant_id = pd.tenant_id
+          WHERE pd.tenant_id = a.tenant_id AND pd.enabled = true
+            AND pd.product_id IN (SELECT ii.product_id FROM public.invoice_items ii
+                                   WHERE ii.invoice_id = a.invoice_id AND ii.tenant_id = a.tenant_id
+                                     AND ii.product_id IS NOT NULL)) AS products
+   FROM public.delivery_access a
+   JOIN public.invoices i ON i.id = a.invoice_id AND i.tenant_id = a.tenant_id
+   JOIN public.contacts c ON c.id = a.contact_id AND c.tenant_id = a.tenant_id WHERE a.tenant_id = $1 ORDER BY a.created_at DESC LIMIT 200";
+
+const DELIVERIES_SQL_ONE: &str = "SELECT a.id, a.tenant_id, a.invoice_id, a.contact_id, a.access_code, a.status,
+        a.revoked_at, a.revoked_reason, a.revoked_by, a.receipt_sent_at, a.last_access_at,
+        a.created_at, a.updated_at,
+        i.invoice_number, i.status AS invoice_status, i.currency, i.total_cents, i.paid_cents,
+        i.refunded_cents,
+        COALESCE(NULLIF(btrim(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')), ''), c.email, 'Buyer') AS buyer_name,
+        c.email AS buyer_email,
+        (SELECT count(*) FROM public.delivery_downloads d
+          WHERE d.access_id = a.id AND d.tenant_id = a.tenant_id)::bigint AS downloads,
+        (SELECT string_agg(DISTINCT p.name, ', ')
+           FROM public.product_deliveries pd
+           JOIN public.products p ON p.id = pd.product_id AND p.tenant_id = pd.tenant_id
+          WHERE pd.tenant_id = a.tenant_id AND pd.enabled = true
+            AND pd.product_id IN (SELECT ii.product_id FROM public.invoice_items ii
+                                   WHERE ii.invoice_id = a.invoice_id AND ii.tenant_id = a.tenant_id
+                                     AND ii.product_id IS NOT NULL)) AS products
+   FROM public.delivery_access a
+   JOIN public.invoices i ON i.id = a.invoice_id AND i.tenant_id = a.tenant_id
+   JOIN public.contacts c ON c.id = a.contact_id AND c.tenant_id = a.tenant_id WHERE a.tenant_id = $1 AND a.id = $2";
 
 /// `GET /api/v1/invoices/deliveries` — every purchase that carries a digital delivery, newest
 /// first, with its buyer, its files count and its access status.
@@ -1159,25 +1199,19 @@ pub async fn list_deliveries_handler(
 ) -> ApiResult<impl IntoResponse> {
     let t = tenant(&c)?;
     let filter = q.get("status").map(|v| v.trim().to_ascii_lowercase());
-    let rows: Vec<DeliveryListRow> = if matches!(
-        filter.as_deref(),
-        Some("active") | Some("revoked")
-    ) {
-        sqlx::query_as::<_, DeliveryListRow>(&format!(
-            "{LIST_SQL} WHERE a.tenant_id = $1 AND a.status = $2 ORDER BY a.created_at DESC LIMIT 200"
-        ))
-        .bind(t)
-        .bind(filter.as_deref().unwrap_or("active"))
-        .fetch_all(&s.db)
-        .await?
-    } else {
-        sqlx::query_as::<_, DeliveryListRow>(&format!(
-            "{LIST_SQL} WHERE a.tenant_id = $1 ORDER BY a.created_at DESC LIMIT 200"
-        ))
-        .bind(t)
-        .fetch_all(&s.db)
-        .await?
-    };
+    let rows: Vec<DeliveryListRow> =
+        if matches!(filter.as_deref(), Some("active") | Some("revoked")) {
+            sqlx::query_as::<_, DeliveryListRow>(DELIVERIES_SQL_STATUS)
+                .bind(t)
+                .bind(filter.as_deref().unwrap_or("active"))
+                .fetch_all(&s.db)
+                .await?
+        } else {
+            sqlx::query_as::<_, DeliveryListRow>(DELIVERIES_SQL_TENANT)
+                .bind(t)
+                .fetch_all(&s.db)
+                .await?
+        };
     let out: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -1222,13 +1256,11 @@ pub async fn get_delivery_handler(
     Path(id): Path<Uuid>,
 ) -> ApiResult<impl IntoResponse> {
     let t = tenant(&c)?;
-    let r: Option<DeliveryListRow> = sqlx::query_as::<_, DeliveryListRow>(&format!(
-        "{LIST_SQL} WHERE a.tenant_id = $1 AND a.id = $2"
-    ))
-    .bind(t)
-    .bind(id)
-    .fetch_optional(&s.db)
-    .await?;
+    let r: Option<DeliveryListRow> = sqlx::query_as::<_, DeliveryListRow>(DELIVERIES_SQL_ONE)
+        .bind(t)
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?;
     let r =
         r.ok_or_else(|| AppError::NotFound("No delivery with that id in this workspace.".into()))?;
     let a = AccessRow {
