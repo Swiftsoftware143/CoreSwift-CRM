@@ -1115,6 +1115,27 @@ pub async fn public_link_start(
     if let Some(msg) = payments::refuses_card_fields(&body) {
         return Err(AppError::Validation(msg));
     }
+    // PRICE-SHAPED FIELDS ARE DISCARDED, NEVER TRUSTED (kanban t_c794675f, Card 14): the server
+    // sets the amount from the stored link row. A price the browser sent — the page edited, or a
+    // hand-built request — is dropped before the form is read, so the checkout charges the stored
+    // amount and the buyer is not refused for sending one.
+    let mut body = body;
+    if let Some(obj) = body.as_object_mut() {
+        for k in [
+            "amount_cents",
+            "total_cents",
+            "subtotal_cents",
+            "price_cents",
+            "unit_price_cents",
+            "discount_cents",
+            "tax_cents",
+            "amount",
+            "price",
+            "total",
+        ] {
+            obj.remove(k);
+        }
+    }
     let link = links::find_by_code(&s.db, &code)
         .await?
         .ok_or_else(|| AppError::NotFound("That payment link was not found.".into()))?;

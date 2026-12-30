@@ -1210,6 +1210,14 @@ async fn security_headers_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> impl IntoResponse {
+    // THE PUBLIC GALLERY IS MEANT TO BE EMBEDDED (kanban t_c794675f, Card 14): `/shop`,
+    // `/shop/<account>` and `/p/<item>` are framed on the owner's own website (the console prints
+    // the iframe snippet), so they are sent WITHOUT X-Frame-Options and with `frame-ancestors *`
+    // instead. Every other surface keeps `DENY`.
+    let embeddable = {
+        let path = req.uri().path();
+        path == "/shop" || path.starts_with("/shop/") || path.starts_with("/p/")
+    };
     let mut response = next.run(req).await;
 
     // Security headers
@@ -1217,9 +1225,16 @@ async fn security_headers_middleware(
         "X-Content-Type-Options",
         HeaderValue::from_static("nosniff"),
     );
-    response
-        .headers_mut()
-        .insert("X-Frame-Options", HeaderValue::from_static("DENY"));
+    if embeddable {
+        response.headers_mut().insert(
+            "Content-Security-Policy",
+            HeaderValue::from_static("frame-ancestors *"),
+        );
+    } else {
+        response
+            .headers_mut()
+            .insert("X-Frame-Options", HeaderValue::from_static("DENY"));
+    }
     response.headers_mut().insert(
         "X-XSS-Protection",
         HeaderValue::from_static("1; mode=block"),
