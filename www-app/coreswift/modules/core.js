@@ -854,6 +854,9 @@ const MENU = [
     // from each ad-slot booking, its ending reminders, the rebook link and the one Lapsed
     // Sponsors list. Sits with the booking screens it comes from.
     { id:'sponsorships', icon:'🤝', label:'Sponsorships' },
+    // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book sorted by the next
+    // deadline, its reminder days and the owner's own tasks.
+    { id:'bids', icon:'🏛', label:'Government Bids' },
   ]},
 ];
 

@@ -1150,6 +1150,12 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/sponsorships/run-due",
     "/api/v1/sponsorships/:id",
     "/api/v1/sponsorships/:id/end-date",
+    // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book, the reminder days and one
+    // bid — over an issued workspace key or a session. Read-only keys read; every write (record a
+    // bid, move a deadline or a status, change the reminder days) is refused. Nothing here sends.
+    "/api/v1/bids",
+    "/api/v1/bids/settings",
+    "/api/v1/bids/:id",
     "/api/v1/invoices",
     "/api/v1/invoices/from-quote",
     "/api/v1/invoices/payment-links",
@@ -1327,6 +1333,11 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/sponsorships"),
     ("GET", "/api/v1/sponsorships/report"),
     ("GET", "/api/v1/sponsorships/:id"),
+    // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the reads a read_only key may make; the
+    // writes on the same prefix are refused it.
+    ("GET", "/api/v1/bids"),
+    ("GET", "/api/v1/bids/settings"),
+    ("GET", "/api/v1/bids/:id"),
     ("GET", "/api/v1/invoices"),
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
@@ -1935,6 +1946,14 @@ mod tests {
         Nest {
             prefix: "/api/v1/sponsorships",
             src: include_str!("../sponsorships/mod.rs"),
+            func: "routes",
+        },
+        // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the issued-key nest (its console nest
+        // is left out — no allowlist names it, and a session-only surface is guarded by default). No
+        // anonymous arm: a bid record is never public.
+        Nest {
+            prefix: "/api/v1/bids",
+            src: include_str!("../bids/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -3332,17 +3351,23 @@ mod tests {
     /// reads it: `sponsorships::routes` (5 `.route(..)` calls, once under the issued-key
     /// `/api/v1/sponsorships` nest — the console `/api/sponsorships` mount carries no allowlist
     /// entry and is left out; no anonymous arm exists) → 1033 / 996 (1033 = 996 + 37 root-level).
+    ///
+    /// CARD 17 (kanban t_60eb93ed — government bid tracker) adds three as this table reads it:
+    /// `bids::routes` (3 `.route(..)` calls — `/`, `/settings`, `/:id` — once under the issued-key
+    /// `/api/v1/bids` nest; the console `/api/bids` mount carries no allowlist entry and is left
+    /// out; no anonymous arm exists, a bid record is never public) → 1036 / 999 (1036 = 999 + 37
+    /// root-level).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1033,
+            1036,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 996,
+            api, 999,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus

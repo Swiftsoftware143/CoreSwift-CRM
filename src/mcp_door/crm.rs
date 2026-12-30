@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 52] = [
+pub const OBJECT_READ_NAMES: [&str; 54] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -116,10 +116,14 @@ pub const OBJECT_READ_NAMES: [&str; 52] = [
     "coreswift_list_sponsorships",
     "coreswift_get_sponsorship",
     "coreswift_sponsorship_report",
+    // Government bid tracker (kanban t_60eb93ed, Card 17): the bid book sorted by the next
+    // deadline and one bid in full (its reminder tasks and what was cleared).
+    "coreswift_list_bids",
+    "coreswift_get_bid",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 68] = [
+pub const OBJECT_WRITE_NAMES: [&str; 71] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -226,6 +230,11 @@ pub const OBJECT_WRITE_NAMES: [&str; 68] = [
     // Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16).
     "coreswift_create_sponsorship",
     "coreswift_set_sponsorship_end_date",
+    // Government bid tracker (kanban t_60eb93ed, Card 17): record a bid, move a deadline or a
+    // status (Submitted / Lost / No bid clears the open tasks) and change the reminder days.
+    "coreswift_create_bid",
+    "coreswift_update_bid",
+    "coreswift_set_bid_reminder_days",
 ];
 
 macro_rules! add_tool {
@@ -476,6 +485,17 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         state,
         set_sponsorship_end_date_spec(),
         set_sponsorship_end_date
+    );
+    // Government bid tracker (kanban t_60eb93ed, Card 17).
+    let reg = add_tool!(reg, state, list_bids_spec(), list_bids);
+    let reg = add_tool!(reg, state, get_bid_spec(), get_bid);
+    let reg = add_tool!(reg, state, create_bid_spec(), create_bid);
+    let reg = add_tool!(reg, state, update_bid_spec(), update_bid);
+    let reg = add_tool!(
+        reg,
+        state,
+        set_bid_reminder_days_spec(),
+        set_bid_reminder_days
     );
     let reg = add_tool!(
         reg,
@@ -4618,4 +4638,199 @@ async fn set_sponsorship_end_date(
         body,
     )
     .await
+}
+
+// ── Government bid tracker (kanban t_60eb93ed, Card 17) ──────────────────────────────────────
+
+fn list_bids_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_bids",
+        "READ. This workspace's government bids, sorted by the NEXT DEADLINE (soonest first; a bid \
+         with no deadline sorts last): title, agency, solicitation number, the due date and time \
+         with its time zone, the questions deadline, status (Reviewing, Bidding, Submitted, Won, \
+         Lost, No bid), the agency contact and how many reminder tasks are open. Also returns the \
+         report (bids with no due date, overdue bids) and the reminder days in force.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
+            "q": { "type": "string", "description": "Search title, agency, solicitation number, bidding business or notes." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_bids(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    for key in ["status", "q"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            q.push(format!("{key}={}", super::url_encode(v.trim())));
+        }
+    }
+    let path = if q.is_empty() {
+        "v1/bids".to_string()
+    } else {
+        format!("v1/bids?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_bid_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_bid",
+        "READ. One government bid in full: every field, the agency contact, and its reminder tasks \
+         (which days before the deadline, their due dates, and the ones cleared with the reason).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The bid id (uuid)." }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_bid(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/bids/{id}")).await
+}
+
+/// The bid fields both writers accept, copied from the arguments that are present.
+fn bid_fields(args: &Value) -> Value {
+    let mut body = serde_json::Map::new();
+    for key in [
+        "title",
+        "agency",
+        "solicitation_number",
+        "link",
+        "bidding_business",
+        "due_at",
+        "question_deadline",
+        "deadline_tz",
+        "status",
+        "notes",
+        "contact_id",
+    ] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            body.insert(key.to_string(), json!(v));
+        }
+    }
+    Value::Object(body)
+}
+
+fn create_bid_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_bid",
+        "WRITE. Record one government bid opportunity. The due date carries a TIME AND A TIME ZONE: \
+         send a wall clock like 2027-01-15T14:00 with deadline_tz (America/New_York), or a full \
+         instant like 2027-01-15T14:00:00-05:00. The owner's reminder tasks (14, 7 and 2 days before \
+         the due date and 2 days before the questions deadline by default) are created at once; a \
+         date that has already passed is skipped and one task is made due today instead. Nothing is \
+         emailed, and a contact connected to the bid is never messaged automatically.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "description": "What the opportunity is." },
+            "agency": { "type": "string" },
+            "solicitation_number": { "type": "string" },
+            "link": { "type": "string", "description": "http(s) link to the notice." },
+            "bidding_business": { "type": "string", "description": "Which business is bidding." },
+            "due_at": { "type": "string", "description": "2027-01-15T14:00 (with deadline_tz) or 2027-01-15T14:00:00-05:00." },
+            "question_deadline": { "type": "string", "description": "Same format as due_at (optional)." },
+            "deadline_tz": { "type": "string", "description": "IANA zone, e.g. America/New_York (default)." },
+            "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
+            "notes": { "type": "string" },
+            "contact_id": { "type": "string", "description": "The agency contact (a contact id in this workspace). Never messaged automatically." }
+        },
+        "required": ["title"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_bid(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut body = bid_fields(args);
+    body["title"] = json!(required(args, "title")?);
+    forward(st, ctx, "POST", "v1/bids", body).await
+}
+
+fn update_bid_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_bid",
+        "WRITE. Change a government bid: move the due date or the questions deadline (its reminder \
+         tasks move with it), set the status (Submitted, Lost and No bid CLEAR the tasks still open), \
+         or edit any other field. Send an empty string to clear a deadline or the contact. Nothing \
+         is emailed.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The bid id (uuid)." },
+            "title": { "type": "string" },
+            "agency": { "type": "string" },
+            "solicitation_number": { "type": "string" },
+            "link": { "type": "string" },
+            "bidding_business": { "type": "string" },
+            "due_at": { "type": "string", "description": "New due date+time; empty string clears it." },
+            "question_deadline": { "type": "string", "description": "New questions deadline; empty string clears it." },
+            "deadline_tz": { "type": "string" },
+            "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
+            "notes": { "type": "string" },
+            "contact_id": { "type": "string", "description": "A contact id in this workspace; empty string clears it." }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_bid(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let body = bid_fields(args);
+    forward(st, ctx, "PATCH", &format!("v1/bids/{id}"), body).await
+}
+
+fn set_bid_reminder_days_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_bid_reminder_days",
+        "WRITE. Set how many days before a bid's due date and questions deadline the owner's own \
+         reminder tasks fall (defaults 14, 7, 2 and 2). Every open bid's tasks are re-scheduled at \
+         once. These are tasks in the owner's task list — nothing is emailed.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "due_days_before": {
+                "type": "array",
+                "items": { "type": "integer" },
+                "description": "Days before the due date, e.g. [14, 7, 2]."
+            },
+            "question_days_before": {
+                "type": "array",
+                "items": { "type": "integer" },
+                "description": "Days before the questions deadline, e.g. [2]."
+            }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_bid_reminder_days(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut body = serde_json::Map::new();
+    for key in ["due_days_before", "question_days_before"] {
+        if let Some(arr) = args.get(key).and_then(|v| v.as_array()) {
+            body.insert(key.to_string(), json!(arr));
+        }
+    }
+    forward(st, ctx, "PUT", "v1/bids/settings", Value::Object(body)).await
 }

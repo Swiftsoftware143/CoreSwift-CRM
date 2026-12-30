@@ -30,6 +30,9 @@ pub mod audit;
 pub mod auth;
 pub mod automation;
 pub mod badge;
+/// GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book, its deadline reminders and
+/// the rule that a bid contact is never messaged automatically.
+pub mod bids;
 pub mod billing;
 pub mod billing_instructions;
 mod body_deadline;
@@ -1884,6 +1887,10 @@ pub fn build_router(state: AppState) -> Router {
         // its ending reminders, the rebook link, the Lapsed Sponsors list and "run due now". The
         // same handlers are the issued-key `/api/v1/sponsorships` door.
         .nest("/api/sponsorships", sponsorships::router(state.clone()))
+        // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book sorted by the next
+        // deadline, its reminder days and the owner's tasks. Nothing here sends a message. The same
+        // handlers are the issued-key `/api/v1/bids` door.
+        .nest("/api/bids", bids::router(state.clone()))
         // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
         // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
         // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.

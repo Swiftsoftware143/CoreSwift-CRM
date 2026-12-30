@@ -60,7 +60,7 @@ def module_sources(url: str, html: str) -> str:
         try:
             if url.startswith("file://") or os.path.exists(url):
                 base = url[7:] if url.startswith("file://") else url
-                path = os.path.join(os.path.dirname(base), src.lstrip("/"))
+                path = os.path.join(os.path.dirname(base), src.split("?", 1)[0].lstrip("/"))
                 with open(path, encoding="utf-8", errors="replace") as fh:
                     out.append(fh.read())
             else:
@@ -91,7 +91,10 @@ def nav_ids(src: str) -> list[str]:
     """Every screen the sidebar can open, in menu order, deduplicated."""
     ids: list[str] = []
     for name in ("MENU", "SETTINGS_MENU", "ADMIN_MENU", "BOTTOM_MENU"):
-        for raw in re.findall(r"id:\s*'([a-zA-Z0-9_\-]+)'", array_block(src, name)):
+        # BOTH quote styles: the SERVED console is minified and its menu ids are double-quoted
+        # (`{id:"bids",...}`), so a single-quote-only pattern found ZERO screens and reported a
+        # green "0 missing" — the false pass this instrument exists to prevent.
+        for raw in re.findall(r"""id:\s*['"]([a-zA-Z0-9_\-]+)['"]""", array_block(src, name)):
             if raw not in ids:
                 ids.append(raw)
     return ids
@@ -107,7 +110,37 @@ def guide_map(src: str) -> dict:
         return {}
     i = m.start()
     j = src.find("\n};", i)
-    block = src[i:j + 3] if j > 0 else src[i:i + 200000]
+    if j > 0:
+        block = src[i:j + 3]
+    else:
+        # A MINIFIED guide (guide.min.js is ONE line) carries no newline before its closing brace,
+        # so the old `\n};` search answered -1 and the block became a 200 KB prefix cut in the
+        # middle of the object — node could not evaluate it and the census died with
+        # "could not evaluate appGuidePages" instead of reading the map. Bracket-match instead,
+        # skipping string literals so a "{{merge_field}}" in the copy cannot close the object.
+        start = src.index("{", i)
+        depth = 0
+        quote = ""
+        k = start
+        end = len(src)
+        while k < len(src):
+            ch = src[k]
+            if quote:
+                if ch == "\\":
+                    k += 1
+                elif ch == quote:
+                    quote = ""
+            elif ch in ("'", '"', "`"):
+                quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = k + 1
+                    break
+            k += 1
+        block = src[i:end]
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
         fh.write("global.window={};" + block + ";console.log(JSON.stringify(window.appGuidePages));")
         path = fh.name

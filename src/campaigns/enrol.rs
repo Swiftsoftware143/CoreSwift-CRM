@@ -139,6 +139,15 @@ pub async fn enrol_into_phase(
     let Some((maybe_email, maybe_phone)) = contact else {
         return Ok(false);
     };
+    // NEVER MESSAGE A BID CONTACT (kanban t_60eb93ed, Card 17): a person connected to a government
+    // bid is not enrolled in an automated sequence at all, so no step of it can ever reach them
+    // (mail OR text). The reason is the same sentence the message-cap gate holds with.
+    if crate::bids::service::messaging_block(db, tenant_id, entity_id)
+        .await
+        .is_some()
+    {
+        return Ok(false);
+    }
     let address = maybe_email.filter(|a| a.contains('@'));
     let has_phone = maybe_phone
         .as_deref()
