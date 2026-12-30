@@ -1817,8 +1817,28 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
     }
 
     // 2. Apply the click tags; fan out TagAdded (automations, campaigns) for NEW assignments only.
+    //    A click that arrives AFTER this link already completed must not put the click tag back
+    //    (kanban t_65f5eed1): the completion superseded it — one tag lands, the other goes — so
+    //    the two can never coexist, in either order. Only THIS link's own click tags are held
+    //    back; another link's or another category's tags are untouched.
+    let mut click_tags: Vec<Uuid> = p.g.clone();
+    if let Some(z) = p.z {
+        let already_done: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM tag_assignments \
+              WHERE tenant_id = $1 AND entity_type = 'contact' AND entity_id = $2 AND tag_id = $3)",
+        )
+        .bind(p.t)
+        .bind(p.c)
+        .bind(z)
+        .fetch_one(&db)
+        .await
+        .unwrap_or(false);
+        if already_done {
+            click_tags.clear();
+        }
+    }
     let mut applied: Vec<Uuid> = Vec::new();
-    if !p.g.is_empty() {
+    if !click_tags.is_empty() {
         match sqlx::query_scalar::<_, Uuid>(
             "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id, assigned_by) \
              SELECT gen_random_uuid(), t.id, 'contact', $1, $2, NULL \
@@ -1827,7 +1847,7 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
         )
         .bind(p.c)
         .bind(p.t)
-        .bind(&p.g)
+        .bind(&click_tags)
         .fetch_all(&db)
         .await
         {
