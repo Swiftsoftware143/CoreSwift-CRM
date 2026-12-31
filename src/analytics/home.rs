@@ -655,7 +655,10 @@ async fn build_home_tiles(db: &PgPool, c: &Ctx) -> Result<Vec<Value>, sqlx::Erro
           AND NOT EXISTS (SELECT 1 FROM private_email_messages o \
                           WHERE o.tenant_id = $1 AND o.direction = 'outbound' \
                             AND lower(COALESCE(o.to_address, '')) = lower(m.from_address) \
-                            AND o.created_at > m.created_at)";
+                            AND o.created_at > m.created_at) \
+          AND lower(m.from_address) NOT LIKE 'noreply%' AND lower(m.from_address) NOT LIKE 'no-reply%' \
+          AND lower(m.from_address) NOT LIKE '%dmarc%' AND lower(m.from_address) NOT LIKE 'postmaster%' \
+          AND lower(m.from_address) NOT LIKE 'mailer-daemon%'";
     let (cur, prev) = pair4(db, WAITING, c).await?;
     tiles.push(tile_num(
         "conversations_waiting",
@@ -1908,6 +1911,9 @@ async fn build_contact_today(db: &PgPool, c: &Ctx, today: NaiveDate) -> Result<V
                            WHERE o.tenant_id = $1 AND o.direction = 'outbound' \
                              AND lower(COALESCE(o.to_address, '')) = lower(m.from_address) \
                              AND o.created_at > m.created_at) \
+           AND lower(m.from_address) NOT LIKE 'noreply%' AND lower(m.from_address) NOT LIKE 'no-reply%' \
+           AND lower(m.from_address) NOT LIKE '%dmarc%' AND lower(m.from_address) NOT LIKE 'postmaster%' \
+           AND lower(m.from_address) NOT LIKE 'mailer-daemon%' \
          ORDER BY m.created_at DESC LIMIT 5",
     )
     .bind(c.tenant)
@@ -2229,7 +2235,10 @@ pub async fn strips(
          WHERE m.tenant_id = $1 AND m.folder = 'inbox' AND m.direction = 'inbound' \
            AND (m.created_at AT TIME ZONE $4)::date BETWEEN $2 AND $3 \
            AND NOT EXISTS (SELECT 1 FROM private_email_messages o WHERE o.tenant_id = $1 AND o.direction = 'outbound' \
-                           AND lower(COALESCE(o.to_address, '')) = lower(m.from_address) AND o.created_at > m.created_at)",
+                           AND lower(COALESCE(o.to_address, '')) = lower(m.from_address) AND o.created_at > m.created_at) \
+           AND lower(m.from_address) NOT LIKE 'noreply%' AND lower(m.from_address) NOT LIKE 'no-reply%' \
+           AND lower(m.from_address) NOT LIKE '%dmarc%' AND lower(m.from_address) NOT LIKE 'postmaster%' \
+           AND lower(m.from_address) NOT LIKE 'mailer-daemon%'",
     )
     .await;
     let tasks_due = q(

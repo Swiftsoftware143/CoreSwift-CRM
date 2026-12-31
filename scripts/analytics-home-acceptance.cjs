@@ -428,8 +428,9 @@ function sumSeries(payload, key) {
     await page.evaluate(() => { if (window.CS_AN) window.CS_AN.tab = 'home'; switchTab('dashboard'); });
     await page.waitForSelector('.cs-an', { timeout: 20000 });
     await page.waitForFunction(() => document.querySelectorAll('.cs-an-tile').length >= 8, { timeout: 20000 });
-    await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 2 });
-    await new Promise(r => setTimeout(r, 500));
+    // NOTE: no isMobile flag — toggling it makes Chrome reload the page mid-check.
+    await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 2 });
+    await new Promise(r => setTimeout(r, 600));
     const u7 = await page.evaluate(() => {
       const tiles = [...document.querySelectorAll('.cs-an-tile')].slice(0, 2).map(t => t.getBoundingClientRect());
       const sameRow = tiles.length === 2 && Math.abs(tiles[0].top - tiles[1].top) < 4;
