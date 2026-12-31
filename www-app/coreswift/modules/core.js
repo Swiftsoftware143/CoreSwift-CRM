@@ -825,7 +825,9 @@ const MENU = [
     { id:'campaigns', icon:'📢', label:'Campaigns' },
     { id:'broadcast', icon:'📨', label:'Broadcast' },
     { id:'lists', icon:'📋', label:'Lists' },
-    { id:'analytics', icon:'📊', label:'Analytics' },
+    // Analytics is NOT a sidebar line (David, 2026-12-29): the analytics dashboard IS the home
+    // screen (dashboard), so the standalone entry came out. The old deep link `?tab=analytics`
+    // still lands on it — switchTab aliases it below.
   ]},
   { type:'group', icon:'📡', label:'Sending', children:[
     { id:'messages', icon:'💬', label:'Messages' },
@@ -1195,6 +1197,9 @@ function toggleGroup(gid) {
 }
 
 function switchTab(tabId) {
+  // The old standalone Analytics line is gone (CARD 20): its deep link opens the analytics home,
+  // which IS the dashboard.
+  if (tabId === 'analytics') tabId = 'dashboard';
   // The seven content screens are tabs of the Library module now (David, 2026-12-15): an old
   // sidebar id, shortcut, bookmark or link that names one opens Library on that tab instead of
   // landing on a dead id.
@@ -1777,6 +1782,9 @@ function renderTab(tabId) {
     if (TAB_LOADERS[tabId]) {
       TAB_LOADERS[tabId]();
     }
+    // CARD 20 — the thin strip of numbers at the top of every module page (its group tab one tap
+    // away). Absent on the analytics home itself, and a no-op for a screen with no strip.
+    if (typeof window.csAnalyticsStrip === 'function') window.csAnalyticsStrip(tabId);
   } else {
     container.innerHTML = placeholderPanel(getTabLabel(tabId), 'This feature is under development.', '🚧');
   }

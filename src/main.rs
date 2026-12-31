@@ -806,6 +806,19 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // CARD 20 — the analytics nightly summary: rolls the last three days up per account, per day,
+    // in the account's own time zone. Its own tick, announces itself, and is a plain SQL upsert over
+    // the base tables (it never starts an automation, never sends a message). Runs once at boot so
+    // a fresh deploy has the summary filled, then every 6 hours.
+    let db_for_analytics = state.db.clone();
+    crate::tenant_context::spawn_service(async move {
+        tracing::info!("analytics summary tick started");
+        loop {
+            crate::analytics::home::run_nightly_tick(&db_for_analytics).await;
+            tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
+        }
+    });
+
     // Booking mirror (kanban t_49566d49): push changed bookings into the connected calendar and
     // refresh its busy cache. Its own tick, its own announcements — a task that dies silently is
     // indistinguishable from one whose work is never due.

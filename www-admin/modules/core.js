@@ -334,7 +334,9 @@ function showApp() {
     wantedTab = q.get('tab');
     wantedLibraryTab = q.get('library');
   } catch (_) {}
-  switchTab('dashboard');
+  // CARD 20 — the admin login opens on Admin -> Analytics (company-wide). A named tab in the
+  // address still wins; a non-operator always lands on their own account dashboard.
+  switchTab((typeof isPlatformUser === 'function' && isPlatformUser() && !wantedTab && !wantedLibraryTab) ? 'admin-analytics' : 'dashboard');
   try {
     const known = ((typeof isPlatformUser === 'function' && isPlatformUser())
       ? allNavItems()
@@ -393,7 +395,7 @@ const WORKSPACE_MENU = [
   { section: 'Workspace & Brand', items: [
     { id:'campaigns', icon:'📢', label:'Campaigns' },
     { id:'lists', icon:'📋', label:'Lists' },
-    { id:'analytics', icon:'📊', label:'Analytics' },
+    // Analytics in My Workspace IS the dashboard analytics home (CARD 20); the old entry came out.
     { id:'rules', icon:'⚙️', label:'Rules' },
     { id:'tags', icon:'🏷️', label:'Tags' },
     { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' },
@@ -425,6 +427,8 @@ const WORKSPACE_MENU = [
 // IncentiveSwift, connected per workspace from My Workspace -> Integration Center (admin guide).
 const ADMIN_PILLARS = [
   { icon:'🧭', label:'Overview & Ops', items: [
+    // CARD 20 — ADMIN ANALYTICS: the first screen in Admin mode. Company-wide numbers only.
+    { id:'admin-analytics', icon:'📊', label:'Analytics' },
     { id:'portfolio', icon:'🏢', label:'Portfolio Companies' },
     { id:'monitoring', icon:'📡', label:'Monitoring' },
     { id:'audit-log', icon:'📝', label:'Audit Log' },
@@ -631,6 +635,9 @@ function toggleGroup(gid) {
 }
 
 function switchTab(tabId) {
+  // The old standalone Analytics line is gone in BOTH modes (CARD 20): its deep link opens the
+  // dashboard, which is the account analytics home.
+  if (tabId === 'analytics') tabId = 'dashboard';
   // The content screens are tabs of the Library module now (David, 2026-12-15): an old sidebar id,
   // shortcut, bookmark or link that names one opens Library on that tab instead of a dead id.
   if (typeof libraryLegacyAlias === 'function') {
@@ -801,6 +808,8 @@ function renderTab(tabId) {
     if (TAB_LOADERS[tabId]) {
       TAB_LOADERS[tabId]();
     }
+    // CARD 20 — the module strip at the top of every module page (group tab one tap away).
+    if (typeof window.csAnalyticsStrip === 'function') window.csAnalyticsStrip(tabId);
   } else {
     container.innerHTML = placeholderPanel(getTabLabel(tabId), 'This feature is under development.', '🚧');
   }

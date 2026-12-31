@@ -58,6 +58,35 @@ pub fn router(state: AppState) -> Router<AppState> {
             axum::routing::get(handlers::list_all_portfolio_companies),
         )
         .route("/tenants", axum::routing::get(handlers::list_all_tenants))
+        // CARD 20 — ADMIN ANALYTICS, company-wide numbers only (David, 2026-12-29). Platform
+        // admin router, so the admin gate runs first and the service scope (cross-tenant by
+        // design) is what these handlers read under. Sister companies and Tenants are separate
+        // tabs; neither carries a single-tenant analytics page — to see an account the operator
+        // switches into it through /impersonate.
+        .route(
+            "/analytics/overview",
+            axum::routing::get(crate::analytics::admin::overview),
+        )
+        .route(
+            "/analytics/sister-companies",
+            axum::routing::get(crate::analytics::admin::sister_companies),
+        )
+        .route(
+            "/analytics/tenants",
+            axum::routing::get(crate::analytics::admin::tenants),
+        )
+        .route(
+            "/analytics/money",
+            axum::routing::get(crate::analytics::admin::money),
+        )
+        .route(
+            "/analytics/health",
+            axum::routing::get(crate::analytics::admin::health),
+        )
+        .route(
+            "/tenants/:id/powered-by",
+            axum::routing::put(crate::analytics::admin::set_powered_by),
+        )
         // MINT A REAL WORKSPACE FOR A CUSTOMER (kanban 2026-12-01). The console had no way to set a
         // customer up: the only account door was a chat action whose mint mailed nothing and left the
         // owner without a usable password. This route files the console's form through the SAME

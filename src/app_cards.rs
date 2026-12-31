@@ -80,7 +80,13 @@ pub async fn cards(
     Extension(claims): Extension<Claims>,
 ) -> ApiResult<impl IntoResponse> {
     let tenant_id = tenant(&claims)?;
+    let cards = cards_for(&state.db, tenant_id).await;
+    Ok(Json(json!({ "cards": cards })))
+}
 
+/// The same four cards for any caller that already has the account (the analytics home shows them
+/// on its Home tab, read-only). One query path, so the two screens can never disagree.
+pub async fn cards_for(db: &sqlx::PgPool, tenant_id: Uuid) -> Vec<serde_json::Value> {
     // Which of the four this account has connected. A missing row is simply "not using it".
     let connected: Vec<String> = sqlx::query_scalar(
         "SELECT app_slug FROM app_connections
@@ -89,7 +95,7 @@ pub async fn cards(
     )
     .bind(tenant_id)
     .bind(SISTERS.iter().map(|s| s.slug).collect::<Vec<_>>())
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
     .unwrap_or_default();
 
@@ -106,11 +112,11 @@ pub async fn cards(
     )
     .bind(tenant_id)
     .bind(SISTERS.iter().map(|s| s.slug).collect::<Vec<_>>())
-    .fetch_all(&state.db)
+    .fetch_all(db)
     .await
     .unwrap_or_default();
 
-    let cards: Vec<serde_json::Value> = SISTERS
+    SISTERS
         .iter()
         .map(|s| {
             let is_on = connected.iter().any(|c| c == s.slug);
@@ -123,6 +129,7 @@ pub async fn cards(
                 "name": s.name,
                 "line": s.line,
                 "state": if is_on { "connected" } else { "invite" },
+                "url": s.signup_url,
             });
             if is_on {
                 // A connected app shows its number when it has one; when it has not synced anything
@@ -138,7 +145,5 @@ pub async fn cards(
             }
             card
         })
-        .collect();
-
-    Ok(Json(json!({ "cards": cards })))
+        .collect()
 }
