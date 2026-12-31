@@ -217,6 +217,31 @@ pub async fn send(
             .await?,
         };
 
+    // AN OPTED-OUT CONTACT IS NOT TEXTED (David, 2026-12-31, kanban t_50049ead — the importer's
+    // INSTALL.md proof 4). The automation SMS arm already refused a contact whose `sms_opt_in`
+    // is not true; this manual door did not read the column at all, so a customer an import
+    // brought in marked "do not text" was handed straight to the provider. Refuse an EXPLICIT
+    // opt-out only — a contact whose consent was never recorded (NULL) behaves as it always has.
+    if r.channel == "sms" {
+        if let Some(cid) = contact_id {
+            let opted_in: Option<bool> = sqlx::query_scalar(
+                "SELECT sms_opt_in FROM contacts WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(cid)
+            .bind(tid)
+            .fetch_optional(&s.db)
+            .await?
+            .flatten();
+            if opted_in == Some(false) {
+                return Err(AppError::Validation(
+                    "This contact has opted out of texts, so CoreSwift will not text them. \
+                     Their consent can be updated on the contact's own record if they ask to hear from you again."
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
     let msg = sqlx::query_as::<_, OutboundMessage>(
         r#"INSERT INTO outbound_messages (id, tenant_id, contact_id, channel, to_address, subject, body, status)
            VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued') RETURNING *"#,
