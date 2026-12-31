@@ -470,16 +470,30 @@ pub async fn proof_count(db: &PgPool, tenant_id: Uuid, job_id: Uuid) -> Result<i
     Ok(n)
 }
 
+/// One subcontractor, decoded by column name. EVERY column here is NOT NULL in the schema, so a
+/// typed decode can never meet a NULL (the gate's own rule) — and no `Row::get` is used at all, so
+/// the column read can never drift from the statement that produced it.
+#[derive(Debug, sqlx::FromRow)]
+pub struct ContractorRow {
+    pub id: Uuid,
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub status: String,
+    pub niches: Vec<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
 /// A contractor row as the API answers it.
-pub fn contractor_view(row: &sqlx::postgres::PgRow) -> Value {
+pub fn contractor_view(c: &ContractorRow) -> Value {
     json!({
-        "id": row.get::<Uuid, _>("id"),
-        "name": row.get::<String, _>("name"),
-        "email": row.get::<String, _>("email"),
-        "phone": row.get::<String, _>("phone"),
-        "status": row.get::<String, _>("status"),
-        "niches": row.get::<Vec<String>, _>("niches"),
-        "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+        "id": c.id,
+        "name": c.name,
+        "email": c.email,
+        "phone": c.phone,
+        "status": c.status,
+        "niches": c.niches,
+        "created_at": c.created_at,
     })
 }
 

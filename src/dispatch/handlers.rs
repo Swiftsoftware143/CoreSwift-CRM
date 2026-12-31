@@ -632,7 +632,7 @@ pub async fn list_contractors(
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty());
 
-    let rows = sqlx::query(
+    let rows: Vec<service::ContractorRow> = sqlx::query_as(
         "SELECT id, name, email, phone, status, niches, created_at
            FROM dispatch_contractors
           WHERE tenant_id = $1 AND status = 'active'
@@ -698,7 +698,7 @@ pub async fn create_contractor(
         .filter(|n| !n.is_empty())
         .collect();
 
-    let row = sqlx::query(
+    let row: service::ContractorRow = sqlx::query_as(
         "INSERT INTO dispatch_contractors (id, tenant_id, name, email, phone, niches)
          VALUES ($1, $2, $3, $4, $5, $6)
          RETURNING id, name, email, phone, status, niches, created_at",
