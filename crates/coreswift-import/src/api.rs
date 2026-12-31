@@ -1,7 +1,7 @@
 //! HTTP routes. Every query is limited to the signed-in account.
 use crate::{engine, file, mapping::{self, Action, Column, Settings}, schema};
 use axum::{extract::{DefaultBodyLimit, FromRequestParts, Multipart, Path, State}, http::{header, request::Parts, StatusCode},
-    response::{Html, IntoResponse, Response}, routing::{get, post, put}, Json, Router};
+    response::{IntoResponse, Response}, routing::{get, post, put}, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{types::Json as J, PgPool, Row};
