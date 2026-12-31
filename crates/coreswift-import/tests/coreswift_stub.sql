@@ -39,7 +39,7 @@ CREATE TABLE contact_field_values (
 
 CREATE TABLE email_suppressions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid NOT NULL, address text NOT NULL,
-    mail_class text NOT NULL DEFAULT 'all', reason text, source text,
+    mail_class text NOT NULL DEFAULT 'all', reason text NOT NULL CHECK (reason IN ('unsubscribed','hard_bounce','complaint','manual','provider')), source text,
     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 
 -- Activity tables: Undo must never delete a contact that has history in one of these.

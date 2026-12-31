@@ -66,7 +66,7 @@ impl App {
         let id: Uuid = sqlx::query_scalar("INSERT INTO contacts (tenant_id,first_name,email,phone) VALUES ($1,$2,$3,$4) RETURNING id").bind(self.tenant).bind(first).bind(email).bind(phone).fetch_one(&self.pool).await.unwrap();
         if status == "unsubscribed" {
             // Email only: CoreSwift's SMS consent is its own flag and this seed says nothing about it.
-            sqlx::query("INSERT INTO email_suppressions (tenant_id,address,mail_class,reason,source) VALUES ($1,lower($2),'all','seeded','test')").bind(self.tenant).bind(email).execute(&self.pool).await.unwrap();
+            sqlx::query("INSERT INTO email_suppressions (tenant_id,address,mail_class,reason,source) VALUES ($1,lower($2),'all','manual','test')").bind(self.tenant).bind(email).execute(&self.pool).await.unwrap();
         }
         id
     }
