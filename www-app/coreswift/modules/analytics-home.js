@@ -480,12 +480,12 @@
     out += tilesHtml(tiles);
     if (AN.tab === 'home') {
       out += '<div class="cs-an-two">' + contactTodayHtml(d) +
-        '<div class="cs-an-card cs-an-chart" id="csAnChart-growth-home">' +
+        '<div class="cs-an-card cs-an-chart" id="csAnChart-growth">' +
         '<div class="cs-an-cardhead"><div><h3>Growth trend</h3><div class="sub">New contacts, deals won, bookings by day</div></div>' +
         '<button onclick="csAnToggleTable(\'growth\')">' + (AN.table.growth ? 'Chart view' : 'Table view') + '</button></div>' +
         chartGrowth(d, !!AN.table.growth) +
         '<div class="sub" style="margin-top:6px">' + esc((d.charts.growth || {}).note || '') + '</div></div></div>';
-      out += '<div class="cs-an-two"><div class="cs-an-card cs-an-chart" id="csAnChart-funnel-home">' +
+      out += '<div class="cs-an-two"><div class="cs-an-card cs-an-chart" id="csAnChart-funnel">' +
         '<div class="cs-an-cardhead"><div><h3>Pipeline funnel</h3><div class="sub">Deals per stage and the share that moves on</div></div>' +
         '<button onclick="csAnToggleTable(\'funnel\')">' + (AN.table.funnel ? 'Chart view' : 'Table view') + '</button></div>' +
         chartFunnel(d, !!AN.table.funnel) + '</div>' + appCardsHtml(d) + '</div>';

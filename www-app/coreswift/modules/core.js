@@ -1753,7 +1753,8 @@ async function openUpgradeModal() {
 // named and one door to the price list. Five panes keep their own gate because their UN-gated
 // first step is real work: the ticket list's intake note, the portal address step, writing help
 // articles by hand, alert rules under Notifications, and Training (which names its lessons).
-const PLAN_LOCK_OWN_GATE = { 'tickets': 1, 'client-portal': 1, 'knowledge': 1, 'notifications': 1, 'training': 1 };
+// 'dashboard' is the analytics home (CARD 20): ALWAYS ON, never gated behind a plan panel.
+const PLAN_LOCK_OWN_GATE = { 'tickets': 1, 'client-portal': 1, 'knowledge': 1, 'notifications': 1, 'training': 1, 'dashboard': 1, 'my-widgets': 1 };
 function planGatePanel(tabId) {
   const feature = (STATE.planLocked && STATE.planLocked[tabId]) || 'This screen';
   const plan = STATE.planName || 'current';
