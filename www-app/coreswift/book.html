@@ -330,11 +330,22 @@
     render: function () { render(); }
   };
 
+  // What the visitor has already typed: a repaint (picking a time, re-running the search) rebuilds
+  // this panel, and an input that loses its value mid-booking loses the sale.
+  var KEEP = ['adService', 'adStaff', 'adZip', 'adAddr', 'adSeats', 'adAttendees', 'adStart', 'adEnd',
+    'adFrom', 'adTo', 'adFreq', 'adEvery', 'adCount', 'buyerName', 'buyerEmail', 'buyerPhone', 'adNote'];
+
   function render() {
     var s = AD.setup;
     if (!s) return;
     var body = el('body');
     if (!body) return;
+    var keep = {};
+    KEEP.forEach(function (id) {
+      var e = el(id);
+      if (e) keep[id] = e.value;
+    });
+    var keepRepeat = !!(el('adRepeat') && el('adRepeat').checked);
     var svcOpts = (s.services || []).map(function (x) {
       return '<option value="' + X(x.id) + '">' + X(x.name) +
         (x.duration_minutes ? ' — ' + x.duration_minutes + ' min' : '') +
@@ -361,8 +372,8 @@
         var label = f === 'weekly' ? 'Every week' : (f === 'monthly_date' ? 'Every month on the date' : 'Every month on the weekday');
         return '<option value="' + X(f) + '">' + label + '</option>';
       }).join('');
-      recField = '<label class="field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="adRepeat" onchange="BKADDON.render()"> Repeat this visit</label>' +
-        '<div id="adRepeatBox" style="display:' + (el('adRepeat') && el('adRepeat').checked ? 'block' : 'none') + '">' +
+      recField = '<label class="field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="adRepeat" onchange="BKADDON.keepRepeat()"' + (keepRepeat ? ' checked' : '') + '> Repeat this visit</label>' +
+        '<div id="adRepeatBox" style="display:' + (keepRepeat ? 'block' : 'none') + '">' +
         '<label class="field">How often<select id="adFreq">' + freqs + '</select></label>' +
         '<label class="field">Every N (1–' + X(s.recurring.max_interval) + ')<input id="adEvery" type="number" min="1" max="' + X(s.recurring.max_interval) + '" value="1"></label>' +
         '<label class="field">How many visits (up to ' + X(s.recurring.max_occurrences) + ')<input id="adCount" type="number" min="1" max="' + X(s.recurring.max_occurrences) + '" value="4"></label></div>';
@@ -437,7 +448,16 @@
       (AD.found ? results : '<div class="empty">Press “Show open times” to see what is available.</div>') +
       (AD.found ? '' : findBar) +
       '</div><div><div class="formbox">' + cta + '</div></div></div>';
+    KEEP.forEach(function (id) {
+      var e = el(id);
+      if (e && keep[id] !== undefined) {
+        if (e.tagName === 'SELECT' && !Array.prototype.some.call(e.options, function (o) { return o.value === keep[id]; })) return;
+        e.value = keep[id];
+      }
+    });
   }
+
+  window.BKADDON.keepRepeat = function () { render(); };
 
   window.BKADDON.render = render;
   window.BKADDON.fromChanged = function () { var f = el('adFrom'); AD.from = f ? f.value : AD.from; AD.found = false; render(); };
