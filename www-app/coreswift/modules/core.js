@@ -867,6 +867,8 @@ const MENU = [
     // THE DISPATCH ARM (kanban t_e5e36ed6): the switch, the subcontractors and the colour-coded
     // job board — the screen for the /api/v1/jobs doors.
     { id:'dispatch', icon:'🚚', label:'Dispatch' },
+    // THE TRASH (David 2026-12-31): deleted contacts and deals stay restorable for 30 days.
+    { id:'trash', icon:'🗑', label:'Trash' },
   ]},
 ];
 

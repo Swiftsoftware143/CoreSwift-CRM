@@ -251,6 +251,281 @@
 </div>
 
 <script>
+/* CARD 21 (kanban t_92ce4d0a) — THE CALENDAR ADD-ON'S BOOKING FLOW.
+ *
+ * Active only when the owner configured the add-on on this calendar (a service menu, linked staff
+ * or service-area routing — the setup call answers `configured: true`). It calls the add-on's own
+ * public doors, under /api/public/calendar-options/booking/<calendar>:
+ *   setup         what this calendar offers (services, choosable staff, address needed, seats, repeat)
+ *   availability  open times / open dated slots / open days for the chosen service and address
+ *   book          books (or keeps the request for the owner when nobody covers the address)
+ * A calendar with none of it configured never enters this flow.
+ */
+(function () {
+  var AD = { setup: null, cal: null, cb: null, avail: null, picked: null, found: false, busy: false, msg: '' };
+
+  function X(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function M(c) { return c == null ? '' : (Number(c) === 0 ? 'Free' : '$' + (Number(c) / 100).toFixed(2)); }
+  function el(id) { return document.getElementById(id); }
+  function isoDay(n) {
+    var d = new Date(); d.setDate(d.getDate() + n);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function tz() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }
+  }
+  function when(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    return d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  }
+  function key() {
+    return 'bk' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+
+  function load(cal, cb) {
+    AD.cal = cal; AD.cb = cb;
+    if (!cal || !cal.id) return;
+    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(cal.id) + '/setup', { headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { AD.setup = d || null; if (cb) cb(); })
+      .catch(function () { AD.setup = null; });
+  }
+
+  function configured() { return !!(AD.setup && AD.setup.configured); }
+
+  function payload(extra) {
+    var body = Object.assign({ tz: tz() }, extra || {});
+    var svc = el('adService');
+    if (svc && svc.value) body.service_id = svc.value;
+    var stf = el('adStaff');
+    if (stf && stf.value) body.staff_id = stf.value;
+    var zip = el('adZip');
+    var addr = el('adAddr');
+    if ((zip && zip.value.trim()) || (addr && addr.value.trim())) {
+      body.location = {};
+      if (zip && zip.value.trim()) body.location.zip = zip.value.trim();
+      if (addr && addr.value.trim()) body.location.address = addr.value.trim();
+    }
+    var seats = el('adSeats');
+    if (seats && seats.value) body.seats = parseInt(seats.value, 10) || 1;
+    return body;
+  }
+
+  window.BKADDON = {
+    load: load,
+    configured: configured,
+    render: function () { render(); }
+  };
+
+  function render() {
+    var s = AD.setup;
+    if (!s) return;
+    var body = el('body');
+    if (!body) return;
+    var svcOpts = (s.services || []).map(function (x) {
+      return '<option value="' + X(x.id) + '">' + X(x.name) +
+        (x.duration_minutes ? ' — ' + x.duration_minutes + ' min' : '') +
+        (x.price_cents != null ? ' — ' + M(x.price_cents) : '') + '</option>';
+    }).join('');
+    var svcField = (s.services && s.services.length)
+      ? '<label class="field">Service<select id="adService" onchange="BKADDON.find()">' + (s.service_required ? '' : '<option value="">Any</option>') + svcOpts + '</select></label>'
+      : '';
+    var staffField = (s.staff_choice && s.staff_choice.length)
+      ? '<label class="field">Who would you like?<select id="adStaff" onchange="BKADDON.find()"><option value="">Anyone available</option>' +
+        s.staff_choice.map(function (x) { return '<option value="' + X(x.id) + '">' + X(x.name) + '</option>'; }).join('') + '</select></label>'
+      : '';
+    var locField = s.location_required
+      ? '<label class="field">Your ZIP code<input id="adZip" inputmode="numeric" maxlength="5" placeholder="e.g. 33139" onchange="BKADDON.find()"></label>' +
+        '<label class="field">Street address (optional)<input id="adAddr" placeholder="Street, city"></label>'
+      : '';
+    var seatField = s.seats
+      ? '<label class="field">How many seats?<input id="adSeats" type="number" min="' + X(s.seats.min_per_booking) + '" max="' + X(s.seats.max_per_booking) + '" value="' + X(s.seats.min_per_booking) + '" onchange="BKADDON.find()"></label>' +
+        (s.seats.collect_attendee_names ? '<label class="field">Names of the people coming (one per line)<textarea id="adAttendees" rows="2"></textarea></label>' : '')
+      : '';
+    var recField = '';
+    if (s.recurring) {
+      var freqs = (s.recurring.frequencies || []).map(function (f) {
+        var label = f === 'weekly' ? 'Every week' : (f === 'monthly_date' ? 'Every month on the date' : 'Every month on the weekday');
+        return '<option value="' + X(f) + '">' + label + '</option>';
+      }).join('');
+      recField = '<label class="field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="adRepeat" onchange="BKADDON.render()"> Repeat this visit</label>' +
+        '<div id="adRepeatBox" style="display:' + (el('adRepeat') && el('adRepeat').checked ? 'block' : 'none') + '">' +
+        '<label class="field">How often<select id="adFreq">' + freqs + '</select></label>' +
+        '<label class="field">Every N (1–' + X(s.recurring.max_interval) + ')<input id="adEvery" type="number" min="1" max="' + X(s.recurring.max_interval) + '" value="1"></label>' +
+        '<label class="field">How many visits (up to ' + X(s.recurring.max_occurrences) + ')<input id="adCount" type="number" min="1" max="' + X(s.recurring.max_occurrences) + '" value="4"></label></div>';
+    }
+    var kind = s.calendar && s.calendar.kind;
+    var findBar = '<div class="filters"><span class="dates">Dates' +
+      '<input type="date" id="adFrom" value="' + (AD.from || isoDay(0)) + '" onchange="BKADDON.fromChanged()">' +
+      '<input type="date" id="adTo" value="' + (AD.to || isoDay(30)) + '" onchange="BKADDON.toChanged()"></span>' +
+      '<button class="pill on" type="button" onclick="BKADDON.find()">Show open times</button></div>';
+
+    var results = '';
+    if (AD.avail) {
+      var a = AD.avail;
+      if (a.coverage === 'no_coverage' && a.request_only) {
+        results = '<div class="empty">Nobody covers your address yet. Send the request and the business will get back to you to arrange it.</div>';
+      } else if (a.coverage === 'no_coverage') {
+        results = '<div class="empty">Nobody covers your address for this calendar. Please contact the business directly.</div>';
+      } else if (kind === 'inventory') {
+        results = (a.slots || []).length
+          ? '<div class="grid">' + a.slots.filter(function (x) { return x.remaining > 0; }).map(function (x, i) {
+              var on = AD.picked && AD.picked.slot_id === x.slot_id;
+              return '<button type="button" class="tile' + (on ? ' on' : '') + '" onclick="BKADDON.pickSlot(' + i + ')">' +
+                '<span class="tick">✓</span>' +
+                (x.label ? '<span class="placement">' + X(x.label) + '</span>' : '') +
+                '<span class="when">' + X(when(x.starts_at)) + '</span>' +
+                '<span class="meta">' + (x.remaining > 1 ? x.remaining + ' seats left' : 'One seat left') + '</span>' +
+                '<span class="price">' + M(x.price_cents) + '</span></button>';
+            }).join('') + '</div>'
+          : '<div class="empty">' + (a.request_only ? 'Nothing open in these dates — you can still send a request below.' : 'Nothing is open in these dates. Try a wider range.') + '</div>';
+      } else if (kind === 'date_range') {
+        results = (a.dates || []).length
+          ? '<div class="empty" style="text-align:left">Open dates: ' + a.dates.map(function (d) { return X(d.date); }).join(', ') + '. Pick your first and last day below.</div>'
+          : '<div class="empty">Nothing is open in these dates. Try a wider range.</div>';
+      } else {
+        var times = a.times || [];
+        if (times.length) {
+          results = '<div class="grid">' + times.map(function (t, i) {
+            var on = AD.picked && AD.picked.starts_at === t.starts_at;
+            return '<button type="button" class="tile' + (on ? ' on' : '') + '" onclick="BKADDON.pickTime(' + i + ')">' +
+              '<span class="tick">✓</span><span class="when">' + X(t.local || when(t.starts_at)) + '</span>' +
+              (t.staff_free > 1 ? '<span class="meta">' + t.staff_free + ' people free</span>' : '') +
+              (a.price_cents != null ? '<span class="price">' + M(a.price_cents) + '</span>' : '') + '</button>';
+          }).join('') + '</div>';
+        } else if (a.request_only) {
+          results = '<div class="empty">No time is open in these dates — you can still send a request and the business will get back to you.</div>';
+        } else {
+          results = '<div class="empty">Nothing is open in these dates. Try a wider range.</div>';
+        }
+      }
+    } else {
+      results = '<div class="empty">Choose a service and dates, then press “Show open times”.</div>';
+    }
+
+    var rangeFields = '';
+    if (kind === 'date_range') {
+      rangeFields = '<label class="field">First day<input id="adStart" type="date" value="' + (AD.from || isoDay(0)) + '"></label>' +
+        '<label class="field">Last day (counted)<input id="adEnd" type="date" value="' + (AD.to || isoDay(2)) + '"></label>';
+    }
+
+    var cta = (AD.msg ? '<div class="err">' + X(AD.msg) + '</div>' : '') +
+      '<div class="note" id="adGuide">Fill in your details and press the button to book. ' +
+      (s.location_required ? 'Your ZIP code picks who can come out to you. ' : '') + '</div>' +
+      '<label class="field">Your name<input id="buyerName" placeholder="Alex Morgan" autocomplete="name"></label>' +
+      '<label class="field">Email<input id="buyerEmail" type="email" placeholder="you@company.com" autocomplete="email"></label>' +
+      '<label class="field">Phone (optional)<input id="buyerPhone" type="tel" placeholder="+1 305 555 0100"></label>' +
+      '<label class="field">Anything we should know?<input id="adNote" placeholder="Optional"></label>' +
+      '<button class="cta" id="adBookBtn" onclick="BKADDON.book()"' + (AD.busy ? ' disabled' : '') + '>Book now</button>';
+
+    body.innerHTML = '<div class="cols"><div>' +
+      (AD.found ? findBar : '') +
+      '<div class="formbox" style="display:flex;flex-wrap:wrap;gap:12px">' + svcField + staffField + locField + seatField + rangeFields + recField + '</div>' +
+      (AD.found ? results : '<div class="empty">Press “Show open times” to see what is available.</div>') +
+      (AD.found ? '' : findBar) +
+      '</div><div><div class="formbox">' + cta + '</div></div></div>';
+  }
+
+  window.BKADDON.render = render;
+  window.BKADDON.fromChanged = function () { var f = el('adFrom'); AD.from = f ? f.value : AD.from; AD.found = false; render(); };
+  window.BKADDON.toChanged = function () { var t = el('adTo'); AD.to = t ? t.value : AD.to; AD.found = false; render(); };
+  window.BKADDON.find = function () {
+    var f = el('adFrom'); var t = el('adTo');
+    AD.from = f ? f.value : isoDay(0);
+    AD.to = t ? t.value : isoDay(30);
+    var body = payload({ from: AD.from, to: AD.to });
+    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(AD.cal.id) + '/availability', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (x) {
+        if (!x.ok) { AD.msg = (x.d && x.d.error) || 'Could not load times.'; AD.avail = null; }
+        else { AD.msg = ''; AD.avail = x.d; AD.found = true; AD.picked = null; }
+        render();
+      }).catch(function (e) { AD.msg = 'Could not load times: ' + e.message; render(); });
+  };
+  window.BKADDON.pickTime = function (i) {
+    var t = (AD.avail && AD.avail.times || [])[i];
+    if (!t) return;
+    AD.picked = { starts_at: t.starts_at, ends_at: t.ends_at, local: t.local };
+    render();
+  };
+  window.BKADDON.pickSlot = function (i) {
+    var x = (AD.avail && AD.avail.slots || [])[i];
+    if (!x) return;
+    AD.picked = { slot_id: x.slot_id, local: x.local || when(x.starts_at), price_cents: x.price_cents };
+    render();
+  };
+  window.BKADDON.book = function () {
+    if (AD.busy) return;
+    var name = (el('buyerName') || {}).value || '';
+    var email = (el('buyerEmail') || {}).value || '';
+    if (!name.trim() || !email.trim()) { AD.msg = 'Your name and email are needed so we can confirm the booking.'; render(); return; }
+    var s = AD.setup;
+    var kind = s.calendar && s.calendar.kind;
+    var extra = {};
+    if (kind === 'appointment') {
+      if (!AD.picked || !AD.picked.starts_at) { AD.msg = 'Pick a time first.'; render(); return; }
+      extra.starts_at = AD.picked.starts_at;
+      if (el('adRepeat') && el('adRepeat').checked) {
+        extra.recurrence = {
+          frequency: (el('adFreq') || {}).value || 'weekly',
+          every: parseInt((el('adEvery') || {}).value || '1', 10) || 1,
+          count: parseInt((el('adCount') || {}).value || '4', 10) || 1
+        };
+      }
+    } else if (kind === 'inventory') {
+      if (!AD.picked || !AD.picked.slot_id) { AD.msg = 'Pick a date first.'; render(); return; }
+      extra.slot_id = AD.picked.slot_id;
+      var att = el('adAttendees');
+      if (att && att.value.trim()) extra.attendees = att.value.split(/\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+    } else {
+      var sd = (el('adStart') || {}).value; var ed = (el('adEnd') || {}).value;
+      if (!sd || !ed) { AD.msg = 'Pick the first and last day.'; render(); return; }
+      extra.start_date = sd; extra.end_date = ed;
+    }
+    var cust = { name: name.trim(), email: email.trim() };
+    var ph = (el('buyerPhone') || {}).value;
+    if (ph && ph.trim()) cust.phone = ph.trim();
+    var body = payload(Object.assign(extra, {
+      customer: cust,
+      notes: ((el('adNote') || {}).value || '').trim() || null,
+      idempotency_key: key()
+    }));
+    AD.busy = true; AD.msg = ''; render();
+    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(AD.cal.id) + '/book', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (x) {
+        AD.busy = false;
+        if (!x.ok) { AD.msg = (x.d && x.d.error) || 'That booking could not be made.'; render(); return; }
+        var d = x.d || {};
+        var html = '';
+        if (d.result === 'requested') {
+          html = '<div class="empty" style="text-align:left"><b>Request received.</b> Nobody covers your address yet, so the business will get in touch to arrange a time. You can close this page.</div>';
+        } else if (d.result === 'series') {
+          html = '<div class="empty" style="text-align:left"><b>Booked — ' + X((d.booked || []).length) + ' visits.</b><br>' +
+            (d.booked || []).map(function (b) { return X(when(b.starts_at)); }).join('<br>') +
+            ((d.skipped || []).length ? '<br><br>These could not be booked: ' + (d.skipped || []).map(function (k) { return X(when(k.starts_at)) + ' (' + X(k.reason) + ')'; }).join('; ') : '') + '</div>';
+        } else {
+          var b = d.booking || {};
+          html = '<div class="empty" style="text-align:left"><b>Booked.</b><br>' +
+            (b.starts_at ? X(when(b.starts_at)) : (b.start_date ? X(b.start_date) + (b.end_date ? ' → ' + X(b.end_date) : '') : '')) +
+            (b.price_cents != null ? '<br>' + M(b.price_cents) : '') +
+            '<br><span style="opacity:.75">A confirmation is on its way to ' + X(cust.email) + '.</span></div>';
+        }
+        var body2 = el('body');
+        if (body2) body2.innerHTML = html;
+      }).catch(function (e) { AD.busy = false; AD.msg = 'Could not book: ' + e.message; render(); });
+  };
+})();
+</script>
+<script>
 (function () {
   'use strict';
   // The calendar's name is the LAST segment of three supported shapes, so one page serves all of
@@ -1351,281 +1626,6 @@
     b.onclick=flip; document.body.appendChild(b); label();
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',mount); else mount();
-})();
-</script>
-<script>
-/* CARD 21 (kanban t_92ce4d0a) — THE CALENDAR ADD-ON'S BOOKING FLOW.
- *
- * Active only when the owner configured the add-on on this calendar (a service menu, linked staff
- * or service-area routing — the setup call answers `configured: true`). It calls the add-on's own
- * public doors, under /api/public/calendar-options/booking/<calendar>:
- *   setup         what this calendar offers (services, choosable staff, address needed, seats, repeat)
- *   availability  open times / open dated slots / open days for the chosen service and address
- *   book          books (or keeps the request for the owner when nobody covers the address)
- * A calendar with none of it configured never enters this flow.
- */
-(function () {
-  var AD = { setup: null, cal: null, cb: null, avail: null, picked: null, found: false, busy: false, msg: '' };
-
-  function X(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
-    });
-  }
-  function M(c) { return c == null ? '' : (Number(c) === 0 ? 'Free' : '$' + (Number(c) / 100).toFixed(2)); }
-  function el(id) { return document.getElementById(id); }
-  function isoDay(n) {
-    var d = new Date(); d.setDate(d.getDate() + n);
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-  }
-  function tz() {
-    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }
-  }
-  function when(iso) {
-    if (!iso) return '';
-    var d = new Date(iso);
-    if (isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  }
-  function key() {
-    return 'bk' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-  }
-
-  function load(cal, cb) {
-    AD.cal = cal; AD.cb = cb;
-    if (!cal || !cal.id) return;
-    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(cal.id) + '/setup', { headers: { 'Accept': 'application/json' } })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (d) { AD.setup = d || null; if (cb) cb(); })
-      .catch(function () { AD.setup = null; });
-  }
-
-  function configured() { return !!(AD.setup && AD.setup.configured); }
-
-  function payload(extra) {
-    var body = Object.assign({ tz: tz() }, extra || {});
-    var svc = el('adService');
-    if (svc && svc.value) body.service_id = svc.value;
-    var stf = el('adStaff');
-    if (stf && stf.value) body.staff_id = stf.value;
-    var zip = el('adZip');
-    var addr = el('adAddr');
-    if ((zip && zip.value.trim()) || (addr && addr.value.trim())) {
-      body.location = {};
-      if (zip && zip.value.trim()) body.location.zip = zip.value.trim();
-      if (addr && addr.value.trim()) body.location.address = addr.value.trim();
-    }
-    var seats = el('adSeats');
-    if (seats && seats.value) body.seats = parseInt(seats.value, 10) || 1;
-    return body;
-  }
-
-  window.BKADDON = {
-    load: load,
-    configured: configured,
-    render: function () { render(); }
-  };
-
-  function render() {
-    var s = AD.setup;
-    if (!s) return;
-    var body = el('body');
-    if (!body) return;
-    var svcOpts = (s.services || []).map(function (x) {
-      return '<option value="' + X(x.id) + '">' + X(x.name) +
-        (x.duration_minutes ? ' — ' + x.duration_minutes + ' min' : '') +
-        (x.price_cents != null ? ' — ' + M(x.price_cents) : '') + '</option>';
-    }).join('');
-    var svcField = (s.services && s.services.length)
-      ? '<label class="field">Service<select id="adService" onchange="BKADDON.find()">' + (s.service_required ? '' : '<option value="">Any</option>') + svcOpts + '</select></label>'
-      : '';
-    var staffField = (s.staff_choice && s.staff_choice.length)
-      ? '<label class="field">Who would you like?<select id="adStaff" onchange="BKADDON.find()"><option value="">Anyone available</option>' +
-        s.staff_choice.map(function (x) { return '<option value="' + X(x.id) + '">' + X(x.name) + '</option>'; }).join('') + '</select></label>'
-      : '';
-    var locField = s.location_required
-      ? '<label class="field">Your ZIP code<input id="adZip" inputmode="numeric" maxlength="5" placeholder="e.g. 33139" onchange="BKADDON.find()"></label>' +
-        '<label class="field">Street address (optional)<input id="adAddr" placeholder="Street, city"></label>'
-      : '';
-    var seatField = s.seats
-      ? '<label class="field">How many seats?<input id="adSeats" type="number" min="' + X(s.seats.min_per_booking) + '" max="' + X(s.seats.max_per_booking) + '" value="' + X(s.seats.min_per_booking) + '" onchange="BKADDON.find()"></label>' +
-        (s.seats.collect_attendee_names ? '<label class="field">Names of the people coming (one per line)<textarea id="adAttendees" rows="2"></textarea></label>' : '')
-      : '';
-    var recField = '';
-    if (s.recurring) {
-      var freqs = (s.recurring.frequencies || []).map(function (f) {
-        var label = f === 'weekly' ? 'Every week' : (f === 'monthly_date' ? 'Every month on the date' : 'Every month on the weekday');
-        return '<option value="' + X(f) + '">' + label + '</option>';
-      }).join('');
-      recField = '<label class="field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="adRepeat" onchange="BKADDON.render()"> Repeat this visit</label>' +
-        '<div id="adRepeatBox" style="display:' + (el('adRepeat') && el('adRepeat').checked ? 'block' : 'none') + '">' +
-        '<label class="field">How often<select id="adFreq">' + freqs + '</select></label>' +
-        '<label class="field">Every N (1–' + X(s.recurring.max_interval) + ')<input id="adEvery" type="number" min="1" max="' + X(s.recurring.max_interval) + '" value="1"></label>' +
-        '<label class="field">How many visits (up to ' + X(s.recurring.max_occurrences) + ')<input id="adCount" type="number" min="1" max="' + X(s.recurring.max_occurrences) + '" value="4"></label></div>';
-    }
-    var kind = s.calendar && s.calendar.kind;
-    var findBar = '<div class="filters"><span class="dates">Dates' +
-      '<input type="date" id="adFrom" value="' + (AD.from || isoDay(0)) + '" onchange="BKADDON.fromChanged()">' +
-      '<input type="date" id="adTo" value="' + (AD.to || isoDay(30)) + '" onchange="BKADDON.toChanged()"></span>' +
-      '<button class="pill on" type="button" onclick="BKADDON.find()">Show open times</button></div>';
-
-    var results = '';
-    if (AD.avail) {
-      var a = AD.avail;
-      if (a.coverage === 'no_coverage' && a.request_only) {
-        results = '<div class="empty">Nobody covers your address yet. Send the request and the business will get back to you to arrange it.</div>';
-      } else if (a.coverage === 'no_coverage') {
-        results = '<div class="empty">Nobody covers your address for this calendar. Please contact the business directly.</div>';
-      } else if (kind === 'inventory') {
-        results = (a.slots || []).length
-          ? '<div class="grid">' + a.slots.filter(function (x) { return x.remaining > 0; }).map(function (x, i) {
-              var on = AD.picked && AD.picked.slot_id === x.slot_id;
-              return '<button type="button" class="tile' + (on ? ' on' : '') + '" onclick="BKADDON.pickSlot(' + i + ')">' +
-                '<span class="tick">✓</span>' +
-                (x.label ? '<span class="placement">' + X(x.label) + '</span>' : '') +
-                '<span class="when">' + X(when(x.starts_at)) + '</span>' +
-                '<span class="meta">' + (x.remaining > 1 ? x.remaining + ' seats left' : 'One seat left') + '</span>' +
-                '<span class="price">' + M(x.price_cents) + '</span></button>';
-            }).join('') + '</div>'
-          : '<div class="empty">' + (a.request_only ? 'Nothing open in these dates — you can still send a request below.' : 'Nothing is open in these dates. Try a wider range.') + '</div>';
-      } else if (kind === 'date_range') {
-        results = (a.dates || []).length
-          ? '<div class="empty" style="text-align:left">Open dates: ' + a.dates.map(function (d) { return X(d.date); }).join(', ') + '. Pick your first and last day below.</div>'
-          : '<div class="empty">Nothing is open in these dates. Try a wider range.</div>';
-      } else {
-        var times = a.times || [];
-        if (times.length) {
-          results = '<div class="grid">' + times.map(function (t, i) {
-            var on = AD.picked && AD.picked.starts_at === t.starts_at;
-            return '<button type="button" class="tile' + (on ? ' on' : '') + '" onclick="BKADDON.pickTime(' + i + ')">' +
-              '<span class="tick">✓</span><span class="when">' + X(t.local || when(t.starts_at)) + '</span>' +
-              (t.staff_free > 1 ? '<span class="meta">' + t.staff_free + ' people free</span>' : '') +
-              (a.price_cents != null ? '<span class="price">' + M(a.price_cents) + '</span>' : '') + '</button>';
-          }).join('') + '</div>';
-        } else if (a.request_only) {
-          results = '<div class="empty">No time is open in these dates — you can still send a request and the business will get back to you.</div>';
-        } else {
-          results = '<div class="empty">Nothing is open in these dates. Try a wider range.</div>';
-        }
-      }
-    } else {
-      results = '<div class="empty">Choose a service and dates, then press “Show open times”.</div>';
-    }
-
-    var rangeFields = '';
-    if (kind === 'date_range') {
-      rangeFields = '<label class="field">First day<input id="adStart" type="date" value="' + (AD.from || isoDay(0)) + '"></label>' +
-        '<label class="field">Last day (counted)<input id="adEnd" type="date" value="' + (AD.to || isoDay(2)) + '"></label>';
-    }
-
-    var cta = (AD.msg ? '<div class="err">' + X(AD.msg) + '</div>' : '') +
-      '<div class="note" id="adGuide">Fill in your details and press the button to book. ' +
-      (s.location_required ? 'Your ZIP code picks who can come out to you. ' : '') + '</div>' +
-      '<label class="field">Your name<input id="buyerName" placeholder="Alex Morgan" autocomplete="name"></label>' +
-      '<label class="field">Email<input id="buyerEmail" type="email" placeholder="you@company.com" autocomplete="email"></label>' +
-      '<label class="field">Phone (optional)<input id="buyerPhone" type="tel" placeholder="+1 305 555 0100"></label>' +
-      '<label class="field">Anything we should know?<input id="adNote" placeholder="Optional"></label>' +
-      '<button class="cta" id="adBookBtn" onclick="BKADDON.book()"' + (AD.busy ? ' disabled' : '') + '>Book now</button>';
-
-    body.innerHTML = '<div class="cols"><div>' +
-      (AD.found ? findBar : '') +
-      '<div class="formbox" style="display:flex;flex-wrap:wrap;gap:12px">' + svcField + staffField + locField + seatField + rangeFields + recField + '</div>' +
-      (AD.found ? results : '<div class="empty">Press “Show open times” to see what is available.</div>') +
-      (AD.found ? '' : findBar) +
-      '</div><div><div class="formbox">' + cta + '</div></div></div>';
-  }
-
-  window.BKADDON.render = render;
-  window.BKADDON.fromChanged = function () { var f = el('adFrom'); AD.from = f ? f.value : AD.from; AD.found = false; render(); };
-  window.BKADDON.toChanged = function () { var t = el('adTo'); AD.to = t ? t.value : AD.to; AD.found = false; render(); };
-  window.BKADDON.find = function () {
-    var f = el('adFrom'); var t = el('adTo');
-    AD.from = f ? f.value : isoDay(0);
-    AD.to = t ? t.value : isoDay(30);
-    var body = payload({ from: AD.from, to: AD.to });
-    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(AD.cal.id) + '/availability', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (x) {
-        if (!x.ok) { AD.msg = (x.d && x.d.error) || 'Could not load times.'; AD.avail = null; }
-        else { AD.msg = ''; AD.avail = x.d; AD.found = true; AD.picked = null; }
-        render();
-      }).catch(function (e) { AD.msg = 'Could not load times: ' + e.message; render(); });
-  };
-  window.BKADDON.pickTime = function (i) {
-    var t = (AD.avail && AD.avail.times || [])[i];
-    if (!t) return;
-    AD.picked = { starts_at: t.starts_at, ends_at: t.ends_at, local: t.local };
-    render();
-  };
-  window.BKADDON.pickSlot = function (i) {
-    var x = (AD.avail && AD.avail.slots || [])[i];
-    if (!x) return;
-    AD.picked = { slot_id: x.slot_id, local: x.local || when(x.starts_at), price_cents: x.price_cents };
-    render();
-  };
-  window.BKADDON.book = function () {
-    if (AD.busy) return;
-    var name = (el('buyerName') || {}).value || '';
-    var email = (el('buyerEmail') || {}).value || '';
-    if (!name.trim() || !email.trim()) { AD.msg = 'Your name and email are needed so we can confirm the booking.'; render(); return; }
-    var s = AD.setup;
-    var kind = s.calendar && s.calendar.kind;
-    var extra = {};
-    if (kind === 'appointment') {
-      if (!AD.picked || !AD.picked.starts_at) { AD.msg = 'Pick a time first.'; render(); return; }
-      extra.starts_at = AD.picked.starts_at;
-      if (el('adRepeat') && el('adRepeat').checked) {
-        extra.recurrence = {
-          frequency: (el('adFreq') || {}).value || 'weekly',
-          every: parseInt((el('adEvery') || {}).value || '1', 10) || 1,
-          count: parseInt((el('adCount') || {}).value || '4', 10) || 1
-        };
-      }
-    } else if (kind === 'inventory') {
-      if (!AD.picked || !AD.picked.slot_id) { AD.msg = 'Pick a date first.'; render(); return; }
-      extra.slot_id = AD.picked.slot_id;
-      var att = el('adAttendees');
-      if (att && att.value.trim()) extra.attendees = att.value.split(/\n/).map(function (x) { return x.trim(); }).filter(Boolean);
-    } else {
-      var sd = (el('adStart') || {}).value; var ed = (el('adEnd') || {}).value;
-      if (!sd || !ed) { AD.msg = 'Pick the first and last day.'; render(); return; }
-      extra.start_date = sd; extra.end_date = ed;
-    }
-    var cust = { name: name.trim(), email: email.trim() };
-    var ph = (el('buyerPhone') || {}).value;
-    if (ph && ph.trim()) cust.phone = ph.trim();
-    var body = payload(Object.assign(extra, {
-      customer: cust,
-      notes: ((el('adNote') || {}).value || '').trim() || null,
-      idempotency_key: key()
-    }));
-    AD.busy = true; AD.msg = ''; render();
-    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(AD.cal.id) + '/book', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
-    }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-      .then(function (x) {
-        AD.busy = false;
-        if (!x.ok) { AD.msg = (x.d && x.d.error) || 'That booking could not be made.'; render(); return; }
-        var d = x.d || {};
-        var html = '';
-        if (d.result === 'requested') {
-          html = '<div class="empty" style="text-align:left"><b>Request received.</b> Nobody covers your address yet, so the business will get in touch to arrange a time. You can close this page.</div>';
-        } else if (d.result === 'series') {
-          html = '<div class="empty" style="text-align:left"><b>Booked — ' + X((d.booked || []).length) + ' visits.</b><br>' +
-            (d.booked || []).map(function (b) { return X(when(b.starts_at)); }).join('<br>') +
-            ((d.skipped || []).length ? '<br><br>These could not be booked: ' + (d.skipped || []).map(function (k) { return X(when(k.starts_at)) + ' (' + X(k.reason) + ')'; }).join('; ') : '') + '</div>';
-        } else {
-          var b = d.booking || {};
-          html = '<div class="empty" style="text-align:left"><b>Booked.</b><br>' +
-            (b.starts_at ? X(when(b.starts_at)) : (b.start_date ? X(b.start_date) + (b.end_date ? ' → ' + X(b.end_date) : '') : '')) +
-            (b.price_cents != null ? '<br>' + M(b.price_cents) : '') +
-            '<br><span style="opacity:.75">A confirmation is on its way to ' + X(cust.email) + '.</span></div>';
-        }
-        var body2 = el('body');
-        if (body2) body2.innerHTML = html;
-      }).catch(function (e) { AD.busy = false; AD.msg = 'Could not book: ' + e.message; render(); });
-  };
 })();
 </script>
 </body>
