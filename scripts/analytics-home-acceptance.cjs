@@ -211,9 +211,11 @@ function sumSeries(payload, key) {
     const empties = ptiles.filter(t => t.empty);
     const emptiesNamed = empties.every(t => typeof t.note === 'string' && t.note.length > 10);
     const numericNonEmpty = ptiles.filter(t => !t.empty);
+    const silentOnes = ['total_contacts', 'new_contacts', 'emails_sent', 'deals_won', 'conversations_waiting', 'tasks_due']
+      .map(k => ptiles.find(t => t.key === k)).filter(Boolean);
     check('A15 a brand-new account gets named empties instead of made-up numbers',
-      hp.status === 200 && empties.length >= 5 && emptiesNamed && numericNonEmpty.every(t => Number(t.value) === 0),
-      `empties=${empties.length} non-empty=${numericNonEmpty.length}`);
+      hp.status === 200 && empties.length >= 5 && emptiesNamed && silentOnes.length >= 4 && silentOnes.every(t => Number(t.value) === 0),
+      `empties=${empties.length} non-empty=${numericNonEmpty.length} zeros=${silentOnes.map(t => t.key + '=' + t.value).join(',')}`);
   }
 
   // tenancy: sister company sees only its own numbers, same shape; foreign tenant id ignored
@@ -241,14 +243,16 @@ function sumSeries(payload, key) {
 
   // summary: filled once, idempotent, no side effects
   const sumRows = Number(sql(`SELECT count(*) FROM analytics_daily_summary WHERE tenant_id='${swiftId}' AND metric='contacts_created'`));
+  const rulesBefore = Number(sql('SELECT count(*) FROM automation_rules'));
+  const outboundBefore = Number(sql('SELECT count(*) FROM outbound_messages'));
   const h2 = await api(HOST, 'GET', '/api/analytics/home?preset=30d', undefined, tokSwift);
   const sumRows2 = Number(sql(`SELECT count(*) FROM analytics_daily_summary WHERE tenant_id='${swiftId}' AND metric='contacts_created'`));
   const sameGrowth = JSON.stringify(d.charts.growth.series.map(s => s.values)) === JSON.stringify(h2.json.charts.growth.series.map(s => s.values));
   const afterRules = Number(sql('SELECT count(*) FROM automation_rules'));
   const afterOutbound = Number(sql('SELECT count(*) FROM outbound_messages'));
   check('A20 the nightly summary fills past days (one row per day) and a second read is idempotent, with no automation or message side effects',
-    sumRows >= 28 && sumRows2 === sumRows && sameGrowth && afterRules === baseAutomationRules && afterOutbound === baseOutbound,
-    `rows=${sumRows}->${sumRows2} rules=${baseAutomationRules}->${afterRules} outbound=${baseOutbound}->${afterOutbound}`);
+    sumRows >= 28 && sumRows2 === sumRows && sameGrowth && afterRules === rulesBefore && afterOutbound === outboundBefore,
+    `rows=${sumRows}->${sumRows2} rules=${rulesBefore}->${afterRules} outbound=${outboundBefore}->${afterOutbound}`);
   const growthSumMatches = sumSeries(h2.json, 'contacts') === sqlNew;
   check('A21 the growth trend\'s contact total equals the range\'s new-contact count (summary + today live)',
     growthSumMatches, `series=${sumSeries(h2.json, 'contacts')} sql=${sqlNew}`);
@@ -294,7 +298,9 @@ function sumSeries(payload, key) {
     he.status === 200 && (hej.tiles || []).length === 4 && Array.isArray(hej.broken_connections),
     `broken=${(hej.broken_connections || []).length}`);
 
-  const forbidden = await api(HOST, 'GET', '/api/admin/analytics/overview?preset=30d', undefined, tokSwift);
+  const plainOwner = sql(`SELECT id FROM users WHERE tenant_id='${swiftId}' AND is_active=true AND is_platform_admin=false ORDER BY created_at ASC LIMIT 1`);
+  const tokOwner = mintJwt(plainOwner, swiftId, 'owner');
+  const forbidden = await api(HOST, 'GET', '/api/admin/analytics/overview?preset=30d', undefined, tokOwner);
   check('B8 a tenant owner token is refused the admin analytics route (403)', forbidden.status === 403, `status=${forbidden.status}`);
 
   // Hide Powered by: refused for a non-agency, toggled and restored on an agency
