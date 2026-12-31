@@ -127,6 +127,16 @@ function sumSeries(payload, key) {
     tokProbe = mintJwt(probeUser, probeTenant, 'owner');
   }
   check('P0 a throwaway probe account exists', !!probeTenant && !!probeUser, `status=${reg.status}`);
+  function cleanupProbe() {
+    if (!probeTenant) return;
+    try {
+      sql(`DELETE FROM users WHERE tenant_id='${probeTenant}'`);
+      sql(`DELETE FROM analytics_daily_summary WHERE tenant_id='${probeTenant}'`);
+      sql(`DELETE FROM tenants WHERE id='${probeTenant}'`);
+    } catch (e) { /* cascade / FK order */ }
+    const left = sql(`SELECT count(*) FROM tenants WHERE id='${probeTenant}'`);
+    check('Z1 probe account removed (0 left)', left === '0', `left=${left}`);
+  }
 
   // ════════════════ ACCOUNT ANALYTICS HOME ════════════════
   const h = await api(HOST, 'GET', '/api/analytics/home?preset=30d', undefined, tokSwift);
@@ -415,7 +425,7 @@ function sumSeries(payload, key) {
     await shoot(page, '03-contacts-strip.png');
 
     // phone width: 2 tiles across, no sideways scroll
-    await page.evaluate(() => switchTab('dashboard'));
+    await page.evaluate(() => { if (window.CS_AN) window.CS_AN.tab = 'home'; switchTab('dashboard'); });
     await page.waitForSelector('.cs-an', { timeout: 20000 });
     await page.waitForFunction(() => document.querySelectorAll('.cs-an-tile').length >= 8, { timeout: 20000 });
     await page.setViewport({ width: 390, height: 844, isMobile: true, deviceScaleFactor: 2 });
@@ -488,17 +498,7 @@ function sumSeries(payload, key) {
     check('U12 no uncaught page error on either console', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
   } finally {
     await browser.close().catch(() => {});
-  }
-
-  // ── cleanup: the probe account is removed for good
-  if (probeTenant) {
-    try {
-      sql(`DELETE FROM users WHERE tenant_id='${probeTenant}'`);
-      sql(`DELETE FROM tenants WHERE id='${probeTenant}'`);
-      sql(`DELETE FROM analytics_daily_summary WHERE tenant_id='${probeTenant}'`);
-    } catch (e) { /* cascade / FK order */ }
-    const left = sql(`SELECT count(*) FROM tenants WHERE id='${probeTenant}'`);
-    check('Z1 probe account removed (0 left)', left === '0', `left=${left}`);
+    cleanupProbe();
   }
 
   console.log(`\n${PASS.length} PASS / ${FAIL.length} FAIL`);
