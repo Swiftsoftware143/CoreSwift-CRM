@@ -18,13 +18,24 @@
 --
 -- Additive and idempotent.
 
+-- The booking calendar is named TOGETHER with its tenant, so the calendar this price belongs to
+-- can only ever be one of THIS workspace's own calendars (a bare calendar id would be satisfiable
+-- by another tenant's row). (tenant_id, id) is already unique because id is the primary key; the
+-- constraint exists so the composite foreign key below can name it.
+ALTER TABLE public.booking_calendars
+    DROP CONSTRAINT IF EXISTS booking_calendars_tenant_id_id_key;
+ALTER TABLE public.booking_calendars
+    ADD CONSTRAINT booking_calendars_tenant_id_id_key UNIQUE (tenant_id, id);
+
 CREATE TABLE IF NOT EXISTS public.calendar_pricing (
     tenant_id   uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    calendar_id uuid NOT NULL REFERENCES public.booking_calendars(id) ON DELETE CASCADE,
+    calendar_id uuid NOT NULL,
     mode        text NOT NULL CHECK (mode IN ('fixed_bands', 'computed', 'bundles')),
     config      jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_at  timestamptz NOT NULL DEFAULT now(),
     updated_at  timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (tenant_id, calendar_id)
+    PRIMARY KEY (tenant_id, calendar_id),
+    FOREIGN KEY (tenant_id, calendar_id) REFERENCES public.booking_calendars (tenant_id, id) ON DELETE CASCADE
 );
 
 COMMENT ON TABLE public.calendar_pricing IS
