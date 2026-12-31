@@ -1669,6 +1669,7 @@
         + '<span id="peAiNote" style="font-size:13px;opacity:.75"></span></div>'
         + peAttachmentsHtml(m)
         + peBodyBlock(m)
+        + '<div id="pePresence"></div>'
         + '<label style="display:block;font-size:12px;opacity:.75;margin-bottom:4px">Reply as</label>'
         + '<select id="peFrom" style="margin-bottom:8px">' + fromOpts + '</select>'
         + '<textarea id="peText" rows="4" placeholder="Write your reply…" style="width:100%;margin-bottom:8px"></textarea>'
@@ -1681,6 +1682,9 @@
         + '<button class="btn btn-primary" id="peSend">Send reply</button> <span id="peMsg" style="margin-left:8px"></span>'
         + '</div>';
       document.getElementById('peSend').onclick = function () { window.peReply(m.id); };
+      // Who else has this conversation open (audit gap 2.11). A mail client page without the
+      // console's shell has no csPresenceStart and simply does not show it.
+      if (typeof csPresenceStart === 'function') csPresenceStart('message', m.id, 'peText', 'pePresence');
       d.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch (e) {
       d.innerHTML = '<div style="padding:12px;color:#b91c1c">' + esc(fail(e)) + '</div>';
@@ -1746,7 +1750,7 @@
     if (note) note.textContent = 'Draft is in the reply box — nothing has been sent. Edit it, then press Send reply.';
   };
 
-  window.peReply = async function (id) {
+  window.peReply = async function (id, anyway) {
     var from = (document.getElementById('peFrom') || {}).value || '';
     var body = ((document.getElementById('peText') || {}).value || '').trim();
     var m = document.getElementById('peMsg');
@@ -1758,11 +1762,16 @@
       await api().post('/private-email/messages/' + id + '/reply', {
         from_address: from,
         body: body,
-        include_signature: sigOn ? !!sigOn.checked : true
+        include_signature: sigOn ? !!sigOn.checked : true,
+        check_collision: anyway !== true && typeof csSendAnyway === 'function'
       });
       if (m) m.textContent = 'Sent';
       var t = document.getElementById('peText'); if (t) t.value = '';
-    } catch (e) { if (m) m.textContent = fail(e); }
+    } catch (e) {
+      var go = typeof csSendAnyway === 'function' ? csSendAnyway(e) : null;
+      if (go) { window.peReply(id, true); return; }
+      if (m) m.textContent = go === false ? 'Not sent.' : fail(e);
+    }
   };
 
   window.peMakeTicket = async function (id) {

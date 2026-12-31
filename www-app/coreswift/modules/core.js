@@ -845,6 +845,7 @@ const MENU = [
     // and Round Robin untouched).
     { id:'canvas', icon:'🧩', label:'Canvas' },
     { id:'message-cap', icon:'🚦', label:'Message cap' },
+    { id:'milestones', icon:'🏁', label:'Milestones' },
     { id:'tags', icon:'🏷️', label:'Tags' },
     { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' },
     { id:'round-robin', icon:'🔄', label:'Round Robin' },
@@ -853,6 +854,7 @@ const MENU = [
   ]},
   { type:'group', icon:'⚙️', label:'Setup', children:[
     { id:'tickets', icon:'🎫', label:'Support Tickets' },
+    { id:'ticket-routing', icon:'🧭', label:'Ticket Routing', roles:['owner','account_owner','admin','agency_admin'] },
     { id:'custom-objects', icon:'🧱', label:'Custom Objects' },
     { id:'library', icon:'📚', label:'Library' },
     { id:'booking', icon:'📅', label:'Booking' },
@@ -1349,7 +1351,7 @@ async function checkPlan() {
     notifications: ['notifications'],
     round_robin: ['round-robin'],
     training: ['training'],
-    tickets: ['tickets'],
+    tickets: ['tickets', 'ticket-routing'],
     webhooks: ['webhooks']
   };
   try {

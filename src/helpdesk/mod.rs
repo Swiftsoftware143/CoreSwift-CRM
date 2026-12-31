@@ -15,6 +15,7 @@ pub mod merge;
 pub mod notify;
 pub mod reply_address;
 pub mod reports;
+pub mod routing;
 pub mod sentiment;
 pub mod sla;
 

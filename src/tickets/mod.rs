@@ -12,6 +12,7 @@
 pub mod handlers;
 pub mod models;
 pub mod portal;
+pub mod teamwork;
 
 use crate::AppState;
 use axum::{middleware, Router};
@@ -56,6 +57,47 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route(
             "/tickets/:id/messages",
             axum::routing::post(handlers::add_message),
+        )
+        // PARENT AND CHILD, SCENARIOS, SKILLS-BASED ROUTING (audit gap 2.12).
+        .route(
+            "/tickets/:id/parent",
+            axum::routing::put(teamwork::set_parent),
+        )
+        .route(
+            "/tickets/:id/children",
+            axum::routing::post(teamwork::add_child),
+        )
+        .route(
+            "/tickets/:id/scenarios/:sid",
+            axum::routing::post(teamwork::run_scenario),
+        )
+        .route(
+            "/ticket-scenarios",
+            axum::routing::get(teamwork::list_scenarios).post(teamwork::create_scenario),
+        )
+        .route(
+            "/ticket-scenarios/:id",
+            axum::routing::put(teamwork::update_scenario).delete(teamwork::delete_scenario),
+        )
+        .route(
+            "/ticket-routing",
+            axum::routing::get(teamwork::routing_overview).put(teamwork::save_routing_settings),
+        )
+        .route(
+            "/ticket-routing/queues",
+            axum::routing::post(teamwork::create_queue),
+        )
+        .route(
+            "/ticket-routing/rules",
+            axum::routing::post(teamwork::create_routing_rule),
+        )
+        .route(
+            "/ticket-routing/rules/:id",
+            axum::routing::put(teamwork::update_routing_rule).delete(teamwork::delete_routing_rule),
+        )
+        .route(
+            "/ticket-routing/people/:user_id",
+            axum::routing::put(teamwork::save_agent),
         )
         // Plan gating — the admin controls this module per plan
         // (the module & feature registry is the source of truth for the admin UI — see src/module_registry).

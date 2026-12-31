@@ -48,7 +48,14 @@ fn step(anchor: &str, offset_minutes: i64, subject: &str, body: &str) -> Value {
     })
 }
 
+/// The 12 original types, then the 7 milestone types (audit gap 12.8).
 pub fn seed() -> Vec<PresetRow> {
+    let mut all = first_twelve();
+    all.extend(crate::milestones::service::preset_rows());
+    all
+}
+
+fn first_twelve() -> Vec<PresetRow> {
     let hrs = default_hours();
     let starter = |steps: &Value| -> Value {
         steps

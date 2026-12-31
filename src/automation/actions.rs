@@ -76,6 +76,11 @@ async fn execute_action_inner(
         "CreateTask" | "create_task" => {
             exec_create_task(db, rule, tenant_id, entity_type, entity_id).await
         }
+        // MILESTONE PLAYBOOKS (audit gap 12.8): the step decides at send time what it is and whether
+        // it still applies, then comes back through `send_email` / `send_sms` above.
+        "MilestoneStep" => {
+            Box::pin(crate::milestones::service::run_step(db, rule, tenant_id)).await
+        }
         _ => Ok(()),
     }
 }

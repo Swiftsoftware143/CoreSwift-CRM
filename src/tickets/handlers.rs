@@ -272,7 +272,9 @@ pub async fn get_ticket(
     Ok(Json(json!({
         "ticket": ticket,
         "messages": messages,
-        "assigned_member": assigned
+        "assigned_member": assigned,
+        // The parent, the children and how many are still open (audit gap 2.12).
+        "family": super::teamwork::family(&s.db, tid, ticket_id).await?
     })))
 }
 
@@ -324,6 +326,26 @@ pub async fn create_ticket(
     .fetch_one(&s.db)
     .await?;
 
+    // ROUTED NOW, not at the next pass (audit gap 2.12): the person who typed it sees who has it.
+    let norm = |v: &Option<String>| {
+        v.as_deref()
+            .map(|v| v.trim().to_lowercase())
+            .filter(|v| !v.is_empty() && !v.contains('\0'))
+    };
+    sqlx::query("UPDATE tickets SET category = $2, language = $3 WHERE id = $1")
+        .bind(ticket.id)
+        .bind(norm(&body.category))
+        .bind(norm(&body.language))
+        .execute(&s.db)
+        .await?;
+    if let Err(e) = crate::helpdesk::routing::route(&s.db, ticket.id, false).await {
+        tracing::warn!(ticket = %ticket.id, error = %e, "ticket created but not routed; the worker will try again");
+    }
+    let ticket = sqlx::query_as::<_, Ticket>("SELECT * FROM tickets WHERE id = $1")
+        .bind(ticket.id)
+        .fetch_one(&s.db)
+        .await?;
+
     Ok((StatusCode::CREATED, Json(json!(ticket))))
 }
 
@@ -346,7 +368,7 @@ pub async fn update_ticket(
 
     let new_subject = body.subject.unwrap_or(ticket.subject);
     let new_description = body.description.unwrap_or(ticket.description);
-    let new_status = body.status.unwrap_or(ticket.status);
+    let new_status = body.status.unwrap_or_else(|| ticket.status.clone());
     let new_priority = body.priority.unwrap_or(ticket.priority);
     // NAME THE VOCABULARY THE TABLE ACTUALLY HAS. Measured 2026-11-25: a status of "in_progress" — the very
     // word `/tickets/stats` reported back — answered 500 from `tickets_status_check`, which is an error an
@@ -377,9 +399,22 @@ pub async fn update_ticket(
     // `solved_at` is the ticket's own record of when it was closed, and the resolution clock reads it.
     // It is cleared when a ticket goes back into the queue, so a reopened ticket cannot carry a solve
     // time from the last time it was closed and report a negative resolution.
+    // CLOSING A PARENT ASKS ABOUT ITS OPEN CHILDREN (audit gap 2.12): both changes land together or
+    // neither does.
+    let mut tx = s.db.begin().await?;
+    if !super::teamwork::is_done(&ticket.status) || body.children.is_some() {
+        super::teamwork::settle_children(
+            &mut tx,
+            tid,
+            ticket_id,
+            &new_status,
+            body.children.as_deref(),
+        )
+        .await?;
+    }
     let updated = sqlx::query_as::<_, Ticket>(
         r#"UPDATE tickets
-           SET subject = $1, description = $2, status = $3, priority = $4,
+           SET category = COALESCE($8, category), language = COALESCE($9, language), subject = $1, description = $2, status = $3, priority = $4,
                assigned_to = $5, updated_at = NOW(),
                solved_at = CASE
                    WHEN $3 IN ('solved', 'closed') THEN COALESCE(solved_at, NOW())
@@ -395,8 +430,11 @@ pub async fn update_ticket(
     .bind(&new_assigned_to)
     .bind(ticket_id)
     .bind(tid)
-    .fetch_one(&s.db)
+    .bind(body.category.as_deref().map(|v| v.trim().to_lowercase()))
+    .bind(body.language.as_deref().map(|v| v.trim().to_lowercase()))
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     // A SOLVED TICKET IS A CANDIDATE ARTICLE (David, 2026-11-14). Queued here; drafted by the background pass;
     // published only by a person — this line does no drafting work in the request path.
@@ -440,6 +478,9 @@ pub async fn merge_ticket(
 pub struct SplitBody {
     pub message_id: uuid::Uuid,
     pub subject: Option<String>,
+    /// Keep the new ticket under this one as its child (audit gap 2.12).
+    #[serde(default)]
+    pub as_child: bool,
 }
 
 pub async fn split_ticket(
@@ -452,6 +493,25 @@ pub async fn split_ticket(
     let outcome =
         crate::helpdesk::merge::split_message(&s.db, tid, ticket_id, body.message_id, body.subject)
             .await?;
+    if body.as_child {
+        let mut tx = s.db.begin().await?;
+        // A child cannot have children, so a ticket split off a child joins the same parent.
+        let parent: Option<Uuid> =
+            sqlx::query_scalar("SELECT parent_id FROM tickets WHERE id = $1 AND tenant_id = $2")
+                .bind(ticket_id)
+                .bind(tid)
+                .fetch_optional(&mut *tx)
+                .await?
+                .flatten();
+        super::teamwork::link(
+            &mut tx,
+            tid,
+            outcome.ticket_id,
+            Some(parent.unwrap_or(ticket_id)),
+        )
+        .await?;
+        tx.commit().await?;
+    }
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -545,6 +605,17 @@ pub async fn add_message(
             )))
         }
     };
+
+    // COLLISION (audit gap 2.11): a teammate is mid-reply. Asked only when the console asks for it.
+    if body.check_collision && kind == "reply" {
+        if let Ok(me) = Uuid::parse_str(&c.sub) {
+            if let Some(warning) =
+                crate::presence::replying_now(&s.db, tid, "ticket", ticket_id, me).await?
+            {
+                return Err(AppError::Conflict(warning));
+            }
+        }
+    }
 
     let msg = sqlx::query_as::<_, TicketMessage>(
         r#"INSERT INTO ticket_messages (ticket_id, sender_type, message, kind)

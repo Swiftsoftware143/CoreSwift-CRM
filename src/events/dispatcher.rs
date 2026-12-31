@@ -338,7 +338,7 @@ async fn execute_action(
 /// This is the honest boundary of "replied": a reply typed into some surface that writes neither of
 /// these is invisible here, so the condition would fire. That is why the console labels the checkbox
 /// "they have not replied" and the guide says what counts (see www-app/coreswift/guide.html).
-async fn contact_replied_since(
+pub(crate) async fn contact_replied_since(
     db: &PgPool,
     tenant_id: Uuid,
     contact_id: Uuid,

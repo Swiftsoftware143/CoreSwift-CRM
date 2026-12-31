@@ -278,6 +278,8 @@ pub fn over_cap(caps: &Caps, channel: &str, u: &Usage) -> Option<String> {
     None
 }
 
+const PREFERENCE_REFUSAL: &str = "they turned this off in their message preferences";
+
 /// THE ONE COUNT. Takes a per-contact advisory lock in a transaction, reads the contact's counted
 /// messages in the last 24 hours and 7 days (all channels, plus texts only), and either records the
 /// message or answers Held with the reason. Nothing else in the codebase writes
@@ -290,6 +292,19 @@ pub async fn admit(db: &PgPool, req: &AdmitRequest) -> Result<Admit, sqlx::Error
         crate::bids::service::messaging_block(db, req.tenant_id, req.contact_id).await
     {
         return Ok(Admit::Held { reason: why });
+    }
+    // THEIR OWN CHOICE (audit gap 12.8): the preferences page switched marketing off on this channel.
+    if crate::milestones::service::marketing_refused(
+        db,
+        req.tenant_id,
+        req.contact_id,
+        &req.channel,
+    )
+    .await?
+    {
+        return Ok(Admit::Held {
+            reason: PREFERENCE_REFUSAL.to_string(),
+        });
     }
     let mut tx = db.begin().await?;
     // ONE LOCK PER CONTACT. A second automation firing at the same instant waits on this line and
@@ -543,6 +558,14 @@ pub async fn consent_block(
     // against when it is released, so a held bid contact message is dropped, never sent.
     if let Some(why) = crate::bids::service::messaging_block(db, tenant_id, contact_id).await {
         return Some(why);
+    }
+    // ...and what they switched off on the preferences page. Every message that reaches this check
+    // is one that counts toward the cap, i.e. marketing. Unreadable = refused, never sent blind.
+    if crate::milestones::service::marketing_refused(db, tenant_id, contact_id, channel)
+        .await
+        .unwrap_or(true)
+    {
+        return Some(PREFERENCE_REFUSAL.to_string());
     }
     if channel == "sms" {
         if phone.is_none() {

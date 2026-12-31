@@ -32,6 +32,9 @@ pub struct UpdateProvisioningSettings {
     pub enabled: Option<bool>,
     #[serde(default)]
     pub entry_plan_slug: Option<String>,
+    /// Welcome emails to owners of accounts Agent Hub creates (audit gap 7.20). Ships OFF.
+    #[serde(default)]
+    pub hub_welcome_email_enabled: Option<bool>,
 }
 
 pub async fn get_config(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
@@ -65,6 +68,10 @@ pub async fn update_config(
 
     save_provisioning_settings(&state.db, req.enabled, req.entry_plan_slug.as_deref()).await?;
 
+    if let Some(on) = req.hub_welcome_email_enabled {
+        crate::hub_provision::set_welcome(&state.db, on).await?;
+    }
+
     // Answer from the STORE, never from the request: what the panel shows next is what the door
     // will actually read.
     let settings = read_provisioning_settings(&state.db).await?;
@@ -80,6 +87,7 @@ async fn payload(state: &AppState, settings: &ProvisioningSettings) -> Result<Va
     Ok(json!({
         "enabled": settings.enabled,
         "entry_plan_slug": settings.entry_plan_slug,
+        "hub_welcome_email_enabled": crate::hub_provision::welcome_on(&state.db).await?,
         "entry_plan_resolves": entry_plan_resolves,
         "free_plans": plans
             .iter()

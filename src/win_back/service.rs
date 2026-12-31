@@ -117,6 +117,7 @@ fn money(cents: i64, currency: &str) -> String {
 
 /// Every signal that counts as activity: a reply, a link click, a booking, a call or a purchase.
 /// An email OPEN is deliberately absent (it is `email_events` / `outbound_messages.opened_at`).
+/// Also read by the milestone scans (src/milestones/scan.rs), so "active" means one thing everywhere.
 macro_rules! winback_signal {
     () => {
         r#"GREATEST(
@@ -138,6 +139,7 @@ macro_rules! winback_signal {
         )"#
     };
 }
+pub(crate) use winback_signal;
 
 /// The shared eligibility WHERE clause. Bind order: $1 tenant, $2 audience, $3 days,
 /// $4 reentry days, $5 rule id (nullable — NULL means "preview before saving").

@@ -276,16 +276,18 @@ function ticketStatusLabel(v) { return TICKET_STATUS_LABELS[v] || v; }
 // Move this ticket through its own lifecycle from the console. The SERVER validates the word (a
 // wrong one answers 400 and names the six), so a stale page can never write a status the table does
 // not allow. Solved and closed are the two states that also queue the ticket for the knowledge base.
-async function setTicketStatus(id) {
+async function setTicketStatus(id, status, children) {
   const sel = document.getElementById('tkStatusSel');
-  if (!sel) return;
-  const next = sel.value;
+  if (!sel && !status) return;
+  const next = status || sel.value;
   try {
-    await API.call('PATCH', '/tickets/' + id, { status: next });
+    await API.call('PATCH', '/tickets/' + id, children ? { status: next, children: children } : { status: next });
     closeModal();
     toast('Ticket moved to ' + ticketStatusLabel(next), 'success');
     switchTab('tickets');
   } catch (e) {
+    // Open child tickets: the server asks what to do with them (audit gap 2.12).
+    if (!children && tkChildrenAsk(e, function (c) { setTicketStatus(id, next, c); })) return;
     toast('Could not change the status: ' + ((e && e.message) || 'unknown error'), 'error');
   }
 }
@@ -300,7 +302,7 @@ async function openTicket(id) {
       ticketAttachments = (att && att.attachments) || [];
     } catch (e) { ticketAttachments = []; }
     const assignee = data && data.assigned_member;
-    let html = '<div class="card"><div class="card-body">' +
+    let html = '<div id="tkPresence"></div><div class="card"><div class="card-body">' +
       '<p style="margin-bottom:8px"><strong>' +
         (t.number ? '<code style="margin-right:8px">#' + escapeHtml(String(t.number)) + '</code>' : '') +
         escapeHtml(t.subject || 'Ticket') + '</strong></p>' +
@@ -325,8 +327,8 @@ async function openTicket(id) {
           TICKET_STATUSES.map(v => '<option value="' + v + '"' + ((t.status || 'open') === v ? ' selected' : '') + '>' + ticketStatusLabel(v) + '</option>').join('') +
         '</select>' +
         '<button class="btn btn-primary btn-sm" onclick="setTicketStatus(\'' + id + '\')">Save status</button>' +
-      '</div>' +
-      '</div></div>';
+      '</div><div id="tkScenarios"></div>' +
+      '</div></div><div id="tkTeam" style="margin-top:12px"></div>';
     html += '<div id="tkHistory" style="margin-top:12px"></div>';
     html += '<div class="card" style="margin-top:12px"><div class="card-header">Thread</div><div class="card-body">';
     if (!msgs.length) {
@@ -384,6 +386,7 @@ async function openTicket(id) {
       '<button class="btn btn-ghost" onclick="mergeTicket(\'' + id + '\')">Merge into…</button>' +
       '<button class="btn btn-secondary" onclick="replyTicket(\'' + id + '\', true)">Add internal note</button>' +
       '<button class="btn btn-primary" onclick="replyTicket(\'' + id + '\')">Send reply</button>', true);
+    ticketTeamMount(id, data);
   } catch (e) {
     toast('Could not open the ticket: ' + e.message, 'error');
   }
@@ -486,17 +489,23 @@ async function mergeTicketInto(id) {
   } catch (e) { toast(e.message, 'error'); }
 }
 
-async function splitTicket(id, messageId) {
-  if (!confirmThen('Move this message into its own new ticket? It leaves this conversation and becomes a ticket of its own.')) return;
+function splitTicket(id, messageId) {
+  showModal('Move this message into its own ticket',
+    '<p class="config-desc">It leaves this conversation and becomes a ticket of its own.</p>' +
+    '<label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="tkSplitChild" style="width:auto"> Keep it under this ticket as a child</label>',
+    '<button class="btn btn-ghost" onclick="openTicket(\'' + id + '\')">Cancel</button>' +
+    '<button class="btn btn-primary" onclick="splitTicketGo(\'' + id + '\',\'' + messageId + '\')">Split out</button>');
+}
+async function splitTicketGo(id, messageId) {
   try {
-    const res = await API.post('/tickets/' + id + '/split', { message_id: messageId });
+    const res = await API.post('/tickets/' + id + '/split', { message_id: messageId, as_child: document.getElementById('tkSplitChild').checked });
     toast('Split into #' + res.number, 'success');
     closeModal();
     openTicket(id);
   } catch (e) { toast(e.message, 'error'); }
 }
 
-async function replyTicket(id, isNote) {
+async function replyTicket(id, isNote, anyway) {
   const el = document.getElementById('tkReplyBox');
   const message = el ? el.value.trim() : '';
   if (!message) { toast(isNote ? 'Write the note first' : 'Write a reply first', 'error'); return; }
@@ -506,10 +515,13 @@ async function replyTicket(id, isNote) {
     // wrong in this console and wrong in the customer portal, where 'contact' renders as "you".
     // The server decides what is emailed, from `kind`: a note is never sent anywhere.
     await API.post('/tickets/' + id + '/messages',
-      { message: message, sender_type: 'agent', kind: isNote ? 'note' : 'reply' });
+      { message: message, sender_type: 'agent', kind: isNote ? 'note' : 'reply', check_collision: !isNote && !anyway });
     toast(isNote ? 'Note saved — only your team can see it' : 'Reply sent', 'success');
     openTicket(id);
-  } catch (e) { toast((isNote ? 'Note failed: ' : 'Reply failed: ') + e.message, 'error'); }
+  } catch (e) {
+    const go = csSendAnyway(e);   // somebody else is mid-reply: ask first (audit gap 2.11)
+    if (go !== null) { if (go) replyTicket(id, isNote, true); return; }
+    toast((isNote ? 'Note failed: ' : 'Reply failed: ') + e.message, 'error'); }
 }
 
 // ===== NOTIFICATIONS =====

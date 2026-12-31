@@ -382,6 +382,11 @@ async fn resolve(s: &AppState, t: Uuid, a: &Audience) -> Result<Resolved, AppErr
             suppressed.push((email, why));
             continue;
         }
+        // Their own choice on the preferences page (audit gap 12.8).
+        if crate::milestones::service::email_marketing_refused_for(&s.db, t, &email).await? {
+            suppressed.push((email, "turned off in their message preferences".to_string()));
+            continue;
+        }
         // THE CLASS MATTERS: a broadcast is a campaign, and only the stoppable classes are refused. A
         // transaction receipt is not blocked by a marketing opt-out, and this must not pretend otherwise.
         match crate::mail_compliance::suppression(&s.db, t, &email, "campaign").await {

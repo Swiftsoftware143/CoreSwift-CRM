@@ -33,6 +33,8 @@ const RULE_TRIGGERS = [
   ['TextReplied', 'Text replied'],
   ['AppointmentBooked', 'Appointment booked'],
   ['PurchaseMade', 'Purchase made'],
+  // audit gap 12.8: which milestone comes with the type; the Milestones screen edits the details.
+  ['Milestone', 'A milestone is reached'],
   // kanban t_7b2f3629: the "Mark job done" button on a deal or a booking starts it.
   ['JobDone', 'Job marked done'],
   // kanban t_1064fdee (Card 19): the booking calendar's own events. Each can be limited to ONE

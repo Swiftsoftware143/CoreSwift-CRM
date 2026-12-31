@@ -342,6 +342,7 @@ pub async fn on_reply_event(
     from_addr: &str,
 ) {
     let stopped = stop_sales_for_contact(db, tenant_id, contact_id, "they replied", "reply").await;
+    crate::milestones::service::on_reply(db, tenant_id, contact_id).await;
     if stopped > 0 {
         let seq: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(seq), 0) FROM automation_stops WHERE tenant_id = $1 AND contact_id = $2",
@@ -480,6 +481,7 @@ pub async fn on_booking_cancelled(db: &PgPool, tenant_id: Uuid, contact_id: Uuid
 pub async fn on_purchase(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, detail: &str) {
     let _ = stop_sales_for_contact(db, tenant_id, contact_id, "they bought", "purchase").await;
     let _ = detail;
+    crate::milestones::service::on_purchase(db, tenant_id, contact_id).await;
     crate::events::dispatcher::dispatch_rule_event(
         db,
         tenant_id,

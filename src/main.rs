@@ -130,6 +130,10 @@ pub mod invoices;
 pub mod money_left;
 // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): four-step setup that creates a NORMAL
 // automation in draft, the preview count, the quiet definition and the report.
+#[cfg(test)]
+mod gap_tests;
+pub mod hub_provision;
+pub mod milestones;
 pub mod native_apps;
 /// Public newsletter subscribe door (kanban t_b6748c6a) — the per-list anonymous page and JSON
 /// arms Letterman's contact-sync posts a city subscriber to.
@@ -148,6 +152,7 @@ pub mod plans;
 pub mod playbook_library;
 pub mod playbooks;
 pub mod portfolio;
+pub mod presence;
 pub mod private_email;
 pub mod products;
 pub mod profile;
@@ -897,7 +902,11 @@ async fn main() -> anyhow::Result<()> {
             "helpdesk SLA tick started"
         );
         loop {
+            // Routing first, so a ticket that just arrived has an owner before its clock is read.
+            crate::helpdesk::routing::run_pending(&db_for_sla).await;
             crate::helpdesk::sla::run_once(&db_for_sla).await;
+            crate::helpdesk::routing::alert_due(&db_for_sla).await;
+            crate::presence::sweep(&db_for_sla).await;
             // the same tick harvests what was solved: an answer that helped one customer becomes a draft the
             // next customer may find
             crate::helpdesk::learn::run_once(&db_for_sla).await;
@@ -906,6 +915,16 @@ async fn main() -> anyhow::Result<()> {
             // a refused send must reach a person, not sit in a failed row (see src/alerts/send_failures.rs)
             crate::alerts::send_failures::run_once(&db_for_sla).await;
             tokio::time::sleep(crate::helpdesk::sla::tick_interval()).await;
+        }
+    });
+
+    // MILESTONES (audit gap 12.8): once a minute, what became true since the last look. It only queues
+    // steps for playbooks an account turned on; nothing here sends.
+    let db_for_milestones = state.db.clone();
+    crate::tenant_context::spawn_service(async move {
+        loop {
+            crate::milestones::scan::run(&db_for_milestones).await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
 
@@ -1951,6 +1970,11 @@ pub fn build_router(state: AppState) -> Router {
         // preview count and the report. The same handlers the `/api/v1/win-back` door serves with
         // an issued key; nothing sends until the operator turns the draft automation on.
         .nest("/api/win-back", win_back::router(state.clone()))
+        // WHO ELSE IS ON THIS CONVERSATION (audit gap 2.11).
+        .nest("/api/presence", presence::router(state.clone()))
+        // MILESTONE PLAYBOOKS (audit gap 12.8), and the three pages a customer opens from an email.
+        .nest("/api/milestones", milestones::router(state.clone()))
+        .nest("/api/public/milestones", milestones::public_router())
         // MESSAGE CAP (kanban t_3381e438): the cap settings, the waiting list, one contact's usage
         // and the report door MissedCall Respondr posts its marketing texts to. Nothing sends here.
         .nest("/api/message-cap", message_cap::router(state.clone()))

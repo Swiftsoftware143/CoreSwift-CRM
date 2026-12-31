@@ -614,6 +614,7 @@ pub async fn fit_contact(
     .execute(&state.db)
     .await?;
 
+    crate::milestones::service::on_score(&state.db, tenant, contact_id, previous, new_score).await;
     // The engine's own consequences still apply: a hot-lead task, thresholds, and the lists.
     if let Err(e) = crate::tasks::writer::generate_hot_lead_task(
         &state.db, tenant, contact_id, previous, new_score,

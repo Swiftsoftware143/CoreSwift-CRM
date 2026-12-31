@@ -856,6 +856,13 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // opens the report link their agency shared. Neither carries a session; the form resolves its
     // workspace FROM THE FORM ROW (never from the caller) and the report resolves it from an
     // unguessable token. Both are POST/GET only and neither can name another tenant.
+    // MILESTONE PAGES (audit gap 12.8): choose what you get, rate our help, keep me on the list, and
+    // the hop to the review page. The signed link names one person (or one ticket) in one account,
+    // the page runs in that account's scope, and opening it changes nothing.
+    "/api/public/milestones/preferences/:token",
+    "/api/public/milestones/rate/:token",
+    "/api/public/milestones/keep/:token",
+    "/api/public/milestones/go/:token",
     "/api/public/growth/prequal/:slug",
     "/api/public/growth/report/:token",
     // THE LEGAL LIBRARY's public read (fleet standard, 2026-12-15): resolves the PUBLISHED legal
@@ -1004,6 +1011,10 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // WHICH WORKSPACE IS THIS KEY? (kanban t_7006ae48.) A spoke's BYOK translation: the workspace
     // its own key belongs to, answered from the key. GET, key-scoped, writes nothing.
     "/api/external/whoami",
+    // A FREE ACCOUNT FOR AN AGENT HUB CLIENT (audit gap 7.20). The key must belong to a platform
+    // administrator and may not be read_only; both are checked in `hub_provision::operator`.
+    "/api/external/provision-account",
+    "/api/external/provision-account/welcome",
     // WHICH CALENDARS THIS WORKSPACE BOOKS INTO (kanban t_70fd9e01). A GET, tenant-scoped by the key,
     // that answers id/name/slug/duration/timezone/booking_url for a picker. Read-only: it writes
     // nothing, so a `read_only` key may read it like every other catalogue on this surface.
@@ -1289,6 +1300,16 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // NORMAL automation in draft, the preview count and the report, over an issued key or a
     // session. A read_only key reads the options, preview, list and report; every write on the
     // same prefix is refused it by the one role gate.
+    // MILESTONE PLAYBOOKS (audit gap 12.8): the console's own handlers, over a key.
+    "/api/v1/milestones",
+    "/api/v1/milestones/settings",
+    "/api/v1/milestones/signals",
+    "/api/v1/milestones/closing-soon",
+    "/api/v1/milestones/runs/:id/stop",
+    "/api/v1/milestones/:code/install",
+    "/api/v1/milestones/:code",
+    "/api/v1/milestones/:code/turn-on",
+    "/api/v1/milestones/:code/turn-off",
     "/api/v1/win-back/options",
     "/api/v1/win-back/preview",
     "/api/v1/win-back/rules",
@@ -1479,6 +1500,8 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/invoices/coupons"),
     ("GET", "/api/v1/invoices/coupons/:id"),
     // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the reads a read_only key may make.
+    ("GET", "/api/v1/milestones"),
+    ("GET", "/api/v1/milestones/closing-soon"),
     ("GET", "/api/v1/win-back/options"),
     ("GET", "/api/v1/win-back/preview"),
     ("GET", "/api/v1/win-back/rules"),
@@ -2173,6 +2196,28 @@ mod tests {
         },
         // WIN-BACK BUILDER AND REPORT (kanban t_8b82d1c2, Card 9): the console mount (session) and
         // the issued-key `/api/v1` nest — ONE handler set, two rows.
+        // AUDIT GAPS 2.11 AND 12.8: presence, and milestones on both credential surfaces plus the
+        // customer's own pages.
+        Nest {
+            prefix: "/api/presence",
+            src: include_str!("../presence/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/milestones",
+            src: include_str!("../milestones/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/v1/milestones",
+            src: include_str!("../milestones/mod.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/public/milestones",
+            src: include_str!("../milestones/mod.rs"),
+            func: "public_router",
+        },
         Nest {
             prefix: "/api/win-back",
             src: include_str!("../win_back/mod.rs"),
@@ -3811,19 +3856,22 @@ mod tests {
     ///
     /// +2 mounts (2026-12-31, kanban t_919dfdf5 — MILESTONE PLAYBOOKS v1): the per-account sending
     /// switch `GET|PUT /api/playbook-library/sending` (session or issued key; the router is mounted
-    /// on the console and on `/api/v1`, so one `.route` call adds two mounts). Both on `/api`, so
-    /// the root-level count stays 39. Re-measured from the router: 1292 mounted / 1253 on `/api`.
+    /// on the console and on `/api/v1`, so one `.route` call adds two mounts).
+    ///
+    /// AUDIT GAPS 2.11, 2.12, 7.20 AND 12.8 (2026-12-31) add 36, all on `/api`: presence (2), ticket
+    /// teamwork (10), milestones on both credential surfaces (9 + 9), the customer's four pages, and
+    /// the two provisioning doors. MERGED both lanes; the count below is what the router reports now.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1292,
+            1328,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1253,
+            api, 1289,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

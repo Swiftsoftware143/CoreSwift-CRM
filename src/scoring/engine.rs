@@ -204,6 +204,15 @@ pub async fn calculate_score_event(
     .execute(db)
     .await;
 
+    crate::milestones::service::on_score(
+        db,
+        tenant_id,
+        contact_id,
+        before.total_score,
+        after.total_score,
+    )
+    .await;
+
     // A HOT LEAD BECOMES A JOB (kanban t_97689541): one follow-up task when THIS event carried the
     // contact across the workspace's hot-lead bar. Logged, never fails the score write.
     if let Err(e) = crate::tasks::writer::generate_hot_lead_task(

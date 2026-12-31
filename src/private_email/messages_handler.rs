@@ -90,6 +90,9 @@ where
 
 #[derive(Debug, Deserialize)]
 pub struct ReplyRequest {
+    /// Set by the console: warn (409) instead of sending while a teammate is typing (gap 2.11).
+    #[serde(default)]
+    pub check_collision: bool,
     pub from_address: String,
     pub body: String,
     #[serde(default)]
@@ -782,6 +785,17 @@ pub async fn reply_to_message(
     .await
     .map_err(AppError::Database)?
     .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
+
+    if req.check_collision {
+        if let Ok(me) = Uuid::parse_str(&claims.sub) {
+            if let Some(warning) =
+                crate::presence::replying_now(&state.db, tenant_id, "message", message_id, me)
+                    .await?
+            {
+                return Err(AppError::Conflict(warning));
+            }
+        }
+    }
 
     let from_original: String = original
         .try_get::<String, _>("from_address")

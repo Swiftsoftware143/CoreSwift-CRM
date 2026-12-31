@@ -233,6 +233,8 @@ pub async fn create_rule_inner(
         "BookingCanceled",
         "BookingNoShow",
         "BookingCompleted",
+        // audit gap 12.8: which event is in trigger_config.milestone (see src/milestones)
+        "Milestone",
     ];
     let preset_trigger = preset
         .starts_when
@@ -275,6 +277,7 @@ pub async fn create_rule_inner(
         // action_config.calendar_id (chosen by NAME in the dropdown; the ID is what is saved).
         "SendCalendarLink",
         "send_calendar_link",
+        "MilestoneStep",
     ];
     let action_type = r
         .action_type
@@ -283,6 +286,18 @@ pub async fn create_rule_inner(
         .unwrap_or_else(|| "send_email".to_string());
     if !valid_a.contains(&action_type.as_str()) {
         return Err(AppError::Validation("Invalid action_type".into()));
+    }
+    // A MILESTONE TYPE FROM THE DROPDOWN is the matching playbook, one per account: install it, apply
+    // the caller's wording, and answer with the rule. The same row the Milestones screen shows.
+    if trigger_type == crate::milestones::service::TRIGGER {
+        let code = preset.starts_when["trigger_config"]["milestone"].as_str();
+        return create_milestone_rule(s, t, automation_type, code, &r).await;
+    }
+    if action_type == crate::milestones::service::ACTION {
+        return Err(AppError::Validation("Invalid action_type".into()));
+    }
+    if r.is_active != Some(false) {
+        crate::milestones::handlers::conflict_for_type(&s.db, t, automation_type).await?;
     }
     let name = crate::security::free_text::single_line(&r.name, "Rule name", 200)?;
     let description = crate::security::free_text::nul_free(r.description);
@@ -464,6 +479,71 @@ pub async fn create_rule_inner(
     Ok(body)
 }
 
+async fn create_milestone_rule(
+    s: &AppState,
+    t: Uuid,
+    automation_type: &str,
+    preset_code: Option<&str>,
+    r: &CreateRuleRequest,
+) -> Result<serde_json::Value, AppError> {
+    use crate::milestones::{handlers as ms, service as mss};
+    let pb = r
+        .trigger_config
+        .as_ref()
+        .and_then(|c| c["milestone"].as_str())
+        .or(preset_code)
+        .and_then(mss::playbook)
+        .or_else(|| mss::playbook_for_type(automation_type))
+        .ok_or_else(|| AppError::Validation("Choose a milestone".into()))?;
+    let turn_on = r.is_active != Some(false);
+    if turn_on {
+        if let Some(n) = ms::conflict_for(&s.db, t, pb).await? {
+            return Err(AppError::Conflict(format!(
+                "\"{n}\" is already on and does the same job. Turn it off first."
+            )));
+        }
+    }
+    let (rule, new) = ms::install_one(&s.db, t, pb).await?;
+    if !new {
+        return Err(AppError::Conflict(format!(
+            "\"{}\" is already on your Milestones screen. Edit it there.",
+            rule.name
+        )));
+    }
+    let name = crate::security::free_text::single_line(&r.name, "Rule name", 200)?;
+    let steps = mss::merge_steps(
+        pb,
+        &crate::security::free_text::strip_nul_json(&r.steps.clone().unwrap_or_default()),
+    );
+    let mut snap = rule.preset_snapshot.clone().unwrap_or_else(|| json!({}));
+    snap["steps"] = json!(steps);
+    let hours = r
+        .sending_hours
+        .clone()
+        .unwrap_or_else(|| snap["sending_hours"].clone());
+    snap["sending_hours"] = hours.clone();
+    let counts = r.counts_toward_cap.unwrap_or(rule.counts_toward_cap);
+    snap["counts_toward_cap"] = json!(counts);
+    let rule = sqlx::query_as::<_, AutomationRule>(concat!(
+        "UPDATE automation_rules SET name = $3, preset_snapshot = $4, is_active = $5, sending_hours = $6, counts_toward_cap = $7, updated_at = now() \
+          WHERE id = $1 AND tenant_id = $2 RETURNING ",
+        rule_columns!()
+    ))
+    .bind(rule.id)
+    .bind(t)
+    .bind(&name)
+    .bind(snap)
+    .bind(turn_on)
+    .bind(hours)
+    .bind(counts)
+    .fetch_one(&s.db)
+    .await?;
+    let mut body = rule_with_cancelled(&rule, 0)?;
+    body["warnings"] = json!(pb.check.iter().collect::<Vec<_>>());
+    body["automation_group"] = json!(pb.group);
+    Ok(body)
+}
+
 /// A type that does NOT count toward the message cap must not carry a sales offer. Returns the
 /// warning sentences the console shows before saving.
 fn sales_offer_warning(
@@ -554,6 +634,65 @@ pub async fn update_rule(
     // Turning a renewal reminder OFF warns first (some locations require it): the caller must
     // repeat the request with confirm_renewal_off = true.
     let mut automation_type_for_update = r.automation_type.clone();
+    // A MILESTONE RULE keeps what makes it one (its event, its action, its type); its wording and
+    // numbers are edited on the Milestones screen. Turning either kind on checks for its twin.
+    let current: Option<(String, serde_json::Value, Option<String>)> = sqlx::query_as(
+        "SELECT trigger_type::text, trigger_config, automation_type FROM automation_rules WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t)
+    .fetch_optional(&s.db)
+    .await?;
+    if let Some((trigger, config, kind)) = &current {
+        let milestone = trigger == crate::milestones::service::TRIGGER;
+        let changes = |v: &Option<String>, now: &str| v.as_deref().is_some_and(|v| v != now);
+        if milestone
+            && (changes(&r.trigger_type, trigger)
+                || changes(&r.action_type, crate::milestones::service::ACTION)
+                || changes(&r.automation_type, kind.as_deref().unwrap_or(""))
+                || r.trigger_config.as_ref().is_some_and(|c| c != config)
+                || r.counts_toward_cap.is_some()
+                || r.stop_rules.is_some())
+        {
+            return Err(AppError::Validation(
+                "Edit this one on the Milestones screen.".into(),
+            ));
+        }
+        if !milestone
+            && (r.trigger_type.as_deref() == Some(crate::milestones::service::TRIGGER)
+                || r.action_type.as_deref() == Some(crate::milestones::service::ACTION))
+        {
+            return Err(AppError::Validation(
+                "Add a milestone from the Milestones screen.".into(),
+            ));
+        }
+        if r.is_active == Some(true) {
+            match config["milestone"]
+                .as_str()
+                .and_then(crate::milestones::service::playbook)
+            {
+                Some(pb) if milestone => {
+                    if let Some(n) = crate::milestones::handlers::conflict_for(&s.db, t, pb).await?
+                    {
+                        return Err(AppError::Conflict(format!(
+                            "\"{n}\" is already on and does the same job. Turn it off first."
+                        )));
+                    }
+                }
+                _ => {
+                    crate::milestones::handlers::conflict_for_type(
+                        &s.db,
+                        t,
+                        r.automation_type
+                            .as_deref()
+                            .or(kind.as_deref())
+                            .unwrap_or(""),
+                    )
+                    .await?
+                }
+            }
+        }
+    }
     if r.is_active == Some(false) && r.confirm_renewal_off != Some(true) {
         let existing: Option<(Option<String>, Option<bool>)> = sqlx::query_as(
             "SELECT automation_type, is_active FROM automation_rules WHERE id = $1 AND tenant_id = $2",

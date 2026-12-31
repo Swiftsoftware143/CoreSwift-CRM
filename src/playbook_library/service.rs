@@ -1866,6 +1866,8 @@ pub async fn turn_on(db: &PgPool, tenant: Uuid, code: &str) -> Result<Value, App
         )));
     };
     turn_on_blockers(db, tenant, &row, &install, &f).await?;
+    // A milestone playbook already doing this job (audit gap 12.8): one or the other, never both.
+    crate::milestones::handlers::conflict_for_library(db, tenant, code).await?;
     if row.is_milestone() {
         return turn_on_milestone(db, tenant, &row, &install, &f).await;
     }

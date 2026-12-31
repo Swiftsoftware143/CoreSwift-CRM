@@ -52,6 +52,11 @@ pub struct CreateTicketRequest {
     /// carrying "status": "new" was silently dropped by serde and every ticket began life as "open".
     #[serde(default)]
     pub status: Option<String>,
+    /// What the routing rules read (audit gap 2.12).
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +71,15 @@ pub struct UpdateTicketRequest {
     /// column is set to NULL regardless of `assigned_to`.
     #[serde(default)]
     pub clear_assignee: bool,
+    /// The answer to "this ticket has open children": `close` or `leave`. Only read when this update
+    /// solves or closes a parent that still has some (audit gap 2.12).
+    #[serde(default)]
+    pub children: Option<String>,
+    /// What the routing rules read. Changing either never moves a ticket somebody already owns.
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -95,6 +109,10 @@ pub struct AddMessageRequest {
     /// `reply` (default) or `note`. A note is for the team only and is never emailed — see the
     /// handler, where the outbound mail is gated on this field rather than on the author.
     pub kind: Option<String>,
+    /// The console sets this. If a teammate is typing a reply on the same conversation, the reply is
+    /// refused (409) with their name and nothing is sent; asking again without it sends (gap 2.11).
+    #[serde(default)]
+    pub check_collision: bool,
 }
 
 #[derive(Debug, Deserialize)]

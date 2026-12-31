@@ -127,6 +127,10 @@ async function provisioningLoad() {
           ? '<select id="provPlan" style="min-width:280px;padding:8px 10px">' + opts + '</select>'
           : '<span class="muted">This app has no free plan, so no tag can mint an account here until one exists.</span>') +
       '</label>' +
+      '<label class="toggle" style="display:flex;gap:8px;align-items:center;margin:0 0 6px">' +
+        '<input type="checkbox" id="provHubWelcome"' + (d && d.hub_welcome_email_enabled ? ' checked' : '') + '>' +
+        '<span>Email a welcome link to owners of accounts Agent Hub creates</span></label>' +
+      '<p class="muted" style="margin:0 0 16px;font-size:13px">Off, Agent Hub can still create the account and its calendar. The owner just is not emailed.</p>' +
       '<button class="btn btn-primary" onclick="provisioningSave()">Save</button>' +
       '<p id="provNote" style="display:none;margin:12px 0 0;font-size:13px"></p>' +
       '<p class="muted" style="margin:16px 0 0;font-size:12px">Handoffs arrive from ' +
@@ -149,6 +153,8 @@ async function provisioningSave() {
   const note = document.getElementById('provNote');
   const body = { enabled: !!(en && en.checked) };
   if (pl && pl.value) body.entry_plan_slug = pl.value;
+  const hw = document.getElementById('provHubWelcome');
+  if (hw) body.hub_welcome_email_enabled = hw.checked;
   try {
     const r = await API.put('/admin/provisioning-config', body);
     if (note) {

@@ -60,6 +60,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         // QUOTES (kanban t_6adfc57b, Card 4): the quote book over an issued workspace key or a
         // session. Read-only keys may read; every write is refused them by the one role gate.
         .nest("/quotes", crate::quotes::routes())
+        // MILESTONE PLAYBOOKS (audit gap 12.8): the same handlers the console screen calls, plus the
+        // door other apps post orders, usage, sign-ins and contract dates to.
+        .nest("/milestones", crate::milestones::routes())
         // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the gallery, groups, prices, variants,
         // images, payment links per price, item report and group revenue — the same handlers the
         // console calls. Read-only keys read; every write is refused them by the one role gate.

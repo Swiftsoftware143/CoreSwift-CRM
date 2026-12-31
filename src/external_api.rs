@@ -1954,6 +1954,12 @@ pub fn router() -> axum::Router<AppState> {
         // different company in each app), so it asks this instead of the shared-key lookup. Reads
         // the workspace from the key; metered once like every keyed call.
         .route("/whoami", get(external_whoami))
+        // A FREE ACCOUNT FOR AN AGENT HUB CLIENT (audit gap 7.20): platform-administrator keys only.
+        .route("/provision-account", post(crate::hub_provision::provision))
+        .route(
+            "/provision-account/welcome",
+            post(crate::hub_provision::welcome),
+        )
         // THE CALENDAR CATALOGUE (kanban t_70fd9e01): which calendars this workspace books into,
         // with each one's booking URL, so another app can offer a picker instead of guessing a slug.
         .route("/calendars", get(external_list_calendars))
