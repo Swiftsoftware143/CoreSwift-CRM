@@ -142,9 +142,46 @@ pub async fn thread_reply(
     token: &str,
     from_address: &str,
     body: &str,
+    message_id: &str,
+    auto_generated: bool,
 ) -> Result<Option<i32>, sqlx::Error> {
-    let trimmed = body.trim();
-    if trimmed.is_empty() {
+    // AN OUT-OF-OFFICE IS NOT AN ANSWER (David 2026-12-31): the mail provider marks an auto-reply,
+    // and writing "I am away until Monday" onto the ticket AND emailing it to the customer would
+    // tell a customer they had been answered when nobody had read their message. Dropped, not
+    // threaded, and nothing goes to the customer.
+    if auto_generated {
+        tracing::info!(
+            ticket = %target.ticket_id,
+            "reply-by-email: an automatic reply was ignored (it is not a person answering)"
+        );
+        return Ok(None);
+    }
+
+    // ONLY A REAL TEAM MEMBER POSTS AS THE TEAM: the address can be forwarded, so the FROM decides.
+    // It must be an active user of THIS workspace — a stranger who got hold of the address posts
+    // nothing and no customer is written to.
+    let member: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users
+          WHERE tenant_id = $1 AND lower(email) = lower($2) AND is_active = true
+          LIMIT 1",
+    )
+    .bind(target.tenant_id)
+    .bind(from_address)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if member.is_none() {
+        tracing::warn!(
+            ticket = %target.ticket_id,
+            from = %from_address,
+            "reply-by-email refused: that sender is not a member of this workspace"
+        );
+        return Ok(None);
+    }
+
+    // KEEP ONLY WHAT THE PERSON WROTE: the quoted notification, the earlier thread and the private
+    // reply address come off before the words are stored or sent to the customer.
+    let answer = strip_quoted(body, token);
+    if answer.is_empty() {
         return Ok(None);
     }
 
@@ -158,6 +195,31 @@ pub async fn thread_reply(
         return Ok(None);
     };
 
+    // A PROVIDER RETRY ADDS ONE ANSWER (David 2026-12-31): the Message-Id is the only thing that
+    // survives a retry. The 500s while this was being built made the provider retry, so this is not
+    // theoretical. The unique index decides it, not a read-then-write.
+    if !message_id.trim().is_empty() {
+        let claimed: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO helpdesk_reply_deliveries (tenant_id, ticket_id, message_id)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (tenant_id, message_id) DO NOTHING
+             RETURNING id",
+        )
+        .bind(target.tenant_id)
+        .bind(target.ticket_id)
+        .bind(message_id.trim())
+        .fetch_optional(&mut *conn)
+        .await?;
+        if claimed.is_none() {
+            tracing::info!(
+                ticket = %target.ticket_id,
+                message_id = %message_id,
+                "reply-by-email: this delivery was already answered (provider retry) — nothing added"
+            );
+            return Ok(None);
+        }
+    }
+
     // THE TABLE'S OWN WORDS (found by the live proof, 2026-12-31): ticket_messages.sender_type is
     // agent | contact | ai | system, and kind is reply | note | event. A first attempt wrote
     // sender_type 'reply' and kind 'email' and the CHECK refused the insert — the agent's answer
@@ -168,7 +230,7 @@ pub async fn thread_reply(
     )
     .bind(target.ticket_id)
     .bind(format!(
-        "{trimmed}\n\n— answered by email from {from_address}"
+        "{answer}\n\n— answered by email from {from_address}"
     ))
     .execute(&mut *conn)
     .await?;
@@ -190,7 +252,92 @@ pub async fn thread_reply(
         .execute(&mut *conn)
         .await?;
 
+    // THE CUSTOMER HEARS THE ANSWER (David 2026-12-31). Until this existed the answer landed on the
+    // ticket and stopped: the desk believed it had replied and the customer waited for ever. The
+    // reply is queued from the workspace's OWN sending address, in the ticket's subject, so it
+    // arrives in the same email thread the customer started. It obeys the same queue as every other
+    // outbound message (suppression, caps, the sending switch) because it IS an outbound message.
+    let customer: Option<(Option<String>, String)> = sqlx::query_as(
+        "SELECT contact_email, subject FROM tickets WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(target.ticket_id)
+    .bind(target.tenant_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if let Some((Some(to), subject)) = customer {
+        if !to.trim().is_empty() {
+            let own_from: Option<String> = sqlx::query_scalar(
+                "SELECT email_address FROM private_email_boxes
+                  WHERE tenant_id = $1 AND status = 'active'
+                  ORDER BY forwarding_enabled DESC, created_at ASC
+                  LIMIT 1",
+            )
+            .bind(target.tenant_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let subject_line = if subject.trim().to_lowercase().starts_with("re:") {
+                subject.trim().to_string()
+            } else {
+                format!("Re: {}", subject.trim())
+            };
+            sqlx::query(
+                "INSERT INTO outbound_messages
+                     (id, tenant_id, channel, to_address, recipient, subject, body, is_html, status, from_address)
+                 VALUES ($1, $2, 'email', $3, $3, $4, $5, false, 'queued', $6)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(target.tenant_id)
+            .bind(to.trim())
+            .bind(&subject_line)
+            .bind(&answer)
+            .bind(own_from.as_deref())
+            .execute(&mut *conn)
+            .await?;
+        }
+    }
+
     Ok(Some(number))
+}
+
+/// What the person actually typed.
+///
+/// A mail app puts the whole earlier conversation under the answer: `>` quoting, an "On <date> …
+/// wrote:" line, an "-----Original Message-----" block, and — because the notification they replied
+/// to carried it — the private reply address. None of that is the answer, and sending the quoted
+/// notification back to the customer would show them our internal running of the ticket. So the
+/// quoted tail is cut and the reply address is removed.
+fn strip_quoted(body: &str, token: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for line in body.lines() {
+        let t = line.trim_start();
+        if t.starts_with('>') {
+            break;
+        }
+        let low = t.to_lowercase();
+        if low.starts_with("-----original message")
+            || low.starts_with("---- original message")
+            || low.starts_with("________________________________")
+            || (low.starts_with("on ") && low.ends_with("wrote:"))
+            || (low.contains(" wrote:") && low.ends_with(':'))
+        {
+            break;
+        }
+        out.push(line);
+    }
+    let kept = out.join(
+        "
+",
+    );
+    let cleaned = if token.is_empty() {
+        kept
+    } else {
+        kept.replace(&format!("reply+{token}"), "[reply address removed]")
+            .replace(
+                &format!("reply+{}", token.to_lowercase()),
+                "[reply address removed]",
+            )
+    };
+    cleaned.trim().to_string()
 }
 
 /// TELL THE PERSON WHO OWNS THIS TICKET, BY EMAIL, WITH A REPLY-TO THAT COMES BACK HERE.

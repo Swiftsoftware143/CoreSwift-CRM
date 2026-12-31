@@ -460,6 +460,12 @@ pub async fn inbound_webhook(
                     &token,
                     &inbound.from,
                     &inbound.body_plain,
+                    inbound
+                        .provider_message_id
+                        .as_deref()
+                        .or(inbound.message_id.as_deref())
+                        .unwrap_or(""),
+                    inbound.is_auto_generated,
                 )
                 .await
                 .map_err(AppError::Database)?;
