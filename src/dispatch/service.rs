@@ -1328,9 +1328,13 @@ pub async fn contractor_history(
         }
     }
 
+    // THE VOCABULARY IS THE CHECK CONSTRAINT'S OWN: booked, assigned, accepted, en_route,
+    // in_progress, done, paid, cancelled. A job is FINISHED at `done` and REVENUE at `paid` — there
+    // is no `completed` value, so counting one would have missed every finished-but-unpaid job
+    // (caught by the live proof, 2026-12-31).
     let (total, completed, average, rated): (i64, i64, Option<f64>, i64) = sqlx::query_as(
         "SELECT count(*)::bigint,
-                count(*) FILTER (WHERE status IN ('completed', 'paid'))::bigint,
+                count(*) FILTER (WHERE status IN ('done', 'paid'))::bigint,
                 avg(signoff_rating)::float8,
                 count(*) FILTER (WHERE signoff_rating IS NOT NULL)::bigint
            FROM dispatch_jobs
