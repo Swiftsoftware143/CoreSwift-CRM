@@ -85,7 +85,11 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(crate::dispatch::routes())
         // THE DISPATCH SWITCH: whether dispatch is on for this account and the acceptance
         // deadline. On `/dispatch/settings` so an agent cannot mistake it for account settings.
-        .nest("/dispatch", crate::dispatch::settings_router())
+        // The per-calendar pricing mode + calculator preview ride the same door.
+        .nest(
+            "/dispatch",
+            crate::dispatch::settings_router().merge(crate::dispatch::pricing_router()),
+        )
         .nest(
             "/esign",
             crate::esign::routes().layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),

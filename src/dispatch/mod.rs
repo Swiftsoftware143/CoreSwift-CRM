@@ -79,11 +79,31 @@ pub fn settings_router() -> Router<AppState> {
     )
 }
 
+/// PER-CALENDAR PRICING MODE + THE CALCULATOR (kanban t_e5e36ed6, David 2026-12-31): how each
+/// booking calendar prices a job (fixed bands | computed | bundles), the owner's preview of the
+/// arithmetic, and the off switch for one calendar. Two doors again — `/api/v1/dispatch/pricing`
+/// for a key and `/api/dispatch/pricing` for the console.
+pub fn pricing_router() -> Router<AppState> {
+    Router::new()
+        .route("/pricing", routing::get(handlers::list_pricing_calendars))
+        .route(
+            "/pricing/:calendar_id",
+            routing::get(handlers::get_pricing)
+                .put(handlers::put_pricing)
+                .delete(handlers::delete_pricing),
+        )
+        .route(
+            "/pricing/:calendar_id/quote",
+            routing::post(handlers::quote_pricing),
+        )
+}
+
 /// The console mount (`/api/dispatch`): a signed-in session only — the same handlers the issued-key
 /// surface calls, so the screen can never do something the API cannot (or the reverse).
 pub fn router(state: AppState) -> Router<AppState> {
     routes()
         .merge(settings_router())
+        .merge(pricing_router())
         .layer(middleware::from_fn_with_state(
             state,
             crate::auth::middleware::auth_middleware,

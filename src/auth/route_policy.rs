@@ -668,6 +668,10 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/booking/c/:slug/limits",
     "/api/public/booking/c/:slug/form",
     "/api/public/booking/c/:slug/quote",
+    // THE PRICE CALCULATOR (kanban t_e5e36ed6): the questions the calendar's pricing mode asks,
+    // and the price the server computes for the answers. Read-only arithmetic on the owner's own
+    // published pricing — it writes nothing and reaches no customer's row.
+    "/api/public/booking/c/:slug/calculator",
     "/api/public/booking/c/:slug/orders",
     // A PAYMENT PROVIDER REPORTS A COMPLETED SALE (2026-11-25). Anonymous because a provider holds no
     // session; the lock is the calendar's own key in `x-booking-payment-key`, checked in
@@ -3777,17 +3781,21 @@ mod tests {
     /// (1267 = 1228 + the 39 root-level mounts). The two subcontractor-history routes (David
     /// 2026-12-31) are mounted on BOTH surfaces — /api/v1 and the console's /api/dispatch — so
     /// two routes move the census by four.
+    /// THE PRICE CALCULATOR (kanban t_e5e36ed6, David 2026-12-31): one public door
+    /// (`/api/public/booking/c/:slug/calculator`) and the per-calendar pricing surface on both the
+    /// key door (`/api/v1/dispatch/pricing*`, 3) — re-measured from the router: 1278 mounted /
+    /// 1239 on `/api`.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1274,
+            1278,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1235,
+            api, 1239,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

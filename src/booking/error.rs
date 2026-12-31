@@ -20,6 +20,10 @@ pub enum BookingError {
     /// caller did nothing wrong, and the sentence says how many and what to do.
     #[error("{0}")]
     Limit(String),
+    /// This booking page has no price calculator set up (kanban t_e5e36ed6). 404 with the sentence
+    /// itself — a page that offers no instant price is a fact about the page, not a server fault.
+    #[error("{0}")]
+    NoPriceCalculator(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -46,6 +50,7 @@ impl IntoResponse for BookingError {
             Self::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
             Self::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),
             Self::Limit(_) => (StatusCode::PAYMENT_REQUIRED, self.to_string()),
+            Self::NoPriceCalculator(_) => (StatusCode::NOT_FOUND, self.to_string()),
             Self::Db(sqlx::Error::Database(e)) if e.is_unique_violation() => {
                 (StatusCode::CONFLICT, "already exists".to_string())
             }

@@ -68,6 +68,38 @@ pub struct JobBody {
     pub prepaid_cents: Option<i64>,
     /// The seller's own reference (payment id, receipt number).
     pub prepaid_reference: Option<String>,
+    /// THE PRICE THE CUSTOMER WAS QUOTED, re-checked here (kanban t_e5e36ed6, David 2026-12-31).
+    /// The answers and the amount travel with the job; the SERVER recomputes from the calendar's
+    /// own pricing mode and refuses a mismatch — a tampered amount never becomes a job.
+    pub price: Option<JobPrice>,
+}
+
+/// The calculator answers + the amount the seller charged. The amount is NOT trusted: it is
+/// compared against what this calendar's pricing gives for these answers.
+#[derive(Debug, Deserialize)]
+pub struct JobPrice {
+    pub calendar_id: Uuid,
+    #[serde(default)]
+    pub answers: crate::booking::calculator::Answers,
+    pub quoted_cents: i64,
+}
+
+/// A booking error in the dispatch module's own vocabulary (one sentence, the right status).
+fn booking_err(e: crate::booking::BookingError) -> AppError {
+    use crate::booking::BookingError as B;
+    match e {
+        B::NotFound(w) => AppError::NotFound(w.to_string()),
+        B::Invalid(m) => AppError::Validation(m),
+        B::Conflict(m) => AppError::Conflict(m),
+        B::Forbidden(m) => AppError::ForbiddenReason(m),
+        B::Limit(m) => AppError::UpgradeRequired(m),
+        B::NoPriceCalculator(m) => AppError::NotFound(m),
+        B::Db(err) => AppError::Database(err),
+    }
+}
+
+fn dollars(cents: i64) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
 }
 
 pub async fn create_job(
@@ -186,13 +218,51 @@ pub async fn create_job(
         .filter(|v| !v.is_empty())
         .map(str::to_string);
 
+    // THE PRICE, RE-CHECKED BY THE SERVER (David 2026-12-31). The seller sends the answers and
+    // what it charged; the calendar's own pricing mode decides what those answers cost. A
+    // mismatch is refused here, before anything is written — a tampered amount never becomes a
+    // job. The amount that survives the check and its arithmetic are kept on the row.
+    let mut price_cents: Option<i64> = None;
+    let mut price_breakdown: Option<Value> = None;
+    if let Some(p) = &body.price {
+        let mut conn = s.db.acquire().await?;
+        let row = crate::booking::service::get_calendar_pricing(&mut conn, tenant, p.calendar_id)
+            .await
+            .map_err(booking_err)?;
+        drop(conn);
+        let Some(row) = row else {
+            return Err(AppError::Conflict(
+                "This calendar has no price calculator set up, so the price sent with this job cannot be checked. Set the calculator up first, or send the job without a price.".into(),
+            ));
+        };
+        let priced = crate::booking::calculator::price(&row.mode, &row.config, &p.answers)
+            .map_err(AppError::Validation)?;
+        if priced.price_cents != p.quoted_cents {
+            return Err(AppError::Conflict(format!(
+                "The price sent ({}) does not match what this calendar's calculator gives for those answers ({}). Nothing was created — send the amount the calculator returned.",
+                dollars(p.quoted_cents),
+                dollars(priced.price_cents)
+            )));
+        }
+        price_cents = Some(priced.price_cents);
+        price_breakdown = Some(json!({
+            "calendar_id": p.calendar_id,
+            "mode": row.mode,
+            "answers": p.answers,
+            "label": priced.label,
+            "breakdown": priced.breakdown,
+        }));
+    }
+
     let new_id = Uuid::new_v4();
     let inserted: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO dispatch_jobs (id, tenant_id, booking_id, customer, niche, scheduled_at, location,
                                    window_start, window_end,
-                                   prepaid, prepaid_cents, prepaid_reference, prepaid_at)
+                                   prepaid, prepaid_cents, prepaid_reference, prepaid_at,
+                                   price_cents, price_breakdown)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                 CASE WHEN $10 THEN now() ELSE NULL END)
+                 CASE WHEN $10 THEN now() ELSE NULL END,
+                 $13, $14)
          ON CONFLICT (tenant_id, booking_id) DO NOTHING
          RETURNING id",
     )
@@ -208,6 +278,8 @@ pub async fn create_job(
     .bind(prepaid)
     .bind(prepaid_cents)
     .bind(&prepaid_reference)
+    .bind(price_cents)
+    .bind(&price_breakdown)
     .fetch_optional(&s.db)
     .await?;
 
@@ -1530,5 +1602,202 @@ pub async fn signoff_submit(
         } else {
             "Thank you — the work is signed off."
         },
+    })))
+}
+
+// -------------------------------------------------------------------------------------------------
+// PER-CALENDAR PRICING MODE + THE CALCULATOR (kanban t_e5e36ed6, David 2026-12-31)
+// -------------------------------------------------------------------------------------------------
+//
+// One owner decision per booking calendar: how that calendar prices a job — `fixed_bands`,
+// `computed` or `bundles` (the arithmetic is `crate::booking::calculator`, one place for the
+// console, the key door, the public calculator and the job door's re-check).
+//
+// The console (/api/dispatch/pricing/*) and the issued-key door (/api/v1/dispatch/pricing/*) are
+// the SAME handlers, so the screen can never do something the API cannot, or the reverse.
+
+fn pricing_modes_doc() -> Value {
+    json!([
+        { "key": "fixed_bands", "label": "Fixed bands", "description": "A price for each size: 1-2 rooms $99, 3-5 rooms $149, 6 or more $199." },
+        { "key": "computed", "label": "Computed", "description": "A base price plus a rate per unit, with optional extras: $49 + $25 a room, inside the fridge $15." },
+        { "key": "bundles", "label": "Bundles", "description": "A fixed-price package list the customer chooses from: Standard $129, Deep $249." }
+    ])
+}
+
+/// `GET .../dispatch/pricing` — every active calendar of this workspace and the pricing mode the
+/// owner set on it (mode null = no calculator on that calendar yet).
+pub async fn list_pricing_calendars(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let mut conn = s.db.acquire().await?;
+    let rows = crate::booking::service::pricing_calendars(&mut conn, tenant)
+        .await
+        .map_err(booking_err)?;
+    drop(conn);
+    let calendars: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "name": r.name,
+                "slug": r.slug,
+                "mode": r.mode,
+                "configured": r.mode.is_some(),
+                "config": r.config,
+            })
+        })
+        .collect();
+    Ok(Json(json!({
+        "calendars": calendars,
+        "purpose": "How each booking calendar prices a job. One mode per calendar: fixed bands, computed, or bundles.",
+    })))
+}
+
+/// `GET .../dispatch/pricing/:calendar_id` — one calendar's pricing and the questions its mode asks.
+pub async fn get_pricing(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(calendar_id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let mut conn = s.db.acquire().await?;
+    let cal = crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err)?;
+    let row = crate::booking::service::get_calendar_pricing(&mut conn, tenant, calendar_id)
+        .await
+        .map_err(booking_err)?;
+    drop(conn);
+    Ok(Json(match row {
+        Some(p) => json!({
+            "calendar": { "id": cal.id, "name": cal.name, "slug": cal.slug },
+            "configured": true,
+            "mode": p.mode,
+            "config": p.config,
+            "questions": crate::booking::calculator::questions(&p.mode, &p.config),
+            "modes": pricing_modes_doc(),
+            "updated_at": p.updated_at,
+        }),
+        None => json!({
+            "calendar": { "id": cal.id, "name": cal.name, "slug": cal.slug },
+            "configured": false,
+            "mode": Value::Null,
+            "config": Value::Null,
+            "questions": Value::Null,
+            "modes": pricing_modes_doc(),
+        }),
+    }))
+}
+
+/// `PUT .../dispatch/pricing/:calendar_id` — the owner chooses the mode and its numbers. The
+/// config is checked here with the same validator the calculator prices with, so a saved mode is
+/// always one that can answer.
+#[derive(Debug, Deserialize)]
+pub struct PricingBody {
+    pub mode: String,
+    #[serde(default)]
+    pub config: Value,
+}
+
+pub async fn put_pricing(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(calendar_id): Path<Uuid>,
+    Json(body): Json<PricingBody>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let mut conn = s.db.acquire().await?;
+    // The calendar must belong to this workspace — a pricing row can never be hung on a
+    // calendar the caller cannot see.
+    crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err)?;
+    let config = crate::booking::calculator::validate(&body.mode, &body.config)
+        .map_err(AppError::Validation)?;
+    let saved = crate::booking::service::save_calendar_pricing(
+        &mut conn,
+        tenant,
+        calendar_id,
+        &body.mode,
+        &config,
+    )
+    .await
+    .map_err(booking_err)?;
+    drop(conn);
+    Ok(Json(json!({
+        "configured": true,
+        "calendar_id": saved.calendar_id,
+        "mode": saved.mode,
+        "config": saved.config,
+        "questions": crate::booking::calculator::questions(&saved.mode, &saved.config),
+        "updated_at": saved.updated_at,
+    })))
+}
+
+/// `DELETE .../dispatch/pricing/:calendar_id` — the owner turns the calculator off for a calendar.
+/// The booking page then offers no instant price (the job doors are untouched).
+pub async fn delete_pricing(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(calendar_id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let mut conn = s.db.acquire().await?;
+    crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err)?;
+    let removed = crate::booking::service::delete_calendar_pricing(&mut conn, tenant, calendar_id)
+        .await
+        .map_err(booking_err)?;
+    drop(conn);
+    Ok(Json(json!({
+        "removed": removed,
+        "message": if removed {
+            "The calculator is off for this calendar."
+        } else {
+            "This calendar had no calculator to remove."
+        },
+    })))
+}
+
+/// `POST .../dispatch/pricing/:calendar_id/quote` — the owner's own preview of the calculator:
+/// the same arithmetic the public page would return, on the same config.
+#[derive(Debug, Deserialize)]
+pub struct QuoteBody {
+    #[serde(default)]
+    pub answers: crate::booking::calculator::Answers,
+}
+
+pub async fn quote_pricing(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(calendar_id): Path<Uuid>,
+    Json(body): Json<QuoteBody>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let mut conn = s.db.acquire().await?;
+    crate::booking::service::calendar_for_tenant(&mut conn, calendar_id, tenant)
+        .await
+        .map_err(booking_err)?;
+    let row = crate::booking::service::get_calendar_pricing(&mut conn, tenant, calendar_id)
+        .await
+        .map_err(booking_err)?;
+    drop(conn);
+    let Some(row) = row else {
+        return Err(AppError::Conflict(
+            "This calendar has no price calculator set up yet — choose a mode first.".into(),
+        ));
+    };
+    let priced = crate::booking::calculator::price(&row.mode, &row.config, &body.answers)
+        .map_err(AppError::Validation)?;
+    Ok(Json(json!({
+        "calendar_id": calendar_id,
+        "mode": row.mode,
+        "answers": body.answers,
+        "price_cents": priced.price_cents,
+        "label": priced.label,
+        "breakdown": priced.breakdown,
     })))
 }

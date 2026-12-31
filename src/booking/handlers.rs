@@ -1916,6 +1916,66 @@ pub async fn public_quote(
     Ok(Json(service::quote(&mut c, &cal, &body.items).await?))
 }
 
+// ---------- THE PRICE CALCULATOR (kanban t_e5e36ed6, David 2026-12-31) ----------
+//
+// THE ENTRY POINT: the decision tree the owner's pricing mode implies (a size, the extras, or a
+// package to pick), and the price for the answers the visitor gives. The price is computed HERE,
+// server-side, from the calendar's own pricing config — the page renders questions and displays
+// what it is told, and never does arithmetic of its own. A calendar with no calculator set up
+// answers 404 with a sentence, so the page can hide the section rather than invent a price.
+
+/// `GET /api/public/booking/c/:slug/calculator` — the questions this page's calculator asks.
+pub async fn public_calculator(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    Query(q): Query<WsQuery>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>> {
+    let mut c = pool.acquire().await?;
+    let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
+    let pricing = service::get_calendar_pricing(&mut c, cal.tenant_id, cal.id).await?;
+    let Some(p) = pricing else {
+        return Err(BookingError::NoPriceCalculator(
+            "This booking page does not offer an instant price yet.".to_string(),
+        ));
+    };
+    Ok(Json(json!({
+        "calendar": { "name": cal.name, "slug": cal.slug, "currency": cal.currency },
+        "mode": p.mode,
+        "questions": super::calculator::questions(&p.mode, &p.config),
+    })))
+}
+
+/// `POST /api/public/booking/c/:slug/calculator` — the price for the answers given, computed on
+/// the server from the calendar's own pricing. The body IS the answers:
+/// `{"quantity": 3, "addons": ["fridge"]}` or `{"bundle": "deep"}`.
+pub async fn public_calculator_price(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    Query(q): Query<WsQuery>,
+    headers: axum::http::HeaderMap,
+    Json(answers): Json<super::calculator::Answers>,
+) -> Result<Json<Value>> {
+    let mut c = pool.acquire().await?;
+    let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
+    let pricing = service::get_calendar_pricing(&mut c, cal.tenant_id, cal.id).await?;
+    let Some(p) = pricing else {
+        return Err(BookingError::NoPriceCalculator(
+            "This booking page does not offer an instant price yet.".to_string(),
+        ));
+    };
+    let priced =
+        super::calculator::price(&p.mode, &p.config, &answers).map_err(BookingError::invalid)?;
+    Ok(Json(json!({
+        "calendar": { "name": cal.name, "slug": cal.slug, "currency": cal.currency },
+        "mode": p.mode,
+        "answers": answers,
+        "price_cents": priced.price_cents,
+        "label": priced.label,
+        "breakdown": priced.breakdown,
+    })))
+}
+
 pub async fn public_create_order(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,

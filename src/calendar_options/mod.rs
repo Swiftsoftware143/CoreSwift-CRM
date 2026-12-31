@@ -216,6 +216,7 @@ fn cal_err(e: BookingError) -> CalError {
         BookingError::NotFound(what) => CalError::NotFound(format!("{what} not found")),
         BookingError::Forbidden(m) => CalError::Forbidden(m),
         BookingError::Limit(m) => CalError::Forbidden(m),
+        BookingError::NoPriceCalculator(m) => CalError::NotFound(m),
         BookingError::Db(e) => CalError::Host(e.to_string()),
     }
 }

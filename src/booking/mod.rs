@@ -12,6 +12,7 @@
 pub mod ad_flow;
 pub mod ad_mail;
 pub mod availability;
+pub mod calculator;
 pub mod capture;
 pub mod error;
 pub mod handlers;
@@ -152,6 +153,12 @@ pub fn public_router(pool: PgPool) -> Router {
         .route("/c/:slug/limits", get(h::public_limits))
         .route("/c/:slug/form", get(h::public_form))
         .route("/c/:slug/quote", post(h::public_quote))
+        // THE PRICE CALCULATOR (kanban t_e5e36ed6): the decision tree this page's owner chose, and
+        // the price the SERVER computes for the answers. Public because the page it belongs to is.
+        .route(
+            "/c/:slug/calculator",
+            get(h::public_calculator).post(h::public_calculator_price),
+        )
         .route("/c/:slug/orders", post(h::public_create_order))
         // RETIRED (kanban t_8bba7f5d, 2026-12-02): `GET /orders/:id` was a public read of any order by
         // its uuid with NO consumer — the booking page posts an order and asks for its deposit, the

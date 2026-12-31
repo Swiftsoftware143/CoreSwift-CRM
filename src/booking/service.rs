@@ -3676,3 +3676,98 @@ pub async fn generate_slots_for_calendar(
     }
     Ok(report)
 }
+
+// ---------- per-calendar pricing (kanban t_e5e36ed6) ----------
+//
+// The owner's pricing MODE for one calendar (fixed bands | computed | bundles) lives in
+// `calendar_pricing`; the arithmetic lives in [`super::calculator`]. These two functions are the
+// only readers/writers of the row, so the console, the key door and the public calculator all see
+// the same decision.
+
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct CalendarPricing {
+    pub calendar_id: Uuid,
+    pub mode: String,
+    pub config: Value,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// One calendar with the pricing the owner set on it (mode/config NULL when none is set).
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct CalendarPricingRow {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub mode: Option<String>,
+    pub config: Option<Value>,
+}
+
+pub async fn get_calendar_pricing(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    calendar_id: Uuid,
+) -> Result<Option<CalendarPricing>> {
+    Ok(sqlx::query_as::<_, CalendarPricing>(
+        "SELECT calendar_id, mode, config, updated_at
+           FROM calendar_pricing
+          WHERE tenant_id = $1 AND calendar_id = $2",
+    )
+    .bind(tenant)
+    .bind(calendar_id)
+    .fetch_optional(conn)
+    .await?)
+}
+
+pub async fn save_calendar_pricing(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    calendar_id: Uuid,
+    mode: &str,
+    config: &Value,
+) -> Result<CalendarPricing> {
+    Ok(sqlx::query_as::<_, CalendarPricing>(
+        "INSERT INTO calendar_pricing (tenant_id, calendar_id, mode, config, updated_at)
+         VALUES ($1, $2, $3, $4, now())
+         ON CONFLICT (tenant_id, calendar_id) DO UPDATE
+            SET mode = EXCLUDED.mode, config = EXCLUDED.config, updated_at = now()
+         RETURNING calendar_id, mode, config, updated_at",
+    )
+    .bind(tenant)
+    .bind(calendar_id)
+    .bind(mode)
+    .bind(config)
+    .fetch_one(conn)
+    .await?)
+}
+
+pub async fn delete_calendar_pricing(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+    calendar_id: Uuid,
+) -> Result<bool> {
+    let done =
+        sqlx::query("DELETE FROM calendar_pricing WHERE tenant_id = $1 AND calendar_id = $2")
+            .bind(tenant)
+            .bind(calendar_id)
+            .execute(conn)
+            .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// Every active calendar of this workspace with its pricing mode (NULL = no calculator on it).
+pub async fn pricing_calendars(
+    conn: &mut PgConnection,
+    tenant: Uuid,
+) -> Result<Vec<CalendarPricingRow>> {
+    Ok(sqlx::query_as::<_, CalendarPricingRow>(
+        "SELECT c.id, c.name, c.slug, p.mode AS mode, p.config AS config
+           FROM booking_calendars c
+           LEFT JOIN calendar_pricing p
+                  ON p.calendar_id = c.id AND p.tenant_id = c.tenant_id
+          WHERE c.tenant_id = $1 AND c.is_active
+          ORDER BY c.name",
+    )
+    .bind(tenant)
+    .fetch_all(conn)
+    .await?)
+}
