@@ -72,3 +72,16 @@ pub fn router(state: AppState) -> Router<AppState> {
             crate::auth::middleware::auth_middleware,
         ))
 }
+
+/// The SUBCONTRACTOR'S surface (`/api/public/dispatch/portal`): no session, no key — the token in
+/// the path IS the credential and names one job and one subcontractor. Mounted outside the guarded
+/// boundary on purpose, and named in `PUBLIC_ROUTES` so the boundary's own census knows it is open.
+pub fn public_router() -> Router<AppState> {
+    Router::new()
+        .route("/:token", routing::get(handlers::portal_job))
+        .route("/:token/accept", routing::post(handlers::portal_accept))
+        .route("/:token/en-route", routing::post(handlers::portal_en_route))
+        .route("/:token/start", routing::post(handlers::portal_start))
+        .route("/:token/proof", routing::post(handlers::portal_proof))
+        .route("/:token/complete", routing::post(handlers::portal_complete))
+}

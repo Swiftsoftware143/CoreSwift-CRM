@@ -157,7 +157,7 @@ pub async fn load_job(
 ) -> Result<Option<Value>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT id, booking_id, customer, niche, scheduled_at, location, status,
-                  subcontractor_id, paid, accept_by, created_at, updated_at
+                  subcontractor_id, paid, accept_by, pay_cents, created_at, updated_at
              FROM dispatch_jobs
             WHERE id = $1 AND tenant_id = $2"#,
     )
@@ -217,6 +217,7 @@ pub async fn load_job(
         "subcontractor_id": row.get::<Option<Uuid>, _>("subcontractor_id"),
         "paid": row.get::<bool, _>("paid"),
         "accept_by": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("accept_by"),
+        "pay_cents": row.get::<Option<i64>, _>("pay_cents"),
         "proof": { "photos": photos, "gps": gps },
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
         "updated_at": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
@@ -229,6 +230,8 @@ pub async fn load_job(
             .get::<Option<chrono::DateTime<chrono::Utc>>, _>("accept_by")
             .is_some_and(|t| t < chrono::Utc::now());
     out["acceptance_overdue"] = json!(overdue);
+    // The subcontractor's own link (the owner texts it to them; the portal is that link).
+    out["portal_token"] = json!(current_portal_token(db, tenant_id, job_id).await);
 
     if let Some(p) = payout {
         out["payout"] = json!({
@@ -352,6 +355,119 @@ pub async fn emit_status_changed(db: &PgPool, tenant_id: Uuid, job: &Value, from
     });
     crate::integrations::webhook::dispatch_webhook(db, tenant_id, "job.status_changed", &payload)
         .await;
+}
+
+// -------------------------------------------------------------------------------------------------
+// THE SUBCONTRACTOR'S LINK
+// -------------------------------------------------------------------------------------------------
+
+/// How long a subcontractor's link stays good. Long enough for a job that is booked weeks out,
+/// short enough that a link left in an old text thread cannot be used months later.
+pub const PORTAL_LINK_DAYS: i64 = 14;
+
+/// Mint a link for ONE job and ONE subcontractor. The token is 64 random hex characters and is the
+/// only credential the portal needs.
+pub async fn create_portal_link(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    contractor_id: Uuid,
+) -> Result<String, AppError> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO dispatch_portal_links (id, tenant_id, job_id, contractor_id, token, expires_at)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6::int))",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(contractor_id)
+    .bind(&token)
+    .bind(PORTAL_LINK_DAYS as i32)
+    .execute(db)
+    .await?;
+    Ok(token)
+}
+
+/// What a link names: the job and the subcontractor it is scoped to. A missing, expired or revoked
+/// token is the same 404, so a wrong token learns nothing about whether the job exists.
+pub struct PortalLink {
+    pub tenant_id: Uuid,
+    pub job_id: Uuid,
+    pub contractor_id: Uuid,
+}
+
+pub async fn resolve_portal_link(db: &PgPool, token: &str) -> Result<PortalLink, AppError> {
+    let row = sqlx::query(
+        "SELECT tenant_id, job_id, contractor_id
+           FROM dispatch_portal_links
+          WHERE token = $1 AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(token)
+    .fetch_optional(db)
+    .await?;
+    match row {
+        Some(r) => Ok(PortalLink {
+            tenant_id: r.get::<Uuid, _>("tenant_id"),
+            job_id: r.get::<Uuid, _>("job_id"),
+            contractor_id: r.get::<Uuid, _>("contractor_id"),
+        }),
+        None => Err(AppError::NotFound("this link is no longer valid".into())),
+    }
+}
+
+/// The newest live link token for a job (what the owner's screen puts in the text message).
+pub async fn current_portal_token(db: &PgPool, tenant_id: Uuid, job_id: Uuid) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT token FROM dispatch_portal_links
+          WHERE tenant_id = $1 AND job_id = $2 AND revoked_at IS NULL AND expires_at > now()
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Store the photos a job's proof consists of. ONE place, so the owner's console and the
+/// subcontractor's portal can never disagree about what counts as proof.
+pub async fn store_proof(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    urls: &[String],
+    gps: &Value,
+    actor: Option<Uuid>,
+) -> Result<usize, AppError> {
+    for url in urls {
+        sqlx::query(
+            "INSERT INTO dispatch_job_proof (id, tenant_id, job_id, photo_url, gps, submitted_by)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(tenant_id)
+        .bind(job_id)
+        .bind(url)
+        .bind(gps)
+        .bind(actor)
+        .execute(db)
+        .await?;
+    }
+    Ok(urls.len())
+}
+
+/// How many proof photos a job has on file.
+pub async fn proof_count(db: &PgPool, tenant_id: Uuid, job_id: Uuid) -> Result<i64, AppError> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM dispatch_job_proof WHERE tenant_id = $1 AND job_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .fetch_one(db)
+    .await?;
+    Ok(n)
 }
 
 /// A contractor row as the API answers it.

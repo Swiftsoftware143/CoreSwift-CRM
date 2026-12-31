@@ -219,6 +219,8 @@ pub async fn get_job(
 #[derive(Debug, Deserialize)]
 pub struct AssignBody {
     pub subcontractor_id: Option<String>,
+    /// What this job pays the subcontractor — shown on their own link before any work is done.
+    pub pay_cents: Option<i64>,
 }
 
 pub async fn assign_job(
@@ -238,6 +240,18 @@ pub async fn assign_job(
     })?;
     service::owned_contractor(&s.db, tenant, contractor_id).await?;
 
+    if let Some(pay) = body.pay_cents {
+        if pay < 0 {
+            return Err(AppError::Validation("pay_cents cannot be negative.".into()));
+        }
+        sqlx::query("UPDATE dispatch_jobs SET pay_cents = $3 WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant)
+            .bind(pay)
+            .execute(&s.db)
+            .await?;
+    }
+
     let (job, from) = service::move_job(
         &s.db,
         tenant,
@@ -249,6 +263,13 @@ pub async fn assign_job(
     )
     .await?;
     service::emit_status_changed(&s.db, tenant, &job, &from, "assigned").await;
+
+    // THE SUBCONTRACTOR'S OWN LINK: minted the moment the job is sent to them, scoped to this job
+    // and this subcontractor. The owner texts it; the portal IS that link.
+    service::create_portal_link(&s.db, tenant, id, contractor_id).await?;
+    let job = service::load_job(&s.db, tenant, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("job {id}")))?;
     Ok(Json(json!({ "job": job })))
 }
 
@@ -356,25 +377,20 @@ pub async fn add_proof(
         )));
     }
 
-    for url in &urls {
-        sqlx::query(
-            "INSERT INTO dispatch_job_proof (id, tenant_id, job_id, photo_url, gps, submitted_by)
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(tenant)
-        .bind(id)
-        .bind(url)
-        .bind(&body.gps)
-        .bind(actor_of(&c))
-        .execute(&s.db)
-        .await?;
-    }
+    let added = service::store_proof(
+        &s.db,
+        tenant,
+        id,
+        &urls,
+        body.gps.as_ref().unwrap_or(&Value::Null),
+        actor_of(&c),
+    )
+    .await?;
 
     let job = service::load_job(&s.db, tenant, id)
         .await?
         .ok_or_else(|| AppError::NotFound(format!("job {id}")))?;
-    Ok(Json(json!({ "job": job, "added": urls.len() })))
+    Ok(Json(json!({ "job": job, "added": added })))
 }
 
 /// `POST /api/v1/jobs/:id/complete` — the work is done. `in_progress → done`, and REFUSED with no
@@ -390,13 +406,7 @@ pub async fn complete_job(
     let tenant = tenant_of(&c)?;
     service::require_enabled(&s.db, tenant).await?;
 
-    let photos: i64 = sqlx::query_scalar(
-        "SELECT count(*)::bigint FROM dispatch_job_proof WHERE tenant_id = $1 AND job_id = $2",
-    )
-    .bind(tenant)
-    .bind(id)
-    .fetch_one(&s.db)
-    .await?;
+    let photos = service::proof_count(&s.db, tenant, id).await?;
     let status: Option<String> =
         sqlx::query_scalar("SELECT status FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2")
             .bind(id)
@@ -711,4 +721,185 @@ pub async fn create_contractor(
     Ok(Json(
         json!({ "contractor": service::contractor_view(&row) }),
     ))
+}
+
+// -------------------------------------------------------------------------------------------------
+// THE SUBCONTRACTOR'S PORTAL — the LINK is the credential (kanban t_e5e36ed6)
+// -------------------------------------------------------------------------------------------------
+//
+// A subcontractor is not a CoreSwift user and never signs in. One link, minted when the job is sent
+// to them, scoped to THAT job and THAT subcontractor and good for fourteen days. Every arm below
+// re-checks that the job still names the subcontractor the link was minted for, so a forwarded link
+// cannot reach another job and an id cannot be guessed — a wrong or stale token is the same 404.
+
+/// Resolve a portal token to its job, refusing a link whose job no longer names that subcontractor.
+async fn portal_context(
+    s: &crate::AppState,
+    token: &str,
+) -> Result<(service::PortalLink, Value), AppError> {
+    let link = service::resolve_portal_link(&s.db, token).await?;
+    let job = service::load_job(&s.db, link.tenant_id, link.job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    let named = job
+        .get("subcontractor_id")
+        .and_then(|v| v.as_str())
+        .and_then(|v| Uuid::parse_str(v).ok());
+    if named != Some(link.contractor_id) {
+        return Err(AppError::NotFound("this link is no longer valid".into()));
+    }
+    Ok((link, job))
+}
+
+/// `GET /api/public/dispatch/portal/:token` — the job card the subcontractor sees: who and where
+/// the work is, when it is due, what it pays, what the status is and the photos already on file.
+pub async fn portal_job(
+    State(s): State<crate::AppState>,
+    Path(token): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (link, job) = portal_context(&s, &token).await?;
+    let contractor: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM dispatch_contractors WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(link.contractor_id)
+    .bind(link.tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+    Ok(Json(json!({
+        "job": job,
+        "subcontractor": contractor,
+    })))
+}
+
+async fn portal_move(
+    s: &crate::AppState,
+    token: &str,
+    action: &str,
+    to: &str,
+    metadata: Value,
+) -> Result<Value, AppError> {
+    let (link, _) = portal_context(s, token).await?;
+    let (job, from) = service::move_job(
+        &s.db,
+        link.tenant_id,
+        link.job_id,
+        action,
+        None,
+        None,
+        metadata,
+    )
+    .await?;
+    service::emit_status_changed(&s.db, link.tenant_id, &job, &from, to).await;
+    Ok(job)
+}
+
+/// `POST /api/public/dispatch/portal/:token/accept` — the subcontractor takes the job.
+pub async fn portal_accept(
+    State(s): State<crate::AppState>,
+    Path(token): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let job = portal_move(&s, &token, "accept", "accepted", json!({ "via": "portal" })).await?;
+    Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/public/dispatch/portal/:token/en-route` — on the way.
+pub async fn portal_en_route(
+    State(s): State<crate::AppState>,
+    Path(token): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let job = portal_move(
+        &s,
+        &token,
+        "en_route",
+        "en_route",
+        json!({ "via": "portal" }),
+    )
+    .await?;
+    Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/public/dispatch/portal/:token/start` — started on site. The GPS the browser sends is
+/// kept on the move (the on-site check is judged against it).
+pub async fn portal_start(
+    State(s): State<crate::AppState>,
+    Path(token): Path<String>,
+    body: Option<Json<StartBody>>,
+) -> ApiResult<Json<Value>> {
+    let gps = body.and_then(|Json(b)| b.gps).unwrap_or(Value::Null);
+    let job = portal_move(
+        &s,
+        &token,
+        "start",
+        "in_progress",
+        json!({ "via": "portal", "gps": gps }),
+    )
+    .await?;
+    Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/public/dispatch/portal/:token/proof` — the photos of the work.
+pub async fn portal_proof(
+    State(s): State<crate::AppState>,
+    Path(token): Path<String>,
+    Json(body): Json<ProofBody>,
+) -> ApiResult<Json<Value>> {
+    let (link, job) = portal_context(&s, &token).await?;
+    let status = job.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    if !matches!(status, "in_progress" | "done") {
+        return Err(AppError::Conflict(format!(
+            "This job is {status}, so proof cannot be added yet — start the work first."
+        )));
+    }
+    let mut urls: Vec<String> = body.photos.unwrap_or_default();
+    if let Some(one) = body.photo_url {
+        urls.push(one);
+    }
+    let urls: Vec<String> = urls
+        .into_iter()
+        .map(|u| u.trim().to_string())
+        .filter(|u| !u.is_empty() && u.len() <= 2000)
+        .collect();
+    if urls.is_empty() {
+        return Err(AppError::Validation(
+            "send at least one photo: photo_url, or photos: [url, ...].".into(),
+        ));
+    }
+    let added = service::store_proof(
+        &s.db,
+        link.tenant_id,
+        link.job_id,
+        &urls,
+        body.gps.as_ref().unwrap_or(&Value::Null),
+        None,
+    )
+    .await?;
+    let job = service::load_job(&s.db, link.tenant_id, link.job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    Ok(Json(json!({ "job": job, "added": added })))
+}
+
+/// `POST /api/public/dispatch/portal/:token/complete` — the work is done. Refused with no proof on
+/// file, exactly like the owner's door. `done` is NOT paid: the payout is the owner's step.
+pub async fn portal_complete(
+    State(s): State<crate::AppState>,
+    Path(token): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (link, job) = portal_context(&s, &token).await?;
+    let status = job.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    let photos = service::proof_count(&s.db, link.tenant_id, link.job_id).await?;
+    if status == "in_progress" && photos == 0 {
+        return Err(AppError::Conflict(
+            "Add the before/after photos before marking the work done.".into(),
+        ));
+    }
+    let job = portal_move(
+        &s,
+        &token,
+        "complete",
+        "done",
+        json!({ "via": "portal", "proof_photos": photos }),
+    )
+    .await?;
+    Ok(Json(json!({ "job": job })))
 }

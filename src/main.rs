@@ -1912,6 +1912,9 @@ pub fn build_router(state: AppState) -> Router {
         // THE DISPATCH ARM (kanban t_e5e36ed6): the owner's dispatch board and its switch — the
         // console mount of the same handlers the issued-key `/api/v1/jobs` surface calls.
         .nest("/api/dispatch", dispatch::router(state.clone()))
+        // THE SUBCONTRACTOR'S PORTAL (kanban t_e5e36ed6): the link is the credential — one job, one
+        // subcontractor, fourteen days. Public by design and named in PUBLIC_ROUTES.
+        .nest("/api/public/dispatch/portal", dispatch::public_router())
         // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
         // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
         // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.

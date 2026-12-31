@@ -753,6 +753,16 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the customer's own
     // subscription page arms. The unguessable portal token in the path is the credential and
     // answers ONE subscription of ONE workspace; the tenant always comes from the row.
+    // THE SUBCONTRACTOR'S PORTAL (kanban t_e5e36ed6): the token in the path is the credential and
+    // names ONE job and ONE subcontractor for fourteen days. Public by design: a subcontractor is
+    // not a CoreSwift user and never signs in. Nothing here lists jobs, names an account or takes an
+    // id — every answer and every move comes from the token itself.
+    "/api/public/dispatch/portal/:token",
+    "/api/public/dispatch/portal/:token/accept",
+    "/api/public/dispatch/portal/:token/en-route",
+    "/api/public/dispatch/portal/:token/start",
+    "/api/public/dispatch/portal/:token/proof",
+    "/api/public/dispatch/portal/:token/complete",
     "/api/public/subscriptions/:token",
     "/api/public/subscriptions/:token/cancel-offer",
     "/api/public/subscriptions/:token/cancel",
@@ -2038,6 +2048,12 @@ mod tests {
             prefix: "/api/dispatch",
             src: include_str!("../dispatch/mod.rs"),
             func: "router",
+        },
+        // The subcontractor's portal: six token-scoped public paths.
+        Nest {
+            prefix: "/api/public/dispatch/portal",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "public_router",
         },
         Nest {
             prefix: "/api/public/subscriptions",
@@ -3654,11 +3670,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1199,
+            1205,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1160,
+            api, 1166,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

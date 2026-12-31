@@ -196,7 +196,9 @@ function diJobRow(j) {
           (j.accept_by ? ' · accept by ' + escapeHtml(diWhen(j.accept_by)) : '') +
           (j.payout ? ' · payout ' + escapeHtml(j.payout.status) + ' (' + escapeHtml(String((j.payout.amount_cents || 0) / 100)) + ')' : '') +
         '</div></div>' +
-      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' + steps.join('') + '</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+        (j.portal_token ? '<a class="btn btn-secondary btn-sm" data-ops="dispatch-portal-link" target="_blank" rel="noopener" href="/portal-dispatch.html?token=' + encodeURIComponent(j.portal_token) + '">Subcontractor link</a>' : '') +
+        steps.join('') + '</div>' +
     '</div></div>';
 }
 
