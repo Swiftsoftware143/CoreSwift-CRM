@@ -2222,7 +2222,9 @@ pub async fn external_list_remove_contact(
 
 /// `POST /api/external/tickets` — an agent opens a ticket in this workspace.
 ///
-/// `source` is `agent_hub` so the desk can see where it came from; the ticket lands in the same
+/// `source` is `api`: the tickets table's CHECK allows manual | email | form | agent | portal |
+/// widget | api | plan_request, and an issued-key call IS the api (the live proof caught a first
+/// attempt that wrote `agent_hub` and the constraint refused it). The ticket lands in the same
 /// queue as one a customer opened, with the same rules (a workspace's own tenant, never another's).
 pub async fn external_create_ticket(
     State(s): State<AppState>,
@@ -2264,7 +2266,7 @@ pub async fn external_create_ticket(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO tickets (tenant_id, subject, description, priority, status, source,
                               contact_id, contact_email, contact_name)
-         VALUES ($1, $2, $3, $4, 'new', 'agent_hub', $5, $6, $7)
+         VALUES ($1, $2, $3, $4, 'new', 'api', $5, $6, $7)
          RETURNING id",
     )
     .bind(tenant_id)

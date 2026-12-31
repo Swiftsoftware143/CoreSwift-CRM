@@ -54,6 +54,54 @@ fn normal_phone(value: Option<String>) -> Option<String> {
     })
 }
 
+/// EACH CONTACT'S TAGS, IN ONE QUERY FOR THE WHOLE PAGE (David 2026-12-31).
+///
+/// The phone draws a chip per tag and can remove one, so it needs the tag AND the ASSIGNMENT id
+/// (DELETE /api/tags/assign/:id deletes an assignment, not a tag). Fetching that per contact would
+/// be a request per person on a list of a thousand; this is one query per page, grouped in memory.
+async fn attach_tags(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    contacts: Vec<Contact>,
+) -> Result<Vec<serde_json::Value>, AppError> {
+    let ids: Vec<Uuid> = contacts.iter().map(|c| c.id).collect();
+    let mut by_contact: std::collections::HashMap<Uuid, Vec<serde_json::Value>> =
+        std::collections::HashMap::new();
+    if !ids.is_empty() {
+        let rows: Vec<(Uuid, Uuid, Uuid, String, Option<String>)> = sqlx::query_as(
+            "SELECT ta.entity_id, ta.id, t.id, t.name, t.color
+               FROM tag_assignments ta
+               JOIN tags t ON t.id = ta.tag_id
+              WHERE ta.tenant_id = $1 AND ta.entity_type = 'contact' AND ta.entity_id = ANY($2)
+              ORDER BY t.name",
+        )
+        .bind(tenant_id)
+        .bind(&ids)
+        .fetch_all(db)
+        .await
+        .map_err(AppError::Database)?;
+        for (contact_id, assignment_id, tag_id, name, color) in rows {
+            by_contact.entry(contact_id).or_default().push(json!({
+                "assignment_id": assignment_id,
+                "tag_id": tag_id,
+                "name": name,
+                "color": color,
+            }));
+        }
+    }
+    Ok(contacts
+        .into_iter()
+        .map(|c| {
+            let tags = by_contact.remove(&c.id).unwrap_or_default();
+            let mut v = serde_json::to_value(&c).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("tags".to_string(), json!(tags));
+            }
+            v
+        })
+        .collect())
+}
+
 /// GET /api/contacts — List contacts with pagination (tenant-scoped).
 pub async fn list(
     State(state): State<AppState>,
@@ -87,6 +135,8 @@ pub async fn list(
     .bind(account_id)
     .fetch_one(&state.db)
     .await?;
+
+    let contacts = attach_tags(&state.db, account_id, contacts).await?;
 
     Ok(Json(
         json!({ "contacts": contacts, "page": page, "per_page": per_page, "total": total }),
@@ -136,6 +186,10 @@ pub async fn search(
     .bind(&pattern)
     .fetch_one(&state.db)
     .await?;
+
+    // THE SEARCH PAGE CARRIES THE SAME TAGS AS THE LIST (the phone's search box draws the chips too,
+    // and a person who appears in both must look the same in both).
+    let contacts = attach_tags(&state.db, account_id, contacts).await?;
 
     Ok(Json(
         json!({ "contacts": contacts, "query": params.q, "page": page, "per_page": per_page, "total": total }),
@@ -453,7 +507,12 @@ pub async fn get(
         );
     }
 
-    Ok(Json(json!(contact)))
+    // THE SAME TAGS THE LIST CARRIES, so a contact opened from the list and one opened from a link
+    // agree (and the phone can remove a tag without a second request).
+    let with_tags = attach_tags(&state.db, contact.tenant_id, vec![contact]).await?;
+    Ok(Json(
+        with_tags.into_iter().next().unwrap_or_else(|| json!({})),
+    ))
 }
 
 /// PATCH /api/contacts/{id} — Update a contact.

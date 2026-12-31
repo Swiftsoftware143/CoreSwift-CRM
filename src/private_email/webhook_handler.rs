@@ -445,6 +445,42 @@ pub async fn inbound_webhook(
     let signed_token = form_field(&delivery.auth_body, "token").unwrap_or_default();
     refuse_replay(&state, "mailgun", &signed_ts, &signed_token).await?;
 
+    // ── REPLY-BY-EMAIL (David 2026-12-31) ────────────────────────────────────────────────────────
+    // An agent answering a ticket notification from their own mail app. The address is
+    // reply+<token>@<this workspace's domain>; the token names the ticket and the person it was
+    // sent to. Reached only AFTER the signature and the replay check, so nothing here is
+    // unauthenticated, and the token's workspace must be the one this domain belongs to.
+    if let Some(token) = crate::helpdesk::reply_address::token_from_address(&recipient_email) {
+        if let Some(target) = crate::helpdesk::reply_address::resolve(&state.db, &token).await? {
+            if target.tenant_id == tenant_id {
+                let mut tx = state.db.begin().await.map_err(AppError::Database)?;
+                let threaded = crate::helpdesk::reply_address::thread_reply(
+                    &mut tx,
+                    target,
+                    &token,
+                    &inbound.from,
+                    &inbound.body_plain,
+                )
+                .await
+                .map_err(AppError::Database)?;
+                tx.commit().await.map_err(AppError::Database)?;
+                if let Some(number) = threaded {
+                    tracing::info!(
+                        ticket = %target.ticket_id,
+                        number,
+                        from = %inbound.from,
+                        "reply-by-email: an agent's answer was written onto the ticket"
+                    );
+                    return Ok(Json(json!({
+                        "received": true,
+                        "threaded": true,
+                        "ticket_number": number,
+                    })));
+                }
+            }
+        }
+    }
+
     let is_spam = delivery
         .mailgun
         .as_ref()
@@ -1353,6 +1389,23 @@ async fn open_ticket_for_message(
     }
 
     tx.commit().await.map_err(AppError::Database)?;
+
+    // REPLY-BY-EMAIL (David 2026-12-31): tell the person who owns this ticket by EMAIL, with a
+    // Reply-To address that brings their answer back onto this ticket.
+    if let crate::helpdesk::ingest::IngestOutcome::Created { number, .. }
+    | crate::helpdesk::ingest::IngestOutcome::Appended { number, .. } = outcome
+    {
+        let _ = crate::helpdesk::reply_address::email_the_agent(
+            db,
+            tenant_id,
+            ticket_id,
+            number,
+            &inbound.subject,
+            &inbound.from,
+        )
+        .await;
+    }
+
     Ok(Some(ticket_id))
 }
 
