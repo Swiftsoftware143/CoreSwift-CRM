@@ -288,10 +288,17 @@
     return 'bk' + Math.random().toString(36).slice(2) + Date.now().toString(36);
   }
 
+  // The calendar's public key: its id when the page has one, else its slug (the public booking
+  // payload `GET /api/public/booking/c/:slug` carries NO account ids, and the add-on's widget door
+  // resolves an ACTIVE calendar by either).
+  function calKey() {
+    return encodeURIComponent((AD.cal && (AD.cal.id || AD.cal.slug)) || '');
+  }
+
   function load(cal, cb) {
     AD.cal = cal; AD.cb = cb;
-    if (!cal || !cal.id) return;
-    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(cal.id) + '/setup', { headers: { 'Accept': 'application/json' } })
+    if (!cal || !(cal.id || cal.slug)) return;
+    fetch('/api/public/calendar-options/booking/' + calKey() + '/setup', { headers: { 'Accept': 'application/json' } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { AD.setup = d || null; if (cb) cb(); })
       .catch(function () { AD.setup = null; });
@@ -440,7 +447,7 @@
     AD.from = f ? f.value : isoDay(0);
     AD.to = t ? t.value : isoDay(30);
     var body = payload({ from: AD.from, to: AD.to });
-    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(AD.cal.id) + '/availability', {
+    fetch('/api/public/calendar-options/booking/' + calKey() + '/availability', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
       .then(function (x) {
@@ -498,7 +505,7 @@
       idempotency_key: key()
     }));
     AD.busy = true; AD.msg = ''; render();
-    fetch('/api/public/calendar-options/booking/' + encodeURIComponent(AD.cal.id) + '/book', {
+    fetch('/api/public/calendar-options/booking/' + calKey() + '/book', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
       .then(function (x) {

@@ -353,6 +353,35 @@ fn to_slot(
     }
 }
 
+/// A PUBLIC calendar reference: either its uuid or its slug (the public booking page knows the
+/// slug, because `GET /api/public/booking/c/:slug` deliberately carries no account identifiers).
+/// Only an ACTIVE calendar resolves, and a slug used by more than one account resolves to nothing
+/// — the caller then gets the same "calendar not found" as a stranger.
+async fn resolve_public_calendar(pool: &PgPool, raw: &str) -> CalResult<Option<Uuid>> {
+    let s = raw.trim();
+    if let Ok(id) = Uuid::parse_str(s) {
+        let live: Option<bool> =
+            sqlx::query_scalar("SELECT is_active FROM booking_calendars WHERE id = $1")
+                .bind(id)
+                .fetch_optional(pool)
+                .await
+                .map_err(db_err)?;
+        return Ok(match live {
+            Some(true) => Some(id),
+            _ => None,
+        });
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM booking_calendars WHERE slug = $1 AND is_active
+          ORDER BY created_at LIMIT 2",
+    )
+    .bind(s)
+    .fetch_all(pool)
+    .await
+    .map_err(db_err)?;
+    Ok(if ids.len() == 1 { Some(ids[0]) } else { None })
+}
+
 impl Host {
     async fn tenant_of_calendar(&self, raw: &str) -> CalResult<(Uuid, Uuid)> {
         let cal_id = parse_uuid(raw).ok_or_else(|| CalError::not_found("calendar not found"))?;
@@ -647,11 +676,19 @@ async fn create_booking_in(
 #[async_trait::async_trait]
 impl CoreSwiftHost for Host {
     async fn calendar(&self, calendar_id: &str) -> CalResult<Option<HostCalendar>> {
-        let Some(id) = parse_uuid(calendar_id) else {
-            return Ok(None);
-        };
         let pool = self.pool.clone();
-        tenant_context::service(async move { load_calendar(&pool, id).await }).await
+        let raw = calendar_id.to_string();
+        tenant_context::service(async move {
+            let id = match parse_uuid(&raw) {
+                Some(id) => id,
+                None => match resolve_public_calendar(&pool, &raw).await? {
+                    Some(id) => id,
+                    None => return Ok(None),
+                },
+            };
+            load_calendar(&pool, id).await
+        })
+        .await
     }
 
     async fn list_calendars(&self, tenant_id: &str) -> CalResult<Vec<HostCalendar>> {
@@ -1147,21 +1184,16 @@ impl CoreSwiftHost for Host {
                 let Some(cal) = calendar_id else {
                     return Err(CalError::not_found("calendar not found"));
                 };
-                let Some(id) = parse_uuid(cal) else {
-                    return Err(CalError::not_found("calendar not found"));
-                };
                 let pool = self.pool.clone();
-                let live: Option<bool> = tenant_context::service(async {
-                    sqlx::query_scalar("SELECT is_active FROM booking_calendars WHERE id = $1")
-                        .bind(id)
-                        .fetch_optional(&pool)
-                        .await
-                })
-                .await
-                .map_err(db_err)?;
+                let raw = cal.to_string();
+                let live: Option<Uuid> =
+                    tenant_context::service(
+                        async move { resolve_public_calendar(&pool, &raw).await },
+                    )
+                    .await?;
                 match live {
-                    Some(true) => Ok(()),
-                    _ => Err(CalError::not_found("calendar not found")),
+                    Some(_) => Ok(()),
+                    None => Err(CalError::not_found("calendar not found")),
                 }
             }
         }
