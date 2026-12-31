@@ -40,7 +40,12 @@ small{color:var(--dim)}
   <div id="body"></div>
 </div>
 <script>
-const TOKEN = new URLSearchParams(location.search).get('token') || '';
+// THE TOKEN LIVES IN THE FRAGMENT, NOT THE QUERY: the fleet's credential guard strips a
+// credential-shaped query argument from the console host on sight (301 to the bare path), and a
+// fragment is never sent to the server at all — so the link survives and the token stays out of
+// the access log. The query is still read as a fallback for a link pasted with one.
+const TOKEN = new URLSearchParams(location.hash.replace(/^#/, '')).get('token') ||
+  new URLSearchParams(location.search).get('token') || '';
 const api = (p) => '/api/public/dispatch/portal/' + encodeURIComponent(TOKEN) + p;
 const COLOUR = { booked:'#94a3b8', assigned:'#f59e0b', accepted:'#3b82f6', en_route:'#8b5cf6', in_progress:'#8b5cf6', done:'#10b981', paid:'#10b981', cancelled:'#ef4444' };
 const LABEL = { booked:'Waiting to be sent', assigned:'Waiting for you to accept', accepted:'Accepted — yours to do', en_route:'On the way', in_progress:'In progress', done:'Done — payment pending', paid:'Done and paid', cancelled:'Cancelled' };
