@@ -567,7 +567,7 @@
     <p>Your sidebar is a flat list in three labelled sections, so every screen is one click away and nothing hides inside a collapsing folder:</p>
     <ul>
       <li><strong>Overview (daily)</strong> — Dashboard, Contacts, Companies, Deals, Pipelines &amp; Deals, Tasks, Support Tickets, Calendar, Bookings, Private Email, Messages, Notifications and the AI Assistant.</li>
-      <li><strong>Account &amp; Brand</strong> — Campaigns, Lists, Analytics, Rules, Tags, Lead Scoring, Library (one module with a row of tabs — Legal is the first tab, then Media, Email templates, Message templates, Signatures, Knowledge base, Training, Playbooks and Checklists), Round Robin, Tracked Links, Industry Dashboards, Possible Duplicates, Email Branding, Do not mail, Telnyx SMS/Voice and the Communications Log.</li>
+      <li><strong>Account &amp; Brand</strong> — Campaigns, Lists, Rules, Tags, Lead Scoring, Library (one module with a row of tabs — Legal is the first tab, then Media, Email templates, Message templates, Signatures, Knowledge base, Training, Playbooks and Checklists), Round Robin, Tracked Links, Industry Dashboards, Possible Duplicates, Email Branding, Do not mail, Telnyx SMS/Voice and the Communications Log.</li>
       <li><strong>Developer &amp; Account</strong> — Integration Center, AI Tools (MCP) and Plans &amp; Billing.</li>
     </ul>
     <p>Your profile, sign-out and Plans &amp; Billing shortcuts live in the avatar menu at the <strong>top right</strong>, not in the sidebar. Every tab opens at the <strong>top of the page</strong>, so switching screens from halfway down a long table starts you at the top of the new screen.</p>
@@ -626,6 +626,13 @@
   </div>
 
   <h2 class="sec-title"><span class="sec-num">2</span> Dashboard</h2>
+  <div class="card">
+    <h3>Your analytics home &mdash; the first screen after you sign in</h3>
+    <p>Every account (sister companies included) opens on one analytics dashboard. It is always on &mdash; there is no switch and no setting to turn it off. From the top: the date range (Today, 7, 30, 90 days or Custom, in your account&rsquo;s own time zone), <strong>My widgets</strong> (the old dashboard, one tap away), five group tabs &mdash; <strong>Home, People, Sell, Market, Automate</strong> &mdash; your number tiles, then <strong>Contact today</strong> (your top Hot leads and the replies waiting, each with Call or Reply) beside the growth trend, and the pipeline funnel beside read-only cards for your other apps.</p>
+    <p>Every tile is compared with the period before it. A tile whose source has nothing yet says what fills it &mdash; it never shows a made-up number. An alert strip appears above the tiles only when something is broken (a failed connection, or a bounce rate past its safe limit).</p>
+    <p>The filters (pipeline, team member, source or campaign) stay put while you move between tabs; <strong>Reset</strong> goes back to the last 30 days. Six charts each have a table view: growth trend, pipeline funnel, where the money came from (with &ldquo;UTM only&rdquo; and &ldquo;Unknown&rdquo; rows), lead temperature, busy hours and email health. Email <em>opens</em> appear only inside the email report labelled &ldquo;not reliable&rdquo; and no tile uses them.</p>
+    <p>Every module page carries a thin strip of three or four numbers at the top that opens its group&rsquo;s tab. The old Analytics line is gone from the sidebar &mdash; the dashboard is the home screen.</p>
+  </div>
   <div class="card">
     <h3>Stats Cards</h3>
     <p>At-a-glance CRM metrics for your own account, fetched via <code>Stats Cards</code>. Every counter is scoped to the account in the token.</p>
@@ -2683,6 +2690,11 @@ for inbound mail is on the same page.</p>
 <p>When you open Campaigns before that is done, the screen is replaced by this setup with the exact reason —
 and nothing is sent or queued while it is stopped. Once the lane is ready the feature opens normally.</p>
 
+<h2 id="calendar-in-automations">Put a booking calendar in an automation &mdash; pick it by name</h2>
+<p>An automation&rsquo;s message can send people to one of your booking calendars. On <strong>Automations &rarr; New Rule</strong>, choose the action <strong>Send a booking link</strong>: the <strong>Which calendar</strong> list shows every calendar on this account by name &mdash; a calendar you created a second ago is in it, with nothing else to set up &mdash; and you pick Email or Text message. The rule remembers the calendar itself, never its web address, so renaming the calendar keeps every link right, and switching the calendar off (or deleting it) <strong>pauses the automation with the reason on the rule</strong> instead of mailing a dead link.</p>
+<p>The same list appears beside the four booking events &mdash; <em>appointment booked, rescheduled, cancelled, missed</em> and <em>completed</em>. Leave <strong>Only this calendar</strong> empty to fire on every calendar, or pick one to fire only for that calendar. Inside the message, <code>{{business.calendar_link}}</code> (also <code>{{calendar.link}}</code>) is the calendar&rsquo;s booking page and <code>{{calendar.name}}</code> is its name; links in emails are tracked per person automatically.</p>
+<p>On the calendar&rsquo;s own screen, the <strong>Use it in automations</strong> card lists the automations that point at it and starts a new one already set to this calendar &mdash; link when someone books, or when a booking is rescheduled, cancelled, missed or done.</p>
+<p>Agents can do the same with <code>coreswift_list_automation_calendar_options</code> (the calendar list, by name, with the ID) and <code>coreswift_create_automation_rule</code> with <code>SendCalendarLink</code>.</p>
 <h2 id="booking-ready">Is your booking page actually bookable?</h2>
 <p>The list of calendars answers it at a glance: a <strong>Can clients book?</strong> column says <strong>Bookable now</strong> or <strong>Not bookable</strong> and names what is missing, so a page that offers nothing is visible without opening each one.</p>
 <p>Open the calendar and the top of the screen answers one question: <strong>can a client book this now?</strong>
