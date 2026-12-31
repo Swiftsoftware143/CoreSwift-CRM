@@ -1206,6 +1206,7 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/jobs/:id/proof",
     "/api/v1/jobs/:id/complete",
     "/api/v1/jobs/:id/cancel",
+    "/api/v1/jobs/:id/offer-to-all",
     "/api/v1/jobs/:id/payout/settle",
     "/api/v1/contractors",
     // THE DISPATCH SWITCH (kanban t_e5e36ed6): whether dispatch is on for this account and how long
@@ -3682,11 +3683,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1203,
+            1205,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1164,
+            api, 1166,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

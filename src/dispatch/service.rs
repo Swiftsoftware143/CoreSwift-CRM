@@ -504,6 +504,246 @@ pub async fn emit_status_changed(db: &PgPool, tenant_id: Uuid, job: &Value, from
 }
 
 // -------------------------------------------------------------------------------------------------
+// OFFERS — expiry, re-offer, and OFFER-TO-ALL (first accept wins, atomically)
+// -------------------------------------------------------------------------------------------------
+
+/// How long a single offer waits before it expires, when the account has not said otherwise. The
+/// account's own `accept_minutes` is used instead wherever it is set (it always is: default 60).
+pub const OFFER_FALLBACK_MINUTES: i64 = 60;
+
+/// Open an OFFER to one subcontractor: the row itself plus the subcontractor's own link, in one
+/// transaction. Answers `(link_token, expires_at)`.
+pub async fn create_offer(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    contractor_id: Uuid,
+    minutes: i64,
+) -> Result<String, AppError> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "INSERT INTO dispatch_offers (id, tenant_id, job_id, contractor_id, expires_at)
+         VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5::int))
+         ON CONFLICT (tenant_id, job_id, contractor_id) DO UPDATE
+             SET status = 'pending', expires_at = EXCLUDED.expires_at, closed_at = NULL",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(contractor_id)
+    .bind(minutes as i32)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    create_portal_link(db, tenant_id, job_id, contractor_id).await
+}
+
+/// Does this subcontractor hold a live OFFER on this job? (The portal link for an offered job is
+/// minted before anybody has accepted, so the read has to accept an open offer as well as a job
+/// that already names them.)
+pub async fn has_open_offer(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    contractor_id: Uuid,
+) -> Result<bool, AppError> {
+    let found: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM dispatch_offers
+          WHERE tenant_id = $1 AND job_id = $2 AND contractor_id = $3
+            AND status = 'pending' AND expires_at > now()",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(contractor_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
+/// CLAIM THE JOB. This is the one place two subcontractors accepting at the same moment are
+/// separated: the job row is locked, the job must still be `assigned` (nobody has taken it), and the
+/// claimer's own offer must still be pending. Everything else happens inside the same transaction,
+/// and the database ALSO refuses a second accepted offer for one job (partial unique index), so the
+/// race cannot be lost twice — the loser is answered 409 with a plain sentence and their link dies.
+pub async fn claim_offer(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    contractor_id: Uuid,
+) -> Result<Value, AppError> {
+    let mut tx = db.begin().await?;
+
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let status = status.ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    if status != "assigned" {
+        tx.rollback().await?;
+        return Err(AppError::Conflict(match status.as_str() {
+            "booked" => "This job is not being offered at the moment.".to_string(),
+            "cancelled" => "This job was cancelled.".to_string(),
+            other => format!(
+                "This job is already {other} — somebody else took it, or the work has moved on."
+            ),
+        }));
+    }
+
+    // Their own offer must still be open.
+    let claimed: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE dispatch_offers
+            SET status = 'accepted', closed_at = now()
+          WHERE tenant_id = $1 AND job_id = $2 AND contractor_id = $3
+            AND status = 'pending' AND expires_at > now()
+          RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(contractor_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if claimed.is_none() {
+        tx.rollback().await?;
+        return Err(AppError::Conflict(
+            "This offer has expired or was withdrawn.".to_string(),
+        ));
+    }
+
+    // Every other open offer on this job is closed the instant one is taken.
+    sqlx::query(
+        "UPDATE dispatch_offers
+            SET status = 'expired', closed_at = now()
+          WHERE tenant_id = $1 AND job_id = $2 AND contractor_id <> $3 AND status = 'pending'",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(contractor_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE dispatch_jobs
+            SET status = 'accepted', subcontractor_id = $3, updated_at = now()
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .bind(contractor_id)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO dispatch_job_events (id, tenant_id, job_id, from_status, to_status, actor_id, metadata)
+         VALUES ($1, $2, $3, 'assigned', 'accepted', NULL, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(json!({ "via": "portal", "offer_accepted_by": contractor_id }))
+    .execute(&mut *tx)
+    .await?;
+
+    // Everybody who did NOT win loses their link at once.
+    sqlx::query(
+        "UPDATE dispatch_portal_links SET revoked_at = now()
+          WHERE tenant_id = $1 AND job_id = $2 AND contractor_id <> $3 AND revoked_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(contractor_id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    load_job(db, tenant_id, job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))
+}
+
+/// THE OFFER SWEEP (the worker calls this every minute). Two jobs for it:
+///
+///   1. OFFERS PAST THEIR WINDOW are closed (`expired`).
+///   2. A JOB WITH NOBODY ON IT ANY MORE — `assigned`, its acceptance deadline passed, and no offer
+///      left pending — goes back to `booked` so the owner can send it again (re-offer), and every
+///      live link for it is revoked. A job nobody accepted must not sit looking assigned forever.
+///
+/// Answers the jobs it put back, so the caller can emit `job.status_changed`.
+pub async fn expire_due_offers(db: &PgPool) -> Result<Vec<(Uuid, Uuid)>, AppError> {
+    sqlx::query(
+        "UPDATE dispatch_offers
+            SET status = 'expired', closed_at = now()
+          WHERE status = 'pending' AND expires_at <= now()",
+    )
+    .execute(db)
+    .await?;
+
+    let stale: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT j.tenant_id, j.id
+           FROM dispatch_jobs j
+          WHERE j.status = 'assigned'
+            AND j.accept_by IS NOT NULL
+            AND j.accept_by <= now()
+            AND NOT EXISTS (
+                SELECT 1 FROM dispatch_offers o
+                 WHERE o.tenant_id = j.tenant_id AND o.job_id = j.id AND o.status = 'pending'
+            )
+          LIMIT 200",
+    )
+    .fetch_all(db)
+    .await?;
+
+    let mut released = Vec::new();
+    for (tenant_id, job_id) in stale {
+        let mut tx = db.begin().await?;
+        let locked: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        )
+        .bind(job_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if locked.as_deref() != Some("assigned") {
+            tx.rollback().await?;
+            continue;
+        }
+        sqlx::query(
+            "UPDATE dispatch_jobs
+                SET status = 'booked', subcontractor_id = NULL, accept_by = NULL, updated_at = now()
+              WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(job_id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO dispatch_job_events (id, tenant_id, job_id, from_status, to_status, actor_id, metadata)
+             VALUES ($1, $2, $3, 'assigned', 'booked', NULL, $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(tenant_id)
+        .bind(job_id)
+        .bind(json!({ "reason": "offer_expired", "needs_reoffer": true }))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE dispatch_portal_links SET revoked_at = now()
+              WHERE tenant_id = $1 AND job_id = $2 AND revoked_at IS NULL",
+        )
+        .bind(tenant_id)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        released.push((tenant_id, job_id));
+    }
+    Ok(released)
+}
+
+// -------------------------------------------------------------------------------------------------
 // THE PAYOUT HOLD — checklist, the customer's sign-off, and the 72-hour release
 // -------------------------------------------------------------------------------------------------
 

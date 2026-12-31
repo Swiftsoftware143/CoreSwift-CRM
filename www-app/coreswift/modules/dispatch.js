@@ -165,6 +165,9 @@ function dispatchRender() {
 function diJobRow(j) {
   const id = escapeHtmlAttr(j.id);
   const steps = [];
+  if (j.status === 'booked') {
+    steps.push('<button class="btn btn-secondary btn-sm" data-ops="dispatch-offer-all" onclick="diOfferAll(\'' + id + '\')">Offer to all subs</button>');
+  }
   if (j.status === 'booked' || j.status === 'assigned' || j.status === 'accepted') {
     const opts = DI_SUBS.length
       ? DI_SUBS.map(function (s) { return '<option value="' + escapeHtmlAttr(s.id) + '"' + (s.id === j.subcontractor_id ? ' disabled' : '') + '>' + escapeHtml(s.name) + (s.id === j.subcontractor_id ? ' (has it)' : '') + '</option>'; }).join('')
@@ -271,6 +274,15 @@ async function diStep(id, step) {
     DI_MSG = 'Job moved to ' + st + (st === 'done' ? ' — remember, done is not paid yet.' : '.');
     await dispatchLoad();
   } catch (e) { DI_MSG = e.message || 'That move was refused'; dispatchRender(); }
+}
+
+async function diOfferAll(id) {
+  if (typeof confirm === 'function' && !confirm('Offer this job to every subcontractor who does this work? The first to accept gets it and the others are closed out.')) return;
+  try {
+    const res = await API.post('/dispatch/jobs/' + id + '/offer-to-all', {});
+    DI_MSG = 'Offered to ' + ((res.offers || []).length) + ' subcontractor(s) for ' + (res.minutes || 60) + ' minutes — the first to accept gets the job.';
+    await dispatchLoad();
+  } catch (e) { DI_MSG = e.message || 'That offer could not be sent'; dispatchRender(); }
 }
 
 async function diCancel(id) {

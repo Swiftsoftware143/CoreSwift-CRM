@@ -839,7 +839,13 @@ async fn portal_context(
         .get("subcontractor_id")
         .and_then(|v| v.as_str())
         .and_then(|v| Uuid::parse_str(v).ok());
-    if named != Some(link.contractor_id) {
+    // Either the job already names this subcontractor, or they hold a live OFFER on it (a job
+    // offered to several at once names nobody until one of them accepts).
+    if named != Some(link.contractor_id)
+        && !service::has_open_offer(&s.db, link.tenant_id, link.job_id, link.contractor_id)
+            .await
+            .unwrap_or(false)
+    {
         return Err(AppError::NotFound("this link is no longer valid".into()));
     }
     Ok((link, job))
@@ -922,15 +928,14 @@ pub async fn portal_accept(
     State(s): State<crate::AppState>,
     headers: axum::http::HeaderMap,
 ) -> ApiResult<Json<Value>> {
-    let job = portal_move(
-        &s,
-        &headers,
-        "accept",
-        "accepted",
-        json!({ "via": "portal" }),
-    )
-    .await?;
-    Ok(Json(json!({ "job": job })))
+    // THE ATOMIC CLAIM: when a job is offered to several subcontractors, two of them can press
+    // this at the same instant. The job row is locked and the claimer's own offer is taken inside
+    // one transaction, so exactly one wins; the other is answered 409 with a plain sentence and
+    // their link is revoked in the same breath (see `service::claim_offer`).
+    let (link, _) = portal_context(&s, &headers).await?;
+    let job = service::claim_offer(&s.db, link.tenant_id, link.job_id, link.contractor_id).await?;
+    service::emit_status_changed(&s.db, link.tenant_id, &job, "assigned", "accepted").await;
+    Ok(Json(json!({ "job": portal_view(&job, true) })))
 }
 
 /// `POST /api/public/dispatch/portal/en-route` — on the way.
@@ -1068,6 +1073,114 @@ pub async fn portal_checklist(
     Ok(Json(
         json!({ "job": portal_view(&job, true), "remaining": remaining }),
     ))
+}
+
+/// `POST /api/v1/jobs/:id/offer-to-all` — offer ONE job to several subcontractors at once. Each
+/// gets their own link and their own offer row; the FIRST to accept gets the job and every other
+/// offer closes at that instant (`service::claim_offer`). A job offered this way names nobody until
+/// somebody accepts, which is why the portal card hides the customer and the address until then.
+#[derive(Debug, Deserialize)]
+pub struct OfferBody {
+    /// Who to offer it to. Omitted = every active subcontractor whose niches include the job's.
+    pub contractor_ids: Option<Vec<String>>,
+    /// How long the offers stay open. Omitted = the account's own acceptance minutes.
+    pub minutes: Option<i64>,
+}
+
+pub async fn offer_to_all(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<OfferBody>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    service::require_enabled(&s.db, tenant).await?;
+
+    let row =
+        sqlx::query("SELECT status, niche FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant)
+            .fetch_optional(&s.db)
+            .await?;
+    let row = row.ok_or_else(|| AppError::NotFound(format!("job {id}")))?;
+    let status: String = row.get("status");
+    let niche: String = row.get("niche");
+    if status != "booked" {
+        return Err(AppError::Conflict(format!(
+            "This job is {status}, so it cannot be offered — a job can be offered while nobody has been sent it."
+        )));
+    }
+
+    let minutes = body
+        .minutes
+        .map(|m| m.clamp(service::MIN_ACCEPT_MINUTES, service::MAX_ACCEPT_MINUTES))
+        .unwrap_or_else(|| service::DispatchSettings::default().accept_minutes);
+    let minutes = if body.minutes.is_some() {
+        minutes
+    } else {
+        service::read_settings(&s.db, tenant).await.accept_minutes
+    };
+
+    let candidates: Vec<(Uuid, String)> = match body.contractor_ids.as_ref() {
+        Some(list) => {
+            let mut out = Vec::new();
+            for raw in list {
+                let cid = Uuid::parse_str(raw.trim())
+                    .map_err(|_| AppError::Validation("contractor_ids must be ids".into()))?;
+                service::owned_contractor(&s.db, tenant, cid).await?;
+                let name: Option<String> = sqlx::query_scalar(
+                    "SELECT name FROM dispatch_contractors WHERE id = $1 AND tenant_id = $2",
+                )
+                .bind(cid)
+                .bind(tenant)
+                .fetch_optional(&s.db)
+                .await?;
+                out.push((cid, name.unwrap_or_default()));
+            }
+            out
+        }
+        None => {
+            sqlx::query_as(
+                "SELECT id, name FROM dispatch_contractors
+              WHERE tenant_id = $1 AND status = 'active'
+                AND ($2 = '' OR $2 = ANY(niches))
+              ORDER BY name",
+            )
+            .bind(tenant)
+            .bind(&niche)
+            .fetch_all(&s.db)
+            .await?
+        }
+    };
+    if candidates.is_empty() {
+        return Err(AppError::Validation(
+            "Nobody to offer this job to — add a subcontractor for this work first.".into(),
+        ));
+    }
+
+    let mut offers = Vec::new();
+    for (cid, name) in &candidates {
+        let token = service::create_offer(&s.db, tenant, id, *cid, minutes).await?;
+        offers.push(json!({ "contractor_id": cid, "name": name, "portal_token": token }));
+    }
+
+    let (job, from) = service::move_job(
+        &s.db,
+        tenant,
+        id,
+        "assign",
+        None,
+        actor_of(&c),
+        json!({ "offer_to": candidates.len() }),
+    )
+    .await?;
+    service::emit_status_changed(&s.db, tenant, &job, &from, "assigned").await;
+
+    Ok(Json(json!({
+        "job": job,
+        "offers": offers,
+        "minutes": minutes,
+    })))
 }
 
 // -------------------------------------------------------------------------------------------------

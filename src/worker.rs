@@ -146,6 +146,38 @@ pub async fn start_worker(
     })?;
     sched.add(job_hold).await?;
 
+    // Job 1d-ter: every 60 seconds — OFFER EXPIRY AND RE-OFFER (kanban t_e5e36ed6). An offer past
+    // its window is closed, and a job nobody accepted (acceptance deadline passed, no offer still
+    // open) goes back to `booked` with its links revoked, so it never sits looking assigned to
+    // somebody who never took it. 45 seconds past so it never collides with the other passes.
+    let db_offer = db.clone();
+    let job_offer = Job::new_async("45/60 * * * * *", move |_uuid, _lock| {
+        let db = db_offer.clone();
+        svc(async move {
+            match crate::dispatch::service::expire_due_offers(&db).await {
+                Ok(due) if due.is_empty() => {}
+                Ok(due) => {
+                    tracing::info!(
+                        jobs = due.len(),
+                        "dispatch: offers expired — jobs returned for re-offer"
+                    );
+                    for (tenant, job_id) in due {
+                        if let Ok(Some(job)) =
+                            crate::dispatch::service::load_job(&db, tenant, job_id).await
+                        {
+                            crate::dispatch::service::emit_status_changed(
+                                &db, tenant, &job, "assigned", "booked",
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "dispatch: the offer-expiry pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_offer).await?;
+
     // Job 1e: every 60 seconds — the message cap's waiting list (kanban t_3381e438). Sends the
     // messages that waited for room once there is room (priority first, then oldest first, after
     // re-checking stop rules and consent), skips the ones that waited 7 days, and clears granted

@@ -44,6 +44,12 @@ pub fn routes() -> Router<AppState> {
         // THE JOB IS OFF: allowed until the work is finished, and every live subcontractor link for
         // it dies in the same breath (the portal door answers 404 from that moment).
         .route("/jobs/:id/cancel", routing::post(handlers::cancel_job))
+        // OFFER-TO-ALL: one job to several subcontractors at once — the first to accept takes it and
+        // every other offer closes at that instant (the accept is an atomic claim on the job row).
+        .route(
+            "/jobs/:id/offer-to-all",
+            routing::post(handlers::offer_to_all),
+        )
         .route(
             "/jobs/:id/payout/settle",
             routing::post(handlers::settle_payout),
