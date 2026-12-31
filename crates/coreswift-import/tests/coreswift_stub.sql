@@ -65,7 +65,7 @@ CREATE TABLE contact_welcomes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), te
 CREATE TABLE coupon_redemptions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
 CREATE TABLE delivery_access (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
 CREATE TABLE email_campaign_branch_log (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
-CREATE TABLE email_campaign_enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
+CREATE TABLE email_campaign_enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, entity_type text, entity_id uuid);
 CREATE TABLE esign_documents (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
 CREATE TABLE events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
 CREATE TABLE fit_scores (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
@@ -102,3 +102,4 @@ CREATE TABLE prepopulated_data (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), t
 CREATE TABLE canvas_enrollments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id text, contact_id text);
 CREATE TABLE email_message_log (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, address text);
 CREATE TABLE email_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, address text);
+CREATE TABLE integration_mapping_runs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id uuid, contact_id uuid);
