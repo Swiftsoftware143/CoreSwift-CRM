@@ -769,6 +769,69 @@ pub async fn list_contractors(
     })))
 }
 
+/// `GET /api/v1/contractors/:id` — one subcontractor, with the numbers about their work: how many
+/// jobs they were given, how many are finished, and the rating customers gave them (null until
+/// somebody rates them — never 0, which would read as a bad rating instead of no rating).
+pub async fn get_contractor(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    service::require_enabled(&s.db, tenant).await?;
+
+    let row: Option<service::ContractorRow> = sqlx::query_as(
+        "SELECT id, name, email, phone, status, niches, created_at
+           FROM dispatch_contractors
+          WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant)
+    .bind(id)
+    .fetch_optional(&s.db)
+    .await?;
+    let row = row.ok_or_else(|| AppError::NotFound(format!("subcontractor {id}")))?;
+
+    let (_, stats) = service::contractor_history(&s.db, tenant, id, 1).await?;
+    let mut view = service::contractor_view(&row);
+    if let Some(obj) = view.as_object_mut() {
+        obj.insert("stats".to_string(), stats);
+    }
+    Ok(Json(json!({ "contractor": view })))
+}
+
+/// `GET /api/v1/contractors/:id/jobs` — THAT subcontractor's work history: the jobs they were given,
+/// newest first, in the same shape as the job screen. `limit` (1-100, default 50) bounds the page.
+pub async fn contractor_jobs(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+    Query(q): Query<HashMap<String, String>>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    service::require_enabled(&s.db, tenant).await?;
+
+    let exists: Option<(Uuid,)> =
+        sqlx::query_as("SELECT id FROM dispatch_contractors WHERE tenant_id = $1 AND id = $2")
+            .bind(tenant)
+            .bind(id)
+            .fetch_optional(&s.db)
+            .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound(format!("subcontractor {id}")));
+    }
+
+    let limit = q
+        .get("limit")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(50);
+    let (jobs, stats) = service::contractor_history(&s.db, tenant, id, limit).await?;
+    Ok(Json(json!({
+        "jobs": jobs,
+        "count": jobs.len(),
+        "stats": stats,
+    })))
+}
+
 /// `POST /api/v1/contractors` — add a subcontractor.
 #[derive(Debug, Deserialize)]
 pub struct ContractorBody {

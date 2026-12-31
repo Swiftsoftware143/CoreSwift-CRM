@@ -1294,3 +1294,59 @@ pub async fn owned_contractor(
         Some(s) => Ok(s),
     }
 }
+
+/// A SUBCONTRACTOR'S WORK HISTORY (David 2026-12-31) — what a directory needs to show a customer
+/// that the person they are about to hire has done this before: the jobs this contractor was given,
+/// newest first, and the counts that belong with them (how many finished, how many the customer
+/// signed off, and the mean of the ratings they were given — `null` when nobody has rated them yet,
+/// never 0, because 0 stars reads as a bad rating rather than no rating).
+pub async fn contractor_history(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contractor_id: Uuid,
+    limit: i64,
+) -> Result<(Vec<Value>, Value), AppError> {
+    let limit = limit.clamp(1, 100);
+    let ids: Vec<(Uuid,)> = sqlx::query_as(
+        "SELECT id FROM dispatch_jobs
+          WHERE tenant_id = $1 AND subcontractor_id = $2
+          ORDER BY COALESCE(scheduled_at, created_at) DESC
+          LIMIT $3",
+    )
+    .bind(tenant_id)
+    .bind(contractor_id)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+
+    // THROUGH load_job, not a fresh SELECT: a history row then carries exactly the same fields and
+    // derived flags as the job screen (acceptance_overdue, arrival_overdue, done-is-not-paid …).
+    let mut jobs = Vec::new();
+    for (id,) in &ids {
+        if let Some(job) = load_job(db, tenant_id, *id).await? {
+            jobs.push(job);
+        }
+    }
+
+    let (total, completed, average, rated): (i64, i64, Option<f64>, i64) = sqlx::query_as(
+        "SELECT count(*)::bigint,
+                count(*) FILTER (WHERE status IN ('completed', 'paid'))::bigint,
+                avg(signoff_rating)::float8,
+                count(*) FILTER (WHERE signoff_rating IS NOT NULL)::bigint
+           FROM dispatch_jobs
+          WHERE tenant_id = $1 AND subcontractor_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(contractor_id)
+    .fetch_one(db)
+    .await?;
+
+    let stats = json!({
+        "jobs_total": total,
+        "jobs_completed": completed,
+        "job_done_percent": if total > 0 { ((completed as f64 / total as f64) * 100.0).round() as i64 } else { 0 },
+        "average_rating": average,
+        "ratings_given": rated,
+    });
+    Ok((jobs, stats))
+}

@@ -7,6 +7,7 @@
 //! * `GET  /api/v1/jobs/:id` — the job's status, proof and payout
 //! * `GET  /api/v1/jobs` — this workspace's jobs
 //! * `GET  /api/v1/contractors` — the subcontractors behind the "Best of" tab
+//! * `GET  /api/v1/contractors/:id` and `/jobs` — one subcontractor with their work history
 //! * `POST /api/v1/jobs/:id/assign | accept | en-route | start | proof | complete | payout/settle`
 //! * outbound `job.status_changed` on every move, onto the workspace's OWN signed webhooks (the
 //!   same delivery, retries and log that already carry `booking.created`) — so the directory
@@ -57,6 +58,13 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/contractors",
             routing::get(handlers::list_contractors).post(handlers::create_contractor),
+        )
+        // A SUBCONTRACTOR'S RECORD AND THEIR WORK HISTORY (David 2026-12-31) — the jobs they were
+        // given, newest first, with the counts: finished, and the mean rating customers gave them.
+        .route("/contractors/:id", routing::get(handlers::get_contractor))
+        .route(
+            "/contractors/:id/jobs",
+            routing::get(handlers::contractor_jobs),
         )
 }
 

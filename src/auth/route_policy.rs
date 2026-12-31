@@ -3754,19 +3754,21 @@ mod tests {
     /// plus the public widget (3, `/api/public/calendar-options/booking/:cal/...`) — 39 routes, all
     /// on `/api`. RE-MEASURED from the router, never incremented by hand: the census had ALREADY
     /// drifted 17 behind HEAD before this card (route counts are pinned by a `cargo test` the deploy
-    /// gate does not run), so the pin is the number the assertion below reports: 1261 / 1222
-    /// (1261 = 1222 + the 39 root-level mounts).
+    /// gate does not run), so the pin is the number the assertion below reports: 1267 / 1228
+    /// (1267 = 1228 + the 39 root-level mounts). The two subcontractor-history routes (David
+    /// 2026-12-31) are mounted on BOTH surfaces — /api/v1 and the console's /api/dispatch — so
+    /// two routes move the census by four.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1263,
+            1267,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1224,
+            api, 1228,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus
