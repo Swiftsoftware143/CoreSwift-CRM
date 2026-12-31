@@ -667,7 +667,8 @@ async function diTestPricing() {
   if (!cal) return;
   const answers = {};
   if (DI_PRICE_MODE === 'bundles') {
-    answers.bundle = DI_PRICE_TEST.bundle || '';
+    const sel = document.getElementById('diPriceTestBundle');
+    answers.bundle = (sel && sel.value) || DI_PRICE_TEST.bundle || '';
   } else {
     answers.quantity = parseInt(DI_PRICE_TEST.qty, 10);
     if (DI_PRICE_MODE === 'computed') answers.addons = DI_PRICE_TEST.addons || [];

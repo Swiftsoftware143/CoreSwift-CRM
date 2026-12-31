@@ -218,6 +218,7 @@ pub async fn load_job(
                   signoff_at, signoff_rating, signoff_problem, released_by, window_start, window_end,
                   start_gps_miles::float8 AS start_gps_miles, start_gps_flagged,
                   prepaid, prepaid_cents, prepaid_reference, prepaid_at, created_at,
+                  price_cents, price_breakdown,
                   updated_at
              FROM dispatch_jobs
             WHERE id = $1 AND tenant_id = $2"#,
@@ -279,6 +280,10 @@ pub async fn load_job(
         "paid": row.get::<bool, _>("paid"),
         "accept_by": row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("accept_by"),
         "pay_cents": row.get::<Option<i64>, _>("pay_cents"),
+        // THE CUSTOMER'S PRICE (kanban t_e5e36ed6): what the calculator gave for this job's
+        // answers, as re-checked by the server — not the subcontractor's pay above.
+        "price_cents": row.get::<Option<i64>, _>("price_cents"),
+        "price_breakdown": row.get::<Option<Value>, _>("price_breakdown"),
         "proof": { "photos": photos, "gps": gps },
         "created_at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
         "updated_at": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
