@@ -408,7 +408,7 @@ async fn apply_consent(
                 UNSUBSCRIBED => {
                     sqlx::query(
                         "INSERT INTO email_suppressions (tenant_id, address, mail_class, reason, source)
-                         SELECT $1, $2, 'all', 'imported opt-out', 'import'
+                         SELECT $1, $2, 'all', 'unsubscribed', 'import'
                           WHERE NOT EXISTS (SELECT 1 FROM email_suppressions
                                              WHERE tenant_id=$1 AND lower(address)=$2 AND mail_class='all')",
                     )
