@@ -28,7 +28,7 @@ fn user_of(c: &Claims) -> Result<Uuid, AppError> {
 /// A machine credential is refused here regardless of the boundary: the Trash is a person's screen.
 /// An issued key is recognisable by its `csk_` prefix — the audience claim does NOT tell them apart
 /// (a session and a key both carry `coreswift-api`), which is exactly the mistake this replaced.
-fn refuse_machine(headers: &axum::http::HeaderMap) -> Result<(), AppError> {
+pub(crate) fn refuse_machine(headers: &axum::http::HeaderMap) -> Result<(), AppError> {
     let bearer = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

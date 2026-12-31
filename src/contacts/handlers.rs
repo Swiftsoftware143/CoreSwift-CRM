@@ -686,7 +686,10 @@ pub async fn delete(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
+    // AN API KEY CANNOT DELETE A RECORD (David 2026-12-31) — a signed-in person can, a key cannot.
+    crate::trash::refuse_machine(&headers)?;
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
     let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
 

@@ -869,7 +869,12 @@ pub async fn delete(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
+    // AN API KEY CANNOT DELETE A RECORD (David 2026-12-31). A signed-in person can; a tool running
+    // on a key cannot, so a bad automation cannot quietly empty the pipeline. Restore is refused on
+    // the same grounds — see src/trash/mod.rs.
+    crate::trash::refuse_machine(&headers)?;
     let tenant = tenant_of(&claims)?;
     let user = user_of(&claims)?;
     let gone: Option<(String, Option<f64>)> = sqlx::query_as(
