@@ -16,7 +16,7 @@
 //! # What a reply does
 //!
 //! A reply to that address is written onto the ticket as a REPLY from the person it was sent to
-//! (`sender_type = 'reply'`), the ticket is reopened if it had been solved, and the address stamps
+//! (`sender_type = 'agent'`, `kind = 'reply'`), the ticket is reopened if it had been solved, and the address stamps
 //! `last_used_at`. It does NOT create a new ticket and is NOT stored as customer mail: the
 //! conversation stays one conversation.
 
@@ -158,9 +158,13 @@ pub async fn thread_reply(
         return Ok(None);
     };
 
+    // THE TABLE'S OWN WORDS (found by the live proof, 2026-12-31): ticket_messages.sender_type is
+    // agent | contact | ai | system, and kind is reply | note | event. A first attempt wrote
+    // sender_type 'reply' and kind 'email' and the CHECK refused the insert — the agent's answer
+    // answered 500 and never reached the ticket. An emailed answer IS an agent reply.
     sqlx::query(
         "INSERT INTO ticket_messages (ticket_id, sender_type, kind, message)
-         VALUES ($1, 'reply', 'email', $2)",
+         VALUES ($1, 'agent', 'reply', $2)",
     )
     .bind(target.ticket_id)
     .bind(format!(
