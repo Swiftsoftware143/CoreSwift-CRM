@@ -108,6 +108,40 @@ async fn install_one(
     Ok(Json(out))
 }
 
+/// `GET .../sending` — this account's sending switch and daily enrolment cap.
+pub async fn get_sending(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let st = service::sending_setting(&s.db, tenant).await?;
+    Ok(Json(json!({
+        "sending_on": st.sending_on,
+        "daily_enroll_cap": st.daily_enroll_cap,
+        "updated_at": st.updated_at,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SendingBody {
+    pub on: bool,
+    #[serde(default)]
+    pub daily_enroll_cap: Option<i32>,
+}
+
+/// `PUT .../sending` — turn customer sending ON/OFF for this account (default OFF) and set the
+/// editable daily enrolment cap (25 by default).
+pub async fn put_sending(
+    State(s): State<crate::AppState>,
+    Extension(c): Extension<Claims>,
+    Json(b): Json<SendingBody>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    Ok(Json(
+        service::set_sending(&s.db, tenant, actor_of(&c), b.on, b.daily_enroll_cap).await?,
+    ))
+}
+
 /// `GET /catalog` — the library this account sees.
 pub async fn catalog(
     State(s): State<crate::AppState>,

@@ -287,9 +287,10 @@ pub async fn run_due(db: &PgPool) -> TickReport {
                 Option<i32>,
                 Option<i32>,
                 String,
+                Option<String>,
             ),
         >(
-            "SELECT id, step_order, subject, body, delay_days, branch_wait_hours, channel
+            "SELECT id, step_order, subject, body, delay_days, branch_wait_hours, channel, condition_key
                FROM email_campaign_steps
               WHERE campaign_id = $1 AND phase = $2 AND step_order > $3
               ORDER BY step_order
@@ -303,8 +304,16 @@ pub async fn run_due(db: &PgPool) -> TickReport {
         .ok()
         .flatten();
 
-        let Some((step_id, step_order, subject, body, delay_days, branch_wait_hours, step_channel)) =
-            step
+        let Some((
+            step_id,
+            step_order,
+            subject,
+            body,
+            delay_days,
+            branch_wait_hours,
+            step_channel,
+            condition_key,
+        )) = step
         else {
             let _ = sqlx::query(
                 "UPDATE email_campaign_enrollments
@@ -317,6 +326,25 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             report.completed += 1;
             continue;
         };
+
+        // ── A CONDITIONAL STEP LEAVES ONLY WHILE ITS CONDITION IS PROVEN (coreswift-playbooks v1).
+        // A condition this engine cannot prove true from rows is HELD: the enrolment waits and is
+        // re-checked on the next tick. Nothing is sent on an unproven condition.
+        if let Some(cond) = condition_key.as_deref() {
+            let met = d.entity_type == "contact"
+                && crate::playbook_library::conditions::holds(db, d.tenant_id, d.entity_id, cond)
+                    .await;
+            if !met {
+                tracing::debug!(
+                    campaign = %d.campaign_name,
+                    enrolment = %d.enrolment_id,
+                    step = step_order,
+                    condition = cond,
+                    "conditional step held — the condition is not proven true"
+                );
+                continue;
+            }
+        }
 
         // ── A STEP WITH NO COPY SENDS NOTHING. A campaign is built as a skeleton so a writer can fill
         // it slot by slot; while a slot is blank the sequence STOPS here with the reason on the row

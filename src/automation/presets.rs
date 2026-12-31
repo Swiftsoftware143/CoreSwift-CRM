@@ -306,12 +306,36 @@ pub fn seed() -> Vec<PresetRow> {
             steps: custom,
             stop_rules: json!([]),
             counts_toward_cap: true,
-            sending_hours: hrs,
+            sending_hours: hrs.clone(),
             legal_required: false,
             is_custom: true,
             sort_order: 12,
         },
     ]
+    .into_iter()
+    .chain(
+        // THE 7 MILESTONE AUTOMATION TYPES (coreswift-playbooks v1, David 31 Dec 2026): each is a
+        // master preset whose rules start OFF (`sending_default = false`), because an alert by
+        // email or text counts as sending.
+        crate::playbook_library::milestone::automation_preset_steps()
+            .into_iter()
+            .map(|(key, name, grp, steps, sends, counts, order)| PresetRow {
+                preset_key: key,
+                name,
+                grp: grp.to_string(),
+                starts_when: json!({"trigger_type": "", "label": sends}),
+                send_schedule_text: sends,
+                starter_messages: starter(&steps),
+                steps,
+                stop_rules: json!([]),
+                counts_toward_cap: counts,
+                sending_hours: hrs.clone(),
+                legal_required: false,
+                is_custom: false,
+                sort_order: order,
+            }),
+    )
+    .collect()
 }
 
 /// Idempotent: inserts any missing master preset. An existing row (possibly edited by the admin) is
@@ -341,6 +365,18 @@ pub async fn ensure_master_presets(db: &PgPool) -> Result<(), sqlx::Error> {
         .execute(db)
         .await?;
     }
+    // The 7 milestone types start with sending OFF (an alert by email or text counts as sending).
+    let milestone_keys: Vec<&str> = crate::playbook_library::milestone::NEW_AUTOMATION_TYPE_KEYS
+        .iter()
+        .map(|(_, k)| *k)
+        .collect();
+    sqlx::query(
+        "UPDATE automation_presets SET sending_default = false \
+          WHERE preset_key = ANY($1) AND sending_default IS NOT false",
+    )
+    .bind(&milestone_keys)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

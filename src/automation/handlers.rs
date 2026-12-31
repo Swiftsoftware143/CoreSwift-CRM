@@ -411,6 +411,19 @@ pub async fn create_rule_inner(
     // suggests a Sales type (otherwise reminders become a way round the cap).
     let warnings = sales_offer_warning(&steps_value, &group, counts_toward_cap);
 
+    let is_active_input = match r.is_active {
+        Some(v) => Some(v),
+        // A milestone automation type starts with sending OFF (an alert by email or text counts as
+        // sending), so a rule made from it is created inactive until the owner turns it on.
+        None if crate::playbook_library::milestone::NEW_AUTOMATION_TYPE_KEYS
+            .iter()
+            .any(|(_, k)| *k == preset.preset_key) =>
+        {
+            Some(false)
+        }
+        None => None,
+    };
+
     let rule = sqlx::query_as::<_, AutomationRule>(concat!(
         "INSERT INTO automation_rules
             (id, tenant_id, name, description, trigger_type, trigger_config, action_type, action_config,
@@ -428,7 +441,7 @@ pub async fn create_rule_inner(
     .bind(&trigger_config)
     .bind(&action_type)
     .bind(&action_config)
-    .bind(r.is_active)
+    .bind(is_active_input)
     .bind(automation_type)
     .bind(&group)
     .bind(counts_toward_cap)

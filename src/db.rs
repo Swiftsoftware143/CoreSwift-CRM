@@ -195,6 +195,11 @@ pub const GLOBAL_TABLES: &[&str] = &[
     "telnyx_config",
     "tenants",
     "training_videos",
+    // MILESTONE PLAYBOOKS (coreswift-playbooks v1): the shared vocabulary beside the v5 catalogue —
+    // 7 automation types, 43 fields and 10 rules; read by every account, written only by the seed.
+    "library_automation_types",
+    "library_fields",
+    "library_rules",
 ];
 
 /// What the live connection can actually enforce. Read at boot and logged as ONE line, so a

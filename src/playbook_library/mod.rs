@@ -13,9 +13,11 @@
 //! outbound guard (`guard.rs`) before every library step leaves.
 
 pub mod catalog;
+pub mod conditions;
 pub mod filter;
 pub mod guard;
 pub mod handlers;
+pub mod milestone;
 pub mod service;
 
 use crate::AppState;
@@ -51,6 +53,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/playbooks/:code/tier", routing::put(handlers::set_tier))
         .route("/updates", routing::get(handlers::updates))
+        .route(
+            "/sending",
+            routing::get(handlers::get_sending).put(handlers::put_sending),
+        )
         .route(
             "/updates/:code/accept",
             routing::post(handlers::accept_update),

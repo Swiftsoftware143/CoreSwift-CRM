@@ -24,6 +24,7 @@ let PLB_INTO = '';
 let PLB_CHECK_WHO = '';
 let PLB_GATE_WHO = '';
 let PLB_REPORT = null;
+let PLB_SENDING_CAP = 25;
 
 function plbShell() {
   return pageHeader('Playbook library',
@@ -75,6 +76,32 @@ function plbFiltered() {
     if (PLB_CATEGORY === 'All' && p.category === 'Any business' && PLB_FILTER.industry) return true;
     return true;
   });
+}
+
+function plbSendingPanel() {
+  const s = PLB_DATA && PLB_DATA.sending;
+  if (!s) return '';
+  PLB_SENDING_CAP = s.daily_enroll_cap || 25;
+  const on = !!s.on;
+  return '<div class="panel" style="margin-bottom:16px">' +
+    '<h3 style="margin-top:0">Message sending</h3>' +
+    '<p class="config-desc">Milestone playbooks install as drafts. Tasks for your team are live as soon as a playbook is on; ' +
+    'nothing goes to a customer until sending is ON here. Time-based triggers enrol at most ' + plbEsc(s.daily_enroll_cap) +
+    ' contacts a day per account (editable).</p>' +
+    '<p class="config-desc" role="status">Sending is <strong>' + (on ? 'ON' : 'OFF') + '</strong>.</p>' +
+    '<label for="plb_sendcap" style="font-size:12px;color:var(--text-secondary);margin-right:6px">Contacts a day for time-based triggers</label>' +
+    '<input id="plb_sendcap" type="number" min="1" max="5000" value="' + plbEsc(s.daily_enroll_cap || 25) + '" oninput="PLB_SENDING_CAP=parseInt(this.value,10)||25" style="width:90px;margin-right:10px">' +
+    '<button type="button" class="btn btn-sm ' + (on ? 'btn-secondary' : 'btn-primary') + '" onclick="plbSaveSending(' + (on ? 'false' : 'true') + ')">' +
+      (on ? 'Turn customer sending off' : 'Turn customer sending on') + '</button>' +
+    '</div>';
+}
+
+async function plbSaveSending(on) {
+  try {
+    const res = await API.put('/playbook-library/sending', { on: !!on, daily_enroll_cap: PLB_SENDING_CAP || 25 });
+    plbSay(res.note || ('Sending is now ' + (on ? 'ON' : 'OFF') + '.'), false);
+    await plbLoad();
+  } catch (e) { plbSay(e.message || 'The sending switch was not saved', true); plbRender(); }
 }
 
 function plbAnswersPanel() {
@@ -295,7 +322,7 @@ function plbRender() {
   const wrap = document.getElementById('plbWrap');
   if (!wrap || !PLB_DATA) return;
   const msg = PLB_MSG ? '<div role="status" aria-live="polite" style="margin-bottom:10px;color:' + (PLB_MSG_BAD ? 'var(--danger,#b42318)' : 'var(--success,#0f7b3e)') + '">' + plbEsc(PLB_MSG) + '</div>' : '';
-  wrap.innerHTML = msg + plbAnswersPanel() + plbUpdatesHtml() + plbReportHtml() + plbGatesHtml() + plbCatRow() + plbFilterRow() +
+  wrap.innerHTML = msg + plbAnswersPanel() + plbSendingPanel() + plbUpdatesHtml() + plbReportHtml() + plbGatesHtml() + plbCatRow() + plbFilterRow() +
     '<p class="config-desc" id="plbCount"></p>' + plbPackCards() +
     '<div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">' +
       '<div id="plbList" style="flex:1 1 300px;min-width:260px"></div>' +

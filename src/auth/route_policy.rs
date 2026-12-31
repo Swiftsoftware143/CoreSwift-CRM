@@ -1232,6 +1232,9 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/playbook-library/gates",
     "/api/v1/playbook-library/gates/:gate/confirm",
     "/api/v1/playbook-library/accounts",
+    // MILESTONE PLAYBOOKS (coreswift-playbooks v1): the per-account sending switch — OFF by
+    // default, and the editable daily enrolment cap (25 a day).
+    "/api/v1/playbook-library/sending",
     // THE DISPATCH ARM (kanban t_e5e36ed6): the job doors the directory writes a booking into and
     // every movement step behind them. A read_only key may read the job and the contractor list;
     // every write (create, assign, the move steps, the payout door) is refused it by the one role
@@ -1460,6 +1463,7 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/playbook-library/updates"),
     ("GET", "/api/v1/playbook-library/report"),
     ("GET", "/api/v1/playbook-library/gates"),
+    ("GET", "/api/v1/playbook-library/sending"),
     // THE DISPATCH ARM (kanban t_e5e36ed6): the reads a read_only key may make; the creates and
     // every status move on the same prefix are refused it.
     ("GET", "/api/v1/jobs"),
@@ -3804,17 +3808,22 @@ mod tests {
     /// reference, and the six crew-link arms: code, verify, me, job state, photo upload, photo
     /// read). All on `/api`, the root-level count stays 39. Re-measured from the router: 1290
     /// mounted / 1251 on `/api`.
+    ///
+    /// +2 mounts (2026-12-31, kanban t_919dfdf5 — MILESTONE PLAYBOOKS v1): the per-account sending
+    /// switch `GET|PUT /api/playbook-library/sending` (session or issued key; the router is mounted
+    /// on the console and on `/api/v1`, so one `.route` call adds two mounts). Both on `/api`, so
+    /// the root-level count stays 39. Re-measured from the router: 1292 mounted / 1253 on `/api`.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1290,
+            1292,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1251,
+            api, 1253,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

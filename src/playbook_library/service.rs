@@ -136,6 +136,15 @@ pub struct LibMsg {
     pub body: String,
     #[serde(default)]
     pub delay_days: i32,
+    // ── coreswift-playbooks v1 message fields (empty/None on every v5 message) ──────────────
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_minutes: Option<i64>,
 }
 
 impl LibMsg {
@@ -164,11 +173,20 @@ pub struct PlaybookRow {
     pub messages: Value,
     pub version: i32,
     pub min_plan_rank: i32,
+    #[sqlx(default)]
+    pub format: String,
+    #[sqlx(default)]
+    pub settings: Value,
+    #[sqlx(default)]
+    pub starts: String,
 }
 
 impl PlaybookRow {
     pub fn msgs(&self) -> Vec<LibMsg> {
         serde_json::from_value(self.messages.clone()).unwrap_or_default()
+    }
+    pub fn is_milestone(&self) -> bool {
+        self.format == crate::playbook_library::milestone::FORMAT
     }
 }
 
@@ -194,7 +212,8 @@ impl PackRow {
 pub async fn playbook_row(db: &PgPool, code: &str) -> Result<PlaybookRow, AppError> {
     sqlx::query_as::<_, PlaybookRow>(
         "SELECT code, name, industry, category, goal, about, pipeline, presets, stops, report, \
-                check_note, messages, version, min_plan_rank FROM library_playbooks WHERE code = $1",
+                check_note, messages, version, min_plan_rank, format, settings, starts \
+           FROM library_playbooks WHERE code = $1",
     )
     .bind(code)
     .fetch_optional(db)
@@ -216,7 +235,8 @@ pub async fn pack_row(db: &PgPool, code: &str) -> Result<PackRow, AppError> {
 async fn all_playbook_rows(db: &PgPool) -> Result<Vec<PlaybookRow>, AppError> {
     Ok(sqlx::query_as::<_, PlaybookRow>(
         "SELECT code, name, industry, category, goal, about, pipeline, presets, stops, report, \
-                check_note, messages, version, min_plan_rank FROM library_playbooks ORDER BY code",
+                check_note, messages, version, min_plan_rank, format, settings, starts \
+           FROM library_playbooks ORDER BY code",
     )
     .fetch_all(db)
     .await?)
@@ -411,6 +431,10 @@ fn render_messages(msgs: &[LibMsg], a: &Answers) -> Vec<LibMsg> {
             subject: render(&m.subject, a),
             body: render(&m.body, a),
             delay_days: m.delay_days,
+            id: m.id.clone(),
+            to: m.to.clone(),
+            condition: m.condition.clone(),
+            delay_minutes: m.delay_minutes,
         })
         .collect()
 }
@@ -536,6 +560,71 @@ pub async fn seed_catalog(db: &PgPool) -> Result<usize, AppError> {
         .bind(k.min_rank)
         .bind(json!(k.includes))
         .bind(&hash)
+        .execute(db)
+        .await?;
+        n += 1;
+    }
+    n += seed_milestone(db).await?;
+    Ok(n)
+}
+
+/// Seed the 13 coreswift-playbooks v1 playbooks and their shared vocabulary (7 automation types,
+/// 43 fields, 10 rules) beside the v5 catalogue. Same idempotent versioning as v5: an unchanged
+/// definition is left alone; a changed one bumps its version so accounts can preview and accept.
+pub async fn seed_milestone(db: &PgPool) -> Result<usize, AppError> {
+    let f = crate::playbook_library::milestone::file();
+    let mut n = crate::playbook_library::milestone::seed_shared(db).await?;
+    for p in &f.playbooks {
+        let msgs = crate::playbook_library::milestone::normalized_messages(p);
+        let msgs_text = serde_json::to_string(&msgs).unwrap_or_default();
+        let settings_text = serde_json::to_string(&p.settings).unwrap_or_default();
+        let types_text = p.types.join(", ");
+        let hash = hash_parts(&[
+            &p.name,
+            &p.industry,
+            &p.category,
+            &types_text,
+            &p.about,
+            &p.starts,
+            &p.stops,
+            &p.report,
+            &p.check_first,
+            &settings_text,
+            &msgs_text,
+        ]);
+        sqlx::query(
+            "INSERT INTO library_playbooks \
+                (code, name, industry, category, goal, about, pipeline, presets, stops, report, \
+                 check_note, messages, content_hash, version, min_plan_rank, format, settings, starts) \
+             VALUES ($1, $2, $3, $4, $5, $6, '', $7, $8, $9, $10, $11, $12, $13, 0, $14, $15, $16) \
+             ON CONFLICT (code) DO UPDATE SET \
+                name = EXCLUDED.name, industry = EXCLUDED.industry, category = EXCLUDED.category, \
+                goal = EXCLUDED.goal, about = EXCLUDED.about, pipeline = EXCLUDED.pipeline, \
+                presets = EXCLUDED.presets, stops = EXCLUDED.stops, report = EXCLUDED.report, \
+                check_note = EXCLUDED.check_note, messages = EXCLUDED.messages, \
+                format = EXCLUDED.format, settings = EXCLUDED.settings, starts = EXCLUDED.starts, \
+                version = library_playbooks.version + \
+                    CASE WHEN library_playbooks.content_hash <> EXCLUDED.content_hash THEN 1 ELSE 0 END, \
+                updated_at = CASE WHEN library_playbooks.content_hash <> EXCLUDED.content_hash \
+                    THEN now() ELSE library_playbooks.updated_at END, \
+                content_hash = EXCLUDED.content_hash",
+        )
+        .bind(&p.id)
+        .bind(&p.name)
+        .bind(&p.industry)
+        .bind(&p.category)
+        .bind(&types_text)
+        .bind(&p.about)
+        .bind(&types_text)
+        .bind(&p.stops)
+        .bind(&p.report)
+        .bind(&p.check_first)
+        .bind(json!(msgs))
+        .bind(&hash)
+        .bind(p.version)
+        .bind(crate::playbook_library::milestone::FORMAT)
+        .bind(&p.settings)
+        .bind(&p.starts)
         .execute(db)
         .await?;
         n += 1;
@@ -769,6 +858,9 @@ pub async fn install_playbook(
 ) -> Result<InstallOutcome, AppError> {
     let row = playbook_row(db, code).await?;
     let f = facts(db, ctx.tenant).await?;
+    if row.is_milestone() {
+        return install_milestone(db, ctx, &row, &f).await;
+    }
 
     // Gate: the pack it comes from is hidden until its release gate is confirmed.
     if let Some(pack_code) = ctx.pack_code {
@@ -964,15 +1056,7 @@ pub async fn install_playbook(
 
     let origin_msgs: Vec<Value> = rendered
         .iter()
-        .map(|m| {
-            json!({
-                "kind": m.kind,
-                "when": m.when,
-                "subject": m.subject,
-                "body": m.body,
-                "delay_days": m.delay_days
-            })
-        })
+        .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
         .collect();
     let summary = json!({
         "pipeline": pipeline_created,
@@ -1028,6 +1112,304 @@ pub async fn install_playbook(
         pack_code: ctx.pack_code.map(str::to_string),
         pipeline_id,
         pipeline_created,
+        campaign_id,
+        steps,
+        tasks: task_ids.len(),
+        drafts: draft_ids.len(),
+    })
+}
+
+/// Install a coreswift-playbooks v1 playbook as DRAFTS. Nothing here sends: the campaign is created
+/// `draft`, team tasks are open tasks for the account's own people, a Draft message becomes a message
+/// template, and an Action becomes an INACTIVE automation rule for the owner to turn on. Every
+/// condition is checked against the 14-key vocabulary and stored on its step (`condition_key`) with
+/// the trigger-relative `delay_minutes`, so the runner holds a conditional step until it is proven.
+async fn install_milestone(
+    db: &PgPool,
+    ctx: &InstallCtx<'_>,
+    row: &PlaybookRow,
+    f: &Facts,
+) -> Result<InstallOutcome, AppError> {
+    let msgs = row.msgs();
+    for m in &msgs {
+        if !crate::playbook_library::milestone::CHANNELS.contains(&m.kind.as_str()) {
+            return Err(AppError::Validation(format!(
+                "{} carries the channel \"{}\" which this app does not know — nothing was installed.",
+                row.name, m.kind
+            )));
+        }
+        if let Some(c) = m.condition.as_deref() {
+            if !crate::playbook_library::conditions::known(c) {
+                return Err(AppError::Validation(format!(
+                    "{} carries the condition \"{}\" which this app does not know — nothing was installed.",
+                    row.name, c
+                )));
+            }
+        }
+    }
+    // Gate: plan tier + referral refusal (same rules as v5).
+    if f.plan_rank < row.min_plan_rank {
+        return Err(tier_refusal(&row.name, row.min_plan_rank, f));
+    }
+    if let Some(refusal) = referral_refusal_for(row, f) {
+        return Err(AppError::Validation(refusal));
+    }
+
+    let rendered = render_messages(&msgs, &f.answers);
+    let mut conn = db.acquire().await?;
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM library_installs WHERE tenant_id = $1 AND playbook_code = $2",
+    )
+    .bind(ctx.tenant)
+    .bind(&row.code)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if existing.is_some() {
+        return Ok(InstallOutcome {
+            code: row.code.clone(),
+            name: row.name.clone(),
+            installed: false,
+            already: true,
+            pack_code: ctx.pack_code.map(str::to_string),
+            pipeline_id: None,
+            pipeline_created: false,
+            campaign_id: None,
+            steps: 0,
+            tasks: 0,
+            drafts: 0,
+        });
+    }
+
+    // Campaign + steps — always DRAFT. Only contact-facing Email/Text becomes a campaign step.
+    let mut campaign_id: Option<Uuid> = None;
+    let mut steps = 0usize;
+    if rendered.iter().any(|m| {
+        matches!(m.kind.as_str(), "Email" | "Text") && (m.to.is_empty() || m.to == "contact")
+    }) {
+        let name = unique_campaign_name(&mut conn, ctx.tenant, &row.name).await?;
+        let cid: Uuid = sqlx::query_scalar(
+            "INSERT INTO email_campaigns (tenant_id, name, description, status, created_by, template_code) \
+             VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id",
+        )
+        .bind(ctx.tenant)
+        .bind(&name)
+        .bind(format!("{} (Milestone playbook: {})", row.about, row.goal))
+        .bind(ctx.actor)
+        .bind(format!("LIB-{}", row.code))
+        .fetch_one(&mut *conn)
+        .await?;
+        campaign_id = Some(cid);
+        let mut prev_day = 0i32;
+        let mut order = 0i32;
+        for m in rendered.iter() {
+            if !matches!(m.kind.as_str(), "Email" | "Text") {
+                continue;
+            }
+            if !(m.to.is_empty() || m.to == "contact") {
+                continue;
+            }
+            let channel = if m.kind == "Text" { "sms" } else { "email" };
+            order += 1;
+            let mins = m.delay_minutes.unwrap_or((m.delay_days as i64) * 1440);
+            let abs_day = ((mins.max(0) as f64) / 1440.0).ceil() as i32;
+            let gap = (abs_day - prev_day).max(0);
+            prev_day = abs_day.max(prev_day);
+            sqlx::query(
+                "INSERT INTO email_campaign_steps \
+                    (campaign_id, tenant_id, step_order, template_name, subject, body, delay_days, \
+                     purpose, channel, phase, delay_anchor, condition_key, delay_minutes, audience, step_key) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'ladder', 'previous', $10, $11, $12, $13)",
+            )
+            .bind(cid)
+            .bind(ctx.tenant)
+            .bind(order)
+            .bind(format!("{} · {}", m.kind, m.when))
+            .bind(&m.subject)
+            .bind(&m.body)
+            .bind(gap)
+            .bind(&m.kind)
+            .bind(channel)
+            .bind(&m.condition)
+            .bind(mins as i32)
+            .bind(if m.to.is_empty() { "contact" } else { m.to.as_str() })
+            .bind(&m.id)
+            .execute(&mut *conn)
+            .await?;
+            steps += 1;
+        }
+    }
+
+    let mut task_ids: Vec<Uuid> = Vec::new();
+    let mut draft_ids: Vec<Uuid> = Vec::new();
+    let mut action_ids: Vec<Uuid> = Vec::new();
+    let mut item_ids: Vec<Value> = Vec::new();
+    for (i, m) in rendered.iter().enumerate() {
+        let key_part = if m.id.is_empty() {
+            i.to_string()
+        } else {
+            m.id.clone()
+        };
+        match m.kind.as_str() {
+            "Task" => {
+                let key = format!("library:{}:{key_part}", row.code);
+                let title = if m.subject.trim().is_empty() {
+                    truncated(&m.body, 110)
+                } else {
+                    truncated(&m.subject, 110)
+                };
+                let audience = if m.to == "manager" {
+                    "Manager task"
+                } else {
+                    "Owner task"
+                };
+                let id: Option<Uuid> = sqlx::query_scalar(
+                    "INSERT INTO tasks (tenant_id, title, notes, status, priority, source, source_key, created_by) \
+                     VALUES ($1, $2, $3, 'open', 'normal', 'template', $4, $5) \
+                     ON CONFLICT (tenant_id, source_key) WHERE source_key IS NOT NULL DO NOTHING \
+                     RETURNING id",
+                )
+                .bind(ctx.tenant)
+                .bind(&title)
+                .bind(format!(
+                    "[{}] {} · {} ({})\n\n{}",
+                    row.name, audience, m.when, m.id, m.body
+                ))
+                .bind(&key)
+                .bind(ctx.actor)
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(id) = id {
+                    task_ids.push(id);
+                }
+                item_ids.push(json!({"kind": "Task", "to": m.to, "id": id, "when": m.when, "message_id": m.id}));
+            }
+            "Draft" => {
+                let name = truncated(&format!("{} — {}", row.name, m.when), 240);
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO message_templates (tenant_id, name, channel, subject, body) \
+                     VALUES ($1, $2, 'email', $3, $4) RETURNING id",
+                )
+                .bind(ctx.tenant)
+                .bind(&name)
+                .bind(&m.subject)
+                .bind(&m.body)
+                .fetch_one(&mut *conn)
+                .await?;
+                draft_ids.push(id);
+                item_ids.push(json!({"kind": "Draft", "to": m.to, "id": id, "when": m.when, "message_id": m.id}));
+            }
+            "Action" => {
+                // An Action becomes an INACTIVE automation rule: a draft for the owner to review and
+                // turn on. It can do nothing while inactive.
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO automation_rules \
+                        (id, tenant_id, name, description, trigger_type, trigger_config, action_type, \
+                         action_config, is_active, automation_type, automation_group, counts_toward_cap, \
+                         sending_hours, preset_snapshot, stop_rules, priority) \
+                     VALUES ($1, $2, $3, $4, 'PlaybookAction', '{}', 'PlaybookAction', $5, false, \
+                             'milestone-action', $6, false, '{}', $7, '[]', 'normal') RETURNING id",
+                )
+                .bind(Uuid::new_v4())
+                .bind(ctx.tenant)
+                .bind(truncated(&format!("{} — {}", row.name, m.when), 200))
+                .bind(&m.body)
+                .bind(json!({
+                    "playbook_code": row.code,
+                    "playbook_name": row.name,
+                    "message_id": m.id,
+                    "when": m.when,
+                    "condition": m.condition,
+                    "delay_minutes": m.delay_minutes,
+                    "to": m.to,
+                    "instruction": m.body,
+                }))
+                .bind(if row.category.contains("Service") { "service" } else { "ongoing" })
+                .bind(json!({"playbook_code": row.code, "message_id": m.id, "condition": m.condition}))
+                .fetch_one(&mut *conn)
+                .await?;
+                action_ids.push(id);
+                item_ids.push(json!({"kind": "Action", "to": m.to, "id": id, "when": m.when, "message_id": m.id}));
+            }
+            _ => {}
+        }
+    }
+
+    let origin_msgs: Vec<Value> = rendered
+        .iter()
+        .map(|m| serde_json::to_value(m).unwrap_or(Value::Null))
+        .collect();
+    let conditions: Vec<Value> = rendered
+        .iter()
+        .filter_map(|m| {
+            m.condition
+                .as_ref()
+                .map(|c| json!({"message_id": m.id, "condition": c}))
+        })
+        .collect();
+    let summary = json!({
+        "format": crate::playbook_library::milestone::FORMAT,
+        "version": crate::playbook_library::milestone::VERSION,
+        "campaign": campaign_id.is_some(),
+        "campaign_status": "draft",
+        "sending": false,
+        "steps": steps,
+        "tasks": task_ids.len(),
+        "drafts": draft_ids.len(),
+        "action_drafts": action_ids.len(),
+        "conditions": conditions,
+        "settings": row.settings,
+        "campaign_id": campaign_id,
+    });
+    let inserted: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO library_installs \
+            (tenant_id, playbook_code, playbook_version, pack_code, source, placed_by_admin, installed_by, \
+             pipeline_id, campaign_id, item_ids, origin, summary) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11) \
+         ON CONFLICT (tenant_id, playbook_code) DO NOTHING RETURNING id",
+    )
+    .bind(ctx.tenant)
+    .bind(&row.code)
+    .bind(row.version)
+    .bind(ctx.pack_code)
+    .bind(ctx.source)
+    .bind(ctx.placed_by_admin)
+    .bind(ctx.actor)
+    .bind(campaign_id)
+    .bind(json!({
+        "items": item_ids,
+        "task_ids": task_ids,
+        "draft_ids": draft_ids,
+        "action_ids": action_ids,
+        "campaign_id": campaign_id,
+    }))
+    .bind(json!({"messages": origin_msgs, "settings": row.settings, "starts": row.starts}))
+    .bind(&summary)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if inserted.is_none() {
+        return Ok(InstallOutcome {
+            code: row.code.clone(),
+            name: row.name.clone(),
+            installed: false,
+            already: true,
+            pack_code: ctx.pack_code.map(str::to_string),
+            pipeline_id: None,
+            pipeline_created: false,
+            campaign_id: None,
+            steps: 0,
+            tasks: 0,
+            drafts: 0,
+        });
+    }
+
+    Ok(InstallOutcome {
+        code: row.code.clone(),
+        name: row.name.clone(),
+        installed: true,
+        already: false,
+        pack_code: ctx.pack_code.map(str::to_string),
+        pipeline_id: None,
+        pipeline_created: false,
         campaign_id,
         steps,
         tasks: task_ids.len(),
@@ -1285,6 +1667,195 @@ async fn turn_on_blockers(
     Ok(())
 }
 
+/// Turn on a v1 playbook. Its TASKS become visible work for the team at once; its customer messages
+/// and its Action drafts stay DRAFTS until the account turns sending on (`set_sending`). Rule 1/2 of
+/// the v1 format: "Installing a playbook creates drafts. Nothing goes to a customer until the account
+/// turns sending on. Tasks and in-app alerts for the team can run as soon as a playbook is turned on."
+async fn turn_on_milestone(
+    db: &PgPool,
+    tenant: Uuid,
+    row: &PlaybookRow,
+    install: &InstallRow,
+    f: &Facts,
+) -> Result<Value, AppError> {
+    if f.plan_rank < row.min_plan_rank {
+        return Err(tier_refusal(&row.name, row.min_plan_rank, f));
+    }
+    if let Some(refusal) = referral_refusal_for(row, f) {
+        return Err(AppError::Validation(refusal));
+    }
+    if let Some(note) = row.check_note.as_deref() {
+        if check_confirmed(db, tenant, &row.code).await?.is_none() {
+            return Err(AppError::Validation(format!(
+                "Check first: {} — confirm who checked it and when before turning this on.",
+                note
+            )));
+        }
+    }
+    let sending = sending_setting(db, tenant).await?;
+    if sending.sending_on {
+        if let Some(cid) = install.campaign_id {
+            sqlx::query(
+                "UPDATE email_campaigns SET status = 'active', updated_at = now() \
+                  WHERE id = $1 AND tenant_id = $2 AND status IN ('draft', 'paused')",
+            )
+            .bind(cid)
+            .bind(tenant)
+            .execute(db)
+            .await?;
+        }
+        activate_milestone_actions(db, tenant, &row.code, true).await?;
+    }
+    sqlx::query(
+        "UPDATE library_installs SET activated_at = now(), updated_at = now() WHERE id = $1",
+    )
+    .bind(install.id)
+    .execute(db)
+    .await?;
+    let sends = sending.sending_on && install.campaign_id.is_some();
+    Ok(json!({
+        "playbook_code": row.code,
+        "turned_on": true,
+        "format": crate::playbook_library::milestone::FORMAT,
+        "campaign_id": install.campaign_id,
+        "sending_on": sending.sending_on,
+        "sends_until_turned_off": sends,
+        "drafts_until_sending_on": !sending.sending_on,
+        "note": if sending.sending_on {
+            "The playbook is on and sending is ON for this account: its messages send when their trigger enrols a contact, inside your caps and sending hours. A message with a condition is held until the condition is proven."
+        } else {
+            "The playbook is on as DRAFTS: its tasks are live for your team, and nothing goes to a customer until you turn sending on under Message sending."
+        },
+    }))
+}
+
+/// The per-account sending switch + daily enrolment cap for v1 time-based triggers.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct SendingSetting {
+    pub sending_on: bool,
+    pub daily_enroll_cap: i32,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+pub async fn sending_setting(db: &PgPool, tenant: Uuid) -> Result<SendingSetting, AppError> {
+    let row: Option<(bool, i32, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT sending_on, daily_enroll_cap, updated_at FROM library_sending WHERE tenant_id = $1",
+    )
+    .bind(tenant)
+    .fetch_optional(db)
+    .await?;
+    Ok(match row {
+        Some((sending_on, daily_enroll_cap, updated_at)) => SendingSetting {
+            sending_on,
+            daily_enroll_cap,
+            updated_at: Some(updated_at),
+        },
+        None => SendingSetting {
+            sending_on: false,
+            daily_enroll_cap: 25,
+            updated_at: None,
+        },
+    })
+}
+
+async fn activate_milestone_actions(
+    db: &PgPool,
+    tenant: Uuid,
+    code: &str,
+    on: bool,
+) -> Result<u64, AppError> {
+    let n = sqlx::query(
+        "UPDATE automation_rules SET is_active = $3, updated_at = now() \
+          WHERE tenant_id = $1 AND action_type = 'PlaybookAction' \
+            AND action_config->>'playbook_code' = $2 AND is_active <> $3",
+    )
+    .bind(tenant)
+    .bind(code)
+    .bind(on)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n)
+}
+
+/// Turn this account's sending ON or OFF (default OFF). Turning it ON activates the customer-facing
+/// campaigns and Action drafts of every v1 playbook the account has installed AND turned on; turning
+/// it OFF puts them straight back to draft. It also stores the editable daily enrolment cap for the
+/// time-based triggers (default 25).
+pub async fn set_sending(
+    db: &PgPool,
+    tenant: Uuid,
+    actor: Option<Uuid>,
+    on: bool,
+    daily_cap: Option<i32>,
+) -> Result<Value, AppError> {
+    let current = sending_setting(db, tenant).await?;
+    let cap = daily_cap.unwrap_or(current.daily_enroll_cap);
+    if !(1..=5000).contains(&cap) {
+        return Err(AppError::Validation(
+            "The daily enrolment cap is between 1 and 5000 contacts a day.".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO library_sending (tenant_id, sending_on, daily_enroll_cap, updated_by, updated_at) \
+         VALUES ($1, $2, $3, $4, now()) \
+         ON CONFLICT (tenant_id) DO UPDATE SET sending_on = EXCLUDED.sending_on, \
+            daily_enroll_cap = EXCLUDED.daily_enroll_cap, updated_by = EXCLUDED.updated_by, \
+            updated_at = now()",
+    )
+    .bind(tenant)
+    .bind(on)
+    .bind(cap)
+    .bind(actor)
+    .execute(db)
+    .await?;
+
+    let installed: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT i.playbook_code, i.campaign_id \
+           FROM library_installs i JOIN library_playbooks p ON p.code = i.playbook_code \
+          WHERE i.tenant_id = $1 AND p.format = $2 AND i.activated_at IS NOT NULL",
+    )
+    .bind(tenant)
+    .bind(crate::playbook_library::milestone::FORMAT)
+    .fetch_all(db)
+    .await?;
+    let mut campaigns = 0u64;
+    let mut actions = 0u64;
+    for (code, cid) in &installed {
+        if let Some(cid) = cid {
+            let moved = if on {
+                sqlx::query(
+                    "UPDATE email_campaigns SET status = 'active', updated_at = now() \
+                      WHERE id = $1 AND tenant_id = $2 AND status IN ('draft', 'paused')",
+                )
+            } else {
+                sqlx::query(
+                    "UPDATE email_campaigns SET status = 'draft', updated_at = now() \
+                      WHERE id = $1 AND tenant_id = $2 AND status = 'active'",
+                )
+            }
+            .bind(cid)
+            .bind(tenant)
+            .execute(db)
+            .await?
+            .rows_affected();
+            campaigns += moved;
+        }
+        actions += activate_milestone_actions(db, tenant, code, on).await?;
+    }
+    Ok(json!({
+        "sending_on": on,
+        "daily_enroll_cap": cap,
+        "campaigns_switched": campaigns,
+        "action_rules_switched": actions,
+        "note": if on {
+            "Sending is ON. Messages from playbooks you have turned on can now go out, inside your caps (2 a day, 5 a week) and sending hours."
+        } else {
+            "Sending is OFF. Every customer-facing campaign is back to draft; nothing sends."
+        },
+    }))
+}
+
 pub async fn turn_on(db: &PgPool, tenant: Uuid, code: &str) -> Result<Value, AppError> {
     let row = playbook_row(db, code).await?;
     let f = facts(db, tenant).await?;
@@ -1295,6 +1866,9 @@ pub async fn turn_on(db: &PgPool, tenant: Uuid, code: &str) -> Result<Value, App
         )));
     };
     turn_on_blockers(db, tenant, &row, &install, &f).await?;
+    if row.is_milestone() {
+        return turn_on_milestone(db, tenant, &row, &install, &f).await;
+    }
     let campaign_id = install.campaign_id;
     if let Some(cid) = install.campaign_id {
         sqlx::query(
@@ -1844,6 +2418,9 @@ pub async fn catalog_view(
             "stops": r.stops,
             "report": r.report,
             "check_first": r.check_note,
+            "format": if r.format.is_empty() { "v5" } else { r.format.as_str() },
+            "starts": r.starts,
+            "settings": r.settings,
             "messages": msgs.len(),
             "min_plan_rank": r.min_plan_rank,
             "min_plan": gate::plan_label(r.min_plan_rank),
@@ -1940,6 +2517,54 @@ pub async fn catalog_view(
         .count();
 
     let missing = missing_answer_labels(&f.answers);
+    // The v1 vocabulary beside the v5 catalogue: 7 automation types, 43 fields, 10 rules.
+    let automation_types: Vec<Value> = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            bool,
+            String,
+            String,
+            String,
+            String,
+            bool,
+            String,
+            bool,
+        ),
+    >(
+        "SELECT preset_key, name, is_new, starts, sends, stops, cap, counts_toward_cap, \
+                automation_group, sending FROM library_automation_types ORDER BY position",
+    )
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .map(
+        |(key, name, is_new, starts, sends, stops, cap, counts, grp, sending)| {
+            json!({
+                "key": key,
+                "name": name,
+                "new": is_new,
+                "starts": starts,
+                "sends": sends,
+                "stops": stops,
+                "cap": cap,
+                "counts_toward_cap": counts,
+                "group": grp,
+                "sending": sending,
+            })
+        },
+    )
+    .collect();
+    let milestone_fields: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM library_fields ORDER BY position")
+            .fetch_all(db)
+            .await?;
+    let milestone_rules: Vec<String> =
+        sqlx::query_scalar("SELECT body FROM library_rules ORDER BY position")
+            .fetch_all(db)
+            .await?;
+    let sending = sending_setting(db, tenant).await?;
     Ok(json!({
         "account": {
             "plan_slug": f.plan_slug,
@@ -1955,11 +2580,21 @@ pub async fn catalog_view(
         "playbooks_shown": playbooks.len(),
         "packs": packs,
         "gates": gate_rows,
+        "automation_types": automation_types,
+        "fields": milestone_fields,
+        "rules": milestone_rules,
+        "sending": {
+            "on": sending.sending_on,
+            "daily_enroll_cap": sending.daily_enroll_cap,
+        },
         "totals": {
             "playbooks": rows.len(),
             "categories": cats.len(),
             "packs": pack_rows.len(),
             "packs_hidden": packs_hidden,
+            "automation_types": automation_types.len(),
+            "fields": milestone_fields.len(),
+            "rules": milestone_rules.len(),
         },
     }))
 }
@@ -1984,8 +2619,13 @@ pub async fn playbook_detail(db: &PgPool, tenant: Uuid, code: &str) -> Result<Va
         .iter()
         .map(|m| {
             json!({
+                "id": m.id,
                 "kind": m.kind,
+                "channel": m.kind,
+                "to": m.to,
                 "when": m.when,
+                "condition": m.condition,
+                "delay_minutes": m.delay_minutes,
                 "subject": render(&m.subject, &f.answers),
                 "body": render(&m.body, &f.answers),
             })
@@ -2032,6 +2672,9 @@ pub async fn playbook_detail(db: &PgPool, tenant: Uuid, code: &str) -> Result<Va
         "report": row.report,
         "check_first": row.check_note,
         "check_confirmed": check.as_ref().map(|(who, at)| json!({"confirmed_by": who, "confirmed_at": at})),
+        "format": if row.format.is_empty() { "v5" } else { row.format.as_str() },
+        "starts": row.starts,
+        "settings": row.settings,
         "messages": rendered,
         "messages_count": rendered.len(),
         "min_plan": gate::plan_label(row.min_plan_rank),

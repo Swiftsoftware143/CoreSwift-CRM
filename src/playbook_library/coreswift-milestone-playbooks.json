@@ -1,0 +1,867 @@
+{
+ "format": "coreswift-playbooks",
+ "version": 1,
+ "notes": "{braces} come from the account's saved answers. [brackets] are filled per contact, deal, ticket or playbook when sending. delay_minutes counts from the trigger; negative means before the date.",
+ "automation_types": [
+  {
+   "name": "Reorder reminder",
+   "new": true,
+   "starts": "Typical reorder date is near",
+   "sends": "7 days before, on the day, then 7 days after",
+   "stops": "They order, reply or opt out",
+   "cap": "Counts",
+   "group": "Ongoing",
+   "sending": false
+  },
+  {
+   "name": "Usage drop check-in",
+   "new": true,
+   "starts": "Usage falls 30% or more against the 30 days before",
+   "sends": "Task right away, then days 1 and 8",
+   "stops": "Usage recovers, they reply or cancel",
+   "cap": "Counts",
+   "group": "Ongoing",
+   "sending": false
+  },
+  {
+   "name": "Stalled deal alert",
+   "new": true,
+   "starts": "Deal passes its stage time limit with no call, email or next step logged",
+   "sends": "Task right away, manager task on day 2",
+   "stops": "Activity logged, next step set, or stage changed",
+   "cap": "Does not count",
+   "group": "Sales",
+   "sending": false
+  },
+  {
+   "name": "Hot lead routing",
+   "new": true,
+   "starts": "Lead score reaches 50",
+   "sends": "Assigns right away, checks after 1 hour and 1 business day",
+   "stops": "Owner contacts the lead, or the lead books",
+   "cap": "Counts",
+   "group": "Sales",
+   "sending": false
+  },
+  {
+   "name": "Ticket rating",
+   "new": true,
+   "starts": "Ticket closed",
+   "sends": "1 hour after, one reminder on day 3",
+   "stops": "They rate it, or the ticket reopens",
+   "cap": "Counts",
+   "group": "Service",
+   "sending": false
+  },
+  {
+   "name": "Customer milestone",
+   "new": true,
+   "starts": "Setup finished, usage goal reached, or one year as a customer",
+   "sends": "Day 1, one follow-up a week later",
+   "stops": "They act on it, reply, or open a ticket",
+   "cap": "Counts",
+   "group": "Ongoing",
+   "sending": false
+  },
+  {
+   "name": "Message preferences",
+   "new": true,
+   "starts": "Joins a list, changes preferences, or is quiet for 180 days",
+   "sends": "Right away, one reminder on day 14 for quiet contacts",
+   "stops": "They choose, or opt out",
+   "cap": "Counts",
+   "group": "Ongoing",
+   "sending": false
+  }
+ ],
+ "rules": [
+  "Installing a playbook creates drafts. Nothing goes to a customer until the account turns sending on.",
+  "Tasks and in-app alerts for the team can run as soon as a playbook is turned on. Alerts by email or text count as sending and start OFF.",
+  "Turning a playbook on only affects events from that moment. It never reaches back over old deals, tickets or customers.",
+  "Time-based triggers (quiet, usage drop, one year) enroll at most 25 contacts a day per account, editable, so an old list can't go out at once.",
+  "Every contact message obeys the caps (2 a day and 5 a week; within that, 1 marketing text a day and 3 a week), sending hours, unsubscribes and suppression.",
+  "If a [field] has no value, that message is held and the owner gets a task. It never sends with a blank or a raw field name. Only [Thank-you gift], [Comeback offer] and [Referral reward details] may be blank, and then the whole line is removed.",
+  "Texts go only to people who agreed to marketing texts.",
+  "Marketing emails carry the account's unsubscribe link and mailing address, added by CoreSwift's normal footer.",
+  "A contact is in only one of two playbooks that do the same job. The \"Check first\" note names the pairs.",
+  "Contacts from an import still on hold are never enrolled."
+ ],
+ "fields": [
+  "Chosen channels",
+  "Chosen topics",
+  "Close date",
+  "Comeback offer",
+  "Company name",
+  "Days in stage",
+  "Deal name",
+  "Deal value",
+  "End date",
+  "First name",
+  "Keep me link",
+  "Last active month",
+  "Last name",
+  "Last order date",
+  "Lead score",
+  "Milestone name",
+  "Next goal tip",
+  "Next setup step",
+  "Owner name",
+  "Preferences link",
+  "Product name",
+  "Quick tip",
+  "Quote link",
+  "Rating",
+  "Rating buttons 1 to 5",
+  "Rating comment",
+  "Referral link",
+  "Referral reward details",
+  "Renewal link",
+  "Renewal terms",
+  "Reorder link",
+  "Review link",
+  "Score reasons",
+  "Setup step 1",
+  "Setup step 2",
+  "Setup step 3",
+  "Stage name",
+  "Thank-you gift",
+  "Ticket number",
+  "Ticket subject",
+  "Usage change",
+  "What happens next",
+  "What's new"
+ ],
+ "playbooks": [
+  {
+   "id": "first-30-days",
+   "version": 1,
+   "name": "First 30 days after a purchase",
+   "category": "Lifecycle and retention",
+   "industry": "Any industry",
+   "about": "Setup help spaced by days since purchase, so new customers get value early.",
+   "types": [
+    "New customer onboarding"
+   ],
+   "starts": "Purchase made",
+   "stops": "Setup finished, or a refund. An open ticket pauses it.",
+   "report": "Customers who finish setup within 30 days",
+   "check_first": "Use this or \"New customer onboarding\" for a customer, not both.",
+   "settings": {},
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Right away",
+     "condition": null,
+     "subject": "Your {service} checklist",
+     "body": "Hi [First name],\n\nThanks for choosing {business}. Three things will get you going:\n\n1. [Setup step 1]\n2. [Setup step 2]\n3. [Setup step 3]\n\nMost people start with the first one today. If you get stuck, reply here and I'll help.\n\n{sender}",
+     "id": "first-30-days-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 4320,
+     "when": "Day 3",
+     "condition": null,
+     "subject": "One tip that saves time",
+     "body": "Hi [First name],\n\nHere's something our customers find useful early on: [Quick tip].\n\nHave a question about your own setup? Just reply.\n\n{sender}",
+     "id": "first-30-days-2"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 10080,
+     "when": "Day 7, if setup isn't finished",
+     "condition": "setup_not_finished",
+     "subject": "Can I help you finish setting up?",
+     "body": "Hi [First name],\n\nYour next step is [Next setup step]. If something is in the way, tell me what it is and we'll sort it out. If you'd rather talk it through, pick a time: {link}\n\n{sender}",
+     "id": "first-30-days-3"
+    },
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": 14400,
+     "when": "Day 10, if setup isn't finished",
+     "condition": "setup_not_finished",
+     "subject": "",
+     "body": "Call [First name] [Last name]. They bought 10 days ago and are still on: [Next setup step].",
+     "id": "first-30-days-4"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 43200,
+     "when": "Day 30",
+     "condition": null,
+     "subject": "How has your first month been?",
+     "body": "Hi [First name],\n\nYou've had {service} for a month now. What's working well, and what isn't yet?\n\nI read every reply.\n\n{sender}",
+     "id": "first-30-days-5"
+    }
+   ]
+  },
+  {
+   "id": "time-to-reorder",
+   "version": 1,
+   "name": "Time to reorder",
+   "category": "Lifecycle and retention",
+   "industry": "Any industry",
+   "about": "Reminds customers just before they usually run out.",
+   "types": [
+    "Reorder reminder"
+   ],
+   "starts": "7 days before the customer's usual reorder date",
+   "stops": "They order, reply or opt out",
+   "report": "Reorders and revenue",
+   "check_first": "Needs order history. With 3 or more orders, use the customer's own average gap. With fewer, use the interval set on the product. With neither, don't send.",
+   "settings": {
+    "lead_days": 7,
+    "min_orders_for_average": 3
+   },
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": -10080,
+     "when": "7 days before",
+     "condition": null,
+     "subject": "Running low on [Product name]?",
+     "body": "Hi [First name],\n\nYou last ordered [Product name] on [Last order date], so you may be getting low.\n\nOrder the same again here: [Reorder link]\n\nStill have plenty? No need to do anything.\n\n{sender}",
+     "id": "time-to-reorder-1"
+    },
+    {
+     "channel": "Text",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "On the day, if not ordered",
+     "condition": "not_ordered",
+     "subject": "",
+     "body": "{business}: it's about time to restock [Product name]. Reorder: [Reorder link] Reply STOP to opt out.",
+     "id": "time-to-reorder-2"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 10080,
+     "when": "7 days after, if not ordered",
+     "condition": "not_ordered",
+     "subject": "Did the timing change?",
+     "body": "Hi [First name],\n\nWe expected you'd need more [Product name] by now. If you use it more slowly than we guessed, choose how often you'd like a reminder: [Preferences link]\n\nReady to order? [Reorder link]\n\n{sender}",
+     "id": "time-to-reorder-3"
+    }
+   ]
+  },
+  {
+   "id": "contract-ending",
+   "version": 1,
+   "name": "Contract ending soon",
+   "category": "Lifecycle and retention",
+   "industry": "Any industry",
+   "about": "Gives customers fair notice before a contract or plan ends.",
+   "types": [
+    "Renewal reminder"
+   ],
+   "starts": "60 days before the end date",
+   "stops": "Renewed, or they decline",
+   "report": "Contracts renewed",
+   "check_first": "Fill in [Renewal terms] with exactly what happens on the end date, such as \"It won't renew automatically.\" Leave auto-renewing plans off until your lawyer approves the wording.",
+   "settings": {},
+   "messages": [
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": -86400,
+     "when": "60 days before",
+     "condition": null,
+     "subject": "",
+     "body": "Review the account of [First name] [Last name] before the contract ends on [End date]. Note what they use, any open problems and what to offer.",
+     "id": "contract-ending-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": -43200,
+     "when": "30 days before",
+     "condition": null,
+     "subject": "Your {business} agreement ends [End date]",
+     "body": "Hi [First name],\n\nYour agreement for {service} ends on [End date]. [Renewal terms]\n\nTo keep going, choose your option here: [Renewal link]\n\nWant to change something first? Reply and we'll talk it through.\n\n{sender}",
+     "id": "contract-ending-2"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": -10080,
+     "when": "7 days before, if no decision",
+     "condition": "no_decision",
+     "subject": "One week left on your agreement",
+     "body": "Hi [First name],\n\nYour agreement for {service} ends on [End date].\n\nRenew here: [Renewal link]\n\nIf you've decided not to continue, a quick reply helps us close things out properly.\n\n{sender}",
+     "id": "contract-ending-3"
+    },
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": -7200,
+     "when": "5 days before, if no decision",
+     "condition": "no_decision",
+     "subject": "",
+     "body": "Call [First name] [Last name]. Their contract ends on [End date] and they haven't decided.",
+     "id": "contract-ending-4"
+    }
+   ]
+  },
+  {
+   "id": "usage-drop",
+   "version": 1,
+   "name": "Usage has dropped",
+   "category": "Lifecycle and retention",
+   "industry": "Any industry",
+   "about": "Catches customers who are slipping away while there's still time to help.",
+   "types": [
+    "Usage drop check-in"
+   ],
+   "starts": "Usage or active seats fall 30% or more",
+   "stops": "Usage recovers, they reply or cancel",
+   "report": "Accounts that recover within 30 days",
+   "check_first": "Only for products that report usage or seats. Skip accounts under 60 days old and accounts with fewer than 3 users.",
+   "settings": {
+    "drop_percent": 30,
+    "compare_days": 30
+   },
+   "messages": [
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": 0,
+     "when": "Right away",
+     "condition": null,
+     "subject": "",
+     "body": "[Company name] is using {service} less: [Usage change]. Check for open tickets and contact them today if you spot the cause.",
+     "id": "usage-drop-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 1440,
+     "when": "Day 1",
+     "condition": null,
+     "subject": "Is everything working for you?",
+     "body": "Hi [First name],\n\nI'm checking in to see how {service} is going for your team. Is anything not working the way you need, or has something changed on your side?\n\nA one-line reply is plenty.\n\n{sender}",
+     "id": "usage-drop-2"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 11520,
+     "when": "Day 8, if no change",
+     "condition": "not_recovered",
+     "subject": "Would 15 minutes help?",
+     "body": "Hi [First name],\n\nI'd be glad to spend 15 minutes making sure you're getting your money's worth from {service}. We can also talk about a smaller plan if that suits you better.\n\nPick a time: {link}\n\n{sender}",
+     "id": "usage-drop-3"
+    }
+   ]
+  },
+  {
+   "id": "quiet-account",
+   "version": 1,
+   "name": "Quiet account check-in",
+   "category": "Lifecycle and retention",
+   "industry": "Any industry",
+   "about": "Checks in when someone stops logging in, ordering, clicking or replying.",
+   "types": [
+    "Win-back"
+   ],
+   "starts": "No login, order, click or reply for 60 days",
+   "stops": "They log in, order, reply, book or opt out",
+   "report": "Accounts that come back",
+   "check_first": "Use this or \"Win back quiet customers\" for a contact, not both. Don't count email opens as activity, because some mail apps open messages automatically.",
+   "settings": {
+    "quiet_days": 60
+   },
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Day 0",
+     "condition": null,
+     "subject": "Still need {service}?",
+     "body": "Hi [First name],\n\nWe haven't heard from you in a while, so I wanted to ask: do you still need help with {service}?\n\nIf yes, reply with what you're working on. If not, that's fine too.\n\n{sender}",
+     "id": "quiet-account-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 7200,
+     "when": "Day 5",
+     "condition": null,
+     "subject": "Here's what's new since [Last active month]",
+     "body": "Hi [First name],\n\nA few things have changed since you were last here:\n\n[What's new]\n\n[Comeback offer]\n\nTake a look: {link}\n\n{sender}",
+     "id": "quiet-account-2"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 17280,
+     "when": "Day 12",
+     "condition": null,
+     "subject": "I'll leave it here",
+     "body": "Hi [First name],\n\nI won't keep writing if this isn't useful. If you'd like to hear from us now and then, choose what you get here: [Preferences link]\n\nWhenever you need {service}, we're here: {link}\n\n{sender}",
+     "id": "quiet-account-3"
+    }
+   ]
+  },
+  {
+   "id": "stalled-deal",
+   "version": 1,
+   "name": "Stalled deal alert",
+   "category": "Pipeline and revenue",
+   "industry": "Any industry",
+   "about": "Tells the owner when a deal sits too long with nothing happening.",
+   "types": [
+    "Stalled deal alert"
+   ],
+   "starts": "Deal passes its stage limit with nothing logged",
+   "stops": "Activity logged, next step set, or stage changed",
+   "report": "Stalled deals restarted or closed",
+   "check_first": "The draft never sends by itself. The owner reviews it and presses Send.",
+   "settings": {
+    "default_stage_limit_days": 7,
+    "limit_editable_per_stage": true
+   },
+   "messages": [
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": 0,
+     "when": "Right away",
+     "condition": null,
+     "subject": "",
+     "body": "[Deal name] ([Deal value]) has been in [Stage name] for [Days in stage] days with nothing logged. Do one: call them, set a next step, or close it.",
+     "id": "stalled-deal-1"
+    },
+    {
+     "channel": "Draft",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Right away, ready for you to review",
+     "condition": null,
+     "subject": "Where did we land on this?",
+     "body": "Hi [First name],\n\nWe last spoke about [Deal name] and I don't want to leave it hanging. Is it still something you want to do?\n\nIf the timing has changed, tell me when to check back.\n\n{sender}",
+     "id": "stalled-deal-2"
+    },
+    {
+     "channel": "Task",
+     "to": "manager",
+     "delay_minutes": 2880,
+     "when": "Day 2, if still nothing logged",
+     "condition": "still_stalled",
+     "subject": "",
+     "body": "[Owner name]'s deal [Deal name] ([Deal value]) is still stalled in [Stage name]. Help, reassign or close it.",
+     "id": "stalled-deal-3"
+    }
+   ]
+  },
+  {
+   "id": "hot-lead",
+   "version": 1,
+   "name": "Hot lead routing",
+   "category": "Pipeline and revenue",
+   "industry": "Any industry",
+   "about": "Scores strong buying signals and gets the lead to the right person fast.",
+   "types": [
+    "Hot lead routing"
+   ],
+   "starts": "Lead score reaches 50",
+   "stops": "Owner contacts the lead, or the lead books",
+   "report": "Time to first contact, and hot leads booked",
+   "check_first": "Don't greet someone who already has an open deal or conversation. Give the task to their current owner instead.",
+   "settings": {
+    "threshold": 50,
+    "points": {
+     "Pricing page viewed": 10,
+     "Demo requested": 40,
+     "Replied to an email or text": 20,
+     "Booking page opened, not booked": 15,
+     "Quote opened twice or more": 20,
+     "No activity for 30 days": -20
+    },
+    "assign_order": [
+     "Existing owner",
+     "Territory",
+     "Company size",
+     "Round robin"
+    ]
+   },
+   "messages": [
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": 0,
+     "when": "Right away, after assigning",
+     "condition": null,
+     "subject": "",
+     "body": "Hot lead: [First name] [Last name], score [Lead score]. Why: [Score reasons]. Contact them within the hour.",
+     "id": "hot-lead-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Right away",
+     "condition": null,
+     "subject": "I'm your contact at {business}",
+     "body": "Hi [First name],\n\nI'm [Owner name] and I'll be looking after you at {business}. What are you hoping to get done with {service}?\n\nReply here, or pick a time that suits you: {link}\n\n[Owner name]",
+     "id": "hot-lead-2"
+    },
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": 60,
+     "when": "1 hour later, if not contacted",
+     "condition": "not_contacted",
+     "subject": "",
+     "body": "[First name] [Last name] is still waiting. Call now or hand the lead to someone who can.",
+     "id": "hot-lead-3"
+    },
+    {
+     "channel": "Task",
+     "to": "manager",
+     "delay_minutes": 1440,
+     "when": "1 business day later, if not contacted",
+     "condition": "not_contacted",
+     "subject": "",
+     "body": "[Owner name] hasn't contacted hot lead [First name] [Last name]. Reassign it to the next available person.",
+     "id": "hot-lead-4"
+    }
+   ]
+  },
+  {
+   "id": "quote-to-close",
+   "version": 1,
+   "name": "Quote follow-up with a clean finish",
+   "category": "Pipeline and revenue",
+   "industry": "Any industry",
+   "about": "Short nudges after a quote, then it closes dead deals so your forecast stays honest.",
+   "types": [
+    "Quote follow-up"
+   ],
+   "starts": "Quote sent",
+   "stops": "Accepted, declined or they reply",
+   "report": "Quotes accepted, and dead deals closed",
+   "check_first": "Use this or \"Quote follow-up to signed\" for a deal, not both. Automatic closing has its own switch and starts OFF. It only applies to quotes sent after you turn it on.",
+   "settings": {
+    "auto_close": false,
+    "close_after_days": 21
+   },
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 2880,
+     "when": "Day 2",
+     "condition": null,
+     "subject": "Any questions on your quote?",
+     "body": "Hi [First name],\n\nYour quote for {service} is here: [Quote link]\n\nIs there anything you'd like explained or changed?\n\n{sender}",
+     "id": "quote-to-close-1"
+    },
+    {
+     "channel": "Text",
+     "to": "contact",
+     "delay_minutes": 7200,
+     "when": "Day 5",
+     "condition": null,
+     "subject": "",
+     "body": "Hi [First name], it's {sender} at {business}. Want any changes to your quote? [Quote link] Reply STOP to opt out.",
+     "id": "quote-to-close-2"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 14400,
+     "when": "Day 10",
+     "condition": null,
+     "subject": "Is it the price, the timing or something else?",
+     "body": "Hi [First name],\n\nIf the quote isn't quite right, tell me which part and I'll see what I can do.\n\n[Quote link]\n\n{sender}",
+     "id": "quote-to-close-3"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 24480,
+     "when": "Day 17",
+     "condition": null,
+     "subject": "Should I close your quote?",
+     "body": "Hi [First name],\n\nI haven't heard back, so I'll close this quote on [Close date]. If you'd still like to go ahead, accept it here: [Quote link]\n\nNeed it later? Reply any time and I'll send a new one.\n\n{sender}",
+     "id": "quote-to-close-4"
+    },
+    {
+     "channel": "Task",
+     "to": "owner",
+     "delay_minutes": 27360,
+     "when": "Day 19",
+     "condition": null,
+     "subject": "",
+     "body": "[Deal name] ([Deal value]) closes in 2 days as \"Lost, no response\". Press Keep open if you're still talking to them.",
+     "id": "quote-to-close-5"
+    },
+    {
+     "channel": "Action",
+     "to": "system",
+     "delay_minutes": 30240,
+     "when": "Day 21, if not kept open",
+     "condition": "not_kept_open",
+     "subject": "",
+     "body": "Close the deal as \"Lost, no response\". Keep the full history. If the contact replies later, reopen it and tell the owner.",
+     "id": "quote-to-close-6"
+    }
+   ]
+  },
+  {
+   "id": "ticket-rating",
+   "version": 1,
+   "name": "How did we do? After a ticket",
+   "category": "Service, feedback and advocacy",
+   "industry": "Any industry",
+   "about": "Asks for a quick rating and gets a manager involved when it's low.",
+   "types": [
+    "Ticket rating"
+   ],
+   "starts": "Ticket closed",
+   "stops": "They rate it, or the ticket reopens",
+   "report": "Average rating, and low ratings resolved",
+   "check_first": "Send at most one rating request per contact every 14 days. Skip tickets closed as spam or merged. Turn on the low-rating email only if someone will really follow up in one business day.",
+   "settings": {
+    "low_rating_max": 2,
+    "cooldown_days": 14
+   },
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 60,
+     "when": "1 hour after closing",
+     "condition": null,
+     "subject": "How did we do?",
+     "body": "Hi [First name],\n\nWe closed your request: [Ticket subject].\n\nHow was the help you got?\n\n[Rating buttons 1 to 5]\n\nIf it isn't fixed, just reply and we'll reopen it.\n\n{business}",
+     "id": "ticket-rating-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 4320,
+     "when": "Day 3, if not rated",
+     "condition": "not_rated",
+     "subject": "One click: how was our help?",
+     "body": "Hi [First name],\n\nIf you have a second, how did we do with [Ticket subject]?\n\n[Rating buttons 1 to 5]\n\n{business}",
+     "id": "ticket-rating-2"
+    },
+    {
+     "channel": "Task",
+     "to": "manager",
+     "delay_minutes": 0,
+     "when": "Right after a rating of 1 or 2",
+     "condition": "rating_low",
+     "subject": "",
+     "body": "[First name] [Last name] rated ticket [Ticket number] [Rating] out of 5. Comment: [Rating comment]. Contact them within 1 business day.",
+     "id": "ticket-rating-3"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Right after a rating of 1 or 2",
+     "condition": "rating_low",
+     "subject": "Thank you for telling us",
+     "body": "Hi [First name],\n\nI'm sorry we didn't get this right. A manager is looking at your request now and will contact you within one business day.\n\nIf there's anything you want them to know first, reply here.\n\n{business}",
+     "id": "ticket-rating-4"
+    }
+   ]
+  },
+  {
+   "id": "setup-finished",
+   "version": 1,
+   "name": "Milestone: setup finished",
+   "category": "Service, feedback and advocacy",
+   "industry": "Any industry",
+   "about": "Asks for an honest review when a customer has just finished setup.",
+   "types": [
+    "Customer milestone"
+   ],
+   "starts": "Setup or project marked finished",
+   "stops": "Review link clicked, they reply, or a ticket opens",
+   "report": "Review link clicks",
+   "check_first": "Ask every customer who reaches this point, whatever their ratings were. Never offer a reward for a review. Use this or \"Review request\", not both.",
+   "settings": {},
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 1440,
+     "when": "Day 1",
+     "condition": null,
+     "subject": "You're all set up",
+     "body": "Hi [First name],\n\nYour {service} setup is finished. From here, [What happens next].\n\nWould you share an honest review of how it went? It takes about a minute: [Review link]\n\n{sender}",
+     "id": "setup-finished-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 11520,
+     "when": "Day 8, if not clicked",
+     "condition": "not_clicked",
+     "subject": "Your honest take",
+     "body": "Hi [First name],\n\nNow that you've had a week with it, how was working with us? Good or bad, your review helps other people decide: [Review link]\n\n{sender}",
+     "id": "setup-finished-2"
+    }
+   ]
+  },
+  {
+   "id": "usage-goal",
+   "version": 1,
+   "name": "Milestone: goal reached",
+   "category": "Service, feedback and advocacy",
+   "industry": "Any industry",
+   "about": "Marks a real result, then asks for a referral.",
+   "types": [
+    "Customer milestone"
+   ],
+   "starts": "Customer reaches the usage goal you set",
+   "stops": "Referral link shared, they reply, or a ticket opens",
+   "report": "Referrals received",
+   "check_first": "Set the goal per product, such as 100 bookings or 1,000 contacts. The reward is optional, comes from your IncentiveSwift list, and is for referrals only.",
+   "settings": {
+    "incentiveswift_campaign": null
+   },
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 1440,
+     "when": "Day 1",
+     "condition": null,
+     "subject": "You've reached [Milestone name]",
+     "body": "Hi [First name],\n\nYou've just reached [Milestone name] with {service}. That's your work paying off.\n\nWant to see what to aim for next? [Next goal tip]\n\n{sender}",
+     "id": "usage-goal-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 11520,
+     "when": "Day 8",
+     "condition": null,
+     "subject": "Know someone who'd want the same?",
+     "body": "Hi [First name],\n\nIf you know another business that could use {service}, here's your personal link to share: [Referral link]\n\n[Referral reward details]\n\n{sender}",
+     "id": "usage-goal-2"
+    }
+   ]
+  },
+  {
+   "id": "one-year",
+   "version": 1,
+   "name": "Milestone: one year together",
+   "category": "Service, feedback and advocacy",
+   "industry": "Any industry",
+   "about": "Thanks customers after a year, then invites them to share their story.",
+   "types": [
+    "Customer milestone"
+   ],
+   "starts": "One year since the first purchase, if still active",
+   "stops": "They reply, or a ticket opens",
+   "report": "Replies and stories agreed",
+   "check_first": "The gift is optional and has no strings attached. If you leave it blank, that line disappears. Skip customers with an open ticket or an overdue invoice.",
+   "settings": {
+    "incentiveswift_campaign": null
+   },
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Day 0",
+     "condition": null,
+     "subject": "One year with {business}",
+     "body": "Hi [First name],\n\nYou've been a customer for a year now. Thank you for trusting us with {service}.\n\n[Thank-you gift]\n\nIs there one thing we could do better in year two?\n\n{sender}",
+     "id": "one-year-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 14400,
+     "when": "Day 10",
+     "condition": null,
+     "subject": "Could we tell your story?",
+     "body": "Hi [First name],\n\nI'd like to write a short piece about how you use {service}. It takes one 20-minute call, and nothing gets published until you approve it.\n\nInterested? Pick a time: {link}\n\nIf it's not for you, no problem at all.\n\n{sender}",
+     "id": "one-year-2"
+    }
+   ]
+  },
+  {
+   "id": "message-preferences",
+   "version": 1,
+   "name": "Let people choose what they get",
+   "category": "Service, feedback and advocacy",
+   "industry": "Any industry",
+   "about": "Records which channels and topics each person wants, and stops writing to people who've tuned out.",
+   "types": [
+    "Message preferences"
+   ],
+   "starts": "Joins a list, changes preferences, or is quiet for 180 days",
+   "stops": "They choose, or opt out",
+   "report": "Contacts with preferences set, and opt-outs",
+   "check_first": "Opting out must work without signing in and take effect right away.",
+   "settings": {},
+   "messages": [
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Right away, when they join",
+     "condition": "joined",
+     "subject": "What would you like to hear about?",
+     "body": "Hi [First name],\n\nThanks for joining {business}. Choose the topics you care about, and whether you prefer email or text: [Preferences link]\n\nWe'll only write when it fits what you picked.\n\n{sender}",
+     "id": "message-preferences-1"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "Right away, when they change something",
+     "condition": "preferences_changed",
+     "subject": "Your preferences are saved",
+     "body": "Hi [First name],\n\nHere's what you'll get from {business}: [Chosen topics], by [Chosen channels].\n\nChange it any time: [Preferences link]\n\n{business}",
+     "id": "message-preferences-2"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 0,
+     "when": "When quiet for 180 days",
+     "condition": "quiet_180",
+     "subject": "Do you still want these emails?",
+     "body": "Hi [First name],\n\nYou haven't clicked or replied in about six months, so I'd like to check before writing again.\n\nKeep getting emails: [Keep me link]\nChange what you get: [Preferences link]\n\nIf we don't hear from you, we'll stop sending marketing emails.\n\n{sender}",
+     "id": "message-preferences-3"
+    },
+    {
+     "channel": "Email",
+     "to": "contact",
+     "delay_minutes": 20160,
+     "when": "14 days later, if no answer",
+     "condition": "quiet_180_no_answer",
+     "subject": "Last email unless you'd like more",
+     "body": "Hi [First name],\n\nThis is our last marketing email unless you choose to stay: [Keep me link]\n\nYou'll still get messages about your orders and appointments.\n\n{business}",
+     "id": "message-preferences-4"
+    },
+    {
+     "channel": "Action",
+     "to": "system",
+     "delay_minutes": 30240,
+     "when": "21 days after the first ask, if no answer",
+     "condition": "quiet_180_no_answer",
+     "subject": "",
+     "body": "Stop marketing email to this contact and record the reason as \"No answer to stay-in-touch email\". Service messages continue.",
+     "id": "message-preferences-5"
+    }
+   ]
+  }
+ ]
+}
