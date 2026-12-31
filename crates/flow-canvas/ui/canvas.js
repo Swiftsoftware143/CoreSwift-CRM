@@ -72,7 +72,11 @@
           var data = null;
           try { data = t ? JSON.parse(t) : null; } catch (_) { data = null; }
           if (!res.ok) {
-            var err = new Error((data && data.error) || ('Request failed (' + res.status + ')'));
+            // CoreSwift answers {"error": true, "message": "<sentence>"} — a BOOLEAN error flag
+            // with the human sentence in `message`. Reading only `error` threw the literal
+            // "true" at the customer (measured live 2026-12-31). Read the sentence first.
+            var text = data && (typeof data.error === 'string' ? data.error : (typeof data.message === 'string' ? data.message : ''));
+            var err = new Error(text || ('Request failed (' + res.status + ')'));
             err.status = res.status; err.data = data; throw err;
           }
           return data;
@@ -1369,9 +1373,22 @@
   };
   window.FlowCanvas = FlowCanvas;
 
+  // CoreSwift's console signs in with a bearer token kept in localStorage (`crm_token`), not a
+  // cookie. The screen is served on the SAME origin as the console (framed by the Canvas tab or
+  // opened at /automations/canvas), so it sends that token as the Authorization header — without
+  // it every call answered 401 and the canvas said "Automations couldn't load" (measured live
+  // 2026-12-31). Absent token = no header, so a cookie session still works unchanged.
+  function coreSwiftAuthHeaders() {
+    try {
+      var t = localStorage.getItem('crm_token');
+      if (t) return { Authorization: 'Bearer ' + t };
+    } catch (_) {}
+    return {};
+  }
+
   function autoMount() {
     var el = document.getElementById('flow-canvas-app');
-    if (el && !el.__fc) { el.__fc = FlowCanvas.mount(el, { apiBase: el.getAttribute('data-api') }); }
+    if (el && !el.__fc) { el.__fc = FlowCanvas.mount(el, { apiBase: el.getAttribute('data-api'), headers: coreSwiftAuthHeaders }); }
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', autoMount); else autoMount();
 })();
