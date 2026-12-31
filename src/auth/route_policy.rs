@@ -856,6 +856,16 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // call (503) while `AFFILIATE_HMAC_SECRET` is unset, so naming it here grants no access by
     // itself. Declared so the door is measurable rather than an accident of the path.
     "/api/internal/provision",
+    // CARD 21 — THE CALENDAR ADD-ON's public booking widget (coreswift-calendar-options): a visitor
+    // with no account opens a PUBLISHED calendar and books. The calendar id is in the path and the
+    // crate's own host gate refuses an unpublished/unknown one before any handler reads a row; the
+    // three arms are the setup read, the availability read and the booking write.
+    "/api/public/calendar-options/booking/:cal/setup",
+    "/api/public/calendar-options/booking/:cal/availability",
+    "/api/public/calendar-options/booking/:cal/book",
+    // The iCal feed: the token in the path IS the credential (24 random bytes from the OS CSPRNG,
+    // stored only as a SHA-256 hash, revocable). An unknown or revoked token answers 404.
+    "/api/ical/:token",
 ];
 
 /// Service-to-service routes: reachable with the app's own shared key and nothing else.
@@ -1300,6 +1310,18 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/media-library/assets/:id/content",
     "/api/media-library/assets/:id/use",
     "/api/media-library/assets/:id/signed-url",
+    // CARD 21 — the calendar add-on's own API for a customer's app. The credential is the add-on's
+    // account key (`cswk_...`, SHA-256 hashed at rest, scoped, revocable, rate-limited), checked by
+    // the crate's own door; the boundary only needs a bearer, exactly like /api/mcp. The MCP server
+    // sits beside them on its own path (see SELF_AUTHENTICATING_ROUTES).
+    "/api/v1/calendars",
+    "/api/v1/calendars/:cal",
+    "/api/v1/calendars/:cal/availability",
+    "/api/v1/bookings",
+    "/api/v1/bookings/:id",
+    "/api/v1/bookings/:id/reschedule",
+    "/api/v1/bookings/:id/cancel",
+    "/api/calendar-options/mcp",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1487,7 +1509,14 @@ pub fn is_dual_credential_route(path: &str) -> bool {
 /// its own conformance probe. Nothing is widened: the door cannot serve a call without a resolved
 /// caller, and it is still listed in [`API_KEY_ROUTES`], so the census keeps treating it as private.
 // AFFILIATE PROVISIONING RECEIVER (CEO card t_080ad5a1): the handler verifies an HMAC over timestamp+body and refuses everything when AFFILIATE_HMAC_SECRET is unset, so IT is the credential boundary. Without this exemption the global middleware answers 401 "Authentication required" before the handler ever runs, which made a fully built receiver unreachable - measured, not inferred: a correctly signed request with a valid idempotency key was refused 401 and created nothing.
-pub const SELF_AUTHENTICATING_ROUTES: &[&str] = &["/api/mcp", "/api/internal/provision"];
+pub const SELF_AUTHENTICATING_ROUTES: &[&str] = &[
+    "/api/mcp",
+    "/api/internal/provision",
+    // CARD 21: the calendar add-on's MCP server resolves its own `cswk_` account key and answers an
+    // MCP-shaped 401 for a missing / wrong / revoked one — the generic boundary body would be
+    // unparseable for an MCP client. Nothing is widened: every tool call needs a resolved caller.
+    "/api/calendar-options/mcp",
+];
 // Recompiled on purpose (2026-12-12): the running binary answered /api/internal/provision with the generic
 // boundary refusal while /api/mcp answered in its own protocol shape, i.e. the mechanism works and this
 // entry was not in the artifact. Touching the file forces a fresh compile rather than another silent reuse.
@@ -2583,6 +2612,35 @@ mod tests {
             src: include_str!("../tracked_links/mod.rs"),
             func: "signed_router",
         },
+        // CARD 21 — the calendar add-on (coreswift-calendar-options) is VENDORED in the crate and
+        // main.rs mounts it with ONE `nest_service("/api", ...)` that merges four of the crate's
+        // routers (owner, /v1 API, iCal feed, MCP). The census follows each router's own file, so
+        // every path the console or the docs name is visible to the route census.
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/owner.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/public.rs"),
+            func: "api_routes",
+        },
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/public.rs"),
+            func: "feed_routes",
+        },
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/mcp.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/public/calendar-options",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/public.rs"),
+            func: "widget_routes",
+        },
     ];
 
     /// A `.nest("..")` in `main.rs` with no row in NESTS is a mount `mounted_routes()` cannot see:
@@ -2833,8 +2891,14 @@ mod tests {
     fn the_self_authenticating_set_is_named_and_is_not_public() {
         assert_eq!(
             SELF_AUTHENTICATING_ROUTES,
-            &["/api/mcp", "/api/internal/provision"]
+            &[
+                "/api/mcp",
+                "/api/internal/provision",
+                "/api/calendar-options/mcp"
+            ]
         );
+        assert!(is_self_authenticating("/api/calendar-options/mcp"));
+        assert!(API_KEY_ROUTES.contains(&"/api/calendar-options/mcp"));
         assert!(is_self_authenticating("/api/mcp"));
         assert!(!is_self_authenticating("/api/mcp/x"));
         assert!(!is_self_authenticating("/api/objects"));
@@ -3677,17 +3741,26 @@ mod tests {
     /// `/api/v1/playbook-library` nest AND once under the console `/api/playbook-library` nest →
     /// 1187 mounted / 1148 on `/api**` (1187 = 1148 + 39 root-level, unchanged). Re-measured from
     /// the router, never incremented by hand.
+    /// CARD 21 (2026-12-31, kanban t_92ce4d0a — the CoreSwift calendar add-on): the vendored
+    /// `coreswift-calendar-options` crate is mounted with ONE `nest_service("/api", ...)` that merges
+    /// its owner router (27 routes, `/api/calendar-options/...`), its `/v1` API (7, `/api/v1/...`),
+    /// its iCal feed (1, `/api/ical/:token`) and its MCP server (1, `/api/calendar-options/mcp`),
+    /// plus the public widget (3, `/api/public/calendar-options/booking/:cal/...`) — 39 routes, all
+    /// on `/api`. RE-MEASURED from the router, never incremented by hand: the census had ALREADY
+    /// drifted 17 behind HEAD before this card (route counts are pinned by a `cargo test` the deploy
+    /// gate does not run), so the pin is the number the assertion below reports: 1261 / 1222
+    /// (1261 = 1222 + the 39 root-level mounts).
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1205,
+            1261,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1166,
+            api, 1222,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

@@ -1237,6 +1237,7 @@ mod tests {
             preset_snapshot: None,
             stop_rules: None,
             priority: "normal".into(),
+            paused_reason: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };

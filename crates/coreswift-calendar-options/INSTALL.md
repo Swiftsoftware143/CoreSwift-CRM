@@ -17,7 +17,7 @@ What it adds:
 | Service-area routing | Appointment, Date range | Each staff member or subcontractor has areas (zips or zip prefixes, a radius in miles, states, counties, or nationwide). The customer's address picks who is eligible, and round robin runs among them. Each person keeps their own hours and time zone. |
 | Manual dispatch | Appointment, Date range | When nobody covers an address, the request is still kept for the owner to assign by hand. Optionally the same happens when everyone is busy. |
 | Connect your own app | All | Account API keys (hashed, scoped read/book, revocable, rate limited), a `/v1` booking API, signed webhooks with retries and a delivery log, and iCal feed links. See API.md. |
-| MCP server | All | `/mcp` (streamable HTTP) so agents like Claude, Hermes and Agent Hub agents can read availability and book. It uses the same API keys and scopes. See MCP.md. |
+| MCP server | All | `/api/calendar-options/mcp` (streamable HTTP) so agents like Claude, Hermes and Agent Hub agents can read availability and book. It uses the same API keys and scopes. See MCP.md. |
 
 Every feature is switched on by default. A calendar with no staff and no services behaves
 exactly as it does today, so nothing changes for existing calendars until someone sets one up.
@@ -103,9 +103,9 @@ let app = existing_router
     .nest("/api", api::widget_router(engine.clone()))
     // Customer's own app, API key auth (served at /v1/...).
     .merge(api::public_api_router(engine.clone()))
-    // Calendar feed links (served at /ical/{token}.ics).
+    // Calendar feed links (served at /api/ical/{token}.ics).
     .merge(api::feed_router(engine.clone()))
-    // MCP server for agents, API key auth (served at /mcp).
+    // MCP server for agents, API key auth (served at /api/calendar-options/mcp).
     .merge(api::mcp_router(engine.clone()));
 ```
 

@@ -1567,7 +1567,7 @@ async fn resolve_item(
 }
 
 /// Fail with Conflict if adding `quantity` would oversell. Caller must hold the resource row lock.
-async fn check_capacity(
+pub(crate) async fn check_capacity(
     conn: &mut PgConnection,
     kind: CalendarKind,
     tz: Tz,
@@ -1628,7 +1628,7 @@ async fn check_capacity(
     Ok(())
 }
 
-async fn lock_resources(conn: &mut PgConnection, mut ids: Vec<Uuid>) -> Result<()> {
+pub(crate) async fn lock_resources(conn: &mut PgConnection, mut ids: Vec<Uuid>) -> Result<()> {
     ids.sort();
     ids.dedup();
     sqlx::query("SELECT id FROM booking_resources WHERE id = ANY($1) ORDER BY id FOR UPDATE")
@@ -1699,7 +1699,7 @@ pub async fn quote(
 /// products on one issue, which is the normal case.
 ///
 /// Returns the number of slots closed so the caller can report it.
-async fn apply_date_exclusivity(
+pub(crate) async fn apply_date_exclusivity(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     calendar_id: Uuid,
     resource_id: Uuid,
@@ -2650,6 +2650,11 @@ pub async fn cancel_order(
     }
     // A cancelled booking's event leaves the connected calendar with it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
+    // CARD 21 — ONE CANCEL, WHICHEVER DOOR STARTED IT. A booking made through the calendar add-on
+    // carried a staff time claim (and the add-on's own record); cancelling it here must end both,
+    // or the staff member stays busy forever on the add-on's side.
+    let ids: Vec<Uuid> = bookings.iter().map(|b| b.id).collect();
+    crate::calendar_options::on_cancelled_in_app(pool, &ids).await;
     Ok(OrderWithBookings {
         order,
         bookings,

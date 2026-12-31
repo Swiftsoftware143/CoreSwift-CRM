@@ -4,7 +4,7 @@ This lets an AI agent (Claude, Hermes, Agent Hub agents, or any MCP client) read
 and book on a CoreSwift account's calendars. Bookings made through it match or create the CRM
 contact and run the account's automations, just like the booking page.
 
-- **Address:** `https://YOUR-CORESWIFT-HOST/mcp`
+- **Address:** `https://YOUR-CORESWIFT-HOST/api/calendar-options/mcp`
 - **Transport:** streamable HTTP. Each JSON-RPC request is a `POST` and the answer is JSON.
   There is no server push.
 - **Sign-in:** an account API key in the header, `Authorization: Bearer cswk_...`. It's the same
@@ -35,7 +35,7 @@ Use one key per agent, so any one of them can be shut off with
 **Claude (Claude Code):**
 
 ```bash
-claude mcp add --transport http coreswift-calendar https://YOUR-CORESWIFT-HOST/mcp \
+claude mcp add --transport http coreswift-calendar https://YOUR-CORESWIFT-HOST/api/calendar-options/mcp \
   --header "Authorization: Bearer cswk_..."
 ```
 
@@ -46,7 +46,7 @@ claude mcp add --transport http coreswift-calendar https://YOUR-CORESWIFT-HOST/m
   "mcpServers": {
     "coreswift-calendar": {
       "type": "http",
-      "url": "https://YOUR-CORESWIFT-HOST/mcp",
+      "url": "https://YOUR-CORESWIFT-HOST/api/calendar-options/mcp",
       "headers": { "Authorization": "Bearer cswk_..." }
     }
   }
@@ -56,7 +56,7 @@ claude mcp add --transport http coreswift-calendar https://YOUR-CORESWIFT-HOST/m
 **Hermes / Agent Hub agents:** add an MCP server of type streamable HTTP with the same URL and
 the `Authorization` header. If a client can only start local (stdio) servers, bridge it with a
 proxy such as `mcp-remote`:
-`npx mcp-remote https://YOUR-CORESWIFT-HOST/mcp --header "Authorization: Bearer cswk_..."`.
+`npx mcp-remote https://YOUR-CORESWIFT-HOST/api/calendar-options/mcp --header "Authorization: Bearer cswk_..."`.
 
 Keep the key in the agent's secret settings, not in a prompt.
 
@@ -85,11 +85,11 @@ Raw JSON-RPC, for testing with curl:
 H='-H "Authorization: Bearer cswk_..." -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream"'
 
 # handshake
-curl -s https://YOUR-CORESWIFT-HOST/mcp $H -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
-curl -s https://YOUR-CORESWIFT-HOST/mcp $H -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'   # 202, no body
+curl -s https://YOUR-CORESWIFT-HOST/api/calendar-options/mcp $H -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}'
+curl -s https://YOUR-CORESWIFT-HOST/api/calendar-options/mcp $H -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'   # 202, no body
 
 # tools available to this key
-curl -s https://YOUR-CORESWIFT-HOST/mcp $H -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+curl -s https://YOUR-CORESWIFT-HOST/api/calendar-options/mcp $H -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
 ```
 
 Availability for a customer in Miami, shown in their time zone:

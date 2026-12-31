@@ -552,6 +552,52 @@
   </div>
 </section>
 
+<!-- ======= CALENDAR OPTIONS (CARD 21) ======= -->
+<section id="calendar-options">
+  <div class="card">
+    <h2 class="sec-title"><span class="sec-num">1d&middot;2</span> Calendar options &mdash; round robin, a service menu, service areas and your own app</h2>
+    <p><strong>Setup &rarr; Calendar options</strong> sits beside Booking because it extends the calendars you already have. Nothing here replaces them: <strong>a calendar with no staff and no services behaves exactly as it does today.</strong> The three kinds of calendar (appointments, dated slots and date ranges) stay as they are, and every booking taken through these options is written as a normal CoreSwift booking &mdash; the same no-oversell rule on a dated slot, the same contact, the same confirmations, the same automations and the same connected-calendar sync.</p>
+    <p><strong>Pick the calendar first.</strong> One dropdown at the top of the screen lists your booking calendars. Everything below it applies to the one you picked.</p>
+
+    <h3>Who gets the booking</h3>
+    <ul>
+      <li><strong>Off</strong> &mdash; the calendar behaves as it does today, whatever is linked to it.</li>
+      <li><strong>Round robin</strong> &mdash; bookings go to the people linked to the calendar, either <em>rotating evenly</em> (whoever was assigned longest ago goes next), to <em>whoever has the fewest bookings</em> around that time, or <em>in your order</em> (the Priority number on the staff list breaks ties).</li>
+      <li><strong>Collective</strong> &mdash; a time is only offered when <em>every</em> required person is free (for example the owner and the technician together).</li>
+      <li><strong>Let the customer choose</strong> &mdash; tick it and the booking page lists the eligible people instead of deciding for them.</li>
+    </ul>
+
+    <h3>Staff and subcontractors, with their own hours and service areas</h3>
+    <p>Add a person on the Staff card: their name, contact details, the time zone they work in, the days and hours they work, and <strong>the places they cover</strong>. A place is any of: a ZIP code (<code>33101</code>) or ZIP prefix (<code>331*</code>), a two-letter state (<code>FL</code>), a county (<code>county:FL:Miami-Dade</code>), a radius (<code>radius:25.76,-80.19,15</code> &mdash; miles from a point) or <code>nationwide</code>. Leave the places empty and that person covers anywhere. A person you already have on the list can be linked to another calendar instead of being typed again, and <strong>Remove from calendar</strong> takes them off this calendar without touching the bookings they already took.</p>
+    <p><strong>Service-area routing.</strong> Once any linked person has a service area, the customer&rsquo;s ZIP code decides who may take the booking: the booking page asks for it before it shows times, and the server checks it again. Two switches decide what happens when nobody can take it: <strong>nobody covers the address</strong> keeps the request in the Dispatch queue instead of refusing it, and <strong>someone covers it but nobody is free</strong> does the same when the people who cover it are busy. Leave both off and an uncovered address is refused in plain words.</p>
+    <p><strong>Double booking is impossible.</strong> While a booking is being written, and for as long as it stands, that person&rsquo;s time is claimed in the database with an exclusion rule: two live claims for the same person can never overlap, even when two people press Book in the same second. The second one is told the time was taken.</p>
+
+    <h3>The service menu</h3>
+    <p>One calendar can offer several services &mdash; each with its own length, price, and padding before and after. Give a service a name, minutes, a price in dollars and its buffers, and it appears on the booking page for that calendar. Leave <strong>Use the service menu</strong> unticked and the calendar books its own default length and price as before; tick <strong>a booking must pick one</strong> and the booking page refuses a booking that names no service.</p>
+
+    <h3>Repeating visits</h3>
+    <p>On an appointment calendar a customer can book a repeating visit: every N weeks, every N months on the date, or every N months on the weekday (for example the second Tuesday). Set the most visits in one series (up to 12) and the largest &ldquo;every N&rdquo;. <strong>Book every visit or none</strong> is the default; the other choice books the visits that are free and lists the ones that could not be placed by name. <strong>Keep the same person</strong> tries to give every visit to the same staff member. A repeating booking books the same day of the week and wall-clock time in the customer&rsquo;s own time zone so daylight-saving changes never move a visit.</p>
+
+    <h3>Seats in one booking</h3>
+    <p>For calendars with dated slots that hold several people (a class, a tour), one booking can take several seats &mdash; set the fewest and the most, and tick <strong>ask for a name per seat</strong> if you need the names. The slot still can never be oversold: seats are taken atomically under the same lock the booking page uses.</p>
+
+    <h3>The Dispatch queue</h3>
+    <p>Requests nobody covered, or nobody was free for, wait on the Dispatch queue card. Each line says who asked, where, when, and why it waited. Pick a person and press <strong>Assign</strong> to turn it into a real booking (the person&rsquo;s time is claimed and the booking goes through the same checks); press <strong>Close</strong> when you have handled it another way. <strong>Booked</strong> appears when it became a booking.</p>
+
+    <h3>Connect your own app &mdash; account keys, webhooks, an iCal feed and an MCP server</h3>
+    <ul>
+      <li><strong>Account API keys.</strong> Create a key for your website or another system: give it a name, choose whether it may <em>read</em> calendars and times and/or <em>book</em>, and copy it once &mdash; it is stored scrambled and can never be read back. <strong>Revoke</strong> stops it immediately. Your app calls <code>GET /api/v1/calendars</code>, <code>GET /api/v1/calendars/&lt;id&gt;</code>, <code>GET|POST /api/v1/calendars/&lt;id&gt;/availability</code>, <code>POST /api/v1/bookings</code>, <code>GET /api/v1/bookings/&lt;id&gt;</code>, <code>POST /api/v1/bookings/&lt;id&gt;/reschedule</code> and <code>POST /api/v1/bookings/&lt;id&gt;/cancel</code> with <code>Authorization: Bearer cswk_&hellip;</code>. A key only ever sees its own account&rsquo;s calendars and bookings; another account&rsquo;s calendar answers &ldquo;not found&rdquo;.</li>
+      <li><strong>Webhooks.</strong> Add your URL and tick the events you want: <em>Booking made</em>, <em>Booking moved</em>, <em>Booking cancelled</em> and <em>Dispatch request</em>. Every call is signed with the secret shown once at creation &mdash; <code>CoreSwift-Signature: t=&lt;unix seconds&gt;,v1=&lt;hex HMAC-SHA256(secret, &quot;t.body&quot;)&gt;</code> &mdash; so your server can prove it came from us. A call your server did not answer cleanly is retried with backoff; <strong>Deliveries</strong> shows every attempt and the last answer, and <strong>Retry</strong> sends one again. <strong>Test</strong> sends one ping now.</li>
+      <li><strong>iCal feed.</strong> Create a feed link for this calendar (or for one person&rsquo;s bookings) and paste it into Google or Apple Calendar as a subscription. The link is <code>/api/ical/&lt;token&gt;.ics</code>, the token is 24 random bytes, and <strong>Revoke</strong> makes the old link stop working.</li>
+      <li><strong>An MCP server for AI agents.</strong> The same account keys work at <code>/api/calendar-options/mcp</code> with eight named tools: list_calendars, get_calendar, get_availability, create_booking, get_booking, list_bookings, reschedule_booking and cancel_booking. A read-only key is offered the reads only.</li>
+    </ul>
+
+    <h3>On the public booking page</h3>
+    <p>As soon as a calendar has a service menu, linked staff or service-area routing, its public booking page shows the new flow: pick a service, give your ZIP code when the calendar routes by address, pick a person if the owner allows it, choose a time (or a dated slot, or the first and last day of a range), choose seats or a repeating schedule when offered, and book. When nobody covers the address the visitor is told their request was kept and it appears in the Dispatch queue for the owner. A calendar with none of those configured keeps the page exactly as it was.</p>
+    <p class="config-desc">Where it lives: <strong>Setup &rarr; Calendar options</strong>. The same doors are available to your own app at <code>/api/v1/…</code>, to agents at the MCP server, and to calendar apps through the iCal feed.</p>
+  </div>
+</section>
+
 <!-- ======= 2. DASHBOARD ======= -->
 <section id="dashboard">
   <div class="card" id="get-set-up">

@@ -45,6 +45,8 @@ mod broadcasts;
 pub mod business_profile;
 pub mod cadence;
 pub mod calendar_host;
+/// CARD 21 — the CoreSwift calendar add-on (coreswift-calendar-options).
+pub mod calendar_options;
 pub mod calendar_sync;
 pub mod call_list;
 pub mod campaigns;
@@ -189,6 +191,7 @@ use axum::{
     routing::get,
     Router,
 };
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::signal;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
@@ -214,6 +217,10 @@ pub struct AppState {
     /// `None` = this deployment has no bucket wired, and the portal says so instead of writing bytes
     /// into Postgres — see `client_portal::r2` for why that is the honest failure.
     pub r2: Option<crate::client_portal::r2::R2>,
+    /// CARD 21 — the calendar add-on engine (round robin, collective, recurring, service menu,
+    /// group seats, service-area routing, dispatch, /v1 API, webhooks, iCal, MCP). Built ONCE at
+    /// boot from the app pool; the routers in `calendar_options` hold the same Arc.
+    pub calendar_options: Arc<coreswift_calendar_options::engine::Engine>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -241,8 +248,10 @@ impl AppState {
             install_tenant = %install_tenant,
             "route proof: dbfree state — lazy pools (no dial), no redis, no listener"
         );
+        let db = crate::db::lazy_pool(&config.database_url, config.db_max_connections);
         Self {
-            db: crate::db::lazy_pool(&config.database_url, config.db_max_connections),
+            calendar_options: crate::calendar_options::build_engine(db.clone()),
+            db,
             redis: None,
             rate_limiter: crate::rate_limiter::RateLimiterState::from_config(config),
             config: config.clone(),
@@ -682,13 +691,21 @@ async fn main() -> anyhow::Result<()> {
             "client portal file storage is NOT configured (R2_* unset): uploads will be refused"
         ),
     }
+    let calendar_options = crate::calendar_options::build_engine(db.clone());
+    // The webhook retry worker: one task, every 15 seconds, picks up due deliveries (first attempt,
+    // retries with backoff) in the service scope — see `calendar_options::spawn_worker`.
+    let _webhook_worker = crate::calendar_options::spawn_worker(calendar_options.clone());
     let state = AppState {
         db,
         redis: Some(redis),
         rate_limiter: crate::rate_limiter::RateLimiterState::from_config(&config),
         config: config.clone(),
         r2,
+        calendar_options,
     };
+    // The booking service (which carries no AppState) reaches the engine through this handle, so a
+    // cancellation made in CoreSwift's own screens also ends the add-on's staff claim.
+    crate::calendar_options::install(state.calendar_options.clone());
 
     // The MCP door validates its tool registry the first time it is built (a duplicate name, an
     // unannotated tool or a non-object schema is a defect a customer would meet as a 500). Build it
@@ -1793,6 +1810,20 @@ pub fn build_router(state: AppState) -> Router {
         .nest_service(
             "/api/public/booking",
             booking::public_router(state.db.clone()),
+        )
+        // CARD 21 — THE CALENDAR ADD-ON (coreswift-calendar-options), mounted on CoreSwift's own
+        // tables. ONE nest at /api carries its three machine doors (the crate's own router paths are
+        // kept, so the vendored crate's tests still describe them):
+        //   /api/calendar-options/...     signed-in owner (JWT + AuthContext)
+        //   /api/v1/calendars|bookings    a customer's own app, with an account key (cswk_...)
+        //   /api/ical/:token              the iCal feed
+        //   /api/calendar-options/mcp     the MCP server, same account key
+        // The public booking widget has its own nest because its path must not collide with the
+        // existing /api/public/booking/* pages.
+        .nest_service("/api", calendar_options::owner_service(&state))
+        .nest_service(
+            "/api/public/calendar-options",
+            calendar_options::widget_service(&state),
         )
         .nest("/api/bookings", bookings::router(state.clone()))
         .nest(

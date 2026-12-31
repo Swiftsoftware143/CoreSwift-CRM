@@ -85,7 +85,12 @@ pub(crate) async fn setup(e: &AppState, cal: &HostCalendar) -> Result<Value> {
     };
     let recurring =
         e.features.recurring && opts.recurring.allowed && cal.kind == CalendarKind::Appointment;
+    // Whether the owner has set up ANY of the add-on's options on this calendar. The booking page
+    // uses it to decide between the existing flow and the add-on flow, so a calendar with no staff,
+    // no services menu and no routing keeps behaving exactly as it did before.
+    let configured = !services.is_empty() || !linked.is_empty() || routed;
     Ok(json!({
+        "configured": configured,
         "calendar": { "id": cal.id, "name": cal.name, "kind": cal.kind, "timezone": cal.tz.name() },
         "services": services.iter().map(|s| json!({
             "id": s.id, "name": s.name, "description": s.description,

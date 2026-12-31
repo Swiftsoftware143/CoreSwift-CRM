@@ -13,7 +13,7 @@ Ad slots / capacity, Date range) and adds these on top:
   the address.
 - **Connect your own app**: account API keys, a `/v1` booking API, signed webhooks and iCal
   feeds.
-- **MCP server** at `/mcp`, so agents can book with the same keys and scopes.
+- **MCP server** at `/api/calendar-options/mcp`, so agents can book with the same keys and scopes.
 
 Everything is on by default. Calendars with no staff and no services behave as they do today.
 

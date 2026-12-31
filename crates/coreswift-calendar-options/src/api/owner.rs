@@ -68,10 +68,7 @@ pub fn routes() -> Router<AppState> {
             "/calendar-options/dispatch/:id/assign",
             post(assign_dispatch),
         )
-        .route(
-            "/calendar-options/dispatch/:id/close",
-            post(close_dispatch),
-        )
+        .route("/calendar-options/dispatch/:id/close", post(close_dispatch))
         .route(
             "/calendar-options/api-keys",
             get(list_keys).post(create_key),
@@ -913,7 +910,7 @@ async fn create_feed(
     e.store.put_feed(&f).await?;
     Ok(Json(json!({
         "feed": f,
-        "path": format!("/ical/{raw}.ics"),
+        "path": format!("/api/ical/{raw}.ics"),
         "note": "Add CoreSwift's address in front of this path and paste it into Google or Apple Calendar as a subscription. Anyone with the link can see these bookings, so revoke it if it leaks."
     })))
 }

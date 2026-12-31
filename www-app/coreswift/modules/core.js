@@ -852,6 +852,11 @@ const MENU = [
     { id:'library', icon:'📚', label:'Library' },
     { id:'booking', icon:'📅', label:'Booking' },
     { id:'bookings', icon:'🗂', label:'Bookings taken' },
+    // CARD 21 (kanban t_92ce4d0a): the calendar add-on — round robin, a whole team together,
+    // repeating visits, a service menu, seats, service-area routing, the dispatch queue, account
+    // API keys, webhooks and iCal feed links. Sits beside Booking because it extends the SAME
+    // calendars; a calendar with no staff and no services behaves exactly as today.
+    { id:'calendar-options', icon:'🗓️', label:'Calendar options' },
     // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the sponsorship book created
     // from each ad-slot booking, its ending reminders, the rebook link and the one Lapsed
     // Sponsors list. Sits with the booking screens it comes from.
