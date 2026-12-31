@@ -59,6 +59,28 @@ fn rule_with_cancelled(
     Ok(body)
 }
 
+/// POST /api/automation/rules/import-to-canvas — MOVE THE OLD RULES ONTO THE CANVAS (Card 22,
+/// INSTALL.md step 6). Every rule of this account is offered to the canvas: one that converts
+/// cleanly is published, switched on when it was on, and its old row is switched off straight
+/// away; one the canvas cannot build yet answers "draft" with a plain sentence and the old rule
+/// keeps running. Running it twice changes nothing. Only an account administrator may move rules.
+pub async fn import_rules_to_canvas(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    if !crate::auth::middleware::is_account_admin(&c.role) {
+        return Err(AppError::ForbiddenReason(
+            "Only an account administrator can move the rules onto the canvas.".into(),
+        ));
+    }
+    let user = Uuid::parse_str(&c.sub).ok();
+    let results = crate::canvas_host::import_legacy_rules(&s.db, t, user)
+        .await
+        .map_err(AppError::Internal)?;
+    Ok(Json(json!({ "results": results })))
+}
+
 pub async fn list_rules(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,

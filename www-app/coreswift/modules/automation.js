@@ -799,6 +799,7 @@ async function cadenceRestore() {
 TAB_RENDERERS['rules'] = () => {
     return pageHeader('Automation Rules', 'IF-THIS-THEN-THAT automation engine',
       '<button class="btn btn-secondary btn-sm" onclick="switchTab(\'templates\')">Message templates →</button> ' +
+      '<button class="btn btn-secondary btn-sm" onclick="autoImportToCanvas()" title="Move these rules onto the Automation canvas">Move to the canvas</button> ' +
       '<span id="newRuleWrap"><button class="btn btn-primary btn-sm" onclick="showAddRuleModal()">+ New Rule</button></span>') +
     '<div id="rulesContent">' +
       '<div id="cadencePanel"><div class="loading-wrap"><div class="spinner"></div> Loading your cadence...</div></div>' +
@@ -825,6 +826,32 @@ TAB_RENDERERS['rules'] = () => {
 
 /* tab registry entry moved out of the base literal */
 TAB_LOADERS['rules'] = async () => { await loadCadencePanel(); await loadRulesTab(); await ruleLoadScheduled(); };
+
+/* MOVE THE OLD RULES ONTO THE CANVAS (CARD 22, INSTALL.md step 6). The server moves every rule
+   it can build: a moved rule is switched off here as soon as the canvas copy is on, and its
+   answer is shown in plain words. A rule the canvas cannot build yet keeps running here and is
+   named, so nothing ever stops silently and nothing runs twice. */
+window.autoImportToCanvas = async function () {
+  const go = confirm('Move your existing rules onto the canvas? Rules the canvas can build are moved and switched off here. Anything it cannot build yet stays running as it is.');
+  if (!go) return;
+  try {
+    const r = await API.post('/automation/rules/import-to-canvas', {});
+    const rows = (r && r.results) || [];
+    const moved = rows.filter(x => x.state === 'published').length;
+    const kept = rows.filter(x => x.state !== 'published');
+    let msg = rows.length === 0 ? 'There are no rules on this account to move.'
+      : (moved ? moved + ' rule(s) moved to the canvas and switched off here.' : 'No rule was moved yet.');
+    if (kept.length) {
+      msg += '\n\nStill running here — rebuild these on the canvas:\n' +
+        kept.map(x => '• ' + ((x.issues && x.issues[0] && x.issues[0].message) || 'This rule needs a look on the canvas.')).join('\n');
+    }
+    alert(msg);
+    if (typeof loadRulesTab === 'function') await loadRulesTab();
+    if (typeof loadCadencePanel === 'function') await loadCadencePanel();
+  } catch (e) {
+    alert((e && e.message) || 'The rules could not be moved just now. Nothing was changed.');
+  }
+};
 
 
 // ── automation presets (kanban t_1f2acf89) ─────────────────────────────────────────────────────

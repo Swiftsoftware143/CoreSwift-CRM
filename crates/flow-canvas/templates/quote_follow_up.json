@@ -19,13 +19,20 @@
  ],
  "extra_questions": [
   {
-   "key": "quote_tag",
-   "label": "Tag you add when a quote is sent",
-   "kind": "tag",
+   "key": "pipeline_id",
+   "label": "Which pipeline are your quotes in?",
+   "kind": "pipeline",
    "scope": "flow",
-   "required": true,
-   "default": "quote sent",
+   "required": false,
    "help": ""
+  },
+  {
+   "key": "quote_stage",
+   "label": "Which stage means the quote was sent?",
+   "kind": "stage",
+   "scope": "flow",
+   "required": false,
+   "help": "The flow starts when a deal moves into this stage, not from a tag."
   },
   {
    "key": "won_tag",
@@ -45,8 +52,9 @@
    "id": "t1",
    "label": "Quote sent",
    "config": {
-    "type": "tag_added",
-    "tag": "[[quote_tag]]"
+    "type": "deal_stage_changed",
+    "pipeline_id": "[[pipeline_id]]",
+    "to_stage": "[[quote_stage]]"
    }
   },
   {

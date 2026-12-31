@@ -612,8 +612,10 @@ impl CrmHost for CoreSwiftHost {
                 .bind(tenant_id).fetch_all(&self.db).await,
             LookupKind::Links => sqlx::query_as("SELECT id, coalesce(label, slug, url) FROM tracked_links WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 200")
                 .bind(tenant_id).fetch_all(&self.db).await,
-            LookupKind::Forms => sqlx::query_as("SELECT id, coalesce(name,'Form') FROM booking_form_fields WHERE calendar_id = $1 LIMIT 1")
-                .bind(parent_id.unwrap_or(Uuid::nil())).fetch_all(&self.db).await,
+            // The lead forms a person actually fills in (the prequal form pages). A calendar's own
+            // booking questions are not a form anyone "submits" for a form_submitted start block.
+            LookupKind::Forms => sqlx::query_as("SELECT id, title FROM prequal_forms WHERE tenant_id = $1 AND is_active ORDER BY title")
+                .bind(tenant_id).fetch_all(&self.db).await,
             LookupKind::Fields | LookupKind::DateFields => sqlx::query_as("SELECT id, key FROM custom_fields WHERE tenant_id = $1 AND archived_at IS NULL ORDER BY key")
                 .bind(tenant_id).fetch_all(&self.db).await,
             LookupKind::EmailTemplates => sqlx::query_as("SELECT id, coalesce(name,'Template') FROM message_templates WHERE tenant_id = $1 ORDER BY name LIMIT 200")
@@ -806,6 +808,471 @@ pub async fn fire_deal_stage(
         },
     )
     .await;
+}
+
+/// A form submission: the canvas' `form_submitted` start block (Card 22, INSTALL.md step 5). The
+/// answers become `event.answers.*`; a non-object answer payload becomes an empty one rather than
+/// failing the start.
+pub async fn fire_form_submitted(
+    tenant: Uuid,
+    contact_id: Uuid,
+    form_id: Uuid,
+    answers: &serde_json::Value,
+) {
+    let answers = answers.as_object().cloned().unwrap_or_default();
+    fire(
+        tenant,
+        flow_canvas::TriggerEvent::FormSubmitted {
+            contact_id: contact_id.to_string(),
+            form_id: form_id.to_string(),
+            answers,
+        },
+    )
+    .await;
+}
+
+/// A tracked-link click: the canvas' `link_clicked` start block (Card 22, INSTALL.md step 5).
+pub async fn fire_link_clicked(tenant: Uuid, contact_id: Uuid, link_id: Uuid, url: Option<String>) {
+    fire(
+        tenant,
+        flow_canvas::TriggerEvent::LinkClicked {
+            contact_id: contact_id.to_string(),
+            link_id: link_id.to_string(),
+            url,
+        },
+    )
+    .await;
+}
+
+/// A lead score band move: the canvas' `score_band_changed` start block (Card 22, INSTALL.md step 5).
+pub async fn fire_score_band(tenant: Uuid, contact_id: Uuid, from: Option<String>, to: String) {
+    fire(
+        tenant,
+        flow_canvas::TriggerEvent::ScoreBandChanged {
+            contact_id: contact_id.to_string(),
+            from,
+            to,
+        },
+    )
+    .await;
+}
+
+/// THE "REBOOKED" TAG (Duet decision 2026-12-29, David): when a contact books AGAIN — an earlier
+/// booking order already exists for this contact in this account — CoreSwift adds the tag
+/// "rebooked" itself, once per contact (the unique assignment row makes a second add a no-op).
+/// The no-show template's two-days-later check and any other automation can then read the tag.
+/// Runs on a confirmed booking; a failure is logged, never bubbled into the booking path.
+pub async fn mark_rebooked(db: &PgPool, order_id: Uuid) {
+    let row: Option<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT tenant_id, contact_id FROM booking_orders WHERE id = $1")
+            .bind(order_id)
+            .fetch_optional(db)
+            .await
+            .unwrap_or(None);
+    let Some((tenant, Some(contact))) = row else {
+        return;
+    };
+    // An earlier order for the same contact — any status — means this is a second booking.
+    let earlier: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM booking_orders other \
+          WHERE other.tenant_id = $1 AND other.contact_id = $2 AND other.id <> $3 \
+            AND other.created_at <= (SELECT created_at FROM booking_orders WHERE id = $3))",
+    )
+    .bind(tenant)
+    .bind(contact)
+    .bind(order_id)
+    .fetch_one(db)
+    .await
+    .unwrap_or(false);
+    if !earlier {
+        return;
+    }
+    let host = CoreSwiftHost::new(db.clone());
+    let tag_id = match host.tag_id(tenant, "rebooked").await {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(order = %order_id, error = %e.message, "the rebooked tag could not be created");
+            return;
+        }
+    };
+    let inserted = sqlx::query(
+        "INSERT INTO tag_assignments (id, tag_id, entity_type, entity_id, tenant_id) \
+         VALUES ($1, $2, 'contact', $3, $4) \
+         ON CONFLICT (tag_id, entity_type, entity_id, tenant_id) DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tag_id)
+    .bind(contact)
+    .bind(tenant)
+    .execute(db)
+    .await
+    .map(|r| r.rows_affected())
+    .unwrap_or(0);
+    if inserted > 0 {
+        // The tag itself is an event, so a flow that starts on "rebooked" runs too.
+        fire_tag_added(db, tenant, contact, tag_id).await;
+    }
+}
+
+/// PUT THE OLD RULES ON THE CANVAS (Card 22, INSTALL.md step 6) — the account's own rule list
+/// (`automation_rules`) mapped into the crate's `LegacyRule` shape and imported by
+/// `flow_canvas::import::import_rules`. A rule whose start or action the canvas has no block for
+/// yet answers `draft` with a plain sentence and is NOT imported: the old rule keeps running until
+/// a person rebuilds it on the canvas. A rule that imports cleanly has its old row switched off
+/// straight away, so nothing ever runs twice; importing twice is safe because the crate keys a
+/// flow by its legacy rule id. Only the tenant's own rules are read.
+pub async fn import_legacy_rules(
+    db: &PgPool,
+    tenant: Uuid,
+    user: Option<Uuid>,
+) -> Result<Vec<flow_canvas::import::ImportResult>, String> {
+    use flow_canvas::import::{import_rules, ImportOptions, ImportResult, LegacyRule, LegacyStep};
+    use flow_canvas::store::FlowStore;
+    use flow_canvas::validate::{Issue, Severity};
+    use std::sync::Arc;
+
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        serde_json::Value,
+        String,
+        serde_json::Value,
+        bool,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT id, name, trigger_type, trigger_config, action_type, action_config, is_active, \
+                automation_type \
+           FROM automation_rules WHERE tenant_id = $1 ORDER BY created_at",
+    )
+    .bind(tenant)
+    .fetch_all(db)
+    .await
+    .map_err(|e| format!("could not read the rule list: {e}"))?;
+
+    let host = CoreSwiftHost::new(db.clone());
+    // The tag name for a rule that stored a tag id (or a bare name).
+    async fn tag_name(
+        host: &CoreSwiftHost,
+        tenant: Uuid,
+        cfg: &serde_json::Value,
+    ) -> Option<String> {
+        for key in ["tag", "tag_name", "tagName"] {
+            if let Some(s) = cfg
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(s.to_string());
+            }
+        }
+        if let Some(id) = cfg
+            .get("tag_id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            if let Ok(name) = sqlx::query_scalar::<_, String>(
+                "SELECT name FROM tags WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tenant)
+            .fetch_optional(&host.db)
+            .await
+            {
+                return name;
+            }
+        }
+        None
+    }
+    fn s(cfg: &serde_json::Value, keys: &[&str]) -> Option<String> {
+        keys.iter()
+            .find_map(|k| cfg.get(*k).and_then(|v| v.as_str()).map(str::trim))
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    }
+
+    let mut rules: Vec<LegacyRule> = Vec::new();
+    let mut results: Vec<ImportResult> = Vec::new();
+    for (
+        id,
+        name,
+        trigger_type,
+        trigger_config,
+        action_type,
+        action_config,
+        active,
+        automation_type,
+    ) in rows
+    {
+        // --- the start block ---
+        let trigger = match trigger_type.as_str() {
+            "TagAdded" | "tag.assigned" => match tag_name(&host, tenant, &trigger_config).await {
+                Some(tag) => flow_canvas::nodes::NodeKind::TagAdded { tag },
+                None => {
+                    results.push(ImportResult {
+                        rule_id: id.to_string(),
+                        flow_id: None,
+                        state: "draft".into(),
+                        enabled: false,
+                        already_imported: false,
+                        issues: vec![Issue {
+                            severity: Severity::Error,
+                            code: "legacy_unmapped".into(),
+                            message: format!(
+                                "\"{name}\" starts on a tag the rule no longer names. Pick its tag on the canvas; the old rule keeps running until you do."
+                            ),
+                            node_id: None,
+                            edge_id: None,
+                        }],
+                    });
+                    continue;
+                }
+            },
+            "contact.created" | "ContactCreated" => flow_canvas::nodes::NodeKind::ContactCreated {
+                source: s(&trigger_config, &["source"]),
+            },
+            "StageChanged" | "stage.changed" => flow_canvas::nodes::NodeKind::DealStageChanged {
+                pipeline_id: s(&trigger_config, &["pipeline_id"]),
+                to_stage: s(&trigger_config, &["to_stage", "stage_id"]),
+            },
+            "LinkClicked" | "link.clicked" => flow_canvas::nodes::NodeKind::LinkClicked {
+                link_id: s(&trigger_config, &["link_id"]),
+            },
+            "ScoreChanged" => flow_canvas::nodes::NodeKind::ScoreBandChanged {
+                band: s(&trigger_config, &["band", "category"]),
+            },
+            "AppointmentBooked" | "BookingRescheduled" | "BookingCanceled" | "BookingNoShow"
+            | "BookingCompleted" => {
+                let event = match trigger_type.as_str() {
+                    "BookingRescheduled" => flow_canvas::nodes::BookingEvent::Rescheduled,
+                    "BookingCanceled" => flow_canvas::nodes::BookingEvent::Cancelled,
+                    "BookingNoShow" => flow_canvas::nodes::BookingEvent::NoShow,
+                    "BookingCompleted" => flow_canvas::nodes::BookingEvent::Completed,
+                    _ => flow_canvas::nodes::BookingEvent::Booked,
+                };
+                flow_canvas::nodes::NodeKind::Booking {
+                    calendar_id: s(&trigger_config, &["calendar_id"]),
+                    event,
+                }
+            }
+            other => {
+                results.push(ImportResult {
+                    rule_id: id.to_string(),
+                    flow_id: None,
+                    state: "draft".into(),
+                    enabled: false,
+                    already_imported: false,
+                    issues: vec![Issue {
+                        severity: Severity::Error,
+                        code: "legacy_unmapped".into(),
+                        message: format!(
+                            "\"{name}\" starts on a trigger the canvas has no start block for yet ({other}). Rebuild it on the canvas; the old rule keeps running."
+                        ),
+                        node_id: None,
+                        edge_id: None,
+                    }],
+                });
+                continue;
+            }
+        };
+
+        // --- the action block ---
+        let action = match action_type.as_str() {
+            "AddTag" => match tag_name(&host, tenant, &action_config).await {
+                Some(tag) => flow_canvas::nodes::NodeKind::AddTag { tag },
+                None => {
+                    results.push(ImportResult {
+                        rule_id: id.to_string(),
+                        flow_id: None,
+                        state: "draft".into(),
+                        enabled: false,
+                        already_imported: false,
+                        issues: vec![Issue {
+                            severity: Severity::Error,
+                            code: "legacy_unmapped".into(),
+                            message: format!("\"{name}\" adds a tag the rule no longer names. Pick the tag on the canvas; the old rule keeps running."),
+                            node_id: None,
+                            edge_id: None,
+                        }],
+                    });
+                    continue;
+                }
+            },
+            "RemoveTag" => match tag_name(&host, tenant, &action_config).await {
+                Some(tag) => flow_canvas::nodes::NodeKind::RemoveTag { tag },
+                None => {
+                    results.push(ImportResult {
+                        rule_id: id.to_string(),
+                        flow_id: None,
+                        state: "draft".into(),
+                        enabled: false,
+                        already_imported: false,
+                        issues: vec![Issue {
+                            severity: Severity::Error,
+                            code: "legacy_unmapped".into(),
+                            message: format!("\"{name}\" removes a tag the rule no longer names. Pick the tag on the canvas; the old rule keeps running."),
+                            node_id: None,
+                            edge_id: None,
+                        }],
+                    });
+                    continue;
+                }
+            },
+            "send_email" => flow_canvas::nodes::NodeKind::SendEmail {
+                subject: s(&action_config, &["subject"]).unwrap_or_default(),
+                body: s(&action_config, &["body", "message", "text"]).unwrap_or_default(),
+                from_name: s(&action_config, &["from_name"]),
+                template_id: s(&action_config, &["template_id"]),
+                marketing: false,
+            },
+            "MovePipeline" | "pipeline.move" => match (
+                s(&action_config, &["pipeline_id"]),
+                s(&action_config, &["stage_id"]),
+            ) {
+                (Some(pipeline_id), Some(stage_id)) => {
+                    flow_canvas::nodes::NodeKind::MoveDealStage {
+                        pipeline_id,
+                        stage_id,
+                    }
+                }
+                _ => {
+                    results.push(ImportResult {
+                        rule_id: id.to_string(),
+                        flow_id: None,
+                        state: "draft".into(),
+                        enabled: false,
+                        already_imported: false,
+                        issues: vec![Issue {
+                            severity: Severity::Error,
+                            code: "legacy_unmapped".into(),
+                            message: format!("\"{name}\" moves a deal but names no pipeline and stage. Set them on the canvas; the old rule keeps running."),
+                            node_id: None,
+                            edge_id: None,
+                        }],
+                    });
+                    continue;
+                }
+            },
+            "Webhook" => match s(&action_config, &["url"]) {
+                Some(url) => flow_canvas::nodes::NodeKind::Webhook {
+                    url,
+                    method: s(&action_config, &["method"]).unwrap_or_else(|| "POST".into()),
+                    body: s(&action_config, &["body", "payload"]),
+                },
+                None => {
+                    results.push(ImportResult {
+                        rule_id: id.to_string(),
+                        flow_id: None,
+                        state: "draft".into(),
+                        enabled: false,
+                        already_imported: false,
+                        issues: vec![Issue {
+                            severity: Severity::Error,
+                            code: "legacy_unmapped".into(),
+                            message: format!("\"{name}\" calls a webhook with no address. Add the address on the canvas; the old rule keeps running."),
+                            node_id: None,
+                            edge_id: None,
+                        }],
+                    });
+                    continue;
+                }
+            },
+            "NotifyUser" => flow_canvas::nodes::NodeKind::NotifyTeam {
+                message: s(&action_config, &["message", "text", "body"])
+                    .unwrap_or_else(|| "A contact matched an automation.".into()),
+                notify_owner: true,
+                user_ids: Vec::new(),
+            },
+            "CreateTask" | "create_task" => flow_canvas::nodes::NodeKind::CreateTask {
+                title: s(&action_config, &["title", "name"]).unwrap_or_else(|| "Follow up".into()),
+                due_in_hours: action_config
+                    .get("due_in_hours")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as u32),
+                assign_to: s(&action_config, &["assign_to", "user_id"]),
+            },
+            other => {
+                results.push(ImportResult {
+                    rule_id: id.to_string(),
+                    flow_id: None,
+                    state: "draft".into(),
+                    enabled: false,
+                    already_imported: false,
+                    issues: vec![Issue {
+                        severity: Severity::Error,
+                        code: "legacy_unmapped".into(),
+                        message: format!(
+                            "\"{name}\" does something the canvas has no block for yet ({other}). Rebuild it on the canvas; the old rule keeps running."
+                        ),
+                        node_id: None,
+                        edge_id: None,
+                    }],
+                });
+                continue;
+            }
+        };
+
+        let delay = trigger_config
+            .get("delay_minutes")
+            .and_then(|v| v.as_i64())
+            .filter(|v| *v > 0)
+            .map(|v| v as u32)
+            .unwrap_or(0);
+        rules.push(LegacyRule {
+            id: id.to_string(),
+            name,
+            active,
+            automation_type,
+            trigger,
+            conditions: Vec::new(),
+            match_all: true,
+            actions: vec![LegacyStep {
+                delay_minutes: delay,
+                action,
+            }],
+        });
+    }
+
+    let store: Arc<dyn FlowStore> = Arc::new(flow_canvas::store_pg::PgStore::new(db.clone()));
+    let imported = import_rules(
+        store.as_ref(),
+        &tenant.to_string(),
+        &rules,
+        &ImportOptions::default(),
+        user.map(|u| u.to_string()),
+    )
+    .await
+    .map_err(|e| format!("the canvas could not take the rules: {e:?}"))?;
+    for r in imported {
+        // Only when the canvas now OWNS the rule: published and switched on. A draft leaves the
+        // old rule running.
+        if r.state == "published" && r.enabled {
+            if let Ok(rule_id) = Uuid::parse_str(&r.rule_id) {
+                if let Err(e) = sqlx::query(
+                    "UPDATE automation_rules SET is_active = false, updated_at = NOW() \
+                      WHERE id = $1 AND tenant_id = $2",
+                )
+                .bind(rule_id)
+                .bind(tenant)
+                .execute(db)
+                .await
+                {
+                    tracing::warn!(rule = %rule_id, error = %e, "the old rule could not be switched off; switching the canvas copy off too so nothing runs twice");
+                    if let Some(flow_id) = r.flow_id {
+                        let _ =
+                            sqlx::query("UPDATE canvas_flows SET enabled = false WHERE id = $1")
+                                .bind(flow_id)
+                                .execute(db)
+                                .await;
+                    }
+                }
+            }
+        }
+        results.push(r);
+    }
+    // Keep the old-rule answers first, in the same order the rule list was read.
+    Ok(results)
 }
 
 /// Put the caller in the request as the canvas wants them: the workspace and the person, taken from

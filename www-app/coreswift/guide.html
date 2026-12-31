@@ -3334,6 +3334,34 @@ hover, instead of failing when you press it.</li>
 <li><strong>API and MCP door.</strong> <code>GET /api/v1/playbook-library/catalog</code> (+ <code>?category=</code>, <code>?industry=</code>, <code>?goal=</code>, <code>?q=</code>); <code>GET /api/v1/playbook-library/playbooks/:code</code>; <code>POST /api/v1/playbook-library/playbooks/:code/install</code> (<code>{"into": "&lt;account id&gt;"}</code> for a platform admin); <code>POST .../turn-on</code>; <code>POST .../turn-off</code>; <code>POST .../confirm-check</code> (<code>{"who": "..."}</code>); <code>PUT .../tier</code> (admin); <code>GET|PUT /api/v1/playbook-library/answers</code>; <code>GET /api/v1/playbook-library/packs</code>, <code>GET .../packs/:code</code>, <code>POST .../packs/:code/install</code>; <code>GET .../updates</code>, <code>POST .../updates/:code/accept</code>; <code>GET .../report</code>; <code>GET .../gates</code>, <code>POST .../gates/:gate/confirm</code>; <code>GET .../accounts</code>. MCP: <code>coreswift_library_catalog</code>, <code>coreswift_library_playbook</code>, <code>coreswift_library_pack</code>, <code>coreswift_library_answers</code>, <code>coreswift_library_updates</code>, <code>coreswift_library_report</code>, <code>coreswift_library_accounts</code>, <code>coreswift_library_save_answers</code>, <code>coreswift_library_install_playbook</code>, <code>coreswift_library_install_pack</code>, <code>coreswift_library_turn_on_playbook</code>, <code>coreswift_library_turn_off_playbook</code>, <code>coreswift_library_confirm_check</code>, <code>coreswift_library_accept_update</code>, <code>coreswift_library_confirm_gate</code>, <code>coreswift_library_set_tier</code>.</li>
 </ul></section>
 
+
+<section id="automation-canvas">
+  <h2 class="sec-title"><span class="sec-num">&#129513;</span> Automation canvas &mdash; build an automation by connecting blocks</h2>
+  <p>Open <strong>Automate &rarr; Canvas</strong>. The canvas is a block map: you place blocks on the page and draw lines from one to the next, with branches where a question has two answers. Each block is one step. The top block is the start &mdash; the thing that happens to a person &mdash; and the blocks below it are what you want done about it.</p>
+  <h3>What a flow can start on</h3>
+  <ul>
+    <li><strong>A contact is created</strong> (in any way a contact arrives here).</li>
+    <li><strong>A tag is added</strong> &mdash; you name the tag.</li>
+    <li><strong>A form is submitted</strong> &mdash; you pick the form.</li>
+    <li><strong>A booking</strong> &mdash; booked, rescheduled, cancelled, no-show or completed &mdash; on one calendar or any calendar.</li>
+    <li><strong>A deal moves to a stage</strong> &mdash; you pick the pipeline and the stage.</li>
+    <li><strong>A tracked link is clicked</strong> &mdash; any link, or one link.</li>
+    <li><strong>A lead score changes band</strong> (for example into Hot).</li>
+    <li><strong>By hand</strong> &mdash; a flow only you start, from the canvas.</li>
+  </ul>
+  <h3>The blocks between the start and the end</h3>
+  <p><strong>Logic and timing:</strong> a question with two lines out (if this, else that), a match on a form answer, a branch by meaning written in plain words, a number comparison, a random split, a wait (minutes, hours or days), wait until a date or a field date, and business hours. <strong>Actions:</strong> send an email through this account&rsquo;s own mailer, add or remove a tag, set a contact field, move a deal to a stage, create a task, assign an owner (a person, or one of your round-robin groups), alert the team, call a webhook, send a text or place a call through MissedCall Respondr when it is connected, hand the person to an Agent Hub agent when it is connected, and send an IncentiveSwift link when it is connected. An action whose app is not connected says so on the block in plain words instead of failing silently.</p>
+  <h3>Templates with AI setup</h3>
+  <p>Start from one of eleven templates: speed to lead, welcome series, booking reminders, no-show rescue, quote follow-up, deal won onboarding, review request, birthday, re-engagement, hot lead alert and link click offer. The setup screen asks a few questions (your business name, who messages come from, the tone, the link, which calendar) and an AI writes the wording from your answers. Your answers are saved for the account, so the next template only asks what is new.</p>
+  <h3>Nothing runs until you publish it and switch it on</h3>
+  <p>Saving a flow keeps it as a draft. <strong>Publish</strong> stores a numbered version, and a flow runs only after you also switch it on. <strong>Test run</strong> walks the flow for a contact you name with no side effects &mdash; nothing is mailed, tagged or moved. Once it runs, every block it passes is written to the flow&rsquo;s history, and a retry never sends the same message twice: each step is remembered before the action happens. A person is in one run of a flow at a time, re-entry is off unless you allow it (with a cooling-off period), and a loop must pass a wait before it can be published. Automated messages count against the message cap like every other automation. Every email and text also passes the same stop rules and consent checks as the rest of the app.</p>
+  <h3>When someone books again, they are tagged rebooked</h3>
+  <p>A contact who books a second time gets the tag <strong>rebooked</strong> applied by CoreSwift itself, once, with no duplicate. The no-show template uses it: two days after a no-show it checks for the tag and stops if the person has already booked again. You can use the same tag in any automation of your own.</p>
+  <h3>Moving your existing rules onto the canvas</h3>
+  <p>An existing rule moves across as a draft or a published flow. When it moves cleanly the old rule is switched off in the same step, so nothing runs twice; when the rule needs fixing first it stays a draft and the old rule keeps running until you finish it on the canvas. Moving the same rule twice changes nothing.</p>
+  <h3>Where to see what a flow did</h3>
+  <p>Open a contact&rsquo;s timeline to see the flow&rsquo;s blocks it passed, and open a flow to see who is in it right now, who finished, who left, and every test run. The canvas works on a phone as well as a desktop.</p>
+</section>
 </body>
 </html>
 

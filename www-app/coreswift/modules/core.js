@@ -839,6 +839,11 @@ const MENU = [
 
   { type:'group', icon:'⚡', label:'Automate', children:[
     { id:'rules', icon:'⚙️', label:'Rules' },
+    // CARD 22 (kanban t_46b01067): the visual automation canvas — blocks joined by lines, the
+    // template library, and today's rules moved onto the canvas. Sits first beside Rules: the
+    // canvas is the builder, Rules stays as it was (INSTALL.md step 7 keeps Tags, Lead Scoring
+    // and Round Robin untouched).
+    { id:'canvas', icon:'🧩', label:'Canvas' },
     { id:'message-cap', icon:'🚦', label:'Message cap' },
     { id:'tags', icon:'🏷️', label:'Tags' },
     { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' },

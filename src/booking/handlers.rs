@@ -1303,6 +1303,16 @@ pub async fn mark_attendance(
                 &evidence,
             )
             .await;
+            // THE CANVAS HEARS "ATTENDED" AS COMPLETED (Card 22, INSTALL.md step 5); the no-show arm
+            // already fires from `on_attendance_no_show` just above.
+            if value == "attended" {
+                crate::canvas_host::fire_booking(
+                    &pool,
+                    id,
+                    flow_canvas::nodes::BookingEvent::Completed,
+                )
+                .await;
+            }
         }
     }
 

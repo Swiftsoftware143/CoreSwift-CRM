@@ -221,6 +221,14 @@ pub async fn calculate_score_event(
 
     // MOVING INTO A BAND CAN START AN AUTOMATION (ScoreChanged rules + thresholds + webhooks).
     if before.category != after.category {
+        // THE CANVAS HEARS THE BAND MOVE (Card 22, INSTALL.md step 5).
+        crate::canvas_host::fire_score_band(
+            tenant_id,
+            contact_id,
+            Some(before.category.clone()),
+            after.category.clone(),
+        )
+        .await;
         crate::automation::engine::fire_score_trigger(
             db,
             tenant_id,
@@ -294,6 +302,13 @@ pub async fn add_manual_points(
     .execute(db)
     .await;
     if before.category != after.category {
+        crate::canvas_host::fire_score_band(
+            tenant_id,
+            contact_id,
+            Some(before.category.clone()),
+            after.category.clone(),
+        )
+        .await;
         crate::automation::engine::fire_score_trigger(
             db,
             tenant_id,

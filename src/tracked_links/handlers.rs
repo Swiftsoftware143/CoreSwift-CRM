@@ -1923,6 +1923,8 @@ async fn process_click(db: PgPool, p: LinkPayload, ua: String, ua_h: String) {
         }
     }
     crate::automation::engine::fire_link_clicked_trigger(&db, p.t, p.c, p.l, &p.cat).await;
+    // THE CANVAS HEARS THE CLICK (Card 22, INSTALL.md step 5): the link's id and destination.
+    crate::canvas_host::fire_link_clicked(p.t, p.c, p.l, Some(p.d.clone())).await;
 
     // 5. Lead score and dynamic lists keep their existing consumers.
     //    ONE score per click per contact per link per day (the dedupe key), and the event is the

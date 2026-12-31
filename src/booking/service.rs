@@ -2648,6 +2648,10 @@ pub async fn cancel_order(
         )
         .await;
     }
+    // THE CANVAS HEARS THE CANCELLATION (Card 22, INSTALL.md step 5). An order with no contact
+    // fires nothing — the canvas starts per contact.
+    crate::canvas_host::fire_booking(pool, order.id, flow_canvas::nodes::BookingEvent::Cancelled)
+        .await;
     // A cancelled booking's event leaves the connected calendar with it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
     // CARD 21 — ONE CANCEL, WHICHEVER DOOR STARTED IT. A booking made through the calendar add-on
@@ -2902,6 +2906,13 @@ pub async fn manage_reschedule(
         )
         .await;
     }
+    // THE CANVAS HEARS THE MOVE (Card 22, INSTALL.md step 5).
+    crate::canvas_host::fire_booking(
+        pool,
+        order.id,
+        flow_canvas::nodes::BookingEvent::Rescheduled,
+    )
+    .await;
     // A reschedule MOVES the mirrored event instead of writing a second one: the bookings row keeps
     // its external event id, and `push` sees the new start/end and PATCHes it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);

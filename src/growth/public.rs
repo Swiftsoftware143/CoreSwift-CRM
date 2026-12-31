@@ -558,6 +558,11 @@ pub async fn prequal_submit(
 
     tx.commit().await?;
 
+    // THE CANVAS HEARS THE FORM (Card 22, INSTALL.md step 5): the flow's `form_submitted` start
+    // block, with the answers a person gave. The submission is already durable — a canvas that is
+    // unhappy never fails the visitor's 201.
+    crate::canvas_host::fire_form_submitted(tenant, contact_id, form_id, &answers).await;
+
     if let Some(a) = req.attribution.as_ref() {
         if let Err(e) = capture::record_attribution(&state.db, tenant, contact_id, a).await {
             tracing::warn!(error = %e, "prequal attribution could not be stored");
