@@ -1736,7 +1736,7 @@ pub async fn public_return_hop(
                             .await
                             .ok()
                             .flatten();
-                    if now.as_deref() == Some("paid") {
+                    if now.as_deref() == Some("succeeded") {
                         return render_hop(&confirming_screen(&code));
                     }
                     return match payments::classify_return_failure(&e) {
@@ -1749,7 +1749,7 @@ pub async fn public_return_hop(
             }
         }
     }
-    if matches!(status.as_str(), "failed" | "expired" | "cancelled") {
+    if matches!(status.as_str(), "failed" | "expired") {
         return render_hop(&card_refused_screen(&code));
     }
     render_hop(&confirming_screen(&code))

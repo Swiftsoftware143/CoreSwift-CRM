@@ -1417,3 +1417,32 @@ pub fn refuses_card_fields(body: &Value) -> Option<String> {
     }
     None
 }
+
+#[cfg(test)]
+mod return_failure_tests {
+    use super::*;
+
+    #[test]
+    fn a_declined_card_is_a_refusal_and_an_unanswered_call_is_ambiguous() {
+        let declined = AppError::FailedDependency(
+            "NMI refused the card (DECLINE). Nothing was charged.".to_string(),
+        );
+        assert_eq!(classify_return_failure(&declined), ReturnFailure::Refused);
+        let no_key = AppError::ServiceUnavailable("NMI is not connected.".to_string());
+        assert_eq!(classify_return_failure(&no_key), ReturnFailure::Refused);
+        let transport =
+            AppError::FailedDependency("NMI could not be reached just now (timeout).".to_string());
+        assert_eq!(
+            classify_return_failure(&transport),
+            ReturnFailure::Unanswered
+        );
+        let their_500 =
+            AppError::FailedDependency("NMI refused this payment (HTTP 500): oops.".to_string());
+        assert_eq!(
+            classify_return_failure(&their_500),
+            ReturnFailure::Unanswered
+        );
+        let unknown = AppError::Internal("boom".to_string());
+        assert_eq!(classify_return_failure(&unknown), ReturnFailure::Unanswered);
+    }
+}
