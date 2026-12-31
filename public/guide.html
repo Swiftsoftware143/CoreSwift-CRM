@@ -3362,6 +3362,31 @@ hover, instead of failing when you press it.</li>
   <h3>Where to see what a flow did</h3>
   <p>Open a contact&rsquo;s timeline to see the flow&rsquo;s blocks it passed, and open a flow to see who is in it right now, who finished, who left, and every test run. The canvas works on a phone as well as a desktop.</p>
 </section>
+
+<section id="switch-to-coreswift">
+  <h2 class="sec-title"><span class="sec-num">&#8646;</span> Switch to CoreSwift &mdash; bring your contacts from another CRM</h2>
+  <p>Open <strong>Contacts</strong> and press <strong>&#8646; Switch from another CRM</strong> (or the link at the end of the <strong>Get set up</strong> card right after signup). The wizard lives at <code>/import</code> and runs in its own tab.</p>
+  <h3>What it brings over</h3>
+  <p>Contacts, their tags, notes and custom fields. It does <strong>not</strong> bring deals, appointments or past conversations &mdash; those stay in the old system. Upload the CSV or Excel export (zipped Mailchimp exports too), up to 25 MB and 200,000 rows per file.</p>
+  <h3>How a column is matched</h3>
+  <ul>
+    <li><strong>Known names first:</strong> Mobile, Cell and Phone Number all mean Phone; a second phone column gets its own field instead of overwriting the first.</li>
+    <li><strong>Your existing custom fields next:</strong> a field you already keep (for example Roof Type) is matched to itself, so a second import makes no copies.</li>
+    <li><strong>A new field last:</strong> anything left becomes a new custom field typed from the data &mdash; text, number, date, yes / no, or a dropdown when the column repeats a few values (Tile and Metal become the choices).</li>
+  </ul>
+  <p>Every match is shown before you import and you can change any of them. Empty columns are skipped. A column that looks like SSNs, card numbers or passwords is left out unless you tick to include it. After 40 new custom fields in one file, the rest wait for your choice rather than adding fields you did not ask for.</p>
+  <h3>Nothing is saved until you press Import</h3>
+  <p>Preview counts what will happen (new, already here, skipped, and rows with a problem &mdash; those are listed and can be downloaded, never lost). Choose what happens to a contact that is already in CoreSwift: fill in blanks only, replace with the values in the file, or leave them alone. Everyone in a file can be marked as having unsubscribed: they come in, but email and text stay blocked. Opt-outs always carry over.</p>
+  <h3>Automations stay quiet until you say so</h3>
+  <p>While an import is on hold, the contacts it created and the tags it added start no automation &mdash; not the clock-based rules and not the canvas flows. When the import finishes you can press <strong>Allow automations</strong>; from then on those contacts are treated like any others. Missed enrolments are not backfilled, so nothing suddenly messages everyone.</p>
+  <h3>Undo</h3>
+  <p><strong>Undo import</strong> removes the contacts the import created, puts back what it changed on existing contacts, and removes tags, notes and custom fields it added when nothing else uses them. A contact that was edited or used since is <strong>kept</strong> and counted &mdash; messages, emails, bookings, deals, tasks, call results, tickets, canvas runs, sales, lists and scores all count as use. Opt-outs stay.</p>
+  <h3>API and MCP door</h3>
+  <ul>
+    <li><code>GET /api/imports</code> (past imports), <code>POST /api/imports</code> (multipart file upload), <code>POST /api/imports/upload</code> (JSON: platform, filename, content_base64); <code>GET /api/imports/:id</code>; <code>DELETE /api/imports/:id</code> (discard an upload); <code>PUT /api/imports/:id/mapping</code>; <code>POST /api/imports/:id/start</code>; <code>POST /api/imports/:id/release</code> (allow automations); <code>POST /api/imports/:id/undo</code>; <code>GET /api/imports/:id/issues.csv</code>. Only an account owner, admin or manager may use them; the account always comes from the signed-in session.</li>
+    <li>MCP: <code>coreswift_list_imports</code>, <code>coreswift_get_import</code>, <code>coreswift_upload_import</code>, <code>coreswift_start_import</code>, <code>coreswift_release_import_automations</code>, <code>coreswift_undo_import</code> (undo needs a key that may delete).</li>
+  </ul>
+</section>
 </body>
 </html>
 

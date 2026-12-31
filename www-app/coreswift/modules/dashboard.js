@@ -201,7 +201,10 @@ TAB_LOADERS['dashboard'] = async () => {
         }
         h += '</div>';
       });
-      h += '</div></div>';
+      h += '</div>' +
+        '<div data-setup-import="1" style="border-top:1px solid var(--border,#e2e8f0);margin-top:6px;padding-top:12px;font-size:13px;color:var(--text-secondary)">' +
+        'Bringing contacts from another CRM? <a href="/import" target="_blank" rel="noopener"><strong>Switch to CoreSwift</strong></a> &mdash; ' +
+        'match your columns, see what will happen before anything is saved, and undo any time. Nothing starts emailing because of an import.</div>';
       box.innerHTML = h;
     })();
     } catch(e) {

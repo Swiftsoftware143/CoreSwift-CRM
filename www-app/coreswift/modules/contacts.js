@@ -1186,11 +1186,16 @@ async function ctUnassignTag(cid, assignmentId) {
   await ctLoadTags(cid);
   if (typeof loadTagsTab === 'function' && document.getElementById('tagsTable')) loadTagsTab();
 }
+/* The "Switch to CoreSwift" upload importer (its own page at /import; the app serves it and it
+   signs in with the console's own bearer token). */
+function ctOpenImporter() { window.open('/import', '_blank', 'noopener'); }
+
 /* tab registry entry moved out of the base literal */
 TAB_RENDERERS['contacts'] = () => {
     return pageHeader('Contacts', 'Manage your contacts and leads',
       '<button class="btn btn-primary btn-sm" onclick="showAddContactModal()">+ Add Contact</button>' +
       '<button class="btn btn-secondary btn-sm" onclick="ctCsvImportPick()">⬆ Import CSV</button>' +
+      '<button class="btn btn-secondary btn-sm" onclick="ctOpenImporter()" title="Bring contacts from another CRM: match your columns, preview every row, undo any time">⇄ Switch from another CRM</button>' +
       '<button class="btn btn-secondary btn-sm" onclick="csvExportContacts()">⬇ Export CSV</button>') +
     '<div class="search-bar"><input type="text" id="contactsSearch" placeholder="Search contacts..." oninput="ctSearch(this.value)"></div>' +
     '<div id="contactsTable"><div class="loading-wrap"><div class="spinner"></div> Loading contacts...</div></div>' +

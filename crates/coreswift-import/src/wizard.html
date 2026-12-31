@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Switch to CoreSwift</title>
+<style>
+:root{--bg:#f5f6f4;--card:#fff;--ink:#17211c;--dim:#5c6a62;--line:#d9dfda;--go:#0b6b4a;--soft:#e4f1ea;--warn:#8a5200;--warnbg:#fdf1dc;--bad:#a3262a}
+@media(prefers-color-scheme:dark){:root{--bg:#111614;--card:#1a211e;--ink:#eaf0ec;--dim:#9fada5;--line:#313b36;--go:#4cc495;--soft:#1d3329;--warn:#f0bd6c;--warnbg:#33280f;--bad:#ff8f8f}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:820px;margin:0 auto;padding:24px 16px 80px}
+h1{font-size:26px;line-height:1.2;margin:0 0 4px}h2{font-size:19px;margin:0 0 4px}p{margin:0 0 14px}.dim{color:var(--dim)}.small{font-size:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin-top:16px}
+.pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;margin:12px 0}
+button,.file{font:inherit;min-height:46px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:9px 16px;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--go);background:var(--soft);font-weight:600}
+.go{background:var(--go);border-color:var(--go);color:var(--card);font-weight:600}button:disabled{opacity:.5;cursor:default}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+input[type=file]{width:100%;font:inherit;padding:14px;border:1px dashed var(--dim);border-radius:9px;margin:4px 0 14px}
+select,input[type=text]{font:inherit;width:100%;min-height:44px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);padding:8px}
+.col{display:grid;grid-template-columns:1fr 1fr;gap:6px 16px;padding:14px 0;border-top:1px solid var(--line)}
+.col b{overflow-wrap:anywhere}.ex{color:var(--dim);font-size:14px;overflow-wrap:anywhere}.new{display:grid;grid-template-columns:1fr 120px;gap:6px;margin-top:6px}
+.tag{display:inline-block;font-size:13px;border-radius:6px;padding:1px 8px;background:var(--soft);margin-top:4px}.tag.w{background:var(--warnbg);color:var(--warn)}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
+.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:14px;margin:12px 0}.nums b{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums}
+label{display:block;margin:12px 0 4px;font-weight:600}label.c{display:flex;gap:10px;font-weight:400;align-items:flex-start}label.c input{width:20px;height:20px;margin-top:2px;flex:none}
+progress{width:100%;height:14px;accent-color:var(--go)}.err{color:var(--bad);font-weight:600}.note{background:var(--soft);border-radius:9px;padding:12px;margin:12px 0}.note.w{background:var(--warnbg)}
+ul{margin:6px 0;padding-left:20px}summary{cursor:pointer;min-height:32px;font-weight:600}
+@media(max-width:560px){.col{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>Switch to CoreSwift</h1><p class="dim">Bring your contacts with you. Nothing is saved until you press Import, and you can undo it.</p>
+<p class="err" id="err" role="alert"></p>
+
+<section id="s1"><div class="card"><h2>1. Where are you coming from?</h2><div class="pick" id="platforms"></div><p id="how" class="dim"></p>
+<label for="file">Your export file</label><input type="file" id="file" accept=".csv,.tsv,.txt,.xlsx,.zip"><button class="go" id="up" disabled>Upload</button></div>
+<div class="card" id="past" hidden><h2>Past imports</h2><div id="pastlist"></div></div></section>
+
+<section id="s2" hidden><div class="card"><h2>2. Check where everything goes</h2><p class="dim" id="sum"></p><div id="over" class="note w" hidden></div>
+<div id="cols"></div><details id="skipwrap"><summary id="skipsum"></summary><div id="skipped"></div></details></div>
+<div class="card"><label for="dup" style="margin-top:0">If a contact is already in CoreSwift</label>
+<select id="dup"><option value="fill_blanks">Fill in blanks only</option><option value="overwrite">Replace with the values in this file</option><option value="skip">Leave them as they are</option></select>
+<label for="tag">Tag everyone in this import</label><input type="text" id="tag" maxlength="80">
+<label class="c"><input type="checkbox" id="unsub"><span>Everyone in this file has unsubscribed. Bring them in, but block emails and texts.</span></label>
+<div class="row"><button class="go" id="check">Preview</button><button id="cancel">Start over</button></div></div></section>
+
+<section id="s3" hidden><div class="card"><h2>3. Here's what will happen</h2><div class="nums" id="nums"></div><div id="pv"></div>
+<div class="note">No emails, texts or automations will start because of this import.</div>
+<div class="row"><button class="go" id="start">Import</button><button id="back">Change matching</button></div></div></section>
+
+<section id="s4" hidden><div class="card"><h2 id="st"></h2><progress id="bar" max="1" value="0"></progress><p id="stt" class="dim" aria-live="polite"></p><div class="nums" id="res"></div><div id="hold"></div><div class="row" id="acts"></div></div></section>
+</main><script>
+const $=i=>document.getElementById(i),API='/api/imports';
+const HOW={highlevel:'In HighLevel, open Contacts and turn on every column you want to keep, because only visible columns are exported. Then export to CSV.',
+hubspot:'In HubSpot, open Contacts, choose Export, and pick "All properties on records". Upload the file as it is, zipped or not.',
+pipedrive:'In Pipedrive, export your People list as CSV or Excel.',activecampaign:'In ActiveCampaign, open Contacts and export all contacts as CSV.',
+mailchimp:'Mailchimp may give you a ZIP with separate files for subscribed, unsubscribed and cleaned contacts. Unzip it and upload each file. Bring the unsubscribed one too, so those people stay unsubscribed.',
+other:'Any CSV or Excel file works, as long as the first row has column names.'};
+const NAMES={highlevel:'HighLevel',hubspot:'HubSpot',pipedrive:'Pipedrive',activecampaign:'ActiveCampaign',mailchimp:'Mailchimp',other:'Other / spreadsheet'};
+const KIND={text:'Text',number:'Number',date:'Date',yes_no:'Yes / no',dropdown:'Dropdown'};
+let platform='',job=null,timer=0;
+function el(t,p={},...k){const e=document.createElement(t);for(const[a,v]of Object.entries(p))a in e?e[a]=v:e.setAttribute(a,v);e.append(...k);return e}
+let tok=()=>{try{return localStorage.getItem('crm_token')||''}catch{return''}};
+async function call(path,o={}){$('err').textContent='';const t=tok();let r;try{r=await fetch(API+path,{credentials:'same-origin',...o,headers:{...(o.headers||{}),...(t?{Authorization:'Bearer '+t}:{})}})}catch{throw Error('No connection. Check your internet and try again.')}
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.message||(typeof j.error==='string'?j.error:'')||'Something went wrong. Please try again.');return j}
+function fail(e){$('err').textContent=e.message;$('err').scrollIntoView({block:'center'})}
+const send=(m,b)=>({method:m,headers:{'content-type':'application/json'},body:JSON.stringify(b)});
+function show(n){for(const i of[1,2,3,4])$('s'+i).hidden=i!==n;clearTimeout(timer);scrollTo(0,0)}
+async function busy(b,f){b.disabled=true;try{await f()}catch(e){fail(e)}finally{b.disabled=false}}
+const num=n=>Number(n).toLocaleString(),big=(n,l)=>el('div',{},el('b',{textContent:num(n)}),l);
+for(const k in NAMES)$('platforms').append(el('button',{type:'button',textContent:NAMES[k],ariaPressed:'false',onclick(){platform=k;for(const b of $('platforms').children)b.ariaPressed=String(b===this);$('how').textContent=HOW[k];ready()}}));
+const ready=()=>$('up').disabled=!(platform&&$('file').files[0]);$('file').onchange=ready;
+$('up').onclick=()=>busy($('up'),async()=>{const f=new FormData;f.append('platform',platform);f.append('file',$('file').files[0]);job=await call('',{method:'POST',body:f});map()});
+
+const code=a=>a.to==='field'?'f:'+a.field:a.to==='custom'?'c:'+a.field_id:a.to==='new_custom'?'n':'s';
+const WHY={matched:'Matched',existing_custom:'Matched to your custom field',new_custom:'New field will be created',sensitive:'Left out for safety',over_limit:'Needs your choice',empty:'Empty'};
+function map(){show(2);const c=job.columns;$('sum').textContent=`${num(job.rows)} contacts and ${c.length} columns found. Columns with no match become new custom fields. Change anything that looks wrong.`;
+ $('cols').replaceChildren();$('skipped').replaceChildren();
+ for(const x of c)(x.reason==='empty'?$('skipped'):$('cols')).append(line(x));
+ const e=c.filter(x=>x.reason==='empty').length;$('skipwrap').hidden=!e;$('skipsum').textContent=`${e} empty columns, left out`;
+ const o=c.filter(x=>x.reason==='over_limit').length;$('over').hidden=!o;$('over').textContent=`This file has a lot of extra columns. ${o} of them won't be imported unless you choose a place for them.`;
+ $('dup').value=job.settings.duplicates;$('tag').value=job.settings.tag;$('unsub').checked=job.settings.everyone_unsubscribed}
+function line(x){const id='m'+x.index,s=el('select',{id}),opt=(p,v,t)=>p.append(el('option',{value:v,textContent:t}));
+ const fresh=x.action.to==='new_custom'?x.action:{to:'new_custom',label:x.header.slice(0,80),kind:'text',options:[]};
+ opt(s,'n','Create a new custom field');opt(s,'s',"Don't import");
+ const g=el('optgroup',{label:'CoreSwift fields'});job.targets.forEach(t=>opt(g,'f:'+t.field,t.label));s.append(g);
+ if(job.custom_fields.length){const h=el('optgroup',{label:'Your custom fields'});job.custom_fields.forEach(t=>opt(h,'c:'+t.id,t.label));s.append(h)}
+ s.value=code(x.action);
+ const name=el('input',{type:'text',value:fresh.label,maxLength:80,ariaLabel:'New field name',oninput(){fresh.label=this.value}}),
+ kind=el('select',{ariaLabel:'Field type',onchange(){fresh.kind=this.value}});for(const k in KIND)opt(kind,k,KIND[k]);kind.value=fresh.kind;
+ const box=el('div',{className:'new',hidden:s.value!=='n'},name,kind),tag=el('span',{className:'tag'+(['sensitive','over_limit'].includes(x.reason)?' w':''),textContent:WHY[x.reason]||'Your choice'});
+ s.onchange=()=>{const v=s.value;x.action=v==='n'?fresh:v==='s'?{to:'skip'}:v[0]==='f'?{to:'field',field:v.slice(2)}:{to:'custom',field_id:v.slice(2)};box.hidden=v!=='n';tag.textContent='Your choice';tag.className='tag'};
+ return el('div',{className:'col'},el('div',{},el('b',{textContent:x.header}),el('div',{className:'ex',textContent:x.samples.join(' · ')}),tag),el('div',{},el('label',{htmlFor:id,textContent:'Goes to',className:'small',style:'margin:0 0 4px'}),s,box))}
+$('cancel').onclick=()=>busy($('cancel'),async()=>{await call('/'+job.id,{method:'DELETE'});home()});
+$('check').onclick=()=>busy($('check'),async()=>{const p=await call(`/${job.id}/mapping`,send('PUT',{columns:job.columns.map(c=>({index:c.index,action:c.action})),settings:{duplicates:$('dup').value,tag:$('tag').value,everyone_unsubscribed:$('unsub').checked}}));
+ job.settings={duplicates:$('dup').value,tag:$('tag').value,everyone_unsubscribed:$('unsub').checked};show(3);
+ $('nums').replaceChildren(big(p.new,'new contacts'),big(p.existing,'already in CoreSwift'),big(p.repeats,'repeats in the file'),big(p.opted_out,'opted out, will stay blocked'),big(p.skipped,'rows that can\u2019t be imported'));
+ const v=$('pv');v.replaceChildren();
+ if(p.new_fields.length)v.append(el('details',{},el('summary',{textContent:`${p.new_fields.length} new custom fields`}),el('ul',{},...p.new_fields.map(f=>el('li',{textContent:`${f.label} (${KIND[f.kind].toLowerCase()})`})))));
+ if(p.left_out.length)v.append(el('p',{className:'small',textContent:'Not importing: '+p.left_out.join(', ')}));
+ if(p.problems.length)v.append(el('details',{open:p.skipped>0},el('summary',{textContent:'Rows to look at'}),el('ul',{},...p.problems.map(f=>el('li',{textContent:`Row ${f.row}: ${f.message}`})))));
+ $('start').textContent=`Import ${num(p.total-p.skipped)} rows`;$('start').disabled=p.total===p.skipped});
+$('back').onclick=()=>show(2);
+$('start').onclick=()=>busy($('start'),async()=>{await call(`/${job.id}/start`,{method:'POST'});watch(job.id)});
+
+async function watch(id){show(4);let j;try{j=await call('/'+id)}catch(e){fail(e);timer=setTimeout(()=>watch(id),4000);return}
+ const act=(t,f,go)=>{const b=el('button',{textContent:t,className:go?'go':''});b.onclick=()=>busy(b,f);$('acts').append(b)};
+ $('st').textContent={running:'Importing your contacts',done:"You're all moved in",failed:'The import stopped',undoing:'Undoing the import',undone:'Import undone'}[j.status];
+ $('bar').hidden=j.status!=='running'&&j.status!=='undoing';if(j.status==='undoing')$('bar').removeAttribute('value');else $('bar').value=j.done/j.total;
+ $('stt').textContent=j.status==='running'?`${num(j.done)} of ${num(j.total)} rows. You can close this page, it keeps going.`:j.status==='undone'?(j.kept?`${num(j.kept)} contacts were kept because they've been used since the import.`:'Everything is back to how it was. Any opt-outs were kept.'):j.error||'';
+ $('res').hidden=j.status.startsWith('undo');$('res').replaceChildren(big(j.created,'added'),big(j.updated,'updated'),big(j.unchanged,'already up to date'),big(j.skipped,'not imported'));
+ $('acts').replaceChildren();$('hold').replaceChildren();
+ if(j.status==='running'||j.status==='undoing'){timer=setTimeout(()=>watch(id),1000);return}
+ if(j.status==='done')$('hold').append(el('div',{className:'note',textContent:j.hold?'Automations are paused for these contacts. Turn them on when you\u2019re ready. Opted-out contacts stay blocked either way.':'Automations can now use these contacts.'}));
+ if(j.status==='done'&&j.hold)act('Allow automations',async()=>{if(confirm('Allow your automations to contact these people? Any automation that matches them may start.')){await call(`/${id}/release`,{method:'POST'});watch(id)}},true);
+ if(j.issues)act('Download rows to fix',async()=>{location.href=`${API}/${id}/issues.csv`});
+ if(j.status==='failed'&&j.can_continue)act('Continue',async()=>{await call(`/${id}/start`,{method:'POST'});watch(id)},true);
+ if(j.status!=='undone')act('Undo import',async()=>{if(confirm('Remove the contacts this import added and put back what it changed?')){await call(`/${id}/undo`,{method:'POST'});watch(id)}});
+ act('Import another file',home)}
+async function home(){show(1);$('file').value='';ready();try{const l=await call('');$('past').hidden=!l.length;$('pastlist').replaceChildren(...l.map(j=>el('div',{className:'col'},el('div',{},el('b',{textContent:j.filename}),el('div',{className:'ex',textContent:`${NAMES[j.platform]}, ${new Date(j.at).toLocaleDateString()}, ${num(j.created)} added`})),el('div',{},el('button',{textContent:'Open',onclick:()=>watch(j.id)})))))}catch(e){fail(e)}}
+home();
+</script></body></html>

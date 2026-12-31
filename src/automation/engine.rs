@@ -386,6 +386,21 @@ pub async fn evaluate_tag_triggers(
     //
     // ASKED PER RULE, NOT PER TENANT (2026-12-04): the answer decides between "the plan denies
     // customer-authored automation" and "the default cadence runs anyway" — see `rule_allowed`.
+    // AN IMPORT ON HOLD ENROLS NOBODY (importer INSTALL.md "Keep automations quiet"; David
+    // 2026-12-30): a tag an unreleased import added must not start a follow-up. The hold ends when
+    // the user presses "Allow automations", and missed enrolments are NOT backfilled.
+    if entity_type == "contact" {
+        let held: bool = sqlx::query_scalar("SELECT import_on_hold($1, $2)")
+            .bind(entity_id)
+            .bind(tag_id)
+            .fetch_one(db)
+            .await
+            .unwrap_or(false);
+        if held {
+            return Ok(());
+        }
+    }
+
     let automations = automations_enabled(db, tenant_id).await;
 
     // Try matching the legacy trigger_type first, then the new style

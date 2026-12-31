@@ -247,4 +247,15 @@ nothing.</p>
     <li><strong>Existing rules.</strong> Where an account has old rule-based automations, they can be moved onto the canvas: a rule that converts cleanly is switched off in the same transaction the new flow is published; one that needs fixing stays a draft and the old rule keeps running; running the move twice is safe.</li>
   </ul>
 </section>
+
+<section id="admin-switch-to-coreswift">
+  <h2>Switch to CoreSwift (upload importer)</h2>
+  <ul>
+    <li><strong>What it is.</strong> The wizard at <code>/import</code> for a customer arriving from another CRM: contacts, tags, notes and custom fields only (no deals, appointments or conversations). Controls on the Contacts screen (&#8646; Switch from another CRM) and at the end of the Get set up card.</li>
+    <li><strong>Three tables.</strong> <code>import_jobs</code> (one row per upload), <code>import_changes</code> (one row per contact touched &mdash; what Undo reads) and <code>import_issues</code> (rows with a problem). All three carry <code>tenant_id</code>, cascade with the account and are under forced row-level security.</li>
+    <li><strong>The automation hold.</strong> <code>import_on_hold(contact[, tag])</code> is a SQL function the automation engine checks before enrolling anyone: the clock-based rule scan and the tag evaluator both ask it, so a contact or tag an unreleased import created starts nothing until the user presses Allow automations. Nothing is backfilled afterwards.</li>
+    <li><strong>Undo keeps history.</strong> Undo never deletes a contact that has been used since &mdash; it checks a census of every activity table (messages, emails, bookings, deals, tasks, call results, tickets, canvas runs, sales, lists, scores) plus notes it did not write. The startup check (<code>verify</code>) reports any table carrying a <code>contact_id</code> that the census has not classified.</li>
+    <li><strong>Per-account.</strong> Every route takes the account from the verified session and refuses a role that may not manage contacts; a second account cannot open the first account's import link.</li>
+  </ul>
+</section>
 </body></html>
