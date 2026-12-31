@@ -111,6 +111,41 @@ pub async fn start_worker(
     })?;
     sched.add(job_outbox).await?;
 
+    // Job 1d-bis: every 60 seconds — THE 72-HOUR PAYOUT RELEASE (kanban t_e5e36ed6). The rule:
+    // a subcontractor is never left unpaid because a customer went quiet. A completed job whose
+    // sign-off deadline has passed with NO problem reported has its pending payout released here,
+    // and the move goes out as `job.status_changed`. 35 seconds past so it never collides with the
+    // delayed-action pass, the IMAP pass or the outbox reaper on the same tick.
+    let db_hold = db.clone();
+    let job_hold = Job::new_async("35/60 * * * * *", move |_uuid, _lock| {
+        let db = db_hold.clone();
+        svc(async move {
+            match crate::dispatch::service::release_due_payouts(&db).await {
+                Ok(released) if released.is_empty() => {}
+                Ok(released) => {
+                    tracing::info!(
+                        jobs = released.len(),
+                        "dispatch: released held payouts after the sign-off window"
+                    );
+                    for (tenant, job_id) in released {
+                        if let Ok(Some(job)) =
+                            crate::dispatch::service::load_job(&db, tenant, job_id).await
+                        {
+                            crate::dispatch::service::emit_status_changed(
+                                &db, tenant, &job, "done", "paid",
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "dispatch: the 72h payout release pass failed")
+                }
+            }
+        })
+    })?;
+    sched.add(job_hold).await?;
+
     // Job 1e: every 60 seconds — the message cap's waiting list (kanban t_3381e438). Sends the
     // messages that waited for room once there is room (priority first, then oldest first, after
     // re-checking stop rules and consent), skips the ones that waited 7 days, and clears granted

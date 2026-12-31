@@ -157,7 +157,8 @@ pub async fn load_job(
 ) -> Result<Option<Value>, sqlx::Error> {
     let row = sqlx::query(
         r#"SELECT id, booking_id, customer, niche, scheduled_at, location, status,
-                  subcontractor_id, paid, accept_by, pay_cents, created_at, updated_at
+                  subcontractor_id, paid, accept_by, pay_cents, checklist, signoff_deadline,
+                  signoff_at, signoff_rating, signoff_problem, released_by, created_at, updated_at
              FROM dispatch_jobs
             WHERE id = $1 AND tenant_id = $2"#,
     )
@@ -232,6 +233,17 @@ pub async fn load_job(
     out["acceptance_overdue"] = json!(overdue);
     // The subcontractor's own link (the owner texts it to them; the portal is that link).
     out["portal_token"] = json!(current_portal_token(db, tenant_id, job_id).await);
+    // THE HOLD, VISIBLE: the checklist, the customer's sign-off state and the deadline the payout
+    // releases itself on.
+    out["checklist"] = row.get::<Value, _>("checklist");
+    out["signoff_deadline"] =
+        json!(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("signoff_deadline"));
+    out["signoff_at"] = json!(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("signoff_at"));
+    out["signoff_rating"] = json!(row.get::<Option<i16>, _>("signoff_rating"));
+    out["signoff_problem"] = json!(row.get::<Option<String>, _>("signoff_problem"));
+    out["released_by"] = json!(row.get::<Option<String>, _>("released_by"));
+    out["open_checklist_items"] = json!(open_checklist_items(&row.get::<Value, _>("checklist")));
+    out["signoff_token"] = json!(current_signoff_token(db, tenant_id, job_id).await);
 
     if let Some(p) = payout {
         out["payout"] = json!({
@@ -489,6 +501,249 @@ pub async fn emit_status_changed(db: &PgPool, tenant_id: Uuid, job: &Value, from
     });
     crate::integrations::webhook::dispatch_webhook(db, tenant_id, "job.status_changed", &payload)
         .await;
+}
+
+// -------------------------------------------------------------------------------------------------
+// THE PAYOUT HOLD — checklist, the customer's sign-off, and the 72-hour release
+// -------------------------------------------------------------------------------------------------
+
+/// How long the customer has to sign the work off (or report a problem) before the payout releases
+/// itself. THE RULE (David, 2026-12-30): a subcontractor is never left unpaid because a customer
+/// went quiet — 72 hours with no complaint releases the money automatically.
+pub const SIGNOFF_HOLD_HOURS: i64 = 72;
+/// How long the customer's sign-off link stays valid.
+pub const SIGNOFF_LINK_DAYS: i64 = 30;
+
+/// Mint the CUSTOMER'S sign-off link for a completed job (one per job, minted when the work is
+/// marked done). The token is the credential, exactly like the subcontractor's.
+pub async fn mint_signoff_link(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+) -> Result<String, AppError> {
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    sqlx::query(
+        "INSERT INTO dispatch_signoff_links (id, tenant_id, job_id, token, expires_at)
+         VALUES ($1, $2, $3, $4, now() + make_interval(days => $5::int))",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(&token)
+    .bind(SIGNOFF_LINK_DAYS as i32)
+    .execute(db)
+    .await?;
+    Ok(token)
+}
+
+/// What a sign-off token names.
+pub struct SignoffLink {
+    pub tenant_id: Uuid,
+    pub job_id: Uuid,
+}
+
+pub async fn resolve_signoff_link(db: &PgPool, token: &str) -> Result<SignoffLink, AppError> {
+    let row = sqlx::query(
+        "SELECT tenant_id, job_id FROM dispatch_signoff_links
+          WHERE token = $1 AND revoked_at IS NULL AND expires_at > now()",
+    )
+    .bind(token)
+    .fetch_optional(db)
+    .await?;
+    match row {
+        Some(r) => Ok(SignoffLink {
+            tenant_id: r.get::<Uuid, _>("tenant_id"),
+            job_id: r.get::<Uuid, _>("job_id"),
+        }),
+        None => Err(AppError::NotFound("this link is no longer valid".into())),
+    }
+}
+
+/// The customer's answers on a completed job: the rating, plus either a clean sign-off or the
+/// problem they reported. A reported problem HOLDS the payout for the owner.
+pub async fn record_signoff(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    rating: Option<i16>,
+    problem: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(r) = rating {
+        if !(1..=5).contains(&r) {
+            return Err(AppError::Validation(
+                "rating must be between 1 and 5.".into(),
+            ));
+        }
+    }
+    let problem = problem.map(str::trim).filter(|p| !p.is_empty());
+    sqlx::query(
+        "UPDATE dispatch_jobs
+            SET signoff_at = now(),
+                signoff_rating = COALESCE($3, signoff_rating),
+                signoff_problem = $4,
+                updated_at = now()
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .bind(rating)
+    .bind(problem)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Start the payout hold the moment the work is marked done: write the deadline the money releases
+/// itself on, mint the customer's sign-off link, and answer that token (the owner sends it).
+pub async fn start_signoff_hold(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+) -> Result<String, AppError> {
+    sqlx::query(
+        "UPDATE dispatch_jobs
+            SET signoff_deadline = now() + make_interval(hours => $3::int),
+                updated_at = now()
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .bind(SIGNOFF_HOLD_HOURS as i32)
+    .execute(db)
+    .await?;
+    mint_signoff_link(db, tenant_id, job_id).await
+}
+
+/// The live customer sign-off token for a job (what the owner's screen puts in the message).
+pub async fn current_signoff_token(db: &PgPool, tenant_id: Uuid, job_id: Uuid) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT token FROM dispatch_signoff_links
+          WHERE tenant_id = $1 AND job_id = $2 AND revoked_at IS NULL AND expires_at > now()
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+}
+
+/// How many checklist items are still open. A job with no checklist has none to satisfy.
+pub fn open_checklist_items(checklist: &Value) -> usize {
+    checklist
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter(|i| !i.get("done").and_then(|d| d.as_bool()).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Mark ONE checklist item done, from the subcontractor's portal. Answers how many remain open.
+pub async fn mark_checklist_item(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    index: usize,
+) -> Result<usize, AppError> {
+    let mut tx = db.begin().await?;
+    let raw: Option<Value> = sqlx::query_scalar(
+        "SELECT checklist FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let raw = raw.ok_or_else(|| AppError::NotFound(format!("job {job_id}")))?;
+    let mut items = raw.as_array().cloned().unwrap_or_default();
+    let item = items.get_mut(index).ok_or_else(|| {
+        AppError::Validation("that checklist item does not exist on this job.".into())
+    })?;
+    if let Some(obj) = item.as_object_mut() {
+        obj.insert("done".into(), json!(true));
+        obj.insert("done_at".into(), json!(chrono::Utc::now().to_rfc3339()));
+    }
+    let remaining = open_checklist_items(&Value::Array(items.clone()));
+    sqlx::query(
+        "UPDATE dispatch_jobs SET checklist = $3, updated_at = now() WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .bind(Value::Array(items))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(remaining)
+}
+
+/// THE 72-HOUR RELEASE (the worker calls this every minute). Every completed job whose sign-off
+/// deadline has passed with NO problem reported gets its pending payout released: the payout row is
+/// marked paid, the job reaches `paid`, and the move is recorded. Answers the jobs it released so
+/// the caller can emit `job.status_changed` for each.
+pub async fn release_due_payouts(db: &PgPool) -> Result<Vec<(Uuid, Uuid)>, AppError> {
+    let due: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT j.tenant_id, j.id
+           FROM dispatch_jobs j
+           JOIN dispatch_payouts p ON p.tenant_id = j.tenant_id AND p.job_id = j.id
+          WHERE j.status = 'done'
+            AND p.status = 'pending'
+            AND j.signoff_problem IS NULL
+            AND j.signoff_deadline IS NOT NULL
+            AND j.signoff_deadline <= now()
+          LIMIT 200",
+    )
+    .fetch_all(db)
+    .await?;
+
+    let mut released = Vec::new();
+    for (tenant_id, job_id) in due {
+        let mut tx = db.begin().await?;
+        let locked: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        )
+        .bind(job_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if locked.as_deref() != Some("done") {
+            tx.rollback().await?;
+            continue;
+        }
+        sqlx::query(
+            "UPDATE dispatch_payouts
+                SET status = 'paid', paid_at = now(), updated_at = now()
+              WHERE tenant_id = $1 AND job_id = $2 AND status = 'pending'",
+        )
+        .bind(tenant_id)
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE dispatch_jobs
+                SET status = 'paid', paid = true, released_by = 'auto_72h', updated_at = now()
+              WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(job_id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO dispatch_job_events (id, tenant_id, job_id, from_status, to_status, actor_id, metadata)
+             VALUES ($1, $2, $3, 'done', 'paid', NULL, $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(tenant_id)
+        .bind(job_id)
+        .bind(json!({ "released_by": "auto_72h", "hold_hours": SIGNOFF_HOLD_HOURS }))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        released.push((tenant_id, job_id));
+    }
+    Ok(released)
 }
 
 // -------------------------------------------------------------------------------------------------

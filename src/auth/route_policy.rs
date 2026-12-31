@@ -762,7 +762,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     "/api/public/dispatch/portal/en-route",
     "/api/public/dispatch/portal/start",
     "/api/public/dispatch/portal/proof",
+    "/api/public/dispatch/portal/checklist",
     "/api/public/dispatch/portal/complete",
+    // THE CUSTOMER'S SIGN-OFF (kanban t_e5e36ed6): the work being asked about and the customer's
+    // answer. Public by design — a customer has no account — and the token rides the header, never
+    // the URL, so it cannot land in an access log. Nothing here lists jobs.
+    "/api/public/dispatch/signoff",
     "/api/public/subscriptions/:token",
     "/api/public/subscriptions/:token/cancel-offer",
     "/api/public/subscriptions/:token/cancel",
@@ -2050,11 +2055,17 @@ mod tests {
             src: include_str!("../dispatch/mod.rs"),
             func: "router",
         },
-        // The subcontractor's portal: six token-scoped public paths.
+        // The subcontractor's portal: token-scoped public paths, header credential.
         Nest {
             prefix: "/api/public/dispatch/portal",
             src: include_str!("../dispatch/mod.rs"),
             func: "public_router",
+        },
+        // The customer's sign-off: the answer that releases or holds the payout.
+        Nest {
+            prefix: "/api/public/dispatch/signoff",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "signoff_router",
         },
         Nest {
             prefix: "/api/public/subscriptions",
@@ -3671,11 +3682,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1207,
+            1203,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1168,
+            api, 1164,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

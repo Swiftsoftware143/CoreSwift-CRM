@@ -87,5 +87,16 @@ pub fn public_router() -> Router<AppState> {
         .route("/en-route", routing::post(handlers::portal_en_route))
         .route("/start", routing::post(handlers::portal_start))
         .route("/proof", routing::post(handlers::portal_proof))
+        .route("/checklist", routing::post(handlers::portal_checklist))
         .route("/complete", routing::post(handlers::portal_complete))
+}
+
+/// THE CUSTOMER'S SIGN-OFF (`/api/public/dispatch/signoff`): no session, no key — the
+/// `x-dispatch-token` header carries the customer's link token. Two paths: the work being asked
+/// about, and the customer's answer (a rating, and either a clean sign-off or a reported problem).
+pub fn signoff_router() -> Router<AppState> {
+    Router::new().route(
+        "/",
+        routing::get(handlers::signoff_job).post(handlers::signoff_submit),
+    )
 }

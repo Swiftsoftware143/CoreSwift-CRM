@@ -1915,6 +1915,10 @@ pub fn build_router(state: AppState) -> Router {
         // THE SUBCONTRACTOR'S PORTAL (kanban t_e5e36ed6): the link is the credential — one job, one
         // subcontractor, fourteen days. Public by design and named in PUBLIC_ROUTES.
         .nest("/api/public/dispatch/portal", dispatch::public_router())
+        // THE CUSTOMER'S SIGN-OFF (kanban t_e5e36ed6): the answer that releases (or holds) the
+        // subcontractor's payout. Public by design — the customer has no account — and the token is
+        // the credential, sent in the x-dispatch-token header.
+        .nest("/api/public/dispatch/signoff", dispatch::signoff_router())
         // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
         // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
         // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.

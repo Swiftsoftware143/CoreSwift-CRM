@@ -221,6 +221,9 @@ pub struct AssignBody {
     pub subcontractor_id: Option<String>,
     /// What this job pays the subcontractor — shown on their own link before any work is done.
     pub pay_cents: Option<i64>,
+    /// The MANDATORY items for this job (before photo, after photo, site clean …). Complete is
+    /// refused while any of them is still open, so the checklist is a gate and not a note.
+    pub checklist: Option<Vec<String>>,
 }
 
 pub async fn assign_job(
@@ -248,6 +251,21 @@ pub async fn assign_job(
             .bind(id)
             .bind(tenant)
             .bind(pay)
+            .execute(&s.db)
+            .await?;
+    }
+
+    if let Some(items) = body.checklist.as_ref() {
+        let stored: Vec<Value> = items
+            .iter()
+            .map(|i| i.trim())
+            .filter(|i| !i.is_empty() && i.len() <= 200)
+            .map(|i| json!({ "label": i, "done": false }))
+            .collect();
+        sqlx::query("UPDATE dispatch_jobs SET checklist = $3 WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant)
+            .bind(Value::Array(stored))
             .execute(&s.db)
             .await?;
     }
@@ -443,6 +461,21 @@ pub async fn complete_job(
                 .into(),
         ));
     }
+    if status == "in_progress" {
+        let checklist: Value = sqlx::query_scalar(
+            "SELECT checklist FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(tenant)
+        .fetch_one(&s.db)
+        .await?;
+        let open = service::open_checklist_items(&checklist);
+        if open > 0 {
+            return Err(AppError::Conflict(format!(
+                "This job still has {open} checklist item(s) open — they have to be ticked off from the subcontractor's portal before the work can be marked done."
+            )));
+        }
+    }
 
     let (job, from) = service::move_job(
         &s.db,
@@ -455,6 +488,11 @@ pub async fn complete_job(
     )
     .await?;
     service::emit_status_changed(&s.db, tenant, &job, &from, "done").await;
+    // THE PAYOUT HOLD STARTS HERE: the customer has 72 hours to sign off or report a problem.
+    service::start_signoff_hold(&s.db, tenant, id).await?;
+    let job = service::load_job(&s.db, tenant, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("job {id}")))?;
     Ok(Json(json!({ "job": job })))
 }
 
@@ -988,6 +1026,14 @@ pub async fn portal_complete(
             "Add the before/after photos before marking the work done.".into(),
         ));
     }
+    if status == "in_progress" {
+        let open = service::open_checklist_items(job.get("checklist").unwrap_or(&Value::Null));
+        if open > 0 {
+            return Err(AppError::Conflict(format!(
+                "There are still {open} checklist item(s) to tick off before the work can be marked done."
+            )));
+        }
+    }
     let job = portal_move(
         &s,
         &headers,
@@ -996,5 +1042,135 @@ pub async fn portal_complete(
         json!({ "via": "portal", "proof_photos": photos }),
     )
     .await?;
+    service::start_signoff_hold(&s.db, link.tenant_id, link.job_id).await?;
     Ok(Json(json!({ "job": job })))
+}
+
+/// `POST /api/public/dispatch/portal/checklist` — the subcontractor ticks off one mandatory item.
+#[derive(Debug, Deserialize)]
+pub struct ChecklistBody {
+    pub index: Option<usize>,
+}
+
+pub async fn portal_checklist(
+    State(s): State<crate::AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ChecklistBody>,
+) -> ApiResult<Json<Value>> {
+    let (link, _) = portal_context(&s, &headers).await?;
+    let index = body.index.ok_or_else(|| {
+        AppError::Validation("index is required — which checklist item is being ticked off.".into())
+    })?;
+    let remaining = service::mark_checklist_item(&s.db, link.tenant_id, link.job_id, index).await?;
+    let job = service::load_job(&s.db, link.tenant_id, link.job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    Ok(Json(
+        json!({ "job": portal_view(&job, true), "remaining": remaining }),
+    ))
+}
+
+// -------------------------------------------------------------------------------------------------
+// THE CUSTOMER'S SIGN-OFF — the second voice before money moves (kanban t_e5e36ed6)
+// -------------------------------------------------------------------------------------------------
+//
+// Minted when the work is marked done, sent by the owner, good for 30 days: the customer rates the
+// work and either signs it off or reports a problem. A clean sign-off lets the payout go; a
+// reported problem HOLDS it for the owner. If they never answer, the 72-hour release pays the
+// subcontractor automatically — nobody is left unpaid because a customer went quiet.
+
+fn signoff_token(headers: &axum::http::HeaderMap) -> Result<String, AppError> {
+    portal_token(headers)
+}
+
+/// `GET /api/public/dispatch/signoff` — the work the customer is being asked about. `x-dispatch-token`
+/// names the job.
+pub async fn signoff_job(
+    State(s): State<crate::AppState>,
+    headers: axum::http::HeaderMap,
+) -> ApiResult<Json<Value>> {
+    let token = signoff_token(&headers)?;
+    let link = service::resolve_signoff_link(&s.db, &token).await?;
+    let job = service::load_job(&s.db, link.tenant_id, link.job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    let sub: Option<String> = sqlx::query_scalar(
+        "SELECT c.name FROM dispatch_contractors c
+           JOIN dispatch_jobs j ON j.subcontractor_id = c.id AND j.tenant_id = c.tenant_id
+          WHERE j.id = $1 AND j.tenant_id = $2",
+    )
+    .bind(link.job_id)
+    .bind(link.tenant_id)
+    .fetch_optional(&s.db)
+    .await?;
+    Ok(Json(json!({
+        "job": {
+            "status": job.get("status"),
+            "niche": job.get("niche"),
+            "scheduled_at": job.get("scheduled_at"),
+            "customer": job.get("customer"),
+            "location": job.get("location"),
+            "proof": job.get("proof"),
+            "signoff_at": job.get("signoff_at"),
+            "signoff_rating": job.get("signoff_rating"),
+            "signoff_problem": job.get("signoff_problem"),
+        },
+        "subcontractor": sub,
+    })))
+}
+
+/// `POST /api/public/dispatch/signoff` — the customer's answer. `problem` (a sentence) HOLDS the
+/// payout; no problem and the payout can go.
+#[derive(Debug, Deserialize)]
+pub struct SignoffBody {
+    pub rating: Option<i16>,
+    pub problem: Option<String>,
+    pub comment: Option<String>,
+}
+
+pub async fn signoff_submit(
+    State(s): State<crate::AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<SignoffBody>,
+) -> ApiResult<Json<Value>> {
+    let token = signoff_token(&headers)?;
+    let link = service::resolve_signoff_link(&s.db, &token).await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2")
+            .bind(link.job_id)
+            .bind(link.tenant_id)
+            .fetch_optional(&s.db)
+            .await?;
+    let status = status.ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    if !matches!(status.as_str(), "done" | "paid") {
+        return Err(AppError::Conflict(format!(
+            "This job is {status}, so there is nothing to sign off yet."
+        )));
+    }
+    let problem = body
+        .problem
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| match body.comment.as_deref().map(str::trim) {
+            Some(c) if !c.is_empty() => format!("{p} — {c}"),
+            _ => p.to_string(),
+        });
+    service::record_signoff(
+        &s.db,
+        link.tenant_id,
+        link.job_id,
+        body.rating,
+        problem.as_deref(),
+    )
+    .await?;
+    Ok(Json(json!({
+        "received": true,
+        "problem": problem,
+        "message": if problem.is_some() {
+            "Thank you — we have passed this to the business and payment is on hold until they answer."
+        } else {
+            "Thank you — the work is signed off."
+        },
+    })))
 }

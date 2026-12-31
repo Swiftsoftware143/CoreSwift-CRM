@@ -199,9 +199,14 @@ function diJobRow(j) {
           ' · ' + photoCount + ' photo' + (photoCount === 1 ? '' : 's') +
           (j.accept_by ? ' · accept by ' + escapeHtml(diWhen(j.accept_by)) : '') +
           (j.payout ? ' · payout ' + escapeHtml(j.payout.status) + ' (' + escapeHtml(String((j.payout.amount_cents || 0) / 100)) + ')' : '') +
+          ((j.checklist || []).length ? ' · checklist ' + (j.checklist.length - (j.open_checklist_items || 0)) + '/' + j.checklist.length : '') +
+          (j.signoff_at ? (' · customer ' + (j.signoff_problem ? 'REPORTED A PROBLEM' : 'signed off') + (j.signoff_rating ? ' ' + j.signoff_rating + '/5' : '')) : '') +
+          (j.signoff_deadline && !j.signoff_at && j.status === 'done' ? ' · auto-pays ' + escapeHtml(diWhen(j.signoff_deadline)) : '') +
+          (j.released_by === 'auto_72h' ? ' · paid automatically after 72h' : '') +
         '</div></div>' +
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         (j.portal_token ? '<a class="btn btn-secondary btn-sm" data-ops="dispatch-portal-link" target="_blank" rel="noopener" href="/portal-dispatch.html#token=' + encodeURIComponent(j.portal_token) + '">Subcontractor link</a>' : '') +
+        (j.signoff_token ? '<a class="btn btn-secondary btn-sm" data-ops="dispatch-signoff-link" target="_blank" rel="noopener" href="/signoff-dispatch.html#token=' + encodeURIComponent(j.signoff_token) + '">Customer sign-off link</a>' : '') +
         steps.join('') + '</div>' +
     '</div></div>';
 }
