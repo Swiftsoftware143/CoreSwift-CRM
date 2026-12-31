@@ -104,6 +104,20 @@ pub fn admin_router(pool: PgPool) -> Router {
             patch(h::update_form_field).delete(h::delete_form_field),
         )
         .route("/calendars/:id/orders", get(h::list_orders))
+        // CARD 19 REMAINDER — the waiting list and the private crew links (kanban t_506b5608).
+        .route("/calendars/:id/waiting-list", get(h::list_waiting))
+        .route(
+            "/waiting-list/:id",
+            axum::routing::delete(h::delete_waiting),
+        )
+        .route(
+            "/calendars/:id/crew-links",
+            get(h::list_crew_links).post(h::create_crew_link),
+        )
+        .route(
+            "/crew-links/:id",
+            axum::routing::delete(h::revoke_crew_link),
+        )
         .route("/resources/:id/availability-rules", put(h::set_rules))
         // AN EXISTING POSITION CAN BE CORRECTED OR REMOVED (ZaarHub, 2026-11-23): a mis-priced slot
         // used to be un-fixable once created — the console offered only "Slots".
@@ -195,5 +209,21 @@ pub fn public_router(pool: PgPool) -> Router {
         .route("/manage/:token/cancel", post(h::manage_cancel))
         .route("/manage/:token/reschedule", post(h::manage_reschedule))
         .route("/manage/:token/rebook", post(h::manage_rebook))
+        // CARD 19 REMAINDER (kanban t_506b5608) — the waiting list, the booking-link prefill and
+        // the private crew links (the link token rides a fragment, the session a header).
+        .route("/c/:slug/waiting-list", post(h::public_join_waiting))
+        .route("/ref/:ref", get(h::public_booking_ref))
+        .route("/crew/code", post(h::public_crew_code))
+        .route("/crew/verify", post(h::public_crew_verify))
+        .route("/crew/me", get(h::public_crew_me))
+        .route("/crew/me/jobs/:id/state", post(h::public_crew_state))
+        .route(
+            "/crew/me/jobs/:id/photos",
+            post(h::public_crew_photo_upload),
+        )
+        .route(
+            "/crew/me/jobs/:id/photos/:photo_id",
+            get(h::public_crew_photo_get),
+        )
         .with_state(pool)
 }

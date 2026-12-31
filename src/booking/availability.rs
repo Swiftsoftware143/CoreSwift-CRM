@@ -42,6 +42,53 @@ pub fn appointment_windows(
     out
 }
 
+/// Is this day an OPEN day for the resource? (at least one weekly rule covers the weekday)
+pub fn is_open_day(rules: &[AvailabilityRule], day: NaiveDate) -> bool {
+    let weekday = day.weekday().num_days_from_monday() as i16;
+    rules.iter().any(|r| r.weekday == weekday)
+}
+
+/// A MULTI-DAY PROJECT (Card 19): count OPEN days only, never the closed ones in between.
+///
+/// A three-day job starting Friday continues Monday when weekends are closed: the span is the Nth
+/// open day starting from `start`, and the project runs from the first open window's start on
+/// `start` to the last open window's end on that Nth day. `None` when the resource is closed on
+/// `start`, or when fewer than `days` open days exist inside the look-ahead window.
+pub fn multi_day_span(
+    resource: &Resource,
+    rules: &[AvailabilityRule],
+    tz: Tz,
+    start: NaiveDate,
+    days: i64,
+    max_lookahead: i64,
+) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+    let want = days.max(1);
+    let mut open: Vec<NaiveDate> = Vec::new();
+    let mut d = start;
+    let mut hops = 0;
+    while hops <= max_lookahead && open.len() < want as usize {
+        if is_open_day(rules, d) {
+            open.push(d);
+        }
+        d = d.succ_opt()?;
+        hops += 1;
+    }
+    if open.len() < want as usize {
+        return None;
+    }
+    let first = *open.first()?;
+    let last = *open.last()?;
+    let start_at = appointment_windows(resource, rules, tz, first)
+        .into_iter()
+        .map(|(s, _)| s)
+        .min()?;
+    let end_at = appointment_windows(resource, rules, tz, last)
+        .into_iter()
+        .map(|(_, e)| e)
+        .max()?;
+    Some((start_at, end_at))
+}
+
 /// Seats already taken in [start, end), padding existing bookings by `buffer_min` on both sides.
 pub fn seats_used(
     busy: &[(DateTime<Utc>, DateTime<Utc>, i32)],

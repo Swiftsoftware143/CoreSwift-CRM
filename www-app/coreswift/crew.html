@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Crew jobs</title>
+<style>
+  :root{--line:#e5e7eb;--muted:#64748b;--ok:#059669;--ink:#0f172a;--brand:#4f46e5}
+  *{box-sizing:border-box}
+  body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#f8fafc}
+  header{padding:18px 18px 8px;max-width:720px;margin:0 auto}
+  h1{margin:0;font-size:21px;letter-spacing:-.02em}
+  .sub{color:var(--muted);font-size:13px;margin-top:2px}
+  main{max-width:720px;margin:0 auto;padding:12px 18px 48px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px;margin:12px 0}
+  .card h2{margin:0 0 4px;font-size:16px}
+  .when{color:var(--muted);font-size:13px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  button{border:1px solid var(--line);background:#fff;border-radius:9px;padding:8px 12px;font:inherit;cursor:pointer}
+  button.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+  button.on{background:#ecfdf5;border-color:var(--ok);color:#065f46;font-weight:600}
+  input[type=text],input[type=tel]{width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;font:inherit}
+  .muted{color:var(--muted);font-size:13px}
+  .err{color:#b91c1c;font-size:13px;margin-top:8px}
+  .state{font-size:12px;font-weight:700;border-radius:999px;padding:2px 8px;background:#eef2ff;color:#3730a3;margin-left:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1 id="who">Crew jobs</h1>
+  <div class="sub" id="sub"></div>
+</header>
+<main id="body"><div class="card">Loading…</div></main>
+<script>
+(function () {
+  'use strict';
+  var token = '';
+  try {
+    var h = location.hash || '';
+    var m = /(?:^#|&)t=([^&]+)/.exec(h);
+    if (m) token = decodeURIComponent(m[1]);
+  } catch (e) { token = ''; }
+  var SESSION_KEY = 'cs_crew_session_' + (token ? token.slice(-10) : 'none');
+  var session = '';
+  try { session = localStorage.getItem(SESSION_KEY) || ''; } catch (e) { session = ''; }
+  var el = function (id) { return document.getElementById(id); };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+  function api(path, opts) {
+    opts = opts || {};
+    var headers = opts.headers || {};
+    if (session) headers['x-crew-session'] = session;
+    if (opts.json) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.json); }
+    opts.headers = headers;
+    return fetch('/api/public/booking' + path, opts).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error((j && (j.error || j.message)) || ('Request failed (' + r.status + ')'));
+        return j;
+      });
+    });
+  }
+  function when(iso) {
+    try { return new Date(iso).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+    catch (e) { return iso; }
+  }
+
+  function needCode(reason) {
+    el('body').innerHTML = '<div class="card">' +
+      '<h2>Enter the code we texted you</h2>' +
+      '<p class="muted">For your safety the link asks for a 6-digit code sent to your phone the first time it is opened.</p>' +
+      (reason ? '<p class="err">' + esc(reason) + '</p>' : '') +
+      '<div class="row"><button class="primary" id="sendBtn" type="button">Text me a code</button></div>' +
+      '<div class="row"><input id="codeInput" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code"><button class="primary" id="verifyBtn" type="button">Open my jobs</button></div>' +
+      '<p class="err" id="codeErr"></p></div>';
+    el('sendBtn').onclick = function () {
+      el('codeErr').textContent = '';
+      api('/crew/code', { method: 'POST', json: { token: token } }).then(function (r) {
+        if (r && r.sent) { el('codeErr').textContent = 'Code sent — check your phone.'; }
+        else { el('codeErr').textContent = (r && r.reason) ? ('Could not text the code: ' + r.reason) : 'Could not text the code.'; }
+      }).catch(function (e) { el('codeErr').textContent = e.message; });
+    };
+    el('verifyBtn').onclick = function () {
+      var code = (el('codeInput').value || '').trim();
+      if (!code) { el('codeErr').textContent = 'Type the code first.'; return; }
+      api('/crew/verify', { method: 'POST', json: { token: token, code: code } }).then(function (r) {
+        if (r && r.session) {
+          session = r.session;
+          try { localStorage.setItem(SESSION_KEY, session); } catch (e) { }
+          load();
+        }
+      }).catch(function (e) { el('codeErr').textContent = e.message; });
+    };
+  }
+
+  function renderJobs(d) {
+    document.title = (d.crew || 'Crew') + ' — ' + (d.calendar || 'jobs');
+    el('who').textContent = d.crew || 'Crew jobs';
+    el('sub').textContent = d.calendar || '';
+    var jobs = d.jobs || [];
+    el('body').innerHTML = jobs.length ? jobs.map(function (j) {
+      var st = j.crew_state ? '<span class="state">' + esc(String(j.crew_state).replace(/_/g, ' ')) + '</span>' : '';
+      var pick = function (s, label) {
+        var on = j.crew_state === s ? ' on' : '';
+        return '<button type="button" class="' + on.trim() + '" onclick="CS_CREW.set(\'' + esc(j.id) + '\',\'' + s + '\')">' + label + '</button>';
+      };
+      return '<div class="card">' +
+        '<h2>' + esc(j.customer_name || 'Job') + st + '</h2>' +
+        '<div class="when">' + esc(when(j.starts_at)) + ' – ' + esc(new Date(j.ends_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) + '</div>' +
+        (j.phone ? '<div class="muted">Phone: ' + esc(j.phone) + '</div>' : '') +
+        (j.notes ? '<div class="muted" style="margin-top:4px">' + esc(j.notes) + '</div>' : '') +
+        '<div class="row">' + pick('accepted', 'Accept') + pick('declined', 'Decline') + pick('on_the_way', 'On the way') + pick('working', 'Working') + pick('done', 'Done') + '</div>' +
+        '<div class="row"><input type="file" accept="image/*" onchange="CS_CREW.photo(\'' + esc(j.id) + '\', this)"></div>' +
+        '</div>';
+    }).join('') : '<div class="card"><h2>No jobs right now</h2><p class="muted">Only your own jobs on this calendar appear here. Check back later.</p></div>' +
+      '<div class="row"><button type="button" onclick="CS_CREW.reload()">↻ Refresh</button></div>';
+  }
+
+  function load() {
+    if (!session) { needCode(''); return; }
+    el('body').innerHTML = '<div class="card">Loading your jobs…</div>';
+    api('/crew/me').then(renderJobs).catch(function (e) {
+      var msg = e.message || 'Could not load your jobs';
+      if (/session|code|verify/i.test(msg)) {
+        try { localStorage.removeItem(SESSION_KEY); } catch (x) { }
+        session = '';
+        needCode(msg);
+      } else {
+        el('body').innerHTML = '<div class="card"><p class="err">' + esc(msg) + '</p></div>';
+      }
+    });
+  }
+
+  window.CS_CREW = {
+    reload: load,
+    set: function (jobId, state) {
+      api('/crew/me/jobs/' + encodeURIComponent(jobId) + '/state', { method: 'POST', json: { state: state } })
+        .then(load).catch(function (e) { alert(e.message); });
+    },
+    photo: function (jobId, input) {
+      var file = input && input.files && input.files[0];
+      if (!file) return;
+      api('/crew/me/jobs/' + encodeURIComponent(jobId) + '/photos', { method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' } })
+        .then(function () { alert('Photo added to the job.'); load(); })
+        .catch(function (e) { alert(e.message); });
+    }
+  };
+
+  if (!token) {
+    el('body').innerHTML = '<div class="card"><h2>Open the link the business sent you</h2><p class="muted">This page needs your private crew link. Ask the business to send it again if you lost it.</p></div>';
+    return;
+  }
+  load();
+})();
+</script>
+</body>
+</html>

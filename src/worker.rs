@@ -1677,5 +1677,20 @@ pub async fn release_expired_holds(db: &PgPool) {
             .await;
         }
     }
+    // CARD 19 — WAITING LIST: a hold that ran out frees its time again; offer it to the first
+    // person waiting on that calendar (one per release).
+    let ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+    let cals: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT r.calendar_id FROM booking_bookings b
+           JOIN booking_resources r ON r.id = b.resource_id
+          WHERE b.id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for cal in cals {
+        let _ = crate::booking::service::offer_waiting(db, cal).await;
+    }
     tracing::info!(released = rows.len(), "expired booking holds released");
 }

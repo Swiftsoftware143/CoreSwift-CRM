@@ -333,6 +333,23 @@ pub async fn update_calendar(
             }
         }
     }
+    // CARD 19 REMAINDER: the settings that are enforced on the server are refused HERE in the
+    // owner's face when malformed — a bad rule that is stored is a rule that fails open later.
+    if let Some(v) = merged.get("after_booking") {
+        validate_after_booking(v)?;
+    }
+    if let Some(v) = merged.get("blocked_dates") {
+        validate_blocked_dates(v)?;
+    }
+    if let Some(v) = merged.get("cutoff") {
+        validate_cutoff(v)?;
+    }
+    if let Some(v) = merged.get("project") {
+        validate_project(v)?;
+    }
+    if let Some(v) = merged.get("service_call") {
+        validate_service_call(v)?;
+    }
 
     // WHEN THE BUYER PAYS, and the code that collects it (2026-11-24). A consultant charges for the
     // time, so payment secures the booking; a newsletter slot is paid on the confirmation. The mode is
@@ -1161,6 +1178,8 @@ pub async fn buyer_view(
         CalendarKind::Appointment => "open time",
         CalendarKind::DateRange => "open date",
         CalendarKind::Inventory => "open position",
+        CalendarKind::MultiDay => "open start day",
+        CalendarKind::ServiceCall => "open time",
     };
     let plural = |n: usize| if n == 1 { "" } else { "s" };
     let mut parts: Vec<String> = Vec::new();
@@ -1252,6 +1271,396 @@ async fn connected_busy(
     .await
     .unwrap_or_default();
     Ok(rows)
+}
+
+// ============================================================================================
+// CARD 19 REMAINDER (kanban t_506b5608) — the per-calendar rules, read here and enforced on the
+// SERVER. Every one of them rides `booking_calendars.settings` (one top-level key each, merged),
+// so a write never clobbers a neighbour and no migration is needed for the settings themselves.
+// ============================================================================================
+
+/// BLOCKED DATES — `settings.blocked_dates = ["2027-01-05", ...]`. The owner's own days off: a
+/// blocked date is never offered and a booking for it is refused by the server.
+pub fn blocked_dates_of(cal: &Calendar) -> Vec<NaiveDate> {
+    cal.settings
+        .get("blocked_dates")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter_map(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// RESCHEDULE / CANCEL CUTOFF — `settings.cutoff = { cancel_hours, reschedule_hours }`. How many
+/// hours before the booking starts the customer may still do it themselves.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Cutoff {
+    pub cancel_hours: Option<i64>,
+    pub reschedule_hours: Option<i64>,
+}
+
+pub fn cutoff_of(cal: &Calendar) -> Cutoff {
+    let c = cal.settings.get("cutoff");
+    let h = |k: &str| {
+        c.and_then(|v| v.get(k))
+            .and_then(|v| v.as_i64())
+            .filter(|v| *v > 0)
+    };
+    Cutoff {
+        cancel_hours: h("cancel_hours"),
+        reschedule_hours: h("reschedule_hours"),
+    }
+}
+
+/// AFTER-BOOKING PAGES — `settings.after_booking = { mode: "message"|"redirect", message,
+/// booked_url, declined_url, expired_url }`. https only; a plain-http or relative address is
+/// refused at save time, and the destination is NEVER read from the visitor's link.
+#[derive(Debug, Clone)]
+pub struct AfterBooking {
+    pub mode: String,
+    pub message: String,
+    pub booked_url: Option<String>,
+    pub declined_url: Option<String>,
+    pub expired_url: Option<String>,
+}
+
+pub fn after_booking_of(cal: &Calendar) -> Option<AfterBooking> {
+    let s = cal.settings.get("after_booking")?.as_object()?;
+    let clean = |k: &str| {
+        s.get(k)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|u| u.starts_with("https://"))
+            .map(str::to_string)
+    };
+    Some(AfterBooking {
+        mode: s
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("message")
+            .to_string(),
+        message: s
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        booked_url: clean("booked_url"),
+        declined_url: clean("declined_url"),
+        expired_url: clean("expired_url"),
+    })
+}
+
+/// What the booking page is told after a booking stands: the thank-you message, or the owner's own
+/// page with ONLY the random booking code on it. `status` decides which page: booked, declined or
+/// hold expired. A page that is not set means the message/thank-you.
+pub fn after_booking_payload(
+    cal: &Calendar,
+    order_status: &str,
+    payment_status: &str,
+    hold_expires_at: DateTime<Utc>,
+    public_code: Option<&str>,
+) -> Option<Value> {
+    let ab = after_booking_of(cal)?;
+    let expired = order_status == "pending" && hold_expires_at < Utc::now();
+    let page = if order_status == "confirmed" {
+        ab.booked_url.clone()
+    } else if order_status == "cancelled" || expired {
+        ab.expired_url.clone()
+    } else if payment_status == "declined" {
+        ab.declined_url.clone()
+    } else {
+        None
+    };
+    let redirect_url = if ab.mode == "redirect" {
+        page.map(|base| {
+            let code = public_code.unwrap_or("");
+            if code.is_empty() {
+                base
+            } else if base.contains('?') {
+                format!("{base}&code={code}")
+            } else {
+                format!("{base}?code={code}")
+            }
+        })
+    } else {
+        None
+    };
+    Some(json!({
+        "mode": ab.mode,
+        "message": ab.message,
+        "redirect_url": redirect_url,
+        "code": public_code,
+        "outcome": if order_status == "confirmed" { "booked" }
+                   else if order_status == "cancelled" || expired { "expired" }
+                   else if payment_status == "declined" { "declined" }
+                   else { "pending" },
+    }))
+}
+
+fn validate_after_booking(v: &Value) -> Result<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    let Some(o) = v.as_object() else {
+        return Err(BookingError::invalid(
+            "after-booking settings must be a set of fields",
+        ));
+    };
+    if let Some(mode) = o.get("mode").and_then(|m| m.as_str()) {
+        if mode != "message" && mode != "redirect" {
+            return Err(BookingError::invalid(
+                "after booking is either a thank-you message or a link to your own page",
+            ));
+        }
+    } else if o.get("mode").is_some() && !o.get("mode").unwrap().is_null() {
+        return Err(BookingError::invalid(
+            "after booking is either a thank-you message or a link to your own page",
+        ));
+    }
+    if let Some(m) = o.get("message").and_then(|m| m.as_str()) {
+        if m.chars().count() > 2000 {
+            return Err(BookingError::invalid(
+                "the thank-you message is limited to 2000 characters",
+            ));
+        }
+    }
+    for key in ["booked_url", "declined_url", "expired_url"] {
+        if let Some(u) = o.get(key) {
+            if u.is_null() {
+                continue;
+            }
+            let s = u.as_str().map(str::trim).unwrap_or("");
+            if !s.is_empty() && (!s.starts_with("https://") || s.len() > 500) {
+                return Err(BookingError::invalid(
+                    "an after-booking page address must start with https://",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_blocked_dates(v: &Value) -> Result<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    let Some(a) = v.as_array() else {
+        return Err(BookingError::invalid(
+            "blocked dates are a list of days, written as YYYY-MM-DD",
+        ));
+    };
+    if a.len() > 400 {
+        return Err(BookingError::invalid(
+            "blocked dates are limited to 400 days",
+        ));
+    }
+    for x in a {
+        let ok = x
+            .as_str()
+            .and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+            .is_some();
+        if !ok {
+            return Err(BookingError::invalid(
+                "each blocked date must be a real day written as YYYY-MM-DD",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cutoff(v: &Value) -> Result<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    let Some(o) = v.as_object() else {
+        return Err(BookingError::invalid(
+            "cutoff settings must be a set of fields",
+        ));
+    };
+    for key in ["cancel_hours", "reschedule_hours"] {
+        if let Some(x) = o.get(key) {
+            if x.is_null() {
+                continue;
+            }
+            let n = x.as_i64().unwrap_or(-1);
+            if !(0..=8760).contains(&n) {
+                return Err(BookingError::invalid(
+                    "cutoff hours must be a whole number of hours, from 0 to 8760",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_project(v: &Value) -> Result<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    let Some(o) = v.as_object() else {
+        return Err(BookingError::invalid(
+            "project settings must be a set of fields",
+        ));
+    };
+    if let Some(x) = o.get("days") {
+        if !x.is_null() {
+            let n = x.as_i64().unwrap_or(-1);
+            if !(1..=90).contains(&n) {
+                return Err(BookingError::invalid("a project lasts 1 to 90 open days"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_service_call(v: &Value) -> Result<()> {
+    if v.is_null() {
+        return Ok(());
+    }
+    let Some(o) = v.as_object() else {
+        return Err(BookingError::invalid(
+            "service-call settings must be a set of fields",
+        ));
+    };
+    if let Some(x) = o.get("required_skills") {
+        if !x.is_null() {
+            let Some(a) = x.as_array() else {
+                return Err(BookingError::invalid(
+                    "required skills must be a list of skill names",
+                ));
+            };
+            if a.len() > 20 {
+                return Err(BookingError::invalid(
+                    "required skills are limited to 20 names",
+                ));
+            }
+            for s in a {
+                if s.as_str().map(str::trim).unwrap_or("").is_empty() {
+                    return Err(BookingError::invalid("each required skill needs a name"));
+                }
+            }
+        }
+    }
+    if let Some(x) = o.get("travel_min") {
+        if !x.is_null() {
+            let n = x.as_i64().unwrap_or(-1);
+            if !(0..=240).contains(&n) {
+                return Err(BookingError::invalid(
+                    "travel time must be 0 to 240 minutes",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// MULTI-DAY PROJECT — `settings.project = { days: N }` (1-90). One booking spans N OPEN days.
+pub fn project_days_of(cal: &Calendar) -> i64 {
+    cal.settings
+        .get("project")
+        .and_then(|v| v.get("days"))
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1)
+        .clamp(1, 90)
+}
+
+/// SERVICE CALLS — `settings.service_call = { required_skills: [...], travel_min: N }`. A time is
+/// offered only when a crew with every required skill is free, including travel time.
+#[derive(Debug, Default, Clone)]
+pub struct ServiceCallCfg {
+    pub required_skills: Vec<String>,
+    pub travel_min: i64,
+}
+
+pub fn service_call_cfg(cal: &Calendar) -> ServiceCallCfg {
+    let Some(s) = cal.settings.get("service_call").and_then(|v| v.as_object()) else {
+        return ServiceCallCfg::default();
+    };
+    let required_skills: Vec<String> = s
+        .get("required_skills")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|x| x.trim().to_ascii_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let travel_min = s
+        .get("travel_min")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0)
+        .clamp(0, 240);
+    ServiceCallCfg {
+        required_skills,
+        travel_min,
+    }
+}
+
+/// The skills a crew member's resource row carries: `metadata.skills = ["plumbing", ...]` (a
+/// single `metadata.skill` string is read too, for a one-skill crew).
+pub fn crew_skills(res: &Resource) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(arr) = res.metadata.get("skills").and_then(|v| v.as_array()) {
+        for x in arr {
+            if let Some(s) = x.as_str() {
+                let t = s.trim().to_ascii_lowercase();
+                if !t.is_empty() && !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+        }
+    }
+    if let Some(s) = res.metadata.get("skill").and_then(|v| v.as_str()) {
+        let t = s.trim().to_ascii_lowercase();
+        if !t.is_empty() && !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+pub fn crew_has_skills(res: &Resource, required: &[String]) -> bool {
+    if required.is_empty() {
+        return true;
+    }
+    let have = crew_skills(res);
+    required.iter().all(|need| {
+        have.iter()
+            .any(|h| h == need || h.split(',').any(|part| part.trim() == need))
+    })
+}
+
+/// Is any local date inside [starts_at, ends_at) a blocked date in the calendar's own zone?
+pub fn span_hits_blocked(
+    cal: &Calendar,
+    tz: Tz,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+) -> bool {
+    let blocked = blocked_dates_of(cal);
+    if blocked.is_empty() {
+        return false;
+    }
+    let first = starts_at.with_timezone(&tz).date_naive();
+    let last_utc = ends_at - Duration::seconds(1);
+    let last = last_utc.with_timezone(&tz).date_naive();
+    let mut d = first;
+    let guard = 400;
+    let mut hops = 0;
+    while d <= last && hops <= guard {
+        if blocked.contains(&d) {
+            return true;
+        }
+        let Some(next) = d.succ_opt() else { break };
+        d = next;
+        hops += 1;
+    }
+    blocked.contains(&first)
 }
 
 pub async fn availability(
@@ -1440,6 +1849,132 @@ pub async fn availability(
             }
             out.sort_by_key(|o| o.starts_at);
         }
+        CalendarKind::MultiDay => {
+            // CARD 19 — MULTI-DAY PROJECTS. Count OPEN days only: a three-day job starting Friday
+            // continues Monday when weekends are closed. One opening per open start day, its span
+            // running to the end of the Nth open day, priced per day; the busiest day inside the
+            // span decides whether a seat is left (a project holds one seat on every day it covers).
+            let days_needed = project_days_of(cal);
+            for res in list_resources(&mut *conn, cal.id, true).await? {
+                let rules = rules_for(&mut *conn, res.id).await?;
+                let earliest = now + Duration::minutes(res.min_notice_min as i64);
+                for day in from.iter_days().take_while(|d| *d <= to) {
+                    let Some((s, e)) = super::availability::multi_day_span(
+                        &res,
+                        &rules,
+                        tz,
+                        day,
+                        days_needed,
+                        366,
+                    ) else {
+                        continue;
+                    };
+                    if s < earliest || span_hits_blocked(cal, tz, s, e) {
+                        continue;
+                    }
+                    let last_day = (e - Duration::seconds(1)).with_timezone(&tz).date_naive();
+                    let span_days = day_starts(tz, day, last_day.succ_opt().unwrap_or(last_day));
+                    let sql = "SELECT d, COALESCE((SELECT SUM(b.quantity) FROM booking_bookings b
+                                     WHERE b.resource_id = $1 AND (b.status = 'confirmed' OR (b.status = 'held' AND b.hold_expires_at > now()))
+                                       AND b.starts_at <= d AND b.ends_at > d), 0)::BIGINT
+                         FROM unnest($2::timestamptz[]) AS d ORDER BY d";
+                    let used: Vec<(DateTime<Utc>, i64)> = sqlx::query_as(sql)
+                        .bind(res.id)
+                        .bind(&span_days)
+                        .fetch_all(&mut *conn)
+                        .await?;
+                    let max_used = used.iter().map(|(_, u)| *u).max().unwrap_or(0);
+                    let remaining = (res.capacity as i64 - max_used).max(0);
+                    if remaining <= 0 {
+                        continue;
+                    }
+                    let span_price = res.price_cents * days_needed;
+                    out.push(Opening {
+                        resource_id: res.id,
+                        resource_name: res.name.clone(),
+                        slot_id: None,
+                        label: format!(
+                            "{} day{}",
+                            days_needed,
+                            if days_needed == 1 { "" } else { "s" }
+                        ),
+                        starts_at: s,
+                        ends_at: e,
+                        price_cents: span_price,
+                        compare_at_price_cents: res
+                            .compare_at_price_cents
+                            .filter(|c| *c > span_price),
+                        remaining,
+                    });
+                }
+            }
+            out.sort_by_key(|o| o.starts_at);
+        }
+        CalendarKind::ServiceCall => {
+            // CARD 19 — SERVICE CALLS AND DISPATCH. A time is offered only when a crew with every
+            // required skill is free, including travel time: the busy window is padded by the
+            // crew's own buffer or the calendar's travel time, whichever is greater, so two jobs
+            // that overlap — or that touch without room to travel — are never sold twice.
+            let cfg = service_call_cfg(cal);
+            let external: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+                "SELECT starts_at, ends_at FROM booking_external_busy \
+                  WHERE calendar_id = $1 AND ends_at > $2 AND starts_at < $3",
+            )
+            .bind(cal.id)
+            .bind(range_start - Duration::days(1))
+            .bind(range_end + Duration::days(1))
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap_or_default();
+            for res in list_resources(&mut *conn, cal.id, true).await? {
+                if !crew_has_skills(&res, &cfg.required_skills) {
+                    continue;
+                }
+                let rules = rules_for(&mut *conn, res.id).await?;
+                let sql = "SELECT b.starts_at, b.ends_at, b.quantity FROM booking_bookings b
+                     WHERE b.resource_id = $1 AND (b.status = 'confirmed' OR (b.status = 'held' AND b.hold_expires_at > now())) AND b.starts_at < $3 AND b.ends_at > $2";
+                let busy: Vec<(DateTime<Utc>, DateTime<Utc>, i32)> = sqlx::query_as(sql)
+                    .bind(res.id)
+                    .bind(range_start - Duration::days(1))
+                    .bind(range_end + Duration::days(1))
+                    .fetch_all(&mut *conn)
+                    .await?;
+                let mut busy = busy;
+                busy.extend(external.iter().map(|(s, e)| (*s, *e, res.capacity)));
+                busy.extend(linked_busy.iter().map(|(s, e)| (*s, *e, res.capacity)));
+                let pad = res.buffer_min.max(cfg.travel_min as i32);
+                let earliest = now + Duration::minutes(res.min_notice_min as i64);
+                for day in from.iter_days().take_while(|d| *d <= to) {
+                    for (s, e) in appointment_windows(&res, &rules, tz, day) {
+                        if s < earliest || span_hits_blocked(cal, tz, s, e) {
+                            continue;
+                        }
+                        let remaining = res.capacity as i64 - seats_used(&busy, s, e, pad);
+                        if remaining > 0 {
+                            out.push(Opening {
+                                resource_id: res.id,
+                                resource_name: res.name.clone(),
+                                slot_id: None,
+                                label: String::new(),
+                                starts_at: s,
+                                ends_at: e,
+                                price_cents: res.price_cents,
+                                compare_at_price_cents: res
+                                    .compare_at_price_cents
+                                    .filter(|c| *c > res.price_cents),
+                                remaining,
+                            });
+                        }
+                    }
+                }
+            }
+            out.sort_by_key(|o| o.starts_at);
+        }
+    }
+    // BLOCKED DATES (Card 19): the owner's days off are never offered, on every calendar kind.
+    let blocked = blocked_dates_of(cal);
+    if !blocked.is_empty() {
+        out.retain(|o| !blocked.contains(&o.starts_at.with_timezone(&tz).date_naive()));
     }
     // A position that runs on chosen days only: drop what falls on any other weekday.
     if matches!(cal.kind, CalendarKind::Inventory) {
@@ -1554,7 +2089,56 @@ async fn resolve_item(
             }
             (None, start, end, resource.price_cents * days)
         }
+        CalendarKind::MultiDay => {
+            // CARD 19 — MULTI-DAY PROJECTS: one booking spanning N OPEN days (closed days are
+            // skipped), priced per day. The start must be the first open window of the start day.
+            let start = input
+                .starts_at
+                .ok_or_else(|| BookingError::invalid("starts_at is required"))?;
+            if start < now + Duration::minutes(resource.min_notice_min as i64) {
+                return Err(BookingError::invalid("that time is too soon to book"));
+            }
+            let rules = rules_for(&mut *conn, resource.id).await?;
+            let day = start.with_timezone(&tz).date_naive();
+            let days = project_days_of(cal);
+            let (s, e) = super::availability::multi_day_span(&resource, &rules, tz, day, days, 366)
+                .ok_or_else(|| BookingError::invalid("that date cannot fit this project"))?;
+            if s != start {
+                return Err(BookingError::invalid("that time is not offered"));
+            }
+            (None, s, e, resource.price_cents * days)
+        }
+        CalendarKind::ServiceCall => {
+            // CARD 19 — SERVICE CALLS AND DISPATCH: only a crew with the calendar's required skills
+            // may take the job; the overlap check (with travel time) runs in `check_capacity`.
+            let cfg = service_call_cfg(cal);
+            if !crew_has_skills(&resource, &cfg.required_skills) {
+                return Err(BookingError::invalid(
+                    "that crew member does not have the skill this calendar needs",
+                ));
+            }
+            let start = input
+                .starts_at
+                .ok_or_else(|| BookingError::invalid("starts_at is required"))?;
+            if start < now + Duration::minutes(resource.min_notice_min as i64) {
+                return Err(BookingError::invalid("that time is too soon to book"));
+            }
+            let rules = rules_for(&mut *conn, resource.id).await?;
+            let day = start.with_timezone(&tz).date_naive();
+            let end = appointment_windows(&resource, &rules, tz, day)
+                .into_iter()
+                .find(|(s, _)| *s == start)
+                .map(|(_, e)| e)
+                .ok_or_else(|| BookingError::invalid("that time is not offered"))?;
+            (None, start, end, resource.price_cents)
+        }
     };
+    // BLOCKED DATES (Card 19): enforced here, on the write path, not only hidden from the page.
+    if span_hits_blocked(cal, tz, starts_at, ends_at) {
+        return Err(BookingError::invalid(
+            "that date is blocked on this calendar",
+        ));
+    }
     Ok(ResolvedItem {
         resource,
         slot_id,
@@ -1617,8 +2201,73 @@ pub(crate) async fn check_capacity(
                 .await?;
             (resource.capacity as i64, used)
         }
+        CalendarKind::MultiDay => {
+            // Count every open/closed calendar day inside the project span: a project holds one seat
+            // on each day it covers, so the busiest day is what can oversell.
+            let first = starts_at.with_timezone(&tz).date_naive();
+            let last = (ends_at - Duration::seconds(1))
+                .with_timezone(&tz)
+                .date_naive();
+            let last_excl = last.succ_opt().unwrap_or(first);
+            let days = day_starts(tz, first, last_excl);
+            let sql = "SELECT COALESCE(MAX(x.used), 0)::BIGINT FROM (
+                   SELECT (SELECT COALESCE(SUM(b.quantity), 0) FROM booking_bookings b
+                           WHERE b.resource_id = $1 AND (b.status = 'confirmed' OR (b.status = 'held' AND b.hold_expires_at > now())) AND b.starts_at <= d AND b.ends_at > d) AS used
+                   FROM unnest($2::timestamptz[]) AS d) x";
+            let (used,): (i64,) = sqlx::query_as(&sql)
+                .bind(resource.id)
+                .bind(&days)
+                .fetch_one(&mut *conn)
+                .await?;
+            (resource.capacity as i64, used)
+        }
+        CalendarKind::ServiceCall => {
+            // The crew's own buffer or the calendar's travel time, whichever is greater: two jobs
+            // that touch without room to travel are a conflict, not a double sale.
+            let cfg_min = service_call_cfg_min(conn, resource.calendar_id).await;
+            let pad = Duration::minutes(resource.buffer_min.max(cfg_min) as i64);
+            let sql = "SELECT COALESCE(SUM(b.quantity), 0)::BIGINT FROM booking_bookings b
+                 WHERE b.resource_id = $1 AND (b.status = 'confirmed' OR (b.status = 'held' AND b.hold_expires_at > now())) AND b.starts_at < $3 AND b.ends_at > $2";
+            let (used,): (i64,) = sqlx::query_as(&sql)
+                .bind(resource.id)
+                .bind(starts_at - pad)
+                .bind(ends_at + pad)
+                .fetch_one(&mut *conn)
+                .await?;
+            (resource.capacity as i64, used)
+        }
     };
     if used + quantity as i64 > capacity {
+        // SERVICE CALLS: say WHICH job is in the way, not just that the crew is busy.
+        if kind == CalendarKind::ServiceCall {
+            let travel = service_call_cfg_min(conn, resource.calendar_id).await;
+            let pad = Duration::minutes(resource.buffer_min.max(travel) as i64);
+            let blocker: Option<(String, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+                "SELECT o.customer_name, b.starts_at, b.ends_at
+                   FROM booking_bookings b JOIN booking_orders o ON o.id = b.order_id
+                  WHERE b.resource_id = $1
+                    AND (b.status = 'confirmed' OR (b.status = 'held' AND b.hold_expires_at > now()))
+                    AND b.starts_at < $3 AND b.ends_at > $2
+                  ORDER BY b.starts_at LIMIT 1",
+            )
+            .bind(resource.id)
+            .bind(starts_at - pad)
+            .bind(ends_at + pad)
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap_or(None);
+            if let Some((who, bs, be)) = blocker {
+                let fmt =
+                    |t: DateTime<Utc>| t.with_timezone(&tz).format("%b %-d, %-I:%M %p").to_string();
+                return Err(BookingError::conflict(format!(
+                    "{} is already on {}'s job ({} to {}) — that job is in the way",
+                    resource.name,
+                    who,
+                    fmt(bs),
+                    fmt(be)
+                )));
+            }
+        }
         return Err(BookingError::conflict(format!(
             "{} on {} is sold out",
             resource.name,
@@ -1626,6 +2275,19 @@ pub(crate) async fn check_capacity(
         )));
     }
     Ok(())
+}
+
+/// The calendar's travel time for service calls (read inside the capacity check so a Write path
+/// never depends on a value the page could have changed in between).
+async fn service_call_cfg_min(conn: &mut PgConnection, calendar_id: Uuid) -> i32 {
+    let v: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT (settings->'service_call'->>'travel_min')::bigint FROM booking_calendars WHERE id = $1",
+    )
+    .bind(calendar_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .unwrap_or(None);
+    v.flatten().unwrap_or(0).clamp(0, 240) as i32
 }
 
 pub(crate) async fn lock_resources(conn: &mut PgConnection, mut ids: Vec<Uuid>) -> Result<()> {
@@ -2176,8 +2838,8 @@ pub async fn create_order(
 
     let order = sqlx::query_as::<_, Order>(
         "INSERT INTO booking_orders
-           (tenant_id, calendar_id, contact_id, customer_name, customer_email, subtotal_cents, discount_cents, total_cents, bundle_id, hold_expires_at, notes, phone, sms_opt_in, answers, tracking_url)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *",
+           (tenant_id, calendar_id, contact_id, customer_name, customer_email, subtotal_cents, discount_cents, total_cents, bundle_id, hold_expires_at, notes, phone, sms_opt_in, answers, tracking_url, public_code)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *",
     )
     .bind(cal.tenant_id)
     .bind(cal.id)
@@ -2196,6 +2858,7 @@ pub async fn create_order(
     // browser alone).
     .bind(&answers)
     .bind(&tracking)
+    .bind(random_public_code())
     .fetch_one(&mut *tx)
     .await?;
 
@@ -2659,6 +3322,8 @@ pub async fn cancel_order(
     // or the staff member stays busy forever on the add-on's side.
     let ids: Vec<Uuid> = bookings.iter().map(|b| b.id).collect();
     crate::calendar_options::on_cancelled_in_app(pool, &ids).await;
+    // CARD 19 — WAITING LIST: a freed slot is offered to the first person waiting on this calendar.
+    let _ = offer_waiting(pool, order.calendar_id).await;
     Ok(OrderWithBookings {
         order,
         bookings,
@@ -2776,6 +3441,26 @@ pub async fn manage_view(pool: &PgPool, token: &str) -> Result<ManageView> {
 pub async fn manage_cancel(pool: &PgPool, token: &str) -> Result<OrderWithBookings> {
     let mut conn = pool.acquire().await?;
     let order = order_by_token(&mut conn, token).await?;
+    // CARD 19 — THE CANCEL CUTOFF: up to N hours before the booking starts, the customer cancels
+    // from their own link; inside that window the server refuses and says who to call.
+    let cal = calendar_by_id(&mut conn, order.calendar_id).await?;
+    let cutoff = cutoff_of(&cal);
+    if let Some(h) = cutoff.cancel_hours {
+        let earliest: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "SELECT MIN(starts_at) FROM booking_bookings WHERE order_id = $1 AND status <> 'cancelled'",
+        )
+        .bind(order.id)
+        .fetch_one(&mut *conn)
+        .await?;
+        if let Some(starts) = earliest {
+            if Utc::now() + Duration::hours(h) > starts {
+                return Err(BookingError::conflict(format!(
+                    "this booking can no longer be cancelled online — it starts within {h} hour{}; please call the business",
+                    if h == 1 { "" } else { "s" }
+                )));
+            }
+        }
+    }
     drop(conn);
     cancel_order(pool, order.id, None).await
 }
@@ -2811,6 +3496,16 @@ pub async fn manage_reschedule(
     .ok_or(BookingError::NotFound("booking"))?;
     if booking.status == "cancelled" {
         return Err(BookingError::conflict("this booking was cancelled"));
+    }
+    // CARD 19 — THE RESCHEDULE CUTOFF, checked against the time the booking CURRENTLY holds.
+    let cutoff = cutoff_of(&cal);
+    if let Some(h) = cutoff.reschedule_hours {
+        if Utc::now() + Duration::hours(h) > booking.starts_at {
+            return Err(BookingError::conflict(format!(
+                "this booking can no longer be rescheduled online — it starts within {h} hour{}; please call the business",
+                if h == 1 { "" } else { "s" }
+            )));
+        }
     }
 
     let resource = sqlx::query_as::<_, Resource>("SELECT * FROM booking_resources WHERE id = $1")
@@ -2848,6 +3543,12 @@ pub async fn manage_reschedule(
     } else {
         return Err(BookingError::invalid("nothing to move it to"));
     };
+    // CARD 19 — BLOCKED DATES: a move onto a blocked day is refused like a new booking would be.
+    if span_hits_blocked(&cal, tz, new_start, new_end) {
+        return Err(BookingError::invalid(
+            "that date is blocked on this calendar",
+        ));
+    }
 
     // Free this booking's own capacity first, so the check below judges the world AFTER the move.
     sqlx::query("UPDATE booking_bookings SET status = 'cancelled' WHERE id = $1")
@@ -3770,4 +4471,856 @@ pub async fn pricing_calendars(
     .bind(tenant)
     .fetch_all(conn)
     .await?)
+}
+
+// ============================================================================================
+// CARD 19 REMAINDER (kanban t_506b5608) — waiting list, crew links, the booking-link reference,
+// and the random code handed to an after-booking page.
+// ============================================================================================
+
+/// The public base a booking page lives on — the same `BOOKING_PUBLIC_BASE` knob the automation
+/// calendar link already uses, so one setting moves every booking address.
+pub fn booking_public_base() -> String {
+    std::env::var("BOOKING_PUBLIC_BASE")
+        .ok()
+        .map(|b| b.trim().trim_end_matches('/').to_string())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "https://booking.coreswiftcrm.com".to_string())
+}
+
+/// A random booking code: no PII, no amount, not the manage credential. 12 characters from an
+/// unambiguous alphabet.
+pub fn random_public_code() -> String {
+    use rand::Rng;
+    let charset: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut rng = rand::thread_rng();
+    (0..12)
+        .map(|_| charset[rng.gen_range(0..charset.len())] as char)
+        .collect()
+}
+
+/// The order's public code, minted on the spot for an order created before the column existed.
+pub async fn ensure_public_code(pool: &PgPool, order_id: Uuid) -> Option<String> {
+    let code = random_public_code();
+    match sqlx::query_scalar::<_, Option<String>>(
+        "UPDATE booking_orders SET public_code = COALESCE(public_code, $2) WHERE id = $1 RETURNING public_code",
+    )
+    .bind(order_id)
+    .bind(&code)
+    .fetch_optional(pool)
+    .await
+    {
+        Ok(Some(c)) => c,
+        _ => Some(code),
+    }
+}
+
+// ---------------------------------------------------------------- booking-link reference (prefill)
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+fn auth_secret() -> String {
+    std::env::var("JWT_SECRET").unwrap_or_default()
+}
+
+fn sign_with_secret(secret: &str, key_prefix: &str, body: &str) -> Option<String> {
+    let key = format!("{key_prefix}:{secret}");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes()).ok()?;
+    mac.update(body.as_bytes());
+    Some(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+}
+
+fn sign_with(key_prefix: &str, body: &str) -> Option<String> {
+    sign_with_secret(&auth_secret(), key_prefix, body)
+}
+
+fn verify_with(key_prefix: &str, body: &str, sig_b64: &str) -> bool {
+    let Some(expected) = sign_with(key_prefix, body) else {
+        return false;
+    };
+    let a = expected.as_bytes();
+    let b = sig_b64.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// The opaque reference handed to the booking page by a tracked booking link. It names the
+/// workspace and the contact, is HMAC-signed (cannot be edited into another contact), and carries
+/// NO name, email or amount — the page asks the server for the two prefill fields.
+pub fn sign_booking_ref(tenant: Uuid, contact: Uuid) -> String {
+    sign_booking_ref_with(&auth_secret(), tenant, contact)
+}
+
+pub fn sign_booking_ref_with(secret: &str, tenant: Uuid, contact: Uuid) -> String {
+    let exp = Utc::now().timestamp() + 400 * 24 * 60 * 60;
+    let payload = json!({"t": tenant, "c": contact, "e": exp});
+    let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap_or_default());
+    match sign_with_secret(secret, "coreswift-booking-ref-v1", &body) {
+        Some(sig) => format!("{body}.{sig}"),
+        None => String::new(),
+    }
+}
+
+pub fn resolve_booking_ref(raw: &str) -> Option<(Uuid, Uuid)> {
+    let (body, sig) = raw.trim().split_once('.')?;
+    if !verify_with("coreswift-booking-ref-v1", body, sig) {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(body).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    let exp = v.get("e").and_then(|x| x.as_i64()).unwrap_or(0);
+    if exp < Utc::now().timestamp() {
+        return None;
+    }
+    let tenant = Uuid::parse_str(v.get("t")?.as_str()?).ok()?;
+    let contact = Uuid::parse_str(v.get("c")?.as_str()?).ok()?;
+    Some((tenant, contact))
+}
+
+/// The two fields a booking link prefills: the contact's name and email — nothing else.
+/// Scoped to the tenant the reference names, so a forged (impossible) or cross-workspace id yields
+/// nothing.
+pub async fn booking_ref_prefill(pool: &PgPool, raw_ref: &str) -> Option<(String, String)> {
+    let (tenant, contact_id) = resolve_booking_ref(raw_ref)?;
+    let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT COALESCE(NULLIF(trim(concat_ws(' ', first_name, last_name)), ''), company, '') AS name,
+                NULLIF(trim(email), '') AS email,
+                NULLIF(trim(company), '') AS company
+           FROM contacts WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(contact_id)
+    .bind(tenant)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let (name, email, _company) = row?;
+    let email = email?;
+    Some((name, email))
+}
+
+// ---------------------------------------------------------------- the waiting list
+
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct WaitingRow {
+    pub id: Uuid,
+    pub calendar_id: Uuid,
+    pub name: String,
+    pub email: String,
+    pub phone: Option<String>,
+    pub day_from: Option<NaiveDate>,
+    pub day_to: Option<NaiveDate>,
+    pub note: String,
+    pub status: String,
+    pub offered_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub struct WaitInput {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub day_from: Option<String>,
+    #[serde(default)]
+    pub day_to: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+fn opt_date(raw: &Option<String>) -> Option<NaiveDate> {
+    raw.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+}
+
+/// Join a calendar's waiting list. A second request from the same email while one is still
+/// waiting is the SAME request — answered with the row that exists, never a duplicate.
+pub async fn join_waiting_list(
+    pool: &PgPool,
+    cal: &Calendar,
+    input: WaitInput,
+) -> Result<WaitingRow> {
+    let name = input.name.unwrap_or_default().trim().to_string();
+    let email = input.email.unwrap_or_default().trim().to_lowercase();
+    if name.is_empty() {
+        return Err(BookingError::invalid("please add your name"));
+    }
+    if email.is_empty() || !email.contains('@') || email.len() > 254 {
+        return Err(BookingError::invalid("please add a valid email address"));
+    }
+    if name.len() > 200 || email.len() > 254 {
+        return Err(BookingError::invalid("that is too long"));
+    }
+    let phone = input
+        .phone
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    let note: String = input
+        .note
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(500)
+        .collect();
+    let day_from = opt_date(&input.day_from);
+    let day_to = opt_date(&input.day_to);
+    let existing: Option<WaitingRow> = sqlx::query_as(
+        "SELECT id, calendar_id, name, email, phone, day_from, day_to, note, status, offered_at, created_at
+           FROM booking_waiting_list
+          WHERE tenant_id = $1 AND calendar_id = $2 AND lower(email) = $3 AND status = 'waiting'
+          ORDER BY created_at LIMIT 1",
+    )
+    .bind(cal.tenant_id)
+    .bind(cal.id)
+    .bind(&email)
+    .fetch_optional(pool)
+    .await?;
+    if let Some(row) = existing {
+        return Ok(row);
+    }
+    let row: WaitingRow = sqlx::query_as(
+        "INSERT INTO booking_waiting_list
+            (tenant_id, calendar_id, name, email, phone, day_from, day_to, note)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+         RETURNING id, calendar_id, name, email, phone, day_from, day_to, note, status, offered_at, created_at",
+    )
+    .bind(cal.tenant_id)
+    .bind(cal.id)
+    .bind(&name)
+    .bind(&email)
+    .bind(&phone)
+    .bind(day_from)
+    .bind(day_to)
+    .bind(&note)
+    .fetch_one(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn list_waiting(
+    pool: &PgPool,
+    tenant: Uuid,
+    calendar_id: Uuid,
+) -> Result<Vec<WaitingRow>> {
+    let rows: Vec<WaitingRow> = sqlx::query_as(
+        "SELECT id, calendar_id, name, email, phone, day_from, day_to, note, status, offered_at, created_at
+           FROM booking_waiting_list
+          WHERE tenant_id = $1 AND calendar_id = $2
+          ORDER BY (status = 'waiting') DESC, created_at DESC LIMIT 500",
+    )
+    .bind(tenant)
+    .bind(calendar_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn remove_waiting(pool: &PgPool, tenant: Uuid, id: Uuid) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE booking_waiting_list SET status = 'cancelled'
+          WHERE id = $1 AND tenant_id = $2 AND status <> 'cancelled'",
+    )
+    .bind(id)
+    .bind(tenant)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// A time just opened: tell the first waiter, by email, with the booking link. One waiter per
+/// release — marking them `offered` so the same person is not mailed twice for one free slot.
+/// Returns the waiter that was told, if any.
+pub async fn offer_waiting(pool: &PgPool, calendar_id: Uuid) -> Option<WaitingRow> {
+    let cal: Option<Calendar> = sqlx::query_as("SELECT * FROM booking_calendars WHERE id = $1")
+        .bind(calendar_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten();
+    let cal = cal?;
+    if !cal.is_active {
+        return None;
+    }
+    let row: Option<WaitingRow> = sqlx::query_as(
+        "UPDATE booking_waiting_list SET status = 'offered', offered_at = now()
+          WHERE id = (
+              SELECT id FROM booking_waiting_list
+               WHERE tenant_id = $1 AND calendar_id = $2 AND status = 'waiting'
+               ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+          RETURNING id, calendar_id, name, email, phone, day_from, day_to, note, status, offered_at, created_at",
+    )
+    .bind(cal.tenant_id)
+    .bind(cal.id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    let waiter = row?;
+    let link = format!("{}/book/{}", booking_public_base(), cal.slug);
+    let subject = format!("A time just opened on {}", cal.name);
+    let text = format!(
+        "Hi {},\n\nA time just opened on {} — you asked us to let you know.\n\nBook here: {}\n\nIf you have already booked, please ignore this message.\n",
+        waiter.name, cal.name, link
+    );
+    if let Err(e) =
+        crate::email::send_plain_email(pool, cal.tenant_id, &waiter.email, &subject, &text).await
+    {
+        tracing::warn!(waiter = %waiter.id, error = %e, "waiting-list offer email could not be queued");
+    }
+    Some(waiter)
+}
+
+// ---------------------------------------------------------------- crew links
+
+fn digest_of(raw: &str) -> String {
+    use sha2::Digest;
+    let mut h = Sha256::new();
+    h.update(raw.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
+fn random_token(bytes: usize) -> String {
+    use rand::RngCore;
+    let mut buf = vec![0u8; bytes];
+    rand::thread_rng().fill_bytes(&mut buf);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct CrewLinkRow {
+    pub id: Uuid,
+    pub calendar_id: Uuid,
+    pub resource_id: Uuid,
+    #[serde(default)]
+    pub resource_name: Option<String>,
+    pub phone: String,
+    pub expires_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub verified_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Create the ONE active private link for a crew member on a calendar. The raw token appears only
+/// in the returned link; the database keeps its digest. Any earlier link for the same crew member
+/// is turned off, so "the engine's link" is always a single address the owner can reason about.
+pub async fn create_crew_link(
+    pool: &PgPool,
+    tenant: Uuid,
+    calendar_id: Uuid,
+    resource_id: Uuid,
+    phone: &str,
+    days: Option<i64>,
+) -> Result<(CrewLinkRow, String)> {
+    let phone: String = phone.trim().to_string();
+    let digits = phone.chars().filter(|c| c.is_ascii_digit()).count();
+    if digits < 7 || phone.len() > 32 {
+        return Err(BookingError::invalid(
+            "a crew link needs the person's phone number — the code is texted there",
+        ));
+    }
+    let ok: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM booking_resources r
+           JOIN booking_calendars c ON c.id = r.calendar_id
+          WHERE r.id = $1 AND c.id = $2 AND c.tenant_id = $3",
+    )
+    .bind(resource_id)
+    .bind(calendar_id)
+    .bind(tenant)
+    .fetch_optional(pool)
+    .await?;
+    if ok.is_none() {
+        return Err(BookingError::NotFound("resource"));
+    }
+    let days = days.unwrap_or(14).clamp(1, 365);
+    let token = random_token(32);
+    let digest = digest_of(&token);
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE booking_crew_links SET revoked_at = now()
+          WHERE tenant_id = $1 AND calendar_id = $2 AND resource_id = $3 AND revoked_at IS NULL",
+    )
+    .bind(tenant)
+    .bind(calendar_id)
+    .bind(resource_id)
+    .execute(&mut *tx)
+    .await?;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO booking_crew_links (tenant_id, calendar_id, resource_id, link_digest, phone, expires_at)
+         VALUES ($1,$2,$3,$4,$5, now() + ($6::bigint * interval '1 day'))
+         RETURNING id",
+    )
+    .bind(tenant)
+    .bind(calendar_id)
+    .bind(resource_id)
+    .bind(&digest)
+    .bind(&phone)
+    .bind(days)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let row: CrewLinkRow = sqlx::query_as(
+        "SELECT l.id, l.calendar_id, l.resource_id, r.name AS resource_name, l.phone,
+                l.expires_at, l.revoked_at, l.verified_at, l.created_at
+           FROM booking_crew_links l LEFT JOIN booking_resources r ON r.id = l.resource_id
+          WHERE l.id = $1 AND l.tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_one(pool)
+    .await?;
+    let url = format!("{}/crew#t={}", booking_public_base(), token);
+    Ok((row, url))
+}
+
+pub async fn list_crew_links(
+    pool: &PgPool,
+    tenant: Uuid,
+    calendar_id: Uuid,
+) -> Result<Vec<CrewLinkRow>> {
+    let rows: Vec<CrewLinkRow> = sqlx::query_as(
+        "SELECT l.id, l.calendar_id, l.resource_id, r.name AS resource_name, l.phone,
+                l.expires_at, l.revoked_at, l.verified_at, l.created_at
+           FROM booking_crew_links l LEFT JOIN booking_resources r ON r.id = l.resource_id
+          WHERE l.tenant_id = $1 AND l.calendar_id = $2
+          ORDER BY l.created_at DESC LIMIT 200",
+    )
+    .bind(tenant)
+    .bind(calendar_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
+pub async fn revoke_crew_link(pool: &PgPool, tenant: Uuid, id: Uuid) -> Result<bool> {
+    let done = sqlx::query(
+        "UPDATE booking_crew_links SET revoked_at = COALESCE(revoked_at, now())
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant)
+    .execute(pool)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+#[derive(sqlx::FromRow)]
+struct CrewLinkAuth {
+    id: Uuid,
+    tenant_id: Uuid,
+    phone: String,
+    expires_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+    code_digest: Option<String>,
+    code_expires_at: Option<DateTime<Utc>>,
+}
+
+async fn crew_link_by_raw(pool: &PgPool, raw: &str) -> Result<CrewLinkAuth> {
+    let digest = digest_of(raw.trim());
+    let row: Option<CrewLinkAuth> = sqlx::query_as(
+        "SELECT id, tenant_id, phone, expires_at, revoked_at,
+                code_digest, code_expires_at
+           FROM booking_crew_links WHERE link_digest = $1",
+    )
+    .bind(&digest)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| BookingError::NotFound("crew link"))?;
+    let row = row.ok_or_else(|| BookingError::NotFound("crew link"))?;
+    if row.revoked_at.is_some() {
+        return Err(BookingError::forbidden(
+            "this crew link has been turned off",
+        ));
+    }
+    if row.expires_at < Utc::now() {
+        return Err(BookingError::forbidden("this crew link has expired"));
+    }
+    Ok(row)
+}
+
+async fn send_crew_text(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    to: &str,
+    body: &str,
+) -> std::result::Result<(), String> {
+    let gateway = crate::automation::engine::sms_gateway_ready(pool, tenant_id).await;
+    if gateway.get("connected").and_then(|v| v.as_bool()) != Some(true) {
+        let reason = gateway
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("this workspace has not connected the fleet SMS gateway");
+        return Err(format!("{reason}, so the code could not be texted"));
+    }
+    let (api_key, base_url) = crate::lists::welcome::gateway_credential(pool, tenant_id)
+        .await
+        .ok_or_else(|| "the SMS gateway connection has no stored API key".to_string())?;
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(format!(
+            "{}/api/v1/sms/send",
+            base_url.trim_end_matches('/')
+        ))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .json(&json!({
+            "to_number": to,
+            "body": body,
+            "source_app": "coreswift",
+            "node_id": "crew_link_code",
+        }))
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("the SMS gateway did not answer: {e}"))?;
+    let code = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&text).unwrap_or(json!({}));
+    let verdict = parsed.get("status").and_then(|v| v.as_str()).unwrap_or("");
+    match (code, verdict) {
+        (200, "sent") | (200, "queued") | (200, "held") => Ok(()),
+        _ => Err(format!(
+            "the SMS gateway refused the code: {}",
+            parsed
+                .get("reason")
+                .or_else(|| parsed.get("error"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("no reason given")
+        )),
+    }
+}
+
+/// Step 1 of a crew link: text a 6-digit code to the phone on file, and say whether it went.
+/// The code is valid for 10 minutes and only its digest is kept.
+pub async fn crew_request_code(pool: &PgPool, raw_token: &str) -> Result<Value> {
+    let link = crew_link_by_raw(pool, raw_token).await?;
+    let code: String = {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        (0..6)
+            .map(|_| char::from(b'0' + rng.gen_range(0..10)))
+            .collect()
+    };
+    sqlx::query(
+        "UPDATE booking_crew_links
+            SET code_digest = $2, code_expires_at = now() + interval '10 minutes'
+          WHERE id = $1",
+    )
+    .bind(link.id)
+    .bind(digest_of(&code))
+    .execute(pool)
+    .await?;
+    let text = format!(
+        "Your CoreSwift crew code is {code}. It expires in 10 minutes. If you did not ask for it, ignore this message."
+    );
+    match send_crew_text(pool, link.tenant_id, &link.phone, &text).await {
+        Ok(()) => Ok(json!({"needs_code": true, "sent": true})),
+        Err(reason) => {
+            // Nothing was texted: the code is useless to the crew member. Clear it and tell the
+            // caller WHY, so the owner sees the real reason instead of a silent dead end.
+            let _ = sqlx::query(
+                "UPDATE booking_crew_links SET code_digest = NULL, code_expires_at = NULL WHERE id = $1",
+            )
+            .bind(link.id)
+            .execute(pool)
+            .await;
+            Ok(json!({"needs_code": true, "sent": false, "reason": reason}))
+        }
+    }
+}
+
+fn crew_session_sign(link_id: Uuid, exp: i64) -> String {
+    let payload = json!({"l": link_id, "e": exp, "k": "crew"});
+    let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap_or_default());
+    match sign_with("coreswift-crew-session-v1", &body) {
+        Some(sig) => format!("{body}.{sig}"),
+        None => String::new(),
+    }
+}
+
+fn crew_session_verify(raw: &str) -> Option<Uuid> {
+    let (body, sig) = raw.trim().split_once('.')?;
+    if !verify_with("coreswift-crew-session-v1", body, sig) {
+        return None;
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(body).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    if v.get("k").and_then(|x| x.as_str()) != Some("crew") {
+        return None;
+    }
+    let exp = v.get("e").and_then(|x| x.as_i64()).unwrap_or(0);
+    if exp < Utc::now().timestamp() {
+        return None;
+    }
+    Uuid::parse_str(v.get("l")?.as_str()?).ok()
+}
+
+/// Step 2: the code the crew member was texted. A match issues a 12-hour session token (carried
+/// in a request HEADER, never in a URL, so it cannot land in a log either).
+pub async fn crew_verify_code(pool: &PgPool, raw_token: &str, code: &str) -> Result<Value> {
+    let link = crew_link_by_raw(pool, raw_token).await?;
+    let code = code.trim();
+    if code.is_empty() {
+        return Err(BookingError::invalid(
+            "enter the code that was texted to you",
+        ));
+    }
+    let digest = link
+        .code_digest
+        .clone()
+        .ok_or_else(|| BookingError::invalid("ask for a code first"))?;
+    let expires = link
+        .code_expires_at
+        .ok_or_else(|| BookingError::invalid("ask for a new code"))?;
+    if expires < Utc::now() {
+        return Err(BookingError::invalid(
+            "that code expired — ask for a new one",
+        ));
+    }
+    if digest != digest_of(code) {
+        return Err(BookingError::forbidden("that code is not right"));
+    }
+    sqlx::query(
+        "UPDATE booking_crew_links
+            SET verified_at = now(), code_digest = NULL, code_expires_at = NULL
+          WHERE id = $1",
+    )
+    .bind(link.id)
+    .execute(pool)
+    .await?;
+    let session = crew_session_sign(link.id, Utc::now().timestamp() + 12 * 3600);
+    Ok(json!({"verified": true, "session": session}))
+}
+
+struct CrewCtx {
+    tenant_id: Uuid,
+    calendar_id: Uuid,
+    resource_id: Uuid,
+    resource_name: String,
+    calendar_name: String,
+}
+
+async fn crew_ctx(pool: &PgPool, session: &str) -> Result<CrewCtx> {
+    let link_id = crew_session_verify(session)
+        .ok_or_else(|| BookingError::forbidden("your session has ended — ask for a new code"))?;
+    let row: Option<(
+        Uuid,
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        String,
+        Option<DateTime<Utc>>,
+        Option<DateTime<Utc>>,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+    )> = sqlx::query_as(
+        "SELECT l.id, l.tenant_id, l.calendar_id, l.resource_id, r.name, c.name,
+                l.revoked_at, l.verified_at, l.expires_at, l.code_expires_at
+           FROM booking_crew_links l
+           JOIN booking_resources r ON r.id = l.resource_id
+           JOIN booking_calendars c ON c.id = l.calendar_id
+          WHERE l.id = $1",
+    )
+    .bind(link_id)
+    .fetch_optional(pool)
+    .await?;
+    let (
+        id,
+        tenant_id,
+        calendar_id,
+        resource_id,
+        resource_name,
+        calendar_name,
+        revoked_at,
+        verified_at,
+        expires_at,
+        _,
+    ) = row.ok_or_else(|| BookingError::forbidden("this crew link is no longer active"))?;
+    if revoked_at.is_some() {
+        return Err(BookingError::forbidden(
+            "this crew link has been turned off",
+        ));
+    }
+    if expires_at < Utc::now() {
+        return Err(BookingError::forbidden("this crew link has expired"));
+    }
+    if verified_at.is_none() {
+        return Err(BookingError::forbidden(
+            "verify the code sent to your phone first",
+        ));
+    }
+    let _ = id;
+    Ok(CrewCtx {
+        tenant_id,
+        calendar_id,
+        resource_id,
+        resource_name,
+        calendar_name,
+    })
+}
+
+#[derive(Debug, Clone, serde::Serialize, sqlx::FromRow)]
+pub struct CrewJob {
+    pub id: Uuid,
+    pub starts_at: DateTime<Utc>,
+    pub ends_at: DateTime<Utc>,
+    pub status: String,
+    pub customer_name: String,
+    pub phone: Option<String>,
+    pub notes: String,
+    pub answers: Value,
+    pub meta: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+fn crew_state_of(meta: &Value) -> Option<String> {
+    meta.get("crew")
+        .and_then(|c| c.get("state"))
+        .and_then(|s| s.as_str())
+        .map(str::to_string)
+}
+
+/// Everything a crew member's private link shows: ONLY their own jobs on their own calendar. No
+/// prices, no emails, no other people's jobs and no customer list — the columns are named here and
+/// nowhere else.
+pub async fn crew_jobs(pool: &PgPool, session: &str) -> Result<Value> {
+    let ctx = crew_ctx(pool, session).await?;
+    let rows: Vec<CrewJob> = sqlx::query_as(
+        "SELECT b.id, b.starts_at, b.ends_at, b.status, o.customer_name,
+                NULLIF(trim(o.phone), '') AS phone, o.notes, o.answers, b.meta, b.created_at
+           FROM booking_bookings b
+           JOIN booking_orders o ON o.id = b.order_id
+          WHERE b.resource_id = $1
+            AND o.calendar_id = $2
+            AND b.status IN ('held', 'confirmed')
+          ORDER BY b.starts_at ASC LIMIT 200",
+    )
+    .bind(ctx.resource_id)
+    .bind(ctx.calendar_id)
+    .fetch_all(pool)
+    .await?;
+    let jobs: Vec<Value> = rows
+        .iter()
+        .map(|j| {
+            json!({
+                "id": j.id,
+                "starts_at": j.starts_at,
+                "ends_at": j.ends_at,
+                "status": j.status,
+                "customer_name": j.customer_name,
+                "phone": j.phone,
+                "notes": j.notes,
+                "answers": j.answers,
+                "crew_state": crew_state_of(&j.meta),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "calendar": ctx.calendar_name,
+        "crew": ctx.resource_name,
+        "jobs": jobs,
+    }))
+}
+
+/// The states a crew member may set on their own job.
+pub const CREW_STATES: [&str; 5] = ["accepted", "declined", "on_the_way", "working", "done"];
+
+pub async fn crew_set_state(
+    pool: &PgPool,
+    session: &str,
+    booking_id: Uuid,
+    state: &str,
+) -> Result<CrewJob> {
+    let state = state.trim().to_lowercase();
+    if !CREW_STATES.contains(&state.as_str()) {
+        return Err(BookingError::invalid(
+            "the job can be accepted, declined, on the way, being worked on, or done",
+        ));
+    }
+    let ctx = crew_ctx(pool, session).await?;
+    let value = json!({"state": state, "at": Utc::now()});
+    let row: Option<CrewJob> = sqlx::query_as(
+        "UPDATE booking_bookings b
+            SET meta = jsonb_set(COALESCE(b.meta, '{}'::jsonb), '{crew}', $3::jsonb)
+           FROM booking_orders o
+          WHERE b.id = $1 AND b.resource_id = $2 AND o.id = b.order_id AND o.calendar_id = $4
+          RETURNING b.id, b.starts_at, b.ends_at, b.status, o.customer_name,
+                    NULLIF(trim(o.phone), '') AS phone, o.notes, o.answers, b.meta, b.created_at",
+    )
+    .bind(booking_id)
+    .bind(ctx.resource_id)
+    .bind(&value)
+    .bind(ctx.calendar_id)
+    .fetch_optional(pool)
+    .await?;
+    row.ok_or_else(|| BookingError::NotFound("job"))
+}
+
+/// A photo on one of the crew member's own jobs. The real file type is sniffed from the bytes.
+pub async fn crew_add_photo(
+    pool: &PgPool,
+    session: &str,
+    booking_id: Uuid,
+    bytes: Vec<u8>,
+    content_type: &str,
+) -> Result<Uuid> {
+    let ctx = crew_ctx(pool, session).await?;
+    let mine: Option<Uuid> = sqlx::query_scalar(
+        "SELECT b.id FROM booking_bookings b JOIN booking_orders o ON o.id = b.order_id
+          WHERE b.id = $1 AND b.resource_id = $2 AND o.calendar_id = $3",
+    )
+    .bind(booking_id)
+    .bind(ctx.resource_id)
+    .bind(ctx.calendar_id)
+    .fetch_optional(pool)
+    .await?;
+    if mine.is_none() {
+        return Err(BookingError::NotFound("job"));
+    }
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO booking_crew_photos (tenant_id, calendar_id, resource_id, booking_id, content_type, bytes)
+         VALUES ($1,$2,$3,$4,$5,$6) RETURNING id",
+    )
+    .bind(ctx.tenant_id)
+    .bind(ctx.calendar_id)
+    .bind(ctx.resource_id)
+    .bind(booking_id)
+    .bind(content_type)
+    .bind(&bytes)
+    .fetch_one(pool)
+    .await?;
+    Ok(id)
+}
+
+pub async fn crew_photo(
+    pool: &PgPool,
+    session: &str,
+    booking_id: Uuid,
+    photo_id: Uuid,
+) -> Result<(String, Vec<u8>)> {
+    let ctx = crew_ctx(pool, session).await?;
+    let row: Option<(String, Vec<u8>)> = sqlx::query_as(
+        "SELECT content_type, bytes FROM booking_crew_photos
+          WHERE id = $1 AND booking_id = $2 AND resource_id = $3 AND calendar_id = $4",
+    )
+    .bind(photo_id)
+    .bind(booking_id)
+    .bind(ctx.resource_id)
+    .bind(ctx.calendar_id)
+    .fetch_optional(pool)
+    .await?;
+    row.ok_or_else(|| BookingError::NotFound("photo"))
 }

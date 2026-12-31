@@ -1976,17 +1976,34 @@ pub async fn public_calculator_price(
     })))
 }
 
+/// The order JSON every booking page receives, plus the after-booking outcome (Card 19): the
+/// thank-you message, or the owner's own https page with ONLY the random booking code on it.
+fn order_payload(cal: &Calendar, created: &OrderWithBookings, code: Option<&str>) -> Value {
+    let mut v = serde_json::to_value(created).unwrap_or_else(|_| json!({}));
+    if let Some(ab) = service::after_booking_payload(
+        cal,
+        &created.order.status,
+        &created.order.payment_status,
+        created.order.hold_expires_at,
+        code,
+    ) {
+        v["after_booking"] = ab;
+    }
+    v
+}
+
 pub async fn public_create_order(
     State(pool): State<PgPool>,
     Path(slug): Path<String>,
     Query(q): Query<WsQuery>,
     headers: axum::http::HeaderMap,
     Json(body): Json<NewOrder>,
-) -> Result<(StatusCode, Json<OrderWithBookings>)> {
+) -> Result<(StatusCode, Json<Value>)> {
     let mut c = pool.acquire().await?;
     let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
     drop(c);
     let created = service::create_order(&pool, &cal, body).await?;
+    let code = service::ensure_public_code(&pool, created.order.id).await;
     if created.order.status != "confirmed" && created.order.total_cents == 0 {
         // nothing to pay, so there is nothing to wait for
         match service::confirm_order(&pool, created.order.id, None, None).await {
@@ -1997,7 +2014,8 @@ pub async fn public_create_order(
                     super::notify::on_confirmed(&pool2, oid).await
                 });
                 confirmed.order.status = "confirmed".to_string();
-                return Ok((StatusCode::CREATED, Json(confirmed)));
+                let v = order_payload(&cal, &confirmed, code.as_deref());
+                return Ok((StatusCode::CREATED, Json(v)));
             }
             Err(e) => {
                 tracing::warn!(error = %e, "booking: free order could not be auto-confirmed");
@@ -2015,7 +2033,8 @@ pub async fn public_create_order(
             async move { super::notify::on_held(&pool2, oid).await },
         );
     }
-    Ok((StatusCode::CREATED, Json(created)))
+    let v = order_payload(&cal, &created, code.as_deref());
+    Ok((StatusCode::CREATED, Json(v)))
 }
 
 pub async fn public_get_order(
@@ -3303,4 +3322,207 @@ mod test_order_verdict_tests {
     fn an_empty_address_never_passes() {
         assert!(test_order_verdict("", "Someone", false).is_err());
     }
+}
+
+// ============================================================================================
+// CARD 19 REMAINDER (kanban t_506b5608) — waiting list, booking-link prefill, crew links
+// ============================================================================================
+
+/// `POST /api/public/booking/c/:slug/waiting-list` — a customer who finds every time full leaves
+/// their name. Answer is a plain confirmation; the row's id is never handed to the public.
+pub async fn public_join_waiting(
+    State(pool): State<PgPool>,
+    Path(slug): Path<String>,
+    Query(q): Query<WsQuery>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<service::WaitInput>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let mut c = pool.acquire().await?;
+    let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
+    drop(c);
+    let row = service::join_waiting_list(&pool, &cal, body).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "ok": true,
+            "calendar": cal.name,
+            "message": "You are on the waiting list — we will email you the moment a time opens.",
+            "created_at": row.created_at,
+        })),
+    ))
+}
+
+/// `GET /api/public/booking/ref/:ref` — the two fields a booking link prefills: the contact's
+/// name and email. The reference is opaque and signed; nothing else about the contact is shown.
+pub async fn public_booking_ref(
+    State(pool): State<PgPool>,
+    Path(raw): Path<String>,
+) -> Result<Json<Value>> {
+    match service::booking_ref_prefill(&pool, &raw).await {
+        Some((name, email)) => Ok(Json(json!({
+            "name": name,
+            "email": email,
+            "prefill": true,
+        }))),
+        None => Err(BookingError::NotFound("booking link")),
+    }
+}
+
+fn crew_header(headers: &axum::http::HeaderMap) -> Result<String> {
+    headers
+        .get("x-crew-session")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| BookingError::forbidden("this crew link needs its code first"))
+}
+
+fn app_to_booking(e: AppError) -> BookingError {
+    BookingError::invalid(e.to_string())
+}
+
+/// `POST /api/public/booking/crew/code` — text the 6-digit code to the phone on file.
+pub async fn public_crew_code(
+    State(pool): State<PgPool>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    if token.trim().is_empty() {
+        return Err(BookingError::invalid("open your crew link first"));
+    }
+    Ok(Json(service::crew_request_code(&pool, token).await?))
+}
+
+/// `POST /api/public/booking/crew/verify` — the code that was texted; answers a session token.
+pub async fn public_crew_verify(
+    State(pool): State<PgPool>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let token = body.get("token").and_then(|v| v.as_str()).unwrap_or("");
+    let code = body.get("code").and_then(|v| v.as_str()).unwrap_or("");
+    Ok(Json(service::crew_verify_code(&pool, token, code).await?))
+}
+
+/// `GET /api/public/booking/crew/me` — ONLY this crew member's own jobs. No prices, no customer
+/// emails, no other people's jobs.
+pub async fn public_crew_me(
+    State(pool): State<PgPool>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>> {
+    let session = crew_header(&headers)?;
+    Ok(Json(service::crew_jobs(&pool, &session).await?))
+}
+
+/// `POST /api/public/booking/crew/me/jobs/:id/state` — accept, decline, mark progress.
+pub async fn public_crew_state(
+    State(pool): State<PgPool>,
+    Path(booking_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let session = crew_header(&headers)?;
+    let state = body.get("state").and_then(|v| v.as_str()).unwrap_or("");
+    let job = service::crew_set_state(&pool, &session, booking_id, state).await?;
+    Ok(Json(
+        json!({"ok": true, "job": {"id": job.id, "crew_state": service::CREW_STATES
+        .iter()
+        .find(|s| job.meta.get("crew").and_then(|c| c.get("state")).and_then(|v| v.as_str()) == Some(**s))
+        .copied()
+        .unwrap_or(state)}}),
+    ))
+}
+
+/// `POST /api/public/booking/crew/me/jobs/:id/photos` — a photo on this crew member's own job.
+pub async fn public_crew_photo_upload(
+    State(pool): State<PgPool>,
+    Path(booking_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+    request: axum::extract::Request,
+) -> Result<Json<Value>> {
+    let session = crew_header(&headers)?;
+    let (content_type, bytes) = crate::image_store::read_request_image(&pool, &headers, request)
+        .await
+        .map_err(app_to_booking)?;
+    let id = service::crew_add_photo(&pool, &session, booking_id, bytes, &content_type).await?;
+    Ok(Json(json!({"ok": true, "photo_id": id})))
+}
+
+/// `GET /api/public/booking/crew/me/jobs/:id/photos/:photo_id` — serve a job photo back.
+pub async fn public_crew_photo_get(
+    State(pool): State<PgPool>,
+    Path((booking_id, photo_id)): Path<(Uuid, Uuid)>,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::response::Response> {
+    let session = crew_header(&headers)?;
+    let (content_type, bytes) = service::crew_photo(&pool, &session, booking_id, photo_id).await?;
+    crate::image_store::image_response(content_type, bytes).map_err(app_to_booking)
+}
+
+// ---------- admin: waiting list + crew links (Extension<TenantId> set by the router) ----------
+
+/// `GET /api/booking/calendars/:id/waiting-list`
+pub async fn list_waiting(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Path(calendar_id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let rows = service::list_waiting(&pool, t.0, calendar_id).await?;
+    let waiting = rows.iter().filter(|r| r.status == "waiting").count();
+    Ok(Json(json!({"waiting": waiting, "entries": rows})))
+}
+
+/// `DELETE /api/booking/waiting-list/:id`
+pub async fn delete_waiting(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let done = service::remove_waiting(&pool, t.0, id).await?;
+    if !done {
+        return Err(BookingError::NotFound("waiting-list entry"));
+    }
+    Ok(Json(json!({"ok": true})))
+}
+
+/// `GET /api/booking/calendars/:id/crew-links`
+pub async fn list_crew_links(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Path(calendar_id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let rows = service::list_crew_links(&pool, t.0, calendar_id).await?;
+    Ok(Json(json!({"links": rows})))
+}
+
+/// `POST /api/booking/calendars/:id/crew-links` {resource_id, phone, days}
+pub async fn create_crew_link(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Path(calendar_id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> Result<(StatusCode, Json<Value>)> {
+    let resource_id = body
+        .get("resource_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| BookingError::invalid("pick the crew member this link is for"))?;
+    let phone = body.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+    let days = body.get("days").and_then(|v| v.as_i64());
+    let (row, url) =
+        service::create_crew_link(&pool, t.0, calendar_id, resource_id, phone, days).await?;
+    // The one time the raw link is ever returned: the database keeps only its digest.
+    Ok((StatusCode::CREATED, Json(json!({"link": row, "url": url}))))
+}
+
+/// `DELETE /api/booking/crew-links/:id` — turn the link off.
+pub async fn revoke_crew_link(
+    State(pool): State<PgPool>,
+    Extension(t): Extension<TenantId>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let done = service::revoke_crew_link(&pool, t.0, id).await?;
+    if !done {
+        return Err(BookingError::NotFound("crew link"));
+    }
+    Ok(Json(json!({"ok": true})))
 }

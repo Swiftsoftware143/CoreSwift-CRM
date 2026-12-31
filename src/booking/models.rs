@@ -20,6 +20,12 @@ pub enum CalendarKind {
     Inventory,
     /// Multi-day bookings priced per day (directory features, rentals).
     DateRange,
+    /// A PROJECT that spans N open days (`settings.project.days`). Closed days are skipped, so a
+    /// three-day job starting Friday continues Monday when weekends are closed. Priced per day.
+    MultiDay,
+    /// A SERVICE CALL: a time is offered only when a crew with the right skill is free, including
+    /// travel time (`settings.service_call`); an overlap is refused naming the job in the way.
+    ServiceCall,
 }
 
 impl CalendarKind {
@@ -28,6 +34,8 @@ impl CalendarKind {
             Self::Appointment => "appointment",
             Self::Inventory => "inventory",
             Self::DateRange => "date_range",
+            Self::MultiDay => "multi_day",
+            Self::ServiceCall => "service_call",
         }
     }
 }
@@ -39,6 +47,8 @@ impl TryFrom<String> for CalendarKind {
             "appointment" => Ok(Self::Appointment),
             "inventory" => Ok(Self::Inventory),
             "date_range" => Ok(Self::DateRange),
+            "multi_day" => Ok(Self::MultiDay),
+            "service_call" => Ok(Self::ServiceCall),
             other => Err(format!("unknown calendar kind: {other}")),
         }
     }
@@ -181,6 +191,10 @@ pub struct Order {
     pub tracking_url: Option<String>,
     #[serde(default)]
     pub payment_provider: Option<String>,
+    /// CARD 19 — the random code the after-booking page receives. Never a name, email or amount,
+    /// and never the manage credential (which is the customer's own key to reschedule/cancel).
+    #[serde(default)]
+    pub public_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]

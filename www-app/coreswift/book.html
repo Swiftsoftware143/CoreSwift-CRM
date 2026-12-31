@@ -887,6 +887,22 @@
           if (hit) STATE.filter = hit.id;
         } catch (e) { /* the page works without the preselect */ }
       })();
+      // CARD 19 — PREFILL FROM A BOOKING LINK (kanban t_506b5608): the tracked booking link hands
+      // an opaque signed reference; the server answers ONLY the contact's name and email for it.
+      // Nothing about the person is ever put in the address.
+      (function prefillFromLink() {
+        try {
+          var q = new URLSearchParams(location.search);
+          var ref = (q.get('ref') || '').trim();
+          if (!ref) return;
+          api('/ref/' + encodeURIComponent(ref)).then(function (who) {
+            if (who && (who.name || who.email)) {
+              STATE.prefill = who;
+              render();
+            }
+          }).catch(function () { /* the page works without the prefill */ });
+        } catch (e) { /* the page works without the prefill */ }
+      })();
       // The questions this calendar asks. A failure here must not stop a booking: the server enforces
       // the mandatory ones anyway, and an empty list simply means "no extra questions".
       try {
@@ -1253,8 +1269,25 @@
         (picked.length ? ((q.total_cents || 0) > 0 ? 'Reserve & pay' : 'Reserve') : 'Pick a slot to continue') + '</button>' +
       '</div>';
 
+    // CARD 19 REMAINDER (kanban t_506b5608) — WHEN EVERY TIME IS FULL, OFFER A WAITING LIST.
+    // A visitor who finds nothing bookable leaves a name; the owner sees it on the calendar screen
+    // and the first waiting person is emailed the booking link when a time opens.
+    var waitForm = '';
+    if (!STATE.avail.some(function (a) { return a.remaining > 0; })) {
+      waitForm = '<div class="card" id="waitCard" style="margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:12px">' +
+        '<h3 style="margin:0 0 4px;font-size:16px">Every time is full — join the waiting list</h3>' +
+        '<p class="hint" style="margin:0 0 8px">Leave your name and email and we will send you the booking link the moment a time opens.</p>' +
+        (STATE.waitDone
+          ? '<p style="margin:0;font-weight:600">' + esc(STATE.waitDone) + '</p>'
+          : '<label class="field">Your name<input id="waitName"></label>' +
+            '<label class="field">Email<input id="waitEmail" type="email"></label>' +
+            '<label class="field">Phone (optional)<input id="waitPhone" type="tel"></label>' +
+            '<button class="cta" type="button" onclick="BKUI.joinWait()">Join the waiting list</button>') +
+        '</div>';
+    }
+
     el('body').innerHTML = '<div class="cols"><div><div id="bookNote"></div>' + moreBar + '<div class="grid">' + tiles +
-      '</div>' + moreBar + '</div>' + summary + '</div>' +
+      '</div>' + moreBar + waitForm + '</div>' + summary + '</div>' +
       '<div class="mbar"><span><span class="m-total">' + (picked.length ? moneyOrFree(q.total_cents) : '') + '</span>' +
       '<div class="m-count">' + picked.length + ' selected</div></span>' +
       '<button class="cta" id="payBtnM"' + (picked.length ? '' : ' disabled') + ' onclick="BKUI.reserve()">' +
@@ -1263,6 +1296,12 @@
     // the filter bar belongs above the grid, inside the left column for alignment
     var gridCol = el('body').querySelector('.cols > div');
     if (gridCol) gridCol.insertAdjacentHTML('afterbegin', bar);
+    // CARD 19 — PREFILL FROM A BOOKING LINK: fill the name and email from the signed reference.
+    if (STATE.prefill) {
+      var pn = el('buyerName'), pe = el('buyerEmail');
+      if (pn && !pn.value) pn.value = STATE.prefill.name || '';
+      if (pe && !pe.value) pe.value = STATE.prefill.email || '';
+    }
     paintNote();
   }
 
@@ -1339,6 +1378,20 @@
     },
     closePay: closePay,
     paid: paid,
+    // CARD 19 — join a calendar's waiting list when every time is full.
+    joinWait: function () {
+      var name = ((el('waitName') || {}).value || '').trim();
+      var email = ((el('waitEmail') || {}).value || '').trim();
+      var phone = ((el('waitPhone') || {}).value || '').trim();
+      if (!name || !email) { alert('Your name and email are needed for the waiting list.'); return; }
+      api('/c/' + encodeURIComponent(SLUG) + '/waiting-list' + (WSQ ? '?' + WSQ : ''), {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, email: email, phone: phone || null })
+      }).then(function (r) {
+        STATE.waitDone = (r && r.message) || 'You are on the waiting list.';
+        render();
+      }).catch(function (e) { alert(e.message); });
+    },
     reserve: function () {
       if (STATE.busy) return;
       var name = (el('buyerName') || {}).value || '';
@@ -1540,6 +1593,19 @@
 
   function thankYou(order, items, steps) {
     steps = steps || [];
+    // CARD 19 — AFTER BOOKING (kanban t_506b5608): the owner chose a thank-you message or a link to
+    // their own https page. Checkout came first (this runs after the payment steps). The address
+    // carries only a random booking code. If the owner's page cannot open, the booking stands and
+    // this screen still shows.
+    var ab = (order && order.after_booking) || null;
+    if (ab && ab.mode === 'redirect' && ab.redirect_url) {
+      // Inside a website the WHOLE page moves, not just the calendar box; where a frame may not
+      // navigate the top window, this window follows.
+      try {
+        if (window.top && window.top !== window) { window.top.location.href = ab.redirect_url; }
+        else { window.location.href = ab.redirect_url; }
+      } catch (e) { window.location.href = ab.redirect_url; }
+    }
     // Remember the lines so "I have paid" can rebuild the thank-you without re-asking the API.
     STATE.lastItems = items || [];
     var picked = items.map(function (i) {
@@ -1563,6 +1629,8 @@
     el('body').innerHTML = '<div class="thanks">' +
       '<div class="big">✓</div>' +
       '<h1>Thank you — your slots are held</h1>' +
+      (ab && ab.message ? '<p style="font-weight:600">' + esc(ab.message) + '</p>' : '') +
+      (ab && ab.mode === 'redirect' && ab.redirect_url ? '<p style="margin-top:8px"><a href="' + esc(ab.redirect_url) + '">Continue</a></p>' : '') +
       '<p>We have emailed ' + esc((order.customer_email || '')) + ' with the details.</p>' +
       ((order.total_cents || 0) > 0
         ? (steps.length

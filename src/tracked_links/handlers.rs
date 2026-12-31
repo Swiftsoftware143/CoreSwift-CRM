@@ -1966,6 +1966,30 @@ pub async fn redirect_signed(
         return (StatusCode::NOT_FOUND, "This link is no longer valid.").into_response();
     };
     let destination = payload.d.clone();
+    // CARD 19 — PREFILL FROM A BOOKING LINK (kanban t_506b5608): a click on a "Booking" link
+    // identifies the recipient to the booking page with an opaque signed reference — never a name,
+    // email or id in the address. The page trades it for just those two fields at
+    // `/api/public/booking/ref/:ref`.
+    let destination = if payload.cat == "booking" {
+        let rf = crate::booking::service::sign_booking_ref_with(
+            &s.config.jwt_secret,
+            payload.t,
+            payload.c,
+        );
+        if rf.is_empty() {
+            destination
+        } else if destination.contains('#') {
+            let (before, frag) = destination.split_once('#').unwrap_or((&destination, ""));
+            let sep = if before.contains('?') { '&' } else { '?' };
+            format!("{before}{sep}ref={rf}#{frag}")
+        } else if destination.contains('?') {
+            format!("{destination}&ref={rf}")
+        } else {
+            format!("{destination}?ref={rf}")
+        }
+    } else {
+        destination
+    };
     let ua = ua_string(&headers);
     let ua_h = ua_hash_from(&ua, payload.t);
     let db = s.db.clone();

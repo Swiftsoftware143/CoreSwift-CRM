@@ -55,6 +55,11 @@ async fn execute_action_inner(
         "SendCalendarLink" | "send_calendar_link" => {
             exec_send_calendar_link(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
         }
+        // CARD 19 REMAINDER (kanban t_506b5608): put a contact on the waiting list of the calendar
+        // the rule names (action_config.calendar_id), so the next freed time tells them.
+        "AddToWaitingList" | "add_to_waiting_list" => {
+            exec_add_to_waiting_list(db, rule, tenant_id, entity_type, entity_id).await
+        }
         "scoring.update" => exec_scoring_update(db, rule, tenant_id, entity_id).await,
         // 1. LINK-TAGGING ENGINE (kanban t_30de16b1): a rule can enter or stop ANOTHER automation
         // for the same contact. The re-entry ledger in engine::start_automation prevents a
@@ -101,6 +106,87 @@ async fn exec_send_calendar_link(
         exec_send_sms(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
     } else {
         exec_send_email(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
+    }
+}
+
+/// Action `AddToWaitingList` (kanban t_506b5608, Card 19): put this contact on the waiting list of
+/// the calendar the rule names. One row per person: a second run is a no-op, never a duplicate.
+async fn exec_add_to_waiting_list(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+) -> Result<(), AppError> {
+    let Some(cid) = super::calendar_link::named_calendar(rule) else {
+        return Err(AppError::Validation(
+            "This automation adds to a waiting list but names no calendar. Pick one in the calendar \
+             list."
+                .into(),
+        ));
+    };
+    match super::calendar_link::resolve(db, tenant_id, cid).await? {
+        super::calendar_link::CalendarState::Usable(cal) => {
+            if entity_type != "contact" {
+                return Ok(());
+            }
+            let row: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT NULLIF(trim(concat_ws(' ', first_name, last_name)), ''), \
+                        NULLIF(trim(email), ''), NULLIF(trim(phone), '') \
+                   FROM contacts WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(entity_id)
+            .bind(tenant_id)
+            .fetch_optional(db)
+            .await?;
+            let Some((name, email, phone)) = row else {
+                return Ok(());
+            };
+            let Some(email) = email else {
+                return Ok(());
+            };
+            let name = name.unwrap_or_else(|| email.clone());
+            sqlx::query(
+                "INSERT INTO booking_waiting_list (tenant_id, calendar_id, name, email, phone) \
+                 SELECT $1, $2, $3, $4, $5 \
+                  WHERE NOT EXISTS (SELECT 1 FROM booking_waiting_list \
+                                     WHERE tenant_id = $1 AND calendar_id = $2 \
+                                       AND lower(email) = lower($4) AND status = 'waiting')",
+            )
+            .bind(tenant_id)
+            .bind(cal.id)
+            .bind(&name)
+            .bind(&email)
+            .bind(&phone)
+            .execute(db)
+            .await?;
+            Ok(())
+        }
+        super::calendar_link::CalendarState::Off(cal) => {
+            super::calendar_link::park_rule(
+                db,
+                rule,
+                tenant_id,
+                &format!(
+                    "The calendar \"{}\" this automation adds to the waiting list for is switched \
+                     off, so nobody was added.",
+                    cal.name
+                ),
+            )
+            .await;
+            Ok(())
+        }
+        super::calendar_link::CalendarState::Gone => {
+            super::calendar_link::park_rule(
+                db,
+                rule,
+                tenant_id,
+                "The calendar this automation adds to the waiting list for was deleted, so nobody \
+                 was added.",
+            )
+            .await;
+            Ok(())
+        }
     }
 }
 
@@ -1102,10 +1188,12 @@ async fn exec_send_sms(
         &token_value,
     );
     // THE SMS LEGAL LINE SURFACE: the fleet SMS gateway path carries the resolved line too.
+    let mut legal_line = String::new();
     if let Ok(doc) =
         crate::legal_library::resolve_surface(db, tenant_id, "sms_legal_line", None, true).await
     {
         let line = doc.body.trim();
+        legal_line = line.to_string();
         if !line.is_empty() && !body_text.contains(line) {
             if !body_text.trim().is_empty() {
                 body_text.push_str("\n\n");
@@ -1148,6 +1236,48 @@ async fn exec_send_sms(
     }))
     .execute(db)
     .await;
+
+    // CARD 19 REMAINDER — A TEXT CARRIES THE CALENDAR NAME FOLLOWED BY A SHORT TRACKED LINK
+    // (kanban t_506b5608). Same shape the campaign runner already uses for texts: the per-recipient
+    // link is minted now that the outbound row exists, typed "booking", so the page it opens can
+    // prefill the person's name and email.
+    if let Some(cid) = super::calendar_link::named_calendar(rule) {
+        let cal: Option<(String, String)> = sqlx::query_as(
+            "SELECT name, slug FROM booking_calendars WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(cid)
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .unwrap_or(None);
+        if let Some((cal_name, slug)) = cal {
+            let url = super::calendar_link::calendar_public_url(&slug);
+            let mut short = None;
+            if entity_type == "contact" {
+                if let Ok(secret) = std::env::var("JWT_SECRET") {
+                    short = crate::tracked_links::rewrite::mint_for_recipient(
+                        db, &secret, tenant_id, entity_id, msg_id, &url,
+                    )
+                    .await;
+                }
+            }
+            let link = short.unwrap_or(url);
+            let mut text = format!("{cal_name} {link}");
+            if !legal_line.is_empty() {
+                text.push_str("\n\n");
+                text.push_str(&legal_line);
+            }
+            if sqlx::query("UPDATE outbound_messages SET body = $2 WHERE id = $1")
+                .bind(msg_id)
+                .bind(&text)
+                .execute(db)
+                .await
+                .is_ok()
+            {
+                body_text = text;
+            }
+        }
+    }
 
     let client = reqwest::Client::new();
     let payload = serde_json::json!({

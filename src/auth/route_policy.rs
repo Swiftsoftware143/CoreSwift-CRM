@@ -705,6 +705,19 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // calendar's booking).
     "/api/public/booking/ad/:token/decision",
     "/api/public/booking/ad-reply/:key",
+    // CARD 19 REMAINDER (kanban t_506b5608): the waiting list a visitor joins when every time is
+    // full; the opaque signed reference a booking link hands the page to prefill a name and an
+    // email (signed, names no PII, answers only those two fields); and the private crew link,
+    // where the link token rides the URL fragment, a 6-digit code is texted to the phone on file,
+    // and the session travels in the x-crew-session header.
+    "/api/public/booking/c/:slug/waiting-list",
+    "/api/public/booking/ref/:ref",
+    "/api/public/booking/crew/code",
+    "/api/public/booking/crew/verify",
+    "/api/public/booking/crew/me",
+    "/api/public/booking/crew/me/jobs/:id/state",
+    "/api/public/booking/crew/me/jobs/:id/photos",
+    "/api/public/booking/crew/me/jobs/:id/photos/:photo_id",
     "/inbound/v3/:key_prefix/:event_type",
     // The opt-out itself (2026-11-19). Anonymous BY NECESSITY and the token in the path is the whole
     // credential: the person clicking it has no session, and the mailbox provider's one-click arm
@@ -3785,17 +3798,23 @@ mod tests {
     /// (`/api/public/booking/c/:slug/calculator`) and the per-calendar pricing surface on both the
     /// key door (`/api/v1/dispatch/pricing*`, 3) — re-measured from the router: 1278 mounted /
     /// 1239 on `/api`.
+    /// CARD 19 REMAINDER (kanban t_506b5608, 2026-12-31): twelve more mounts — four admin on the
+    /// booking engine (the waiting list read + remove and the crew-link read/create/turn-off, in
+    /// four `.route` calls) and eight public (join a waiting list, the booking-link prefill
+    /// reference, and the six crew-link arms: code, verify, me, job state, photo upload, photo
+    /// read). All on `/api`, the root-level count stays 39. Re-measured from the router: 1290
+    /// mounted / 1251 on `/api`.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1278,
+            1290,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1239,
+            api, 1251,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

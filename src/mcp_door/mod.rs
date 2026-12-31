@@ -198,6 +198,7 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     // Card 19: the calendar's owner-set rules ride the same door as the branding pair.
     let registry = register_rules_tools(registry, state);
     let registry = register_slot_tools(registry, state);
+    let registry = register_remainder_tools(registry, state);
     let registry = register_ad_tools(registry, state);
     // THE UPLOAD IMPORTER as named tools (David 2026-12-31): list / get / upload / start /
     // release the automation hold / undo (undo only on a door whose credential may delete).
@@ -1098,6 +1099,33 @@ fn rules_of(cal: &crate::booking::models::Calendar) -> Value {
             .get("pickup")
             .cloned()
             .unwrap_or_else(|| json!({ "enabled": false, "area_zips": [] })),
+        // CARD 19 REMAINDER (kanban t_506b5608): blocked dates, the reschedule/cancel cutoff, the
+        // after-booking pages, a project's open-day span, and the service-call skill + travel time.
+        "blocked_dates": cal
+            .settings
+            .get("blocked_dates")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+        "cutoff": cal
+            .settings
+            .get("cutoff")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        "after_booking": cal
+            .settings
+            .get("after_booking")
+            .cloned()
+            .unwrap_or(Value::Null),
+        "project": cal
+            .settings
+            .get("project")
+            .cloned()
+            .unwrap_or_else(|| json!({ "days": 1 })),
+        "service_call": cal
+            .settings
+            .get("service_call")
+            .cloned()
+            .unwrap_or_else(|| json!({ "required_skills": [], "travel_min": 0 })),
     })
 }
 
@@ -1362,6 +1390,19 @@ async fn set_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<
         }
         incoming.insert("connected_calendars".to_string(), json!(ids));
     }
+    // CARD 19 REMAINDER (kanban t_506b5608): passed straight through to the ONE validator in
+    // `booking::service::update_calendar`, so the agent's write and the console's write agree.
+    for key in [
+        "blocked_dates",
+        "cutoff",
+        "after_booking",
+        "project",
+        "service_call",
+    ] {
+        if let Some(v) = args.get(key) {
+            incoming.insert(key.to_string(), v.clone());
+        }
+    }
     if incoming.is_empty() {
         return Err(ToolError::Invalid(
             "nothing to change: send at least one rule".to_string(),
@@ -1455,6 +1496,158 @@ fn register_slot_tools(mut reg: Registry, state: &AppState) -> Registry {
                     "coreswift_booking_save_position" => save_position(&st, &ctx, args).await,
                     other => Err(ToolError::Internal(format!(
                         "slot tool {other} has no handler"
+                    ))),
+                }
+            })
+        });
+    }
+    reg
+}
+
+// ── CARD 19 REMAINDER — WAITING LIST + CREW LINKS ON THE MCP DOOR (kanban t_506b5608) ──────────
+// The console can see a calendar's waiting list and make/turn off a crew member's private link.
+// An agent gets the same two pairs through the same service functions, so the four doors agree.
+pub const REMAINDER_TOOL_NAMES: [&str; 4] = [
+    "coreswift_booking_list_waiting_list",
+    "coreswift_booking_list_crew_links",
+    "coreswift_booking_create_crew_link",
+    "coreswift_booking_revoke_crew_link",
+];
+
+fn remainder_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec {
+            name: "coreswift_booking_list_waiting_list".to_string(),
+            description: "READ. People who asked to be told when a time opens on this booking \
+                          calendar: name, email, phone, the days they asked about, their status \
+                          (waiting, offered, booked, cancelled) and when they asked. Scoped to \
+                          your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::read("List a calendar's waiting list".to_string()),
+            min_role: Role::ReadOnly,
+        },
+        ToolSpec {
+            name: "coreswift_booking_list_crew_links".to_string(),
+            description: "READ. The private links created for crew members or subcontractors on \
+                          this calendar: whose they are (the position's name), the phone the code \
+                          is texted to, when the link expires, whether it was turned off, and \
+                          whether it has been verified. Scoped to your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."}
+                },
+                "required": ["calendar_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::read("List a calendar's crew links".to_string()),
+            min_role: Role::ReadOnly,
+        },
+        ToolSpec {
+            name: "coreswift_booking_create_crew_link".to_string(),
+            description: "WRITE. Make the ONE private link a crew member uses to see ONLY their \
+                          own jobs on this calendar, accept or decline them, mark progress and \
+                          add photos — no paid seat needed. The link is shown once (the database \
+                          keeps only its digest), a 6-digit code is texted to `phone` on first \
+                          open, and it expires after `days` (default 14, max 365). An existing \
+                          link for the same person is turned off. Scoped to your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "calendar_id": {"type": "string", "description": "The booking_calendars id."},
+                    "resource_id": {"type": "string", "description": "The crew member's position id on this calendar."},
+                    "phone": {"type": "string", "description": "The phone number the first-open code is texted to."},
+                    "days": {"type": "integer", "minimum": 1, "maximum": 365, "description": "Days until the link expires. Default 14."}
+                },
+                "required": ["calendar_id", "resource_id", "phone"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write("Create a crew member's private link".to_string()),
+            min_role: Role::Workspace,
+        },
+        ToolSpec {
+            name: "coreswift_booking_revoke_crew_link".to_string(),
+            description: "WRITE. Turn a crew member's private link off immediately. The link \
+                          stops working at once; their sessions end on the next request. Scoped \
+                          to your own account."
+                .to_string(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "link_id": {"type": "string", "description": "The crew link id from coreswift_booking_list_crew_links."}
+                },
+                "required": ["link_id"],
+                "additionalProperties": false
+            }),
+            annotations: Annotations::write("Turn a crew link off".to_string()),
+            min_role: Role::Workspace,
+        },
+    ]
+}
+
+fn register_remainder_tools(mut reg: Registry, state: &AppState) -> Registry {
+    for spec in remainder_specs() {
+        let name = spec.name.clone();
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            let name = name.clone();
+            Box::pin(async move {
+                match name.as_str() {
+                    "coreswift_booking_list_waiting_list" => {
+                        let tenant = tenant_of(&ctx)?;
+                        let cal_id = uuid_arg(&args, "calendar_id")?;
+                        let rows = crate::booking::service::list_waiting(&st.db, tenant, cal_id)
+                            .await
+                            .map_err(booking_err_to_tool)?;
+                        let waiting = rows.iter().filter(|r| r.status == "waiting").count();
+                        Ok(json!({"waiting": waiting, "entries": rows}))
+                    }
+                    "coreswift_booking_list_crew_links" => {
+                        let tenant = tenant_of(&ctx)?;
+                        let cal_id = uuid_arg(&args, "calendar_id")?;
+                        let rows = crate::booking::service::list_crew_links(&st.db, tenant, cal_id)
+                            .await
+                            .map_err(booking_err_to_tool)?;
+                        Ok(json!({"links": rows}))
+                    }
+                    "coreswift_booking_create_crew_link" => {
+                        let tenant = tenant_of(&ctx)?;
+                        let cal_id = uuid_arg(&args, "calendar_id")?;
+                        let res_id = uuid_arg(&args, "resource_id")?;
+                        let phone = args.get("phone").and_then(|v| v.as_str()).unwrap_or("");
+                        let days = args.get("days").and_then(|v| v.as_i64());
+                        let (row, url) = crate::booking::service::create_crew_link(
+                            &st.db, tenant, cal_id, res_id, phone, days,
+                        )
+                        .await
+                        .map_err(booking_err_to_tool)?;
+                        Ok(json!({"link": row, "url": url}))
+                    }
+                    "coreswift_booking_revoke_crew_link" => {
+                        let tenant = tenant_of(&ctx)?;
+                        let link_id = uuid_arg(&args, "link_id")?;
+                        let done =
+                            crate::booking::service::revoke_crew_link(&st.db, tenant, link_id)
+                                .await
+                                .map_err(booking_err_to_tool)?;
+                        if !done {
+                            return Err(ToolError::Invalid("no such crew link".to_string()));
+                        }
+                        Ok(json!({"ok": true}))
+                    }
+                    other => Err(ToolError::Internal(format!(
+                        "remainder tool {other} has no handler"
                     ))),
                 }
             })

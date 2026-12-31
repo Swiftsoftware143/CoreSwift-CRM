@@ -52,6 +52,91 @@ fn is_opt_out(url: &str) -> bool {
     OPT_OUT_NEEDLES.iter().any(|n| l.contains(n))
 }
 
+/// Is this destination a public booking page? (Card 19: the "Booking" link type — a click on it
+/// identifies the recipient to the booking page, never by a raw id in the address.)
+fn is_booking_url(url: &str) -> bool {
+    let l = url.trim().to_ascii_lowercase();
+    let without_scheme = l
+        .strip_prefix("https://")
+        .or_else(|| l.strip_prefix("http://"))
+        .unwrap_or(&l);
+    let (host, path) = match without_scheme.split_once('/') {
+        Some((h, p)) => (h.to_string(), format!("/{p}")),
+        None => (without_scheme.to_string(), String::new()),
+    };
+    let booking_base = std::env::var("BOOKING_PUBLIC_BASE")
+        .ok()
+        .map(|b| b.trim().trim_end_matches('/').to_ascii_lowercase())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "https://booking.coreswiftcrm.com".to_string());
+    let base_host = booking_base
+        .strip_prefix("https://")
+        .or_else(|| booking_base.strip_prefix("http://"))
+        .unwrap_or(&booking_base)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let on_booking_host = host == base_host || host.ends_with(".coreswiftcrm.com");
+    let is_book_path = path.starts_with("/book/") || path == "/book" || path.starts_with("/b/");
+    on_booking_host && is_book_path
+}
+
+/// A per-recipient signed tracked URL for ONE link, minted outside a rendered message body (the
+/// SMS "send calendar link" text and anything else that composes its own short link). Same token
+/// shape the email body uses, so a click is counted and tagged identically.
+pub async fn signed_url_for(
+    db: &PgPool,
+    secret: &str,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    msg_id: Uuid,
+    url: &str,
+    category: &str,
+) -> Option<String> {
+    let meta = link_for(db, tenant_id, url).await.ok()?;
+    let base = public_base();
+    let category = if !category.is_empty() {
+        category.to_string()
+    } else {
+        meta.category.clone()
+    };
+    let token_id = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO link_tokens (id, tenant_id, tracked_link_id, contact_id, outbound_message_id) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(meta.id)
+    .bind(contact_id)
+    .bind(msg_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let payload = LinkPayload {
+        t: tenant_id,
+        c: contact_id,
+        m: msg_id,
+        l: meta.id,
+        d: meta.destination.clone(),
+        g: meta.tags.clone(),
+        b: meta.label.clone(),
+        k: token_id,
+        z: meta.completion_tag,
+        q: meta.completion_after,
+        a: meta.automation_rule,
+        cat: category,
+        f: meta.bot_filter,
+        x: 0,
+    };
+    Some(format!(
+        "{}/t/{}",
+        base,
+        token::sign(secret, payload, Utc::now().timestamp())
+    ))
+}
+
 /// Should this URL be wrapped at all?
 fn trackable(url: &str, base: &str) -> bool {
     let t = url.trim();
@@ -131,6 +216,20 @@ async fn link_for(db: &PgPool, tenant_id: Uuid, url: &str) -> Result<LinkMeta, s
     .bind(&label)
     .fetch_one(db)
     .await?;
+
+    // CARD 19 — the "Booking" link type: a booking-page destination is typed `booking` on first
+    // sight, so the redirect knows to hand the booking page the recipient's prefill reference (and
+    // the LinkClicked trigger's category filter sees it as a booking click).
+    if is_booking_url(url) {
+        let _ = sqlx::query(
+            "UPDATE tracked_links SET category = 'booking'
+              WHERE id = $1 AND tenant_id = $2 AND category = 'custom'",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(db)
+        .await;
+    }
 
     // The row's own label wins over the derived one once an operator has named the link, and the
     // click behaviour (tags, completion tag, link automation) is snapshotted into the token.

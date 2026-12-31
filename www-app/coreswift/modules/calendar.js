@@ -657,7 +657,11 @@ const BK_TYPES = [
   { id: 'inventory', icon: '📰', title: 'Dated slots for sale',
     blurb: 'Individually priced positions for fixed dates — newsletter placements, ad spots. Generate a whole quarter at once.' },
   { id: 'date_range', icon: '🏷️', title: 'A date range',
-    blurb: 'A span of days at a day rate — a featured listing, a rental, equipment on hire.' }
+    blurb: 'A span of days at a day rate — a featured listing, a rental, equipment on hire.' },
+  { id: 'multi_day', icon: '🔨', title: 'A multi-day project',
+    blurb: 'A job that spans several OPEN days — closed days are skipped, priced per day.' },
+  { id: 'service_call', icon: '🚐', title: 'Service calls and dispatch',
+    blurb: 'Crew visits: a time is offered only when a crew with the right skill is free, including travel time.' }
 ];
 
 if (typeof BK === 'object' && BK && !('wsHosts' in BK)) BK.wsHosts = null;
@@ -672,7 +676,7 @@ function bkSlug(v) {
 }
 
 function bkTypeWords(kind) {
-  return ({ appointment: 'Appointment times', inventory: 'Dated slots', date_range: 'Date range' })[kind] || kind;
+  return ({ appointment: 'Appointment times', inventory: 'Dated slots', date_range: 'Date range', multi_day: 'Multi-day project', service_call: 'Service calls' })[kind] || kind;
 }
 
 async function bkCall(method, path, body) {
@@ -1055,6 +1059,12 @@ function bkDetailPanel() {
     + '</div></div>';
   html += bkThemePanel(cal);
   html += bkRulesPanel(cal);
+  // CARD 19 REMAINDER (kanban t_506b5608): its own After booking settings, the waiting list and
+  // the private crew links.
+  html += bkAfterBookingPanel(cal);
+  html += bkWaitingPanel(cal);
+  html += bkCrewPanel(cal);
+  setTimeout(function () { bkLoadWaiting(); bkLoadCrew(); }, 0);
   // kanban t_1064fdee (Card 19): the calendar in the automation dropdown, right beside its rules.
   html += bkAutomationPanel(cal);
   setTimeout(function () { bkLoadAuto(cal.id); }, 0);
@@ -1064,7 +1074,7 @@ function bkDetailPanel() {
   html += bkResourcePanel(res, cal.kind);
   html += bkFormPanel();
   html += bkManualPanel(res);
-  if (cal.kind === 'appointment') html += bkHoursPanel();
+  if (cal.kind === 'appointment' || cal.kind === 'multi_day' || cal.kind === 'service_call') html += bkHoursPanel();
   // ONLY AN INVENTORY CALENDAR HAS DATED POSITIONS TO GENERATE (2026-12-10). An appointment is
   // booked from weekly hours and a date-range calendar is booked by picking a start and an end
   // date, so the generator panel offered a button the server refuses ("slots can only be generated
@@ -1876,6 +1886,19 @@ function bkRulesPanel(cal) {
           }).join('') + '</div>' +
         '</div>';
       })() +
+      // CARD 19 REMAINDER (kanban t_506b5608): blocked dates, the reschedule/cancel cutoff, and the
+      // two type-specific numbers a multi-day project and a service-call calendar need.
+      '<div style="grid-column:1/-1;border-top:1px dashed #e2e8f0;padding-top:14px;margin-top:8px">' +
+        '<strong>Days off, and how late a customer can change a booking</strong>' +
+        '<div class="bk-form" style="margin-top:10px">' +
+          '<label>Blocked dates (optional)<textarea id="bkBlockedDates" rows="2" placeholder="one per line, e.g. 2027-01-05">' + escapeHtml(((cal.settings && cal.settings.blocked_dates) || []).join('\n')) + '</textarea><span class="muted" style="font-weight:400">One day per line, written as YYYY-MM-DD. Nothing is offered on a blocked day and a booking for it is refused by the server.</span></label>' +
+          '<label>Cancel cutoff (hours before)<input id="bkCancelCut" type="number" min="0" max="8760" placeholder="e.g. 24" value="' + escapeHtml((cal.settings && cal.settings.cutoff && cal.settings.cutoff.cancel_hours) || '') + '"><span class="muted" style="font-weight:400">A customer can cancel from their own link until this many hours before the booking starts. Empty or 0 = any time.</span></label>' +
+          '<label>Reschedule cutoff (hours before)<input id="bkReschedCut" type="number" min="0" max="8760" placeholder="e.g. 24" value="' + escapeHtml((cal.settings && cal.settings.cutoff && cal.settings.cutoff.reschedule_hours) || '') + '"><span class="muted" style="font-weight:400">Same, for moving the booking to another time.</span></label>' +
+          (cal.kind === 'multi_day' ? '<label>How many open days the project lasts<input id="bkProjectDays" type="number" min="1" max="90" value="' + escapeHtml((cal.settings && cal.settings.project && cal.settings.project.days) || 3) + '"><span class="muted" style="font-weight:400">Closed days are skipped — a three-day job starting Friday continues Monday when weekends are closed.</span></label>' : '') +
+          (cal.kind === 'service_call' ? '<label>Skill the crew must have (optional)<input id="bkServiceSkills" type="text" placeholder="e.g. plumbing" value="' + escapeHtml((((cal.settings && cal.settings.service_call && cal.settings.service_call.required_skills) || []).join(', '))) + '"><span class="muted" style="font-weight:400">Comma separated. Tick a crew member\'s own skills on their position (for example plumbing). Empty = any crew.</span></label>' +
+            '<label>Travel time between jobs (minutes)<input id="bkServiceTravel" type="number" min="0" max="240" value="' + escapeHtml((cal.settings && cal.settings.service_call && cal.settings.service_call.travel_min) || 0) + '"><span class="muted" style="font-weight:400">A time is offered only when a crew is free including this much travel; two jobs that clash are refused, naming the job in the way.</span></label>' : '') +
+        '</div>' +
+      '</div>' +
       // CARD 19 — PICKUPS AND DELIVERIES. Turned on here, the public page asks for a pickup ZIP and
       // a drop-off ZIP before a time is taken, and the SERVER refuses one it does not serve
       // (settings.pickup, enforced in booking/service.rs). Off by default, so every other calendar
@@ -1922,6 +1945,152 @@ function bkRulesPanel(cal) {
     '<p id="bkLimSentence" style="font-size:13px;margin:8px 0 0"></p>' +
     '<div id="bkBuyerPreview"></div>' +
     '</div>';
+}
+
+/* CARD 19 — AFTER BOOKING (kanban t_506b5608). Its own settings block: a simple thank-you message,
+ * or a link to the owner's own https page. Only a random booking code goes to that page — never a
+ * name, an email or an amount — and separate pages can be set for booked, declined and hold-expired. */
+function bkAfterBookingPanel(cal) {
+  var ab = (cal.settings && cal.settings.after_booking) || {};
+  var mode = ab.mode || 'message';
+  return '<div class="card" style="margin-bottom:18px" id="bkAfterCard">' +
+    '<h3 style="margin-top:0">After booking</h3>' +
+    '<p class="muted" style="margin-top:-6px">What the visitor sees once the booking is made. If payment is needed, checkout always comes first.</p>' +
+    '<div class="bk-form">' +
+      '<label>After a booking<select id="bkAfterMode">' +
+        [['message', 'Show a thank-you message'], ['redirect', 'Send them to my own page']]
+          .map(function (o) { return '<option value="' + o[0] + '"' + (mode === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') +
+      '</select></label>' +
+      '<label>Thank-you message<textarea id="bkAfterMsg" rows="3">' + escapeHtml(ab.message || '') + '</textarea></label>' +
+      '<label>Page after a booking is confirmed (https://)<input id="bkAfterBooked" type="url" placeholder="https://yoursite.com/thanks" value="' + escapeHtml(ab.booked_url || '') + '"><span class="muted" style="font-weight:400">Only a random booking code is added to the address (?code=). Never a name, email or amount. If your page cannot open, the booking is still saved and the confirmation email still goes out.</span></label>' +
+      '<label>Page when the payment is declined (optional)<input id="bkAfterDeclined" type="url" placeholder="https://yoursite.com/declined" value="' + escapeHtml(ab.declined_url || '') + '"></label>' +
+      '<label>Page when the hold runs out (optional)<input id="bkAfterExpired" type="url" placeholder="https://yoursite.com/expired" value="' + escapeHtml(ab.expired_url || '') + '"></label>' +
+    '</div>' +
+    '<button class="btn btn-primary" onclick="bkSaveAfterBooking()">Save after-booking settings</button>' +
+    '</div>';
+}
+
+async function bkSaveAfterBooking() {
+  var v = function (id) { return (((document.getElementById(id) || {}).value) || '').trim(); };
+  var body = {
+    after_booking: {
+      mode: v('bkAfterMode') || 'message',
+      message: v('bkAfterMsg'),
+      booked_url: v('bkAfterBooked'),
+      declined_url: v('bkAfterDeclined'),
+      expired_url: v('bkAfterExpired')
+    }
+  };
+  try {
+    await bkCall('PATCH', '/calendars/' + BK.current, { settings: body });
+    bkFlash('Saved — the booking page follows this after a booking.');
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* THE WAITING LIST (kanban t_506b5608). When every time is full the booking page offers a waiting
+ * list; a cancellation or an expired hold emails the first waiting person the booking link. */
+function bkWaitingPanel(cal) {
+  return '<div class="card" style="margin-bottom:18px" id="bkWaitingCard">' +
+    '<h3 style="margin-top:0">Waiting list</h3>' +
+    '<p class="muted" style="margin-top:-6px">People who asked to be told when a time opens. When a booking is cancelled or a hold runs out, the first waiting person is emailed the booking link.</p>' +
+    '<div id="bkWaitingBox" class="muted">Loading…</div>' +
+    '<button class="btn btn-secondary btn-sm" style="margin-top:8px" onclick="bkLoadWaiting()">↻ Refresh</button>' +
+    '</div>';
+}
+
+async function bkLoadWaiting() {
+  var box = document.getElementById('bkWaitingBox');
+  if (!box) return;
+  try {
+    var d = await bkCall('GET', '/calendars/' + BK.current + '/waiting-list');
+    var rows = d.entries || [];
+    if (!rows.length) {
+      box.innerHTML = '<p class="muted" style="margin:0">Nobody is waiting right now. When every time is full the booking page offers a waiting list.</p>';
+      return;
+    }
+    box.innerHTML = '<table class="data-table" style="width:100%;font-size:13px"><thead><tr><th>Name</th><th>Email</th><th>Days asked</th><th>Status</th><th></th></tr></thead><tbody>' +
+      rows.map(function (r) {
+        var days = (r.day_from || r.day_to) ? (escapeHtml(r.day_from || '…') + ' → ' + escapeHtml(r.day_to || '…')) : 'any';
+        var badge = r.status === 'waiting' ? 'Waiting' : r.status === 'offered' ? 'Told — link sent' : r.status;
+        return '<tr><td>' + escapeHtml(r.name) + (r.phone ? '<br><span class="muted">' + escapeHtml(r.phone) + '</span>' : '') + '</td>' +
+          '<td>' + escapeHtml(r.email) + '</td><td>' + days + '</td><td>' + escapeHtml(badge) + '</td>' +
+          '<td>' + (r.status === 'waiting' ? '<button class="btn btn-secondary btn-sm" onclick="bkDropWait(\'' + esc(r.id) + '\')">Remove</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  } catch (e) {
+    box.innerHTML = '<p class="muted" style="margin:0">Could not read the waiting list — ' + escapeHtml(e.message) + '</p>';
+  }
+}
+
+async function bkDropWait(id) {
+  try {
+    await bkCall('DELETE', '/waiting-list/' + encodeURIComponent(id));
+    await bkLoadWaiting();
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+/* CREW LINKS (kanban t_506b5608). One private link per crew member or subcontractor: their own
+ * jobs only, no prices and no customer list. A code is texted to their phone on first open; the
+ * link expires and can be turned off at any time. */
+function bkCrewPanel(cal) {
+  var res = (BK.detail && BK.detail.resources) || [];
+  return '<div class="card" style="margin-bottom:18px" id="bkCrewCard">' +
+    '<h3 style="margin-top:0">Crew links</h3>' +
+    '<p class="muted" style="margin-top:-6px">A private link for one crew member or subcontractor: their own jobs only, no prices, no customer list. A code is texted to their phone the first time they open it. Links expire and can be turned off any time.</p>' +
+    '<div class="bk-form">' +
+      '<label>Who it is for<select id="bkCrewRes"><option value="">— choose a position —</option>' +
+        res.map(function (r) { return '<option value="' + esc(r.id) + '">' + escapeHtml(r.name) + '</option>'; }).join('') +
+      '</select></label>' +
+      '<label>Their phone<input id="bkCrewPhone" type="tel" placeholder="+13215550123"></label>' +
+      '<label>Expires in (days)<input id="bkCrewDays" type="number" min="1" max="365" value="14"></label>' +
+    '</div>' +
+    '<button class="btn btn-primary btn-sm" onclick="bkMakeCrewLink()">Make a private link</button>' +
+    '<div id="bkCrewNew" style="margin-top:8px"></div>' +
+    '<div id="bkCrewBox" class="muted" style="margin-top:10px">Loading…</div>' +
+    '</div>';
+}
+
+async function bkMakeCrewLink() {
+  var resource_id = ((document.getElementById('bkCrewRes') || {}).value) || '';
+  var phone = (((document.getElementById('bkCrewPhone') || {}).value) || '').trim();
+  var days = parseInt(((document.getElementById('bkCrewDays') || {}).value) || '14', 10) || 14;
+  if (!resource_id) { bkFlash('Pick the crew member first.', false); return; }
+  if (!phone) { bkFlash('Add the phone the code is texted to.', false); return; }
+  try {
+    var r = await bkCall('POST', '/calendars/' + BK.current + '/crew-links', { resource_id: resource_id, phone: phone, days: days });
+    var out = document.getElementById('bkCrewNew');
+    if (out) out.innerHTML = '<div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px 10px;font-size:12.5px">' +
+      '<strong>Copy this link now — it is shown once.</strong>' +
+      '<div style="word-break:break-all;margin-top:4px"><code>' + escapeHtml(r.url) + '</code></div>' +
+      '<button class="btn btn-secondary btn-sm" style="margin-top:6px" onclick="navigator.clipboard&&navigator.clipboard.writeText(\'' + esc(r.url) + '\')">Copy</button></div>';
+    await bkLoadCrew();
+  } catch (e) { bkFlash(e.message, false); }
+}
+
+async function bkLoadCrew() {
+  var box = document.getElementById('bkCrewBox');
+  if (!box) return;
+  try {
+    var d = await bkCall('GET', '/calendars/' + BK.current + '/crew-links');
+    var rows = d.links || [];
+    if (!rows.length) { box.innerHTML = '<p class="muted" style="margin:0">No crew links yet.</p>'; return; }
+    box.innerHTML = '<table class="data-table" style="width:100%;font-size:13px"><thead><tr><th>Crew</th><th>Phone</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>' +
+      rows.map(function (l) {
+        var state = l.revoked_at ? 'Turned off' : (new Date(l.expires_at) < new Date() ? 'Expired' : (l.verified_at ? 'Verified' : 'Waiting for first code'));
+        return '<tr><td>' + escapeHtml(l.resource_name || 'Crew') + '</td><td>' + escapeHtml(l.phone) + '</td>' +
+          '<td>' + escapeHtml(new Date(l.expires_at).toLocaleDateString()) + '</td><td>' + escapeHtml(state) + '</td>' +
+          '<td>' + (!l.revoked_at ? '<button class="btn btn-secondary btn-sm" onclick="bkRevokeCrew(\'' + esc(l.id) + '\')">Turn off</button>' : '') + '</td></tr>';
+      }).join('') + '</tbody></table>';
+  } catch (e) {
+    box.innerHTML = '<p class="muted" style="margin:0">Could not read the crew links — ' + escapeHtml(e.message) + '</p>';
+  }
+}
+
+async function bkRevokeCrew(id) {
+  try {
+    await bkCall('DELETE', '/crew-links/' + encodeURIComponent(id));
+    await bkLoadCrew();
+    bkFlash('Link turned off — it stops working at once.');
+  } catch (e) { bkFlash(e.message, false); }
 }
 
 /* WHAT THE BUYER SEES, RENDERED HERE (ZaarHub, 2026-11-23). The console used to describe the limits;
@@ -1994,8 +2163,27 @@ async function bkSaveRules() {
   var pickup = { enabled: ((document.getElementById('bkPickupOn') || {}).value || '') === '1', area_zips: pickupZips };
   // CARD 19 — the calendars this one shares time with (ticked boxes above).
   var connected = Array.prototype.slice.call(document.querySelectorAll('.bkConnCal:checked')).map(function (b) { return b.value; });
+  // CARD 19 REMAINDER (kanban t_506b5608) — blocked dates, cutoff and the type-specific numbers.
+  var blocked = (((document.getElementById('bkBlockedDates') || {}).value || '')
+    .split(/[\s,]+/).map(function (d) { return d.trim(); }).filter(Boolean));
+  var hoursOf = function (id) {
+    var v = ((document.getElementById(id) || {}).value || '').trim();
+    var n = parseInt(v, 10);
+    return isNaN(n) || n < 0 ? 0 : n;
+  };
+  var cutoff = { cancel_hours: hoursOf('bkCancelCut'), reschedule_hours: hoursOf('bkReschedCut') };
   try {
-    var payload = { limits: limits, price_display: priceMode, embed_domains: domains, pickup: pickup, connected_calendars: connected };
+    var payload = { limits: limits, price_display: priceMode, embed_domains: domains, pickup: pickup, connected_calendars: connected, blocked_dates: blocked, cutoff: cutoff };
+    if (document.getElementById('bkProjectDays')) {
+      payload.project = { days: num('bkProjectDays') || 1 };
+    }
+    if (document.getElementById('bkServiceSkills') || document.getElementById('bkServiceTravel')) {
+      payload.service_call = {
+        required_skills: (((document.getElementById('bkServiceSkills') || {}).value || '')
+          .split(',').map(function (s) { return s.trim(); }).filter(Boolean)),
+        travel_min: parseInt(((document.getElementById('bkServiceTravel') || {}).value || '0'), 10) || 0
+      };
+    }
     if (adMail !== null) payload.ad_mail = adMail;
     await bkCall('PATCH', '/calendars/' + BK.current, { settings: payload });
     await bkOpenDetail(BK.current, true);

@@ -1003,6 +1003,49 @@ impl CoreSwiftHost for Host {
                     };
                     (None, start, end, price)
                 }
+                crate::booking::models::CalendarKind::ServiceCall => {
+                    // A service call moves like an appointment: same length, the new start; the
+                    // overlap + travel check below runs against the crew's own calendar rules.
+                    let start = new.starts_at.unwrap_or(old_starts);
+                    let len = old_ends - old_starts;
+                    let ends = new.ends_at.unwrap_or(start + len);
+                    let price = if new.price_cents > 0 {
+                        new.price_cents
+                    } else {
+                        old_price
+                    };
+                    (old_slot, start, ends, price)
+                }
+                crate::booking::models::CalendarKind::MultiDay => {
+                    // A project moved to a new start day re-spans its OPEN days (closed days are
+                    // skipped, priced per day).
+                    let start = new.starts_at.unwrap_or(old_starts);
+                    let rules: Vec<crate::booking::models::AvailabilityRule> = sqlx::query_as(
+                        "SELECT weekday, start_time, end_time FROM booking_availability_rules WHERE resource_id = $1",
+                    )
+                    .bind(resource.id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(db_err)?;
+                    let days = crate::booking::service::project_days_of(&cal);
+                    let (s2, e2) = crate::booking::availability::multi_day_span(
+                        &resource,
+                        &rules,
+                        tz,
+                        start.with_timezone(&tz).date_naive(),
+                        days,
+                        366,
+                    )
+                    .unwrap_or((start, old_ends));
+                    let price = if new.price_cents > 0 {
+                        new.price_cents
+                    } else if resource.price_cents > 0 {
+                        resource.price_cents * days
+                    } else {
+                        old_price
+                    };
+                    (old_slot, s2, e2, price)
+                }
                 crate::booking::models::CalendarKind::Inventory => {
                     let sid = match &new.slot_id {
                         Some(s) => {
