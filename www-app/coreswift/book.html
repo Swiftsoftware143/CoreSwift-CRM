@@ -466,7 +466,10 @@
     var f = el('adFrom'); var t = el('adTo');
     AD.from = f ? f.value : isoDay(0);
     AD.to = t ? t.value : isoDay(30);
-    var body = payload({ from: AD.from, to: AD.to });
+    // The add-on's availability takes INSTANTS (RFC3339), and the date inputs are plain days.
+    var fromIso = new Date(AD.from + 'T00:00:00').toISOString();
+    var toIso = new Date(AD.to + 'T23:59:59').toISOString();
+    var body = payload({ from: fromIso, to: toIso });
     fetch('/api/public/calendar-options/booking/' + calKey() + '/availability', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
