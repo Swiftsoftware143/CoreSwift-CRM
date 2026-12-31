@@ -63,6 +63,9 @@ pub async fn dispatch_enabled(db: &PgPool, tenant_id: Uuid) -> bool {
 pub struct DispatchSettings {
     pub enabled: bool,
     pub accept_minutes: i64,
+    /// How far from the job's own coordinates a "started on site" press may come from before it is
+    /// FLAGGED on the board. Miles; the account sets it, the default is a quarter of a mile.
+    pub gps_tolerance_miles: f64,
 }
 
 impl Default for DispatchSettings {
@@ -70,6 +73,7 @@ impl Default for DispatchSettings {
         Self {
             enabled: false,
             accept_minutes: 60,
+            gps_tolerance_miles: 0.2,
         }
     }
 }
@@ -79,6 +83,41 @@ impl Default for DispatchSettings {
 pub const MIN_ACCEPT_MINUTES: i64 = 5;
 /// A day is long enough to be meaningless as an acceptance deadline.
 pub const MAX_ACCEPT_MINUTES: i64 = 1440;
+/// The on-site check's tolerance: nothing below a twentieth of a mile (GPS noise inside a building)
+/// and nothing above five miles (that would call anywhere in town "on site").
+pub const MIN_GPS_TOLERANCE_MILES: f64 = 0.05;
+pub const MAX_GPS_TOLERANCE_MILES: f64 = 5.0;
+
+/// GREAT-CIRCLE DISTANCE IN MILES. The on-site check is judged with this, never with a straight
+/// lat/lng subtraction.
+pub fn miles_between(lat1: f64, lng1: f64, lat2: f64, lng2: f64) -> f64 {
+    const EARTH_MILES: f64 = 3958.7613;
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dp = (lat2 - lat1).to_radians();
+    let dl = (lng2 - lng1).to_radians();
+    let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * EARTH_MILES * a.sqrt().asin()
+}
+
+/// The job's own coordinates, if its location carries them (`location.lat` / `location.lng`).
+pub fn job_coords(location: &Value) -> Option<(f64, f64)> {
+    let lat = location.get("lat").and_then(|v| v.as_f64())?;
+    let lng = location
+        .get("lng")
+        .or_else(|| location.get("lon"))
+        .and_then(|v| v.as_f64())?;
+    Some((lat, lng))
+}
+
+/// The GPS a caller sent, if it is a usable pair.
+pub fn gps_coords(gps: &Value) -> Option<(f64, f64)> {
+    let lat = gps.get("lat").and_then(|v| v.as_f64())?;
+    let lng = gps
+        .get("lng")
+        .or_else(|| gps.get("lon"))
+        .and_then(|v| v.as_f64())?;
+    Some((lat, lng))
+}
 
 pub async fn read_settings(db: &PgPool, tenant_id: Uuid) -> DispatchSettings {
     let raw: Option<Value> = sqlx::query_scalar("SELECT settings FROM tenants WHERE id = $1")
@@ -94,6 +133,9 @@ pub async fn read_settings(db: &PgPool, tenant_id: Uuid) -> DispatchSettings {
         }
         if let Some(m) = d.get("accept_minutes").and_then(|v| v.as_i64()) {
             out.accept_minutes = m.clamp(MIN_ACCEPT_MINUTES, MAX_ACCEPT_MINUTES);
+        }
+        if let Some(g) = d.get("gps_tolerance_miles").and_then(|v| v.as_f64()) {
+            out.gps_tolerance_miles = g.clamp(MIN_GPS_TOLERANCE_MILES, MAX_GPS_TOLERANCE_MILES);
         }
     }
     out
@@ -111,7 +153,8 @@ pub async fn write_settings(
             SET settings = jsonb_set(
                     COALESCE(settings, '{}'::jsonb),
                     '{dispatch}',
-                    jsonb_build_object('enabled', $2::boolean, 'accept_minutes', $3::bigint),
+                    jsonb_build_object('enabled', $2::boolean, 'accept_minutes', $3::bigint,
+                                       'gps_tolerance_miles', $4::double precision),
                     true),
                 updated_at = now()
           WHERE id = $1",
@@ -121,6 +164,10 @@ pub async fn write_settings(
     .bind(
         s.accept_minutes
             .clamp(MIN_ACCEPT_MINUTES, MAX_ACCEPT_MINUTES),
+    )
+    .bind(
+        s.gps_tolerance_miles
+            .clamp(MIN_GPS_TOLERANCE_MILES, MAX_GPS_TOLERANCE_MILES),
     )
     .execute(db)
     .await?;
@@ -158,7 +205,9 @@ pub async fn load_job(
     let row = sqlx::query(
         r#"SELECT id, booking_id, customer, niche, scheduled_at, location, status,
                   subcontractor_id, paid, accept_by, pay_cents, checklist, signoff_deadline,
-                  signoff_at, signoff_rating, signoff_problem, released_by, created_at, updated_at
+                  signoff_at, signoff_rating, signoff_problem, released_by, window_start, window_end,
+                  start_gps_miles::float8 AS start_gps_miles, start_gps_flagged, created_at,
+                  updated_at
              FROM dispatch_jobs
             WHERE id = $1 AND tenant_id = $2"#,
     )
@@ -243,6 +292,21 @@ pub async fn load_job(
     out["signoff_problem"] = json!(row.get::<Option<String>, _>("signoff_problem"));
     out["released_by"] = json!(row.get::<Option<String>, _>("released_by"));
     out["open_checklist_items"] = json!(open_checklist_items(&row.get::<Value, _>("checklist")));
+    // ARRIVAL WINDOW + THE ON-SITE CHECK, VISIBLE: the two hours the customer was promised, the
+    // measured distance of the "started on site" press from the job's own coordinates, and whether
+    // that press was flagged.
+    out["window_start"] =
+        json!(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("window_start"));
+    out["window_end"] = json!(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("window_end"));
+    out["start_gps_miles"] = json!(row.get::<Option<f64>, _>("start_gps_miles"));
+    out["start_gps_flagged"] = json!(row.get::<bool, _>("start_gps_flagged"));
+    // RED ON THE BOARD: 15 minutes past the promised window and still nobody on site.
+    let st = row.get::<String, _>("status");
+    let arrival_overdue = matches!(st.as_str(), "assigned" | "accepted" | "en_route")
+        && row
+            .get::<Option<chrono::DateTime<chrono::Utc>>, _>("window_end")
+            .is_some_and(|t| t + chrono::Duration::minutes(15) < chrono::Utc::now());
+    out["arrival_overdue"] = json!(arrival_overdue);
     out["signoff_token"] = json!(current_signoff_token(db, tenant_id, job_id).await);
 
     if let Some(p) = payout {
@@ -477,6 +541,43 @@ pub async fn reassign_job(
         .await?
         .ok_or_else(|| AppError::NotFound(format!("job {job_id}")))?;
     Ok((job, current, previous))
+}
+
+/// JUDGE A "STARTED ON SITE" PRESS against the job's own coordinates (GATE 2). The start is never
+/// refused — the subcontractor IS on the job — but a press further than the account's own tolerance
+/// FLAGS the job for the owner and keeps the measured distance as the evidence. No coordinates on
+/// either side means no judgement: `(None, false)`.
+pub async fn record_start_gps(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    gps: &Value,
+) -> Result<(Option<f64>, bool), AppError> {
+    let loc: Option<Value> =
+        sqlx::query_scalar("SELECT location FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2")
+            .bind(job_id)
+            .bind(tenant_id)
+            .fetch_optional(db)
+            .await?;
+    let loc = loc.unwrap_or(Value::Null);
+    let (Some((jlat, jlng)), Some((glat, glng))) = (job_coords(&loc), gps_coords(gps)) else {
+        return Ok((None, false));
+    };
+    let miles = miles_between(jlat, jlng, glat, glng);
+    let tolerance = read_settings(db, tenant_id).await.gps_tolerance_miles;
+    let flagged = miles > tolerance;
+    sqlx::query(
+        "UPDATE dispatch_jobs
+            SET start_gps_miles = round($3::numeric, 3), start_gps_flagged = $4, updated_at = now()
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .bind(miles)
+    .bind(flagged)
+    .execute(db)
+    .await?;
+    Ok((Some(miles), flagged))
 }
 
 /// The outbound `job.status_changed` every move emits onto the workspace's own signed webhooks

@@ -72,6 +72,7 @@ function render(res) {
   h += '<div class="card"><div class="status"><span class="dot" style="background:' + dot + '"></span>' + esc(j.acceptance_overdue ? 'Not accepted yet — the deadline has passed' : (LABEL[j.status] || j.status)) + '</div>';
   h += '<div class="row"><span class="k">Pay for this job</span><span class="v pay">' + esc(money(j.pay_cents)) + '</span></div>';
   h += '<div class="row"><span class="k">When</span><span class="v">' + esc(when(j.scheduled_at)) + '</span></div>';
+  if (j.window_start || j.window_end) h += '<div class="row"><span class="k">Arrival window</span><span class="v">' + esc(when(j.window_start)) + ' – ' + esc(when(j.window_end)) + '</span></div>';
   const loc = j.location || {};
   const addr = [loc.street, loc.city, loc.state, loc.zip].filter(Boolean).join(', ');
   if (j.address_visible) {

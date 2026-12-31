@@ -56,6 +56,10 @@ pub struct JobBody {
     pub niche: Option<String>,
     pub scheduled_at: Option<String>,
     pub location: Option<Value>,
+    /// The window the customer was promised ("between 1 and 3"). A job still not on site 15 minutes
+    /// past the end of it is painted red on the owner's board.
+    pub window_start: Option<String>,
+    pub window_end: Option<String>,
 }
 
 pub async fn create_job(
@@ -97,11 +101,27 @@ pub async fn create_job(
         .map(str::trim)
         .unwrap_or_default()
         .to_string();
+    let window_start = match body.window_start.as_deref().map(str::trim) {
+        Some(v) if !v.is_empty() => Some(parse_instant("window_start", v)?),
+        _ => None,
+    };
+    let window_end = match body.window_end.as_deref().map(str::trim) {
+        Some(v) if !v.is_empty() => Some(parse_instant("window_end", v)?),
+        _ => None,
+    };
+    if let (Some(a), Some(b)) = (window_start, window_end) {
+        if b <= a {
+            return Err(AppError::Validation(
+                "window_end must be after window_start.".into(),
+            ));
+        }
+    }
 
     let new_id = Uuid::new_v4();
     let inserted: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO dispatch_jobs (id, tenant_id, booking_id, customer, niche, scheduled_at, location)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "INSERT INTO dispatch_jobs (id, tenant_id, booking_id, customer, niche, scheduled_at, location,
+                                   window_start, window_end)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          ON CONFLICT (tenant_id, booking_id) DO NOTHING
          RETURNING id",
     )
@@ -112,6 +132,8 @@ pub async fn create_job(
     .bind(&niche)
     .bind(scheduled_at)
     .bind(&location)
+    .bind(window_start)
+    .bind(window_end)
     .fetch_optional(&s.db)
     .await?;
 
@@ -358,7 +380,7 @@ pub async fn start_job(
     let tenant = tenant_of(&c)?;
     service::require_enabled(&s.db, tenant).await?;
     let gps = body.and_then(|Json(b)| b.gps).unwrap_or(Value::Null);
-    let (job, from) = service::move_job(
+    let (_moved, from) = service::move_job(
         &s.db,
         tenant,
         id,
@@ -368,8 +390,15 @@ pub async fn start_job(
         json!({ "gps": gps }),
     )
     .await?;
+    // GATE 2: the on-site check, measured against the job's own coordinates.
+    let (miles, flagged) = service::record_start_gps(&s.db, tenant, id, &gps).await?;
+    let job = service::load_job(&s.db, tenant, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("job {id}")))?;
     service::emit_status_changed(&s.db, tenant, &job, &from, "in_progress").await;
-    Ok(Json(json!({ "job": job })))
+    Ok(Json(
+        json!({ "job": job, "start_gps_miles": miles, "start_gps_flagged": flagged }),
+    ))
 }
 
 /// `POST /api/v1/jobs/:id/proof` — the photos and the GPS of the work. Accepted while the job is
@@ -654,6 +683,8 @@ pub async fn get_settings(
 pub struct SettingsBody {
     pub enabled: Option<bool>,
     pub accept_minutes: Option<i64>,
+    /// How far from the job's coordinates "started on site" may come from before it is flagged.
+    pub gps_tolerance_miles: Option<f64>,
 }
 
 pub async fn put_settings(
@@ -675,6 +706,16 @@ pub async fn put_settings(
             )));
         }
         next.accept_minutes = m;
+    }
+    if let Some(g) = body.gps_tolerance_miles {
+        if !(service::MIN_GPS_TOLERANCE_MILES..=service::MAX_GPS_TOLERANCE_MILES).contains(&g) {
+            return Err(AppError::Validation(format!(
+                "gps_tolerance_miles must be between {} and {}.",
+                service::MIN_GPS_TOLERANCE_MILES,
+                service::MAX_GPS_TOLERANCE_MILES
+            )));
+        }
+        next.gps_tolerance_miles = g;
     }
     service::write_settings(&s.db, tenant, &next).await?;
     Ok(Json(json!({ "settings": next })))
@@ -962,7 +1003,7 @@ pub async fn portal_start(
     body: Option<Json<StartBody>>,
 ) -> ApiResult<Json<Value>> {
     let gps = body.and_then(|Json(b)| b.gps).unwrap_or(Value::Null);
-    let job = portal_move(
+    portal_move(
         &s,
         &headers,
         "start",
@@ -970,7 +1011,18 @@ pub async fn portal_start(
         json!({ "via": "portal", "gps": gps }),
     )
     .await?;
-    Ok(Json(json!({ "job": job })))
+    // GATE 2 from the subcontractor's own phone: measured, flagged, and never blocked.
+    let (link, _) = portal_context(&s, &headers).await?;
+    let (miles, flagged) =
+        service::record_start_gps(&s.db, link.tenant_id, link.job_id, &gps).await?;
+    let job = service::load_job(&s.db, link.tenant_id, link.job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    Ok(Json(json!({
+        "job": portal_view(&job, true),
+        "start_gps_miles": miles,
+        "start_gps_flagged": flagged,
+    })))
 }
 
 /// `POST /api/public/dispatch/portal/proof` — the photos of the work.

@@ -40,6 +40,9 @@ function diWhen(iso) {
 }
 
 function diColour(job) {
+  if (job.arrival_overdue) {
+    return '<span style="display:inline-flex;align-items:center;gap:6px" data-ops="dispatch-status" data-status="arrival-overdue"><span style="width:10px;height:10px;border-radius:50%;background:#ef4444"></span>Alert — nobody on site 15 minutes past the promised window</span>';
+  }
   if (job.acceptance_overdue) {
     const red = DI_COLOURS.cancelled;
     return '<span style="display:inline-flex;align-items:center;gap:6px" data-ops="dispatch-status" data-status="overdue"><span style="width:10px;height:10px;border-radius:50%;background:' + red.dot + '"></span>Alert — not accepted by the deadline</span>';
@@ -107,6 +110,8 @@ function dispatchRender() {
       '<label style="font-size:12px;color:var(--text-secondary)">Minutes a subcontractor has to accept<br>' +
         '<input id="diAcceptMinutes" data-ops="dispatch-accept-minutes" type="number" min="5" max="1440" value="' + escapeHtmlAttr(String(st.accept_minutes || 60)) + '" style="width:110px"></label>' +
       '<button class="btn ' + (st.enabled ? 'btn-secondary' : 'btn-primary') + ' btn-sm" data-ops="dispatch-toggle" onclick="diToggle(' + (st.enabled ? 'false' : 'true') + ')">' + (st.enabled ? 'Switch dispatch off' : 'Switch dispatch on') + '</button>' +
+      '<label style="font-size:12px;color:var(--text-secondary)">Miles from the job a start may be before it is flagged<br>' +
+        '<input id="diGpsTol" data-ops="dispatch-gps-tolerance" type="number" step="0.05" min="0.05" max="5" value="' + escapeHtmlAttr(String(st.gps_tolerance_miles != null ? st.gps_tolerance_miles : 0.2)) + '" style="width:110px"></label>' +
       '<button class="btn btn-secondary btn-sm" data-ops="dispatch-save-minutes" onclick="diSaveMinutes()">Save the deadline</button>' +
     '</div>' +
     '<p style="margin:10px 0 0;font-size:13px;color:var(--text-secondary)">' +
@@ -201,6 +206,8 @@ function diJobRow(j) {
           (j.subcontractor_id ? ' · ' + escapeHtml(diSubName(j.subcontractor_id)) : '') +
           ' · ' + photoCount + ' photo' + (photoCount === 1 ? '' : 's') +
           (j.accept_by ? ' · accept by ' + escapeHtml(diWhen(j.accept_by)) : '') +
+          ((j.window_start || j.window_end) ? ' · window ' + escapeHtml(diWhen(j.window_start)) + '–' + escapeHtml(diWhen(j.window_end)) : '') +
+          (j.start_gps_flagged ? ' · <b style="color:#ef4444">started ' + escapeHtml(String(j.start_gps_miles)) + ' mi away</b>' : (j.start_gps_miles != null ? ' · started ' + escapeHtml(String(j.start_gps_miles)) + ' mi away' : '')) +
           (j.payout ? ' · payout ' + escapeHtml(j.payout.status) + ' (' + escapeHtml(String((j.payout.amount_cents || 0) / 100)) + ')' : '') +
           ((j.checklist || []).length ? ' · checklist ' + (j.checklist.length - (j.open_checklist_items || 0)) + '/' + j.checklist.length : '') +
           (j.signoff_at ? (' · customer ' + (j.signoff_problem ? 'REPORTED A PROBLEM' : 'signed off') + (j.signoff_rating ? ' ' + j.signoff_rating + '/5' : '')) : '') +
@@ -225,10 +232,11 @@ async function diToggle(on) {
 
 async function diSaveMinutes() {
   const v = parseInt((document.getElementById('diAcceptMinutes') || {}).value || '60', 10);
+  const g = parseFloat((document.getElementById('diGpsTol') || {}).value || '0.2');
   try {
-    const res = await API.put('/dispatch/settings', { accept_minutes: v });
+    const res = await API.put('/dispatch/settings', { accept_minutes: v, gps_tolerance_miles: g });
     DI_SETTINGS = res.settings || {};
-    DI_MSG = 'A subcontractor now has ' + (res.settings || {}).accept_minutes + ' minutes to accept a job.';
+    DI_MSG = 'Saved: ' + (res.settings || {}).accept_minutes + ' minutes to accept, and a start more than ' + (res.settings || {}).gps_tolerance_miles + ' miles away is flagged.';
     await dispatchLoad();
   } catch (e) { DI_MSG = e.message || 'That deadline was not accepted'; dispatchRender(); }
 }
