@@ -49,6 +49,12 @@ async fn execute_action_inner(
         "send_sms" => {
             exec_send_sms(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
         }
+        // kanban t_1064fdee (Card 19): send the booking link for the calendar the rule names, by ID.
+        // The calendar is read at SEND time, so a renamed calendar keeps working and a switched-off
+        // or deleted one PARKS the automation with a reason instead of mailing a dead link.
+        "SendCalendarLink" | "send_calendar_link" => {
+            exec_send_calendar_link(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
+        }
         "scoring.update" => exec_scoring_update(db, rule, tenant_id, entity_id).await,
         // 1. LINK-TAGGING ENGINE (kanban t_30de16b1): a rule can enter or stop ANOTHER automation
         // for the same contact. The re-entry ledger in engine::start_automation prevents a
@@ -66,6 +72,35 @@ async fn execute_action_inner(
             exec_create_task(db, rule, tenant_id, entity_type, entity_id).await
         }
         _ => Ok(()),
+    }
+}
+
+/// Action `SendCalendarLink` (kanban t_1064fdee, Card 19): the calendar is required; the message
+/// goes out on the channel the rule chose (email unless `action_config.channel = "sms"`).
+async fn exec_send_calendar_link(
+    db: &PgPool,
+    rule: &AutomationRule,
+    tenant_id: Uuid,
+    entity_type: &str,
+    entity_id: Uuid,
+    cap_reserved: bool,
+) -> Result<(), AppError> {
+    if super::calendar_link::named_calendar(rule).is_none() {
+        return Err(AppError::Validation(
+            "This automation sends a booking link but names no calendar. Pick one in the calendar \
+             list."
+                .into(),
+        ));
+    }
+    let channel = rule
+        .action_config
+        .get("channel")
+        .and_then(|v| v.as_str())
+        .unwrap_or("email");
+    if channel == "sms" {
+        exec_send_sms(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
+    } else {
+        exec_send_email(db, rule, tenant_id, entity_type, entity_id, cap_reserved).await
     }
 }
 
@@ -669,7 +704,43 @@ async fn exec_send_email(
         &serde_json::Value::Object(referral_extra),
     )
     .await;
-    let token_value = token_vars.to_value();
+    let mut token_value = token_vars.to_value();
+    // THE CALENDAR THIS MESSAGE LINKS TO (kanban t_1064fdee, Card 19): the rule saves the calendar
+    // ID; the address is resolved NOW, so a renamed calendar or a new address still sends right. A
+    // calendar that is off or gone PARKS the rule and NOTHING is sent — never a dead link.
+    if let Some(cid) = super::calendar_link::named_calendar(rule) {
+        match super::calendar_link::resolve(db, tenant_id, cid).await? {
+            super::calendar_link::CalendarState::Usable(cal) => {
+                super::calendar_link::apply_tokens(&mut token_value, &cal);
+            }
+            super::calendar_link::CalendarState::Off(cal) => {
+                super::calendar_link::park_rule(
+                    db,
+                    rule,
+                    tenant_id,
+                    &format!(
+                        "The calendar \"{}\" this automation links to is switched off, so nothing \
+                         was sent. Turn the calendar back on, or pick another calendar on this \
+                         automation.",
+                        cal.name
+                    ),
+                )
+                .await;
+                return Ok(());
+            }
+            super::calendar_link::CalendarState::Gone => {
+                super::calendar_link::park_rule(
+                    db,
+                    rule,
+                    tenant_id,
+                    "The calendar this automation links to was deleted, so nothing was sent. Pick \
+                     another calendar on this automation.",
+                )
+                .await;
+                return Ok(());
+            }
+        }
+    }
     let (subject, _) = crate::merge_tokens::render(&subject_legacy, &token_value);
     let (body_text, _) = crate::merge_tokens::render(&body_legacy, &token_value);
 
@@ -992,7 +1063,40 @@ async fn exec_send_sms(
         &serde_json::Value::Object(referral_extra),
     )
     .await;
-    let token_value = token_vars.to_value();
+    let mut token_value = token_vars.to_value();
+    // The calendar link in a text (kanban t_1064fdee): the same calendar ID, resolved at send time.
+    // A parked rule (calendar off or gone) sends nothing.
+    if let Some(cid) = super::calendar_link::named_calendar(rule) {
+        match super::calendar_link::resolve(db, tenant_id, cid).await? {
+            super::calendar_link::CalendarState::Usable(cal) => {
+                super::calendar_link::apply_tokens(&mut token_value, &cal);
+            }
+            super::calendar_link::CalendarState::Off(cal) => {
+                super::calendar_link::park_rule(
+                    db,
+                    rule,
+                    tenant_id,
+                    &format!(
+                        "The calendar \"{}\" this automation links to is switched off, so nothing \
+                         was sent.",
+                        cal.name
+                    ),
+                )
+                .await;
+                return Ok(());
+            }
+            super::calendar_link::CalendarState::Gone => {
+                super::calendar_link::park_rule(
+                    db,
+                    rule,
+                    tenant_id,
+                    "The calendar this automation links to was deleted, so nothing was sent.",
+                )
+                .await;
+                return Ok(());
+            }
+        }
+    }
     let (mut body_text, _) = crate::merge_tokens::render(
         &crate::email::render_template(&raw_body, &vars),
         &token_value,

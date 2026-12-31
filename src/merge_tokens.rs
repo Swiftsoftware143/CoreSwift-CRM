@@ -206,6 +206,22 @@ pub const CATALOG: &[TokenDef] = &[
         fallback: "",
         example: "https://cal.com/example",
     },
+    // The calendar a message links to (kanban t_1064fdee, Card 19). Filled at send time from the
+    // calendar ID an automation names, so renaming the calendar keeps the link right.
+    TokenDef {
+        token: "calendar.name",
+        label: "Calendar name (the one this message links to)",
+        group: "Booking calendar",
+        fallback: "",
+        example: "Discovery call",
+    },
+    TokenDef {
+        token: "calendar.link",
+        label: "Calendar booking link",
+        group: "Booking calendar",
+        fallback: "",
+        example: "https://booking.coreswiftcrm.com/book/discovery-call",
+    },
     TokenDef {
         token: "business.review_link",
         label: "Review link",

@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod calendar_link;
 pub mod defaults;
 pub mod engine;
 pub mod handlers;
@@ -13,6 +14,12 @@ use axum::{middleware, Router};
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
+        // The calendar dropdown (kanban t_1064fdee, Card 19): this account's own calendars by name,
+        // so every automation message step saves the calendar ID and never its web address.
+        .route(
+            "/calendar-options",
+            axum::routing::get(handlers::calendar_options),
+        )
         .route("/rules", axum::routing::get(handlers::list_rules))
         .route("/rules", axum::routing::post(handlers::create_rule))
         .route("/rules/:id", axum::routing::get(handlers::get_rule))

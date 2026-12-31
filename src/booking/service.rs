@@ -2551,7 +2551,14 @@ pub async fn confirm_order(
         .fetch_one(pool)
         .await
         {
-            crate::automation::stop_rules::on_booking(pool, order.tenant_id, cid, starts).await;
+            crate::automation::stop_rules::on_booking(
+                pool,
+                order.tenant_id,
+                cid,
+                starts,
+                Some(order.calendar_id),
+            )
+            .await;
         }
     }
     // A CONFIRMED BOOKING BY A REFERRED PERSON IS THE "they booked" QUALIFIER (kanban t_7b2f3629):
@@ -2630,6 +2637,16 @@ pub async fn cancel_order(
     // CANCELLED (kanban t_1f2acf89): the appointment's reminders go with it.
     if let Some(cid) = order.contact_id {
         crate::automation::stop_rules::on_booking_cancelled(pool, order.tenant_id, cid).await;
+        // kanban t_1064fdee: "starts when a booking is cancelled" — for the calendar named, if any.
+        crate::automation::stop_rules::on_booking_event(
+            pool,
+            order.tenant_id,
+            cid,
+            order.calendar_id,
+            "BookingCanceled",
+            &format!("booking-cancelled:{}", order.id),
+        )
+        .await;
     }
     // A cancelled booking's event leaves the connected calendar with it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
@@ -2869,6 +2886,16 @@ pub async fn manage_reschedule(
     // created for the new time.
     if let Some(cid) = order.contact_id {
         crate::automation::stop_rules::on_reschedule(pool, order.tenant_id, cid, new_start).await;
+        // kanban t_1064fdee: "starts when a booking is rescheduled".
+        crate::automation::stop_rules::on_booking_event(
+            pool,
+            order.tenant_id,
+            cid,
+            order.calendar_id,
+            "BookingRescheduled",
+            &format!("booking-rescheduled:{}", order.id),
+        )
+        .await;
     }
     // A reschedule MOVES the mirrored event instead of writing a second one: the bookings row keeps
     // its external event id, and `push` sees the new start/end and PATCHes it.

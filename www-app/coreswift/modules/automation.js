@@ -35,6 +35,13 @@ const RULE_TRIGGERS = [
   ['PurchaseMade', 'Purchase made'],
   // kanban t_7b2f3629: the "Mark job done" button on a deal or a booking starts it.
   ['JobDone', 'Job marked done'],
+  // kanban t_1064fdee (Card 19): the booking calendar's own events. Each can be limited to ONE
+  // calendar with the "Only this calendar" list beside it.
+  ['AppointmentBooked', 'Appointment booked'],
+  ['BookingRescheduled', 'Appointment rescheduled'],
+  ['BookingCanceled', 'Appointment cancelled'],
+  ['BookingNoShow', 'Appointment missed (no-show)'],
+  ['BookingCompleted', 'Appointment completed'],
   // kanban t_6adfc57b (Card 4 QUOTES): quote triggers — sent, viewed, accepted, declined,
   // expired, and "not accepted after the chosen number of days".
   ['QuoteSent', 'Quote sent'],
@@ -74,9 +81,11 @@ const RULE_ACTIONS = [
   ['CreateTask', 'Create a task for a person'],
   // kanban t_30de16b1: enter or stop another automation for the same contact (entered once).
   ['StartAutomation', 'Start another automation'],
-  ['StopAutomation', 'Stop an automation']
+  ['StopAutomation', 'Stop an automation'],
+  // kanban t_1064fdee (Card 19): send a booking link for the calendar picked by NAME below.
+  ['SendCalendarLink', 'Send a booking link']
 ];
-let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [], links: [], rules: [] };
+let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [], links: [], rules: [], calendars: [] };
 
 function rulePickerOpts(kind, selected) {
   const rows = RULE_PICKERS[kind] || [];
@@ -87,15 +96,18 @@ function rulePickerOpts(kind, selected) {
 async function loadRulePickers(force) {
   if (RULE_PICKERS.loaded && !force) return RULE_PICKERS;
   const grab = async (path, key) => { try { return famList(await API.get(path), key); } catch (e) { return []; } };
-  const [tags, lists, templates, signatures, links, rules] = await Promise.all([
+  const [tags, lists, templates, signatures, links, rules, calendars] = await Promise.all([
     grab('/tags', 'tags'), grab('/lists', 'lists'), grab('/comms/templates', 'templates'),
     // The signature LIBRARY (kanban t_f88afff0): each automation may carry its own signature, so it
     // is picked here and stored on the rule's action_config.
     grab('/signatures', 'signatures'),
     // Link-clicked trigger + start/stop automation targets (kanban t_30de16b1).
-    grab('/tracked-links', 'links'), grab('/automation/rules', 'rules')
+    grab('/tracked-links', 'links'), grab('/automation/rules', 'rules'),
+    // THE CALENDAR DROPDOWN (kanban t_1064fdee): this account's own calendars by NAME, active
+    // first. A calendar created a second ago is in it — nothing else to set up.
+    grab('/automation/calendar-options', 'calendars')
   ]);
-  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], links: links || [], rules: rules || [], loaded: true };
+  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], links: links || [], rules: rules || [], calendars: calendars || [], loaded: true };
   return RULE_PICKERS;
 }
 
@@ -119,6 +131,11 @@ function ruleConfigChanged() {
   show('ruleCfgWebhook', a === 'Webhook');
   show('ruleCfgLink', t === 'LinkClicked');
   show('ruleCfgAutomation', a === 'StartAutomation' || a === 'StopAutomation');
+  // kanban t_1064fdee: the booking calendar's own triggers and the Send-a-booking-link action.
+  show('ruleCfgCalendarTrigger', ['AppointmentBooked', 'BookingRescheduled', 'BookingCanceled', 'BookingNoShow', 'BookingCompleted'].indexOf(t) >= 0);
+  show('ruleCfgCalendarAction', a === 'SendCalendarLink');
+  show('ruleCfgTemplate', a === 'send_email' || a === 'send_sms' || a === 'SendCalendarLink');
+  show('ruleCfgSignature', a === 'send_email' || a === 'SendCalendarLink');
   const tpl = document.getElementById('ruleTplSubject');
   if (tpl) {
     const sel = document.getElementById('ruleTemplate');
@@ -193,6 +210,11 @@ function showAddRuleModal(){
     '<div class="form-group" id="ruleCfgLink" style="display:none"><label>Which link</label>' +
       '<select id="ruleLinkId"><option value="">Any tracked link</option></select>' +
       '<small style="color:var(--text-secondary)">Any = fires on every real click; pick one link to be specific. Bot and scanner clicks never fire it.</small></div>' +
+    // kanban t_1064fdee (Card 19): the booking calendar triggers, limited to one calendar if chosen.
+    '<div class="form-group" id="ruleCfgCalendarTrigger" style="display:none"><label>Only this calendar</label>' +
+      '<select id="ruleTriggerCalendar"><option value="">Any calendar</option>' +
+        (RULE_PICKERS.calendars || []).map(function (c) { return '<option value="' + escapeHtmlAttr(c.id) + '">' + escapeHtml(c.name) + (c.is_active ? '' : ' (switched off)') + '</option>'; }).join('') +
+      '</select><small style="color:var(--text-secondary)">Any calendar = every booking calendar on this account. Pick one to fire only on that calendar.</small></div>' +
     '<div class="form-group"><label>Then</label><select id="newRuleAction" onchange="ruleConfigChanged()">' +
       RULE_ACTIONS.map(a => '<option value="' + a[0] + '">' + a[1] + '</option>').join('') +
     '</select></div>' +
@@ -214,6 +236,16 @@ function showAddRuleModal(){
     '<div class="form-group" id="ruleCfgWebhook" style="display:none"><label>Webhook URL</label>' +
       '<input type="text" id="ruleWebhookUrl" placeholder="https://..."></div>' +
     // kanban t_30de16b1: Start/Stop another automation for this contact.
+    // kanban t_1064fdee (Card 19): the Send-a-booking-link action. Pick the calendar BY NAME; the
+    // rule saves its ID, so renaming the calendar keeps the link right and switching it off parks
+    // the automation instead of mailing a dead link.
+    '<div class="form-group" id="ruleCfgCalendarAction" style="display:none"><label>Which calendar</label>' +
+      '<select id="ruleCalendarId"><option value="">Choose a calendar…</option>' +
+        (RULE_PICKERS.calendars || []).map(function (c) { return '<option value="' + escapeHtmlAttr(c.id) + '">' + escapeHtml(c.name) + (c.is_active ? '' : ' (switched off)') + '</option>'; }).join('') +
+      '</select>' +
+      '<label style="margin-top:8px">Send as</label>' +
+      '<select id="ruleCalendarChannel"><option value="email">Email</option><option value="sms">Text message</option></select>' +
+      '<small style="color:var(--text-secondary)">The message links to this calendar&#39;s booking page. Renaming the calendar keeps the link right; switching the calendar off pauses this automation and sends nothing.</small></div>' +
     '<div class="form-group" id="ruleCfgAutomation" style="display:none"><label>Automation to start / stop</label>' +
       '<select id="ruleAutomationId">' + rulePickerOpts('rules') + '</select>' +
       '<small style="color:var(--text-secondary)">An automation is entered once per contact unless its own rule allows re-entry. Stopping cancels its waiting steps.</small></div>' +
@@ -257,9 +289,18 @@ function showAddRuleModal(){
     if (linkSel) linkSel.innerHTML = '<option value="">Any tracked link</option>' + rulePickerOpts('links');
     const autoSel = document.getElementById('ruleAutomationId');
     if (autoSel) autoSel.innerHTML = rulePickerOpts('rules');
+    // The calendar dropdowns, filled from the same list (kanban t_1064fdee).
+    const calOpts = (RULE_PICKERS.calendars || []).map(function (c) { return '<option value="' + escapeHtmlAttr(c.id) + '">' + escapeHtml(c.name) + (c.is_active ? '' : ' (switched off)') + '</option>'; }).join('');
+    const calActSel = document.getElementById('ruleCalendarId');
+    if (calActSel) calActSel.innerHTML = '<option value="">Choose a calendar…</option>' + calOpts;
+    const calTrigSel = document.getElementById('ruleTriggerCalendar');
+    if (calTrigSel) calTrigSel.innerHTML = '<option value="">Any calendar</option>' + calOpts;
     if (preset && preset.trigger_type) {
       const trigSel = document.getElementById('newRuleTrigger');
       if (trigSel) trigSel.value = preset.trigger_type;
+      if (preset.trigger_config && preset.trigger_config.calendar_id && calTrigSel) calTrigSel.value = String(preset.trigger_config.calendar_id);
+      if (preset.action_type) { const asel = document.getElementById('newRuleAction'); if (asel) asel.value = preset.action_type; }
+      if (preset.calendar_id && calActSel) calActSel.value = String(preset.calendar_id);
       ruleConfigChanged();
       const tagId = preset.trigger_config && preset.trigger_config.tag_id;
       if (tagId) {
@@ -321,6 +362,10 @@ async function createAutomationRule(saveAsDraft){
     const lid = ((document.getElementById('ruleLinkId')||{}).value||'').trim();
     if (lid) trigger_config.link_id = lid;
   }
+  if (['AppointmentBooked', 'BookingRescheduled', 'BookingCanceled', 'BookingNoShow', 'BookingCompleted'].indexOf(trigger_type) >= 0) {
+    const tcid = ((document.getElementById('ruleTriggerCalendar')||{}).value||'').trim();
+    if (tcid) trigger_config.calendar_id = tcid;
+  }
 
   const dval = parseInt(((document.getElementById('ruleDelayValue')||{}).value||'0'), 10) || 0;
   const dunit = ((document.getElementById('ruleDelayUnit')||{}).value||'minutes');
@@ -365,6 +410,15 @@ async function createAutomationRule(saveAsDraft){
     action_config.priority = (document.getElementById('ruleTaskPriority')||{}).value || 'normal';
     const assignee = ((document.getElementById('ruleTaskAssignee')||{}).value||'').trim();
     if (assignee) action_config.assignee_id = assignee;
+  } else if (action_type === 'SendCalendarLink') {
+    const calId = ((document.getElementById('ruleCalendarId')||{}).value||'').trim();
+    if (!calId) { toast('Pick the calendar this automation sends a link to','error'); return; }
+    action_config.calendar_id = calId;
+    action_config.channel = ((document.getElementById('ruleCalendarChannel')||{}).value||'email');
+    const tplC = ((document.getElementById('ruleTemplate')||{}).value||'').trim();
+    if (tplC) action_config.template_id = tplC;
+    const sigC = ((document.getElementById('ruleSignature')||{}).value||'').trim();
+    if (sigC && action_config.channel === 'email') action_config.signature_id = sigC;
   } else if (action_type === 'StartAutomation' || action_type === 'StopAutomation') {
     const rid = ((document.getElementById('ruleAutomationId')||{}).value||'').trim();
     if (!rid) { toast('Pick the automation to ' + (action_type === 'StartAutomation' ? 'start' : 'stop'),'error'); return; }
@@ -505,6 +559,12 @@ async function loadRulesTab(){
       const ac = r.action_config || {};
       if (ac.template_id) bits.push('template: ' + ruleNameOf('templates', ac.template_id));
       if (ac.signature_id) bits.push('signature: ' + ruleNameOf('signatures', ac.signature_id));
+      // kanban t_1064fdee (Card 19): the calendar this rule listens to and the one it links to,
+      // by NAME — the ID is what is stored.
+      const calName = id => { const c = (RULE_PICKERS.calendars || []).find(x => x.id === id); return c ? (c.name + (c.is_active ? '' : ' (switched off)')) : 'this calendar'; };
+      if (tc.calendar_id) bits.push('calendar: ' + calName(tc.calendar_id));
+      if (ac.calendar_id) bits.push('sends the link for: ' + calName(ac.calendar_id));
+      if (r.paused_reason) bits.push('PAUSED \u2014 ' + r.paused_reason);
       // MESSAGE CAP PRIORITY (kanban t_3381e438): High / Normal / Low, editable on the row.
       const prio = ['high', 'normal', 'low'].includes(r.priority) ? r.priority : 'normal';
       const prioSel = '<select title="Priority when the message cap holds several messages for one person" onchange="setRulePriority(\'' + escapeHtmlAttr(r.id) + '\', this.value)" style="width:auto;padding:2px 6px;font-size:12px">' +

@@ -1055,6 +1055,9 @@ function bkDetailPanel() {
     + '</div></div>';
   html += bkThemePanel(cal);
   html += bkRulesPanel(cal);
+  // kanban t_1064fdee (Card 19): the calendar in the automation dropdown, right beside its rules.
+  html += bkAutomationPanel(cal);
+  setTimeout(function () { bkLoadAuto(cal.id); }, 0);
   html += bkRedirectPanel();
   html += bkPayPanel(cal);
   setTimeout(bkLoadPayWire, 0);
@@ -1078,6 +1081,58 @@ function bkDetailPanel() {
   return html;
 }
 
+
+// THE CALENDAR IN THE AUTOMATION DROPDOWN (kanban t_1064fdee, Card 19).
+//
+// Automations pick a calendar BY NAME from the account's own list and save its ID — a calendar
+// created here is in the dropdown at once, with nothing else to set up. These buttons open the
+// automation builder already set to this calendar.
+function bkAutomationPanel(cal) {
+  const btn = (trigger, label) => '<button class="btn btn-secondary btn-sm" onclick="bkAutoNew(\'' + cal.id + '\',\'' + trigger + '\')">' + label + '</button>';
+  return '<div class="card" style="margin-top:10px"><div class="card-body">' +
+    '<h3 style="margin-top:0">Use it in automations</h3>' +
+    '<p class="muted" style="margin:2px 0 8px;font-size:12px">The automation builder lists this calendar by name and saves the calendar itself, never its web address — so renaming it keeps every link right, and switching it off pauses those automations instead of sending a dead link.</p>' +
+    '<div id="bkAutoList" class="muted" style="font-size:12px">Loading…</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
+      btn('AppointmentBooked', 'Send this calendar&#39;s link when someone books') +
+      btn('BookingRescheduled', 'When a booking is rescheduled') +
+      btn('BookingCanceled', 'When a booking is cancelled') +
+      btn('BookingNoShow', 'When someone misses their time') +
+      btn('BookingCompleted', 'When the appointment is done') +
+    '</div>' +
+  '</div></div>';
+}
+
+function bkAutoNew(calendarId, trigger) {
+  if (typeof openNewRuleWithPreset !== 'function') {
+    toast('Open the Automations screen to add one', 'info');
+    return;
+  }
+  openNewRuleWithPreset({ trigger_type: trigger, trigger_config: { calendar_id: calendarId }, action_type: 'SendCalendarLink', calendar_id: calendarId });
+}
+
+async function bkLoadAuto(calId) {
+  const el = document.getElementById('bkAutoList');
+  if (!el) return;
+  try {
+    const res = await API.get('/automation/rules');
+    const rules = (res && res.rules) || [];
+    const mine = rules.filter(function (r) {
+      const tc = r.trigger_config || {}, ac = r.action_config || {};
+      return tc.calendar_id === calId || ac.calendar_id === calId;
+    });
+    if (!mine.length) {
+      el.innerHTML = 'No automation uses this calendar yet.';
+      return;
+    }
+    el.innerHTML = mine.map(function (r) {
+      const paused = r.paused_reason ? ' <span style="color:var(--error)">paused — ' + escapeHtml(r.paused_reason) + '</span>' : '';
+      return '<div>' + escapeHtml(r.name || '') + ' · ' + (r.is_active === false ? 'draft' : 'active') + paused + '</div>';
+    }).join('');
+  } catch (e) {
+    el.innerHTML = 'Could not read the automations just now.';
+  }
+}
 
 function bkFullLink(slug) {
   // The booking subdomain on the account's OWN main domain (e.g.

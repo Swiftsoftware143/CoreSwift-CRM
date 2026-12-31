@@ -1277,6 +1277,35 @@ pub async fn mark_attendance(
         });
     }
 
+    // kanban t_1064fdee (Card 19): the booking calendar's own triggers — "missed" and "completed".
+    // Read back who booked it and on which calendar, then fire once for that contact.
+    if let Ok((contact_id, calendar_id)) = sqlx::query_as::<_, (Option<Uuid>, Uuid)>(
+        "SELECT contact_id, calendar_id FROM booking_orders WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t.0)
+    .fetch_one(&pool)
+    .await
+    {
+        if let Some(cid) = contact_id {
+            let trigger = if value == "no_show" {
+                "BookingNoShow"
+            } else {
+                "BookingCompleted"
+            };
+            let evidence = format!("attendance:{}:{}", value, id);
+            crate::automation::stop_rules::on_booking_event(
+                &pool,
+                t.0,
+                cid,
+                calendar_id,
+                trigger,
+                &evidence,
+            )
+            .await;
+        }
+    }
+
     Ok(Json(json!({ "attendance": value, "bookings": updated })))
 }
 

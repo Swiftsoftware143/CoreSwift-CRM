@@ -17,7 +17,7 @@ macro_rules! rule_columns {
          action_type, action_config, COALESCE(is_active, true) AS is_active, \
          automation_type, automation_group, COALESCE(counts_toward_cap, true) AS counts_toward_cap, \
          sending_hours, preset_snapshot, stop_rules, COALESCE(priority, 'normal') AS priority, \
-         created_at, updated_at"
+         paused_reason, created_at, updated_at"
     };
 }
 pub(crate) use rule_columns;
@@ -43,6 +43,8 @@ pub struct AutomationRule {
     pub stop_rules: Option<serde_json::Value>,
     /// High, Normal or Low (kanban t_3381e438) — the order waiting messages leave the cap in.
     pub priority: String,
+    /// Set when the rule was PARKED by the engine (kanban t_1064fdee): why it stopped, in words.
+    pub paused_reason: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
