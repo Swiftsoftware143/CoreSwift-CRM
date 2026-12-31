@@ -788,17 +788,56 @@ pub async fn external_list_contacts(
     let (tenant_id, _) = resolve_key(&s, &headers).await?;
     let (limit, offset) = page_window(&q);
 
+    // SEARCH (David 2026-12-31): a sibling app asks "is this person already here?" before it writes
+    // a contact — Swift Agent Hub's CRM sync searches by email, then by phone. Before this, the
+    // key-facing contact list could only be paged through, so a hub had to read the whole workspace
+    // or guess. `search` (also accepted as `q`) matches an email, a name, or a phone — the phone
+    // compared on its LAST 10 DIGITS, exactly like the call-screening lookup — and `email` / `phone`
+    // are exact-field filters for a caller that already knows which it has. Empty = no filter, so
+    // every existing caller behaves identically.
+    let search = q
+        .get("search")
+        .or_else(|| q.get("q"))
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default();
+    let exact_email = q
+        .get("email")
+        .map(|v| v.trim().to_lowercase())
+        .unwrap_or_default();
+    let exact_phone: String = q
+        .get("phone")
+        .map(|v| v.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
+        .map(|d| {
+            if d.len() >= 10 {
+                d[d.len() - 10..].to_string()
+            } else {
+                String::new()
+            }
+        })
+        .unwrap_or_default();
+
     let rows = sqlx::query(
         "SELECT id, email, first_name, last_name, phone, company, job_title, city, state,
                 country, source, score, score_category, is_active, last_contacted_at,
                 notes, created_at, updated_at
-           FROM contacts WHERE tenant_id = $1
+           FROM contacts
+          WHERE tenant_id = $1
+            AND ($4 = '' OR email ILIKE '%' || $4 || '%'
+                 OR first_name ILIKE '%' || $4 || '%' OR last_name ILIKE '%' || $4 || '%'
+                 OR (right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10)
+                     = right(regexp_replace($4, '[^0-9]', '', 'g'), 10)
+                     AND length(regexp_replace($4, '[^0-9]', '', 'g')) >= 10))
+            AND ($5 = '' OR lower(email) = $5)
+            AND ($6 = '' OR right(regexp_replace(coalesce(phone, ''), '[^0-9]', '', 'g'), 10) = $6)
           ORDER BY created_at DESC, id DESC
           LIMIT $2 OFFSET $3",
     )
     .bind(tenant_id)
     .bind(limit)
     .bind(offset)
+    .bind(&search)
+    .bind(&exact_email)
+    .bind(&exact_phone)
     .fetch_all(&s.db)
     .await
     .map_err(AppError::Database)?;
