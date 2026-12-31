@@ -356,9 +356,12 @@ impl CrmHost for CoreSwiftHost {
             .assign_to
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok());
+        // `source` names the feature bucket: tasks_source_check allows manual, score_threshold,
+        // automation and template — "automation_canvas" was refused by the check constraint and
+        // the task block failed (measured live 2026-12-31). The canvas IS an automation.
         sqlx::query(
             "INSERT INTO tasks (id, tenant_id, title, contact_id, status, priority, assigned_to, source, source_key, due_date, created_at, updated_at) \
-             VALUES ($1, $2, $3, $4, 'open', 'normal', $5, 'automation_canvas', $6, $7, now(), now())",
+             VALUES ($1, $2, $3, $4, 'open', 'normal', $5, 'automation', $6, $7, now(), now())",
         )
         .bind(id)
         .bind(tenant_id)

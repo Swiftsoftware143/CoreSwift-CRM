@@ -2549,6 +2549,14 @@ pub fn build_router(state: AppState) -> Router {
             .layer(axum::middleware::from_fn(
                 crate::canvas_host::canvas_user_mw,
             ))
+            // THE SAME PLAN DOOR AS THE RULES SCREEN. The canvas is the Automations feature, sold on
+            // Professional and up; without this layer a free workspace could run automations on the
+            // canvas while /api/automation answered 402 (measured 2026-12-31: an ungated canvas is
+            // an entitlement hole). Runs between our auth (Claims present) and the canvas user.
+            .layer(axum::middleware::from_fn_with_state(
+                crate::features::FeatureGate::new(state.db.clone(), "automation", "Automations"),
+                crate::features::gate_mw,
+            ))
             .layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {
                     let st = auth_state.clone();
