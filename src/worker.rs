@@ -178,6 +178,25 @@ pub async fn start_worker(
     })?;
     sched.add(job_offer).await?;
 
+    // Job 1d-quater: once a day, 04:20 — THE TRASH RETENTION (David 2026-12-31). A deleted contact or
+    // deal stays restorable for 30 days; this drops the entries whose time is up (and any already
+    // restored). Nothing else purges the Trash, so this pass IS the promise.
+    let db_trash = db.clone();
+    let job_trash = Job::new_async("0 20 4 * * *", move |_uuid, _lock| {
+        let db = db_trash.clone();
+        svc(async move {
+            match crate::trash::service::purge_due(&db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    dropped = n,
+                    "trash: purged entries past the 30-day retention"
+                ),
+                Err(e) => tracing::error!(error = %e, "trash: the retention pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_trash).await?;
+
     // Job 1e: every 60 seconds — the message cap's waiting list (kanban t_3381e438). Sends the
     // messages that waited for room once there is room (priority first, then oldest first, after
     // re-checking stop rules and consent), skips the ones that waited 7 days, and clears granted

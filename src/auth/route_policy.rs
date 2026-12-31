@@ -2085,6 +2085,12 @@ mod tests {
             src: include_str!("../dispatch/mod.rs"),
             func: "router",
         },
+        // THE TRASH (David 2026-12-31): list what was deleted and put one back. Console only.
+        Nest {
+            prefix: "/api/trash",
+            src: include_str!("../trash/mod.rs"),
+            func: "router",
+        },
         // The subcontractor's portal: token-scoped public paths, header credential.
         Nest {
             prefix: "/api/public/dispatch/portal",
@@ -3756,11 +3762,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1261,
+            1263,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1222,
+            api, 1224,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

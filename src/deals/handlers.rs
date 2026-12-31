@@ -879,6 +879,52 @@ pub async fn delete(
     .bind(tenant)
     .fetch_optional(&state.db)
     .await?;
+
+    // WHO MAY DELETE (David 2026-12-31): an account admin, or the deal's own owner. Nobody else.
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT owner_id FROM opportunities WHERE id = $1 AND tenant_id = $2")
+            .bind(id)
+            .bind(tenant)
+            .fetch_optional(&state.db)
+            .await?
+            .flatten();
+    let is_admin = crate::auth::middleware::is_account_admin(&claims.role);
+    if !is_admin && owner != Some(user) {
+        return Err(AppError::ForbiddenReason(
+            "Only an account admin or the owner of this deal can delete it.".to_string(),
+        ));
+    }
+
+    // INTO THE TRASH FIRST: the row is snapshotted so Undo / Restore can bring it back for 30 days.
+    // A deal that cannot be snapshotted is NOT deleted — an unrecoverable delete is worse than a
+    // failed one.
+    if let Some(snapshot) = crate::trash::service::snapshot_deal(&state.db, tenant, id).await? {
+        let label = crate::trash::service::deal_label(&snapshot["row"]);
+        crate::trash::service::record(
+            &state.db,
+            tenant,
+            "deal",
+            id,
+            &label,
+            &snapshot,
+            Some(user),
+            &crate::trash::service::name_of(&state.db, user).await,
+        )
+        .await?;
+    }
+
+    // A QUEUED AUTOMATION STEP NAMING THIS DEAL IS RETIRED WITH IT (David 2026-12-31: deleting
+    // stops what is running; restoring does not start it again).
+    let _ = sqlx::query(
+        "UPDATE delayed_actions SET cancelled = true, updated_at = NOW()
+          WHERE tenant_id = $1 AND entity_type = 'opportunity' AND entity_id = $2
+            AND executed = false AND cancelled = false",
+    )
+    .bind(tenant)
+    .bind(id)
+    .execute(&state.db)
+    .await;
+
     let r = sqlx::query("DELETE FROM opportunities WHERE id = $1 AND tenant_id = $2")
         .bind(id)
         .bind(tenant)

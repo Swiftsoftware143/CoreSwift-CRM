@@ -108,6 +108,8 @@ pub mod mcp_door;
 pub mod media_library;
 /// The ONE merge-token vocabulary (kanban t_f88afff0). See `src/merge_tokens.rs`.
 pub mod merge_tokens;
+/// THE TRASH (David 2026-12-31): deleted contacts and deals stay restorable for 30 days.
+pub mod trash;
 // MESSAGE CAP (kanban t_3381e438): the per-contact count across channels, the waiting list and
 // the drop — 2 per 24 hours / 5 per 7 days, with the text sub-cap inside it.
 pub mod message_cap;
@@ -1956,6 +1958,9 @@ pub fn build_router(state: AppState) -> Router {
         // THE DISPATCH ARM (kanban t_e5e36ed6): the owner's dispatch board and its switch — the
         // console mount of the same handlers the issued-key `/api/v1/jobs` surface calls.
         .nest("/api/dispatch", dispatch::router(state.clone()))
+        // THE TRASH (David 2026-12-31): what was deleted and can still be put back. A signed-in
+        // person's screen — the boundary already refuses an API key on the console surface.
+        .nest("/api/trash", trash::router(state.clone()))
         // THE SUBCONTRACTOR'S PORTAL (kanban t_e5e36ed6): the link is the credential — one job, one
         // subcontractor, fourteen days. Public by design and named in PUBLIC_ROUTES.
         .nest("/api/public/dispatch/portal", dispatch::public_router())
