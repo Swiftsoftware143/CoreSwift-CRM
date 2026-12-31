@@ -465,7 +465,7 @@ pub async fn seat_paid_plan(
 // refunded/refused card got no sentence at all (kanban t_67cbda87). Each hop now renders its own
 // 200 screen: what happened, what happens next, and the one link that continues the journey. The
 // page is self-contained (no asset is fetched) so it paints even when the console is a login wall.
-const SCREEN_HEAD: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+pub(crate) const SCREEN_HEAD: &str = r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>TITLE</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
@@ -480,7 +480,7 @@ ol{margin:0 0 22px;padding-left:20px;color:#374151;font-size:14px;line-height:1.
 .note{color:#6b7280;font-size:12px;margin:16px 0 0}
 </style></head><body><div class="wrap">"#;
 
-fn esc_html(s: &str) -> String {
+pub(crate) fn esc_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -494,7 +494,7 @@ pub fn money(cents: i64) -> String {
 
 /// The whole buyer-facing page as markup. Split from [`render_page`] so the markup itself is
 /// unit-testable without an HTTP response.
-fn page_html(
+pub(crate) fn page_html(
     title: &str,
     heading: &str,
     lead: &str,
@@ -527,7 +527,7 @@ fn page_html(
 
 /// A 200 screen at the end of a payment's browser return hop. Never a redirect to a login wall and
 /// never a bare JSON body: the buyer who just paid is answered in a sentence, on the spot.
-fn render_page(
+pub(crate) fn render_page(
     title: &str,
     heading: &str,
     lead: &str,
@@ -544,7 +544,7 @@ fn render_page(
         .into_response()
 }
 
-fn item(s: &str) -> Vec<String> {
+pub(crate) fn item(s: &str) -> Vec<String> {
     vec![s.to_string()]
 }
 

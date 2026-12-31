@@ -311,6 +311,31 @@ pub async fn complete_nmi_return(
     Ok(sale.txn_id)
 }
 
+/// How the invoice return hop should describe a failed card completion (kanban t_5d47fad0).
+/// A processor that ANSWERED and declined is a refusal — safe to say nothing more will be charged
+/// from this page. A call that never got an answer (transport error, the processor's own 5xx, any
+/// unexpected error) is ambiguous: a hold may exist, so the screen must not claim a flat
+/// "not charged".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReturnFailure {
+    Refused,
+    Unanswered,
+}
+
+pub fn classify_return_failure(e: &AppError) -> ReturnFailure {
+    match e {
+        AppError::FailedDependency(m)
+            if m.contains("could not be reached") || m.contains("HTTP 5") =>
+        {
+            ReturnFailure::Unanswered
+        }
+        AppError::FailedDependency(_) => ReturnFailure::Refused,
+        AppError::ServiceUnavailable(_) => ReturnFailure::Refused,
+        AppError::NotFound(_) | AppError::Conflict(_) => ReturnFailure::Refused,
+        _ => ReturnFailure::Unanswered,
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ManualPaymentInput {
     pub amount_cents: Option<i64>,

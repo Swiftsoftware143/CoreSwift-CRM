@@ -676,8 +676,19 @@ fn not_active_page(title: &str, line: &str) -> Response {
         .into_response()
 }
 
+/// Query carried by the invoice page's payment return hop (`/i/<code>?paid=1`).
+#[derive(Debug, Default, Deserialize)]
+pub struct InvoicePageQuery {
+    pub paid: Option<String>,
+}
+
 /// `GET /i/:code` — the branded customer invoice page with a Pay button.
-pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) -> Response {
+pub async fn public_page(
+    State(s): State<AppState>,
+    Path(code): Path<String>,
+    Query(q): Query<InvoicePageQuery>,
+) -> Response {
+    let paid_hint = q.paid.as_deref() == Some("1");
     let inv = match service::find_by_code(&s.db, &code).await {
         Ok(Some(inv)) => match service::record_view(&s.db, inv).await {
             Ok(inv) => inv,
@@ -714,6 +725,7 @@ pub async fn public_page(State(s): State<AppState>, Path(code): Path<String>) ->
         &code,
         &upsell_box,
         &delivery_box,
+        paid_hint,
     ))
     .into_response()
 }
@@ -799,6 +811,19 @@ function declineOffer(id, btn){{ offerCall('decline', id, btn); }}\
     out
 }
 
+/// The honest "received — confirming…" line while the signed webhook has not landed yet
+/// (kanban t_5d47fad0). A buyer sent back from the card page (`?paid=1`) must never read a bare
+/// "still owed" box: the money left, the processor has not confirmed it yet.
+pub(crate) const CONFIRMING_STATE_BOX: &str = "<div class=\"state ok\"><strong>Payment received — confirming…</strong> We are waiting for our payment processor's signed confirmation. This page updates as soon as it arrives.</div>";
+
+fn paid_hint_box(paid_hint: bool) -> Option<&'static str> {
+    if paid_hint {
+        Some(CONFIRMING_STATE_BOX)
+    } else {
+        None
+    }
+}
+
 fn invoice_page_html(
     inv: &InvoiceRow,
     items: &[service::InvItemRow],
@@ -809,6 +834,7 @@ fn invoice_page_html(
     code: &str,
     upsell_box: &str,
     delivery_box: &str,
+    paid_hint: bool,
 ) -> String {
     let balance = service::balance_cents(inv);
     let due_now = service::amount_due_now(inv);
@@ -855,6 +881,8 @@ fn invoice_page_html(
         )
     } else if inv.status == "draft" {
         "<div class=\"state void\"><strong>This invoice is not ready yet.</strong> The sender has not sent it.</div>".to_string()
+    } else if let Some(b) = paid_hint_box(paid_hint) {
+        b.to_string()
     } else if inv.status == "overdue" {
         format!(
             "<div class=\"state due\"><strong>Overdue</strong> — {} was due {}. {} is still owed.</div>",
@@ -1500,6 +1528,12 @@ async function findReceipt(){{\
 }
 
 // ── The processor's browser return hop (NMI) ────────────────────────────────────────────────────
+//
+// kanban t_5d47fad0: NMI's browser return hop used to answer bare text on its refusal arms and a
+// silent 303 on the way out, so the buyer landed on /i/<code> with no sentence confirming anything.
+// Every arm now answers a 200 self-contained screen (same standard as the plan checkout returns):
+// what happened, what happens next, and ONE link back to the invoice. It NEVER marks an invoice
+// paid and grants nothing — only the processor's signed webhook does that.
 
 #[derive(Debug, Deserialize)]
 pub struct ReturnQuery {
@@ -1510,15 +1544,169 @@ pub struct ReturnQuery {
     pub aid: Option<String>,
 }
 
+/// One arm of the return hop's screen: what happened, what happens next, where to go now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HopScreen {
+    pub title: String,
+    pub heading: String,
+    pub lead: String,
+    pub items: Vec<String>,
+    pub href: String,
+    pub cta: String,
+    pub ok: bool,
+}
+
+impl HopScreen {
+    fn html(&self) -> String {
+        crate::billing::checkout::page_html(
+            &self.title,
+            &self.heading,
+            &self.lead,
+            &self.items,
+            &self.href,
+            &self.cta,
+            self.ok,
+        )
+    }
+}
+
+/// 200 text/html — never a redirect to a login wall, never bare text or JSON.
+fn render_hop(scr: &HopScreen) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        scr.html(),
+    )
+        .into_response()
+}
+
+fn hop_screen(
+    title: &str,
+    heading: &str,
+    lead: &str,
+    items: &[&str],
+    href: &str,
+    cta: &str,
+    ok: bool,
+) -> HopScreen {
+    HopScreen {
+        title: title.to_string(),
+        heading: heading.to_string(),
+        lead: lead.to_string(),
+        items: items.iter().map(|s| s.to_string()).collect(),
+        href: href.to_string(),
+        cta: cta.to_string(),
+        ok,
+    }
+}
+
+/// The business's own front page when the invoice code cannot be resolved.
+fn hop_fallback_href() -> String {
+    crate::billing::checkout::app_url()
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn hop_invoice_href(code: &str) -> String {
+    format!("/i/{}", code)
+}
+
+/// 1. The payment reference is missing / not a reference this app issued.
+pub(crate) fn missing_reference_screen(base: &str) -> HopScreen {
+    hop_screen(
+        "Payment not confirmed — CoreSwift",
+        "We could not find your payment reference",
+        "This page needs the payment reference from your invoice link. Without it we cannot tell which payment this is, and nothing here was charged or changed.",
+        &[
+            "Open the payment link from the invoice message again — some mail apps cut long links short.",
+            "If you already paid, your invoice page shows the payment once our payment processor confirms it.",
+            "Still stuck? Reply to the person who sent you the invoice.",
+        ],
+        base,
+        "Open CoreSwift",
+        false,
+    )
+}
+
+/// 2. The reference parsed but names no payment we hold.
+pub(crate) fn payment_not_found_screen(base: &str) -> HopScreen {
+    hop_screen(
+        "Payment not confirmed — CoreSwift",
+        "We could not find that payment",
+        "This link does not match a payment we have on record, so nothing here was charged or changed.",
+        &[
+            "Open the link from the invoice message again, or ask the sender for a fresh one.",
+            "If you already paid, your invoice page shows the payment once our payment processor confirms it.",
+        ],
+        base,
+        "Open CoreSwift",
+        false,
+    )
+}
+
+/// 3 & 5. The card is with the processor, or the card was just taken. NEVER "Paid": only the
+/// processor's signed webhook marks the invoice paid and sends the receipt.
+pub(crate) fn confirming_screen(code: &str) -> HopScreen {
+    hop_screen(
+        "Payment received — confirming…",
+        "Payment received — confirming…",
+        "Your payment is with the payment processor. Your invoice shows as paid once its signed confirmation arrives — that is the only thing that marks it paid.",
+        &[
+            "This usually takes only a few seconds. Open your invoice to see the update.",
+            "Your receipt is emailed once the payment is confirmed.",
+            "Nothing more is charged from this page.",
+        ],
+        &hop_invoice_href(code),
+        "View your invoice",
+        true,
+    )
+}
+
+/// 4a. The processor answered and declined the card. Say only what the hop knows: nothing more
+/// will be charged from THIS page — never a flat "nothing was charged".
+pub(crate) fn card_refused_screen(code: &str) -> HopScreen {
+    hop_screen(
+        "Payment not completed — CoreSwift",
+        "We could not finish the card payment",
+        "The payment processor declined the card on this page. Nothing more will be charged from this page.",
+        &[
+            "Go back to your invoice to try again, or use a different card.",
+            "If you already completed a payment, your invoice page shows it once the processor confirms it.",
+        ],
+        &hop_invoice_href(code),
+        "Back to your invoice",
+        false,
+    )
+}
+
+/// 4b. The processor did not answer (transport error / its own 5xx) — the hop cannot tell whether
+/// a hold exists, so it says if the bank shows one it will drop off instead of claiming "not charged".
+pub(crate) fn card_unanswered_screen(code: &str) -> HopScreen {
+    hop_screen(
+        "Payment not confirmed — CoreSwift",
+        "We could not confirm your card just now",
+        "The payment processor did not answer this page, so we could not finish the card here. Nothing more will be charged from this page.",
+        &[
+            "If your bank shows a hold for this payment, it will drop off — an unfinished hold is released automatically.",
+            "If the payment did go through, your invoice page shows it as soon as the processor confirms it.",
+            "If nothing shows in a few minutes, go back to your invoice and try again, or reply to the sender.",
+        ],
+        &hop_invoice_href(code),
+        "Back to your invoice",
+        false,
+    )
+}
+
 /// `GET /api/payment-webhooks/invoice-return?s=<payment>&token-id=<token>` — NMI's browser return:
-/// completes the tokenized sale, then sends the buyer back to the invoice page. Confirmation stays
-/// the signed webhook's job (the page says "received — confirming…" until then).
+/// completes the tokenized sale and answers EVERY arm with its own 200 screen. Confirmation stays
+/// the signed webhook's job (the screen says "received — confirming…" until then).
 pub async fn public_return_hop(
     State(s): State<AppState>,
     Query(q): Query<ReturnQuery>,
 ) -> Response {
+    let base = hop_fallback_href();
     let Some(pid) = q.s.as_deref().and_then(|v| Uuid::parse_str(v).ok()) else {
-        return (StatusCode::BAD_REQUEST, "Missing payment reference.").into_response();
+        return render_hop(&missing_reference_screen(&base));
     };
     let row: Option<(Uuid, String, String, String)> = sqlx::query_as(
         "SELECT p.tenant_id, i.public_code, p.status, COALESCE(p.provider, '') FROM invoice_payments p
@@ -1530,16 +1718,147 @@ pub async fn public_return_hop(
     .await
     .ok()
     .flatten();
-    let Some((_tenant, code, _status, provider)) = row else {
-        return (StatusCode::NOT_FOUND, "That payment was not found.").into_response();
+    let Some((_tenant, code, status, provider)) = row else {
+        return render_hop(&payment_not_found_screen(&base));
     };
     if provider == "nmi" {
         if let Some(token) = q.token_id.as_deref().or(q.token.as_deref()) {
-            if let Err(e) = payments::complete_nmi_return(&s, pid, token).await {
-                tracing::warn!(payment = %pid, error = %e, "NMI invoice return could not complete the card");
+            match payments::complete_nmi_return(&s, pid, token).await {
+                Ok(_) => return render_hop(&confirming_screen(&code)),
+                Err(e) => {
+                    tracing::warn!(payment = %pid, error = %e, "NMI invoice return could not complete the card");
+                    // The signed webhook may have landed while the card call was in flight, and the
+                    // row is the only truth: a paid row is the confirming screen, never a refusal.
+                    let now: Option<String> =
+                        sqlx::query_scalar("SELECT status FROM invoice_payments WHERE id = $1")
+                            .bind(pid)
+                            .fetch_optional(&s.db)
+                            .await
+                            .ok()
+                            .flatten();
+                    if now.as_deref() == Some("paid") {
+                        return render_hop(&confirming_screen(&code));
+                    }
+                    return match payments::classify_return_failure(&e) {
+                        payments::ReturnFailure::Refused => render_hop(&card_refused_screen(&code)),
+                        payments::ReturnFailure::Unanswered => {
+                            render_hop(&card_unanswered_screen(&code))
+                        }
+                    };
+                }
             }
         }
     }
-    let target = format!("/i/{}?paid=1", code);
-    (StatusCode::SEE_OTHER, [(header::LOCATION, target)]).into_response()
+    if matches!(status.as_str(), "failed" | "expired" | "cancelled") {
+        return render_hop(&card_refused_screen(&code));
+    }
+    render_hop(&confirming_screen(&code))
+}
+
+#[cfg(test)]
+mod return_hop_tests {
+    use super::*;
+
+    fn all_arms() -> Vec<HopScreen> {
+        vec![
+            missing_reference_screen("https://app.example"),
+            payment_not_found_screen("https://app.example"),
+            confirming_screen("inv123"),
+            card_refused_screen("inv123"),
+            card_unanswered_screen("inv123"),
+        ]
+    }
+
+    #[test]
+    fn every_arm_renders_a_self_contained_200_screen() {
+        for scr in all_arms() {
+            let r = render_hop(&scr);
+            assert_eq!(r.status(), StatusCode::OK, "{}", scr.title);
+            assert_eq!(
+                r.headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("text/html; charset=utf-8")
+            );
+            let h = scr.html();
+            assert!(h.starts_with("<!doctype html>"), "not a whole page");
+            assert!(h.contains("<style>"), "no inline style");
+            assert!(
+                h.contains("name=\"robots\" content=\"noindex\""),
+                "no noindex"
+            );
+            assert!(!h.contains("<link"), "external asset");
+            assert!(!h.contains("<script"), "external script");
+            assert!(h.contains("</html>"));
+        }
+    }
+
+    #[test]
+    fn every_arm_has_one_link_to_the_invoice_or_the_business_page() {
+        for scr in all_arms() {
+            let h = scr.html();
+            let links = h.matches("<a class=\"btn\"").count();
+            assert_eq!(links, 1, "{} must carry exactly one link", scr.title);
+        }
+    }
+
+    #[test]
+    fn missing_reference_tells_the_buyer_what_to_do() {
+        let h = missing_reference_screen("https://app.example/").html();
+        assert!(h.contains("could not find your payment reference"));
+        assert!(h.contains("Open the payment link from the invoice message again"));
+        assert!(h.contains("Reply to the person who sent you the invoice"));
+        assert!(h.contains("href=\"https://app.example/\""));
+    }
+
+    #[test]
+    fn payment_not_found_is_a_screen_not_a_stack_trace() {
+        let h = payment_not_found_screen("https://app.example").html();
+        assert!(h.contains("We could not find that payment"));
+        assert!(h.contains("href=\"https://app.example\""));
+        assert!(!h.contains("ERROR") && !h.contains("panicked"));
+    }
+
+    #[test]
+    fn the_confirming_screen_never_claims_paid() {
+        let scr = confirming_screen("inv123");
+        let h = scr.html();
+        assert!(h.contains("Payment received — confirming…"));
+        assert!(h.contains("href=\"/i/inv123\""));
+        assert!(!scr.heading.contains("Paid"));
+        assert!(h.contains("signed confirmation"));
+    }
+
+    #[test]
+    fn a_refusal_says_nothing_more_will_be_charged_from_this_page() {
+        let h = card_refused_screen("inv123").html();
+        assert!(h.contains("Nothing more will be charged from this page"));
+        assert!(!h.contains("Nothing was charged"));
+        assert!(h.contains("href=\"/i/inv123\""));
+    }
+
+    #[test]
+    fn an_unanswered_call_says_a_bank_hold_will_drop_off() {
+        let h = card_unanswered_screen("inv123").html();
+        assert!(h.contains("did not answer this page"));
+        assert!(h.contains("If your bank shows a hold"));
+        assert!(h.contains("it will drop off"));
+        assert!(!h.contains("Nothing was charged"));
+        assert!(h.contains("href=\"/i/inv123\""));
+    }
+
+    #[test]
+    fn dynamic_values_are_escaped() {
+        let h = card_refused_screen("<script>alert(1)</script>").html();
+        assert!(!h.contains("<script>alert(1)</script>"));
+        assert!(h.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn the_invoice_page_shows_the_confirming_box_only_for_the_paid_hint() {
+        let hint = paid_hint_box(true).expect("paid=1 must show a box");
+        assert!(hint.contains("Payment received — confirming…"));
+        assert!(CONFIRMING_STATE_BOX.contains("signed confirmation"));
+        assert!(paid_hint_box(false).is_none());
+    }
 }
