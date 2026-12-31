@@ -1254,7 +1254,43 @@ pub struct ContractorRow {
     pub phone: String,
     pub status: String,
     pub niches: Vec<String>,
+    /// The cities this subcontractor serves. EMPTY MEANS EVERYWHERE — see the migration comment:
+    /// an account that has never narrowed a person's area must not lose them from every offer.
+    pub service_cities: Vec<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// ZIP → CITY (David 2026-12-31). The directory books with a ZIP and often no city, and routing
+/// needs the city: it is what the subcontractor reads before accepting, and it decides who is
+/// offered the work. An unknown ZIP answers None — a city is never invented.
+pub async fn city_for_zip(db: &PgPool, zip: &str) -> Option<(String, String)> {
+    let digits: String = zip.chars().filter(|c| c.is_ascii_digit()).take(5).collect();
+    if digits.len() != 5 {
+        return None;
+    }
+    sqlx::query_as("SELECT city, COALESCE(state, '') FROM dispatch_zip_cities WHERE zip = $1")
+        .bind(&digits)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+}
+
+/// THE ROUTING FILTER: does this subcontractor serve this city?
+///
+/// A contractor with NO service cities serves everywhere (so no existing row loses work), and a job
+/// with NO city matches everybody (there is nothing to narrow on). The comparison ignores case and
+/// surrounding spaces, because "miami" and "Miami " are the same place.
+pub fn serves_city(service_cities: &[String], job_city: Option<&str>) -> bool {
+    let Some(city) = job_city.map(str::trim).filter(|c| !c.is_empty()) else {
+        return true;
+    };
+    if service_cities.is_empty() {
+        return true;
+    }
+    service_cities
+        .iter()
+        .any(|c| c.trim().eq_ignore_ascii_case(city))
 }
 
 /// A contractor row as the API answers it.
@@ -1266,6 +1302,7 @@ pub fn contractor_view(c: &ContractorRow) -> Value {
         "phone": c.phone,
         "status": c.status,
         "niches": c.niches,
+        "service_cities": c.service_cities,
         "created_at": c.created_at,
     })
 }

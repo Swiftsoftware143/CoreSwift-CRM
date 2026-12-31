@@ -177,6 +177,9 @@ pub const GLOBAL_TABLES: &[&str] = &[
     "app_admin_configs",
     "auth_attempt_guards",
     "available_providers",
+    // ZIP -> city lookup for dispatch routing: a REFERENCE table (no tenant_id, like fx_rates), and
+    // not tenant data — every account reads the same US postal mapping.
+    "dispatch_zip_cities",
     "erasure_billing_retention",
     "fleet_data_backfills",
     "fx_rates",

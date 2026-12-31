@@ -90,7 +90,39 @@ pub async fn create_job(
         ));
     }
 
-    let location = body.location.unwrap_or_else(|| json!({}));
+    // ZIP -> CITY AT THE DOOR (David 2026-12-31): a booking often carries a ZIP and no city. The
+    // city is what the subcontractor reads before accepting AND what decides who is offered the
+    // work, so it is filled ONCE here; every later reader sees the same city.
+    let mut location = body.location.unwrap_or_else(|| json!({}));
+    if let Some(obj) = location.as_object_mut() {
+        let has_city = obj
+            .get("city")
+            .and_then(|v| v.as_str())
+            .map(|c| !c.trim().is_empty())
+            .unwrap_or(false);
+        if !has_city {
+            let zip = obj
+                .get("zip")
+                .or_else(|| obj.get("postal_code"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            if let Some(zip) = zip {
+                if let Some((city, state)) = service::city_for_zip(&s.db, &zip).await {
+                    obj.insert("city".into(), json!(city));
+                    // WHERE the city came from, so a reader can tell a stated city from a derived one
+                    obj.insert("city_source".into(), json!("zip"));
+                    let has_state = obj
+                        .get("state")
+                        .and_then(|v| v.as_str())
+                        .map(|v| !v.trim().is_empty())
+                        .unwrap_or(false);
+                    if !has_state && !state.is_empty() {
+                        obj.insert("state".into(), json!(state));
+                    }
+                }
+            }
+        }
+    }
     let scheduled_at = match body.scheduled_at.as_deref().map(str::trim) {
         Some(v) if !v.is_empty() => Some(parse_instant("scheduled_at", v)?),
         _ => None,
@@ -750,7 +782,7 @@ pub async fn list_contractors(
         .filter(|v| !v.is_empty());
 
     let rows: Vec<service::ContractorRow> = sqlx::query_as(
-        "SELECT id, name, email, phone, status, niches, created_at
+        "SELECT id, name, email, phone, status, niches, service_cities, created_at
            FROM dispatch_contractors
           WHERE tenant_id = $1 AND status = 'active'
             AND ($2::text IS NULL OR $2 = ANY(niches))
@@ -781,7 +813,7 @@ pub async fn get_contractor(
     service::require_enabled(&s.db, tenant).await?;
 
     let row: Option<service::ContractorRow> = sqlx::query_as(
-        "SELECT id, name, email, phone, status, niches, created_at
+        "SELECT id, name, email, phone, status, niches, service_cities, created_at
            FROM dispatch_contractors
           WHERE tenant_id = $1 AND id = $2",
     )
@@ -839,6 +871,9 @@ pub struct ContractorBody {
     pub email: Option<String>,
     pub phone: Option<String>,
     pub niches: Option<Vec<String>>,
+    /// The cities this subcontractor serves. Leave it out (or empty) and they serve EVERYWHERE —
+    /// the same meaning the column has in the database, so the API never quietly narrows an area.
+    pub service_cities: Option<Vec<String>>,
 }
 
 pub async fn create_contractor(
@@ -849,6 +884,17 @@ pub async fn create_contractor(
     let tenant = tenant_of(&c)?;
     service::require_enabled(&s.db, tenant).await?;
 
+    // trimmed, empties dropped, de-duplicated — an empty list still means EVERYWHERE
+    let service_cities: Vec<String> = {
+        let mut seen: Vec<String> = Vec::new();
+        for c in body.service_cities.clone().unwrap_or_default() {
+            let t = c.trim().to_string();
+            if !t.is_empty() && !seen.iter().any(|x| x.eq_ignore_ascii_case(&t)) {
+                seen.push(t);
+            }
+        }
+        seen
+    };
     let name = body
         .name
         .as_deref()
@@ -879,9 +925,9 @@ pub async fn create_contractor(
         .collect();
 
     let row: service::ContractorRow = sqlx::query_as(
-        "INSERT INTO dispatch_contractors (id, tenant_id, name, email, phone, niches)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING id, name, email, phone, status, niches, created_at",
+        "INSERT INTO dispatch_contractors (id, tenant_id, name, email, phone, niches, service_cities)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, name, email, phone, status, niches, service_cities, created_at",
     )
     .bind(Uuid::new_v4())
     .bind(tenant)
@@ -889,6 +935,7 @@ pub async fn create_contractor(
     .bind(&email)
     .bind(&phone)
     .bind(&niches)
+    .bind(&service_cities)
     .fetch_one(&s.db)
     .await
     .map_err(|e| match e {
@@ -1255,8 +1302,19 @@ pub async fn offer_to_all(
             out
         }
         None => {
-            sqlx::query_as(
-                "SELECT id, name FROM dispatch_contractors
+            // ZIP -> CITY ROUTING (David 2026-12-31): the candidates are the people who SERVE this
+            // job's city. A job with no city, or a subcontractor with no service area, matches —
+            // nobody loses work because the account has not narrowed their area yet.
+            let city: Option<String> = sqlx::query_scalar(
+                "SELECT NULLIF(location->>'city', '') FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2",
+            )
+            .bind(id)
+            .bind(tenant)
+            .fetch_optional(&s.db)
+            .await?
+            .flatten();
+            let pool: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
+                "SELECT id, name, service_cities FROM dispatch_contractors
               WHERE tenant_id = $1 AND status = 'active'
                 AND ($2 = '' OR $2 = ANY(niches))
               ORDER BY name",
@@ -1264,7 +1322,25 @@ pub async fn offer_to_all(
             .bind(tenant)
             .bind(&niche)
             .fetch_all(&s.db)
-            .await?
+            .await?;
+            let before = pool.len();
+            let narrowed: Vec<(Uuid, String)> = pool
+                .into_iter()
+                .filter(|(_, _, cities)| service::serves_city(cities, city.as_deref()))
+                .map(|(cid, name, _)| (cid, name))
+                .collect();
+            if narrowed.is_empty() && before > 0 {
+                // HONEST REFUSAL: there are subcontractors for this work, but none of them serves
+                // this city. Saying "add a subcontractor" would send the owner looking in the
+                // wrong place, so the message names the city.
+                return Err(AppError::Validation(format!(
+                    "Nobody covers {} yet — the subcontractors for this work serve other cities.\n\
+                     Add {} to a subcontractor's service area, or offer the job to someone yourself.",
+                    city.clone().unwrap_or_else(|| "this area".into()),
+                    city.clone().unwrap_or_else(|| "this area".into()),
+                )));
+            }
+            narrowed
         }
     };
     if candidates.is_empty() {

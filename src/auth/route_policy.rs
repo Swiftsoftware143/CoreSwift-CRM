@@ -1219,6 +1219,10 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/jobs/:id/offer-to-all",
     "/api/v1/jobs/:id/payout/settle",
     "/api/v1/contractors",
+    // A SUBCONTRACTOR'S RECORD AND WORK HISTORY (David 2026-12-31): the directory reads these over
+    // its issued key, so they are key-facing exactly like the contractor list above.
+    "/api/v1/contractors/:id",
+    "/api/v1/contractors/:id/jobs",
     // THE DISPATCH SWITCH (kanban t_e5e36ed6): whether dispatch is on for this account and how long
     // a subcontractor has to accept a job — read over a key, written over a key by a key that is
     // allowed to write (a read_only key reads it and is refused the PUT by the one role gate).
@@ -1432,6 +1436,8 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/jobs"),
     ("GET", "/api/v1/jobs/:id"),
     ("GET", "/api/v1/contractors"),
+    ("GET", "/api/v1/contractors/:id"),
+    ("GET", "/api/v1/contractors/:id/jobs"),
     ("GET", "/api/v1/dispatch/settings"),
     ("GET", "/api/v1/invoices"),
     ("GET", "/api/v1/invoices/:id"),
