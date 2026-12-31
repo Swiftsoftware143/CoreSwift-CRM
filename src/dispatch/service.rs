@@ -573,14 +573,17 @@ pub async fn claim_offer(
 ) -> Result<Value, AppError> {
     let mut tx = db.begin().await?;
 
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    let row = sqlx::query(
+        "SELECT status, subcontractor_id FROM dispatch_jobs
+          WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
     )
     .bind(job_id)
     .bind(tenant_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let status = status.ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    let row = row.ok_or_else(|| AppError::NotFound("this link is no longer valid".into()))?;
+    let status: String = row.get("status");
+    let named: Option<Uuid> = row.get("subcontractor_id");
     if status != "assigned" {
         tx.rollback().await?;
         return Err(AppError::Conflict(match status.as_str() {
@@ -592,24 +595,29 @@ pub async fn claim_offer(
         }));
     }
 
-    // Their own offer must still be open.
-    let claimed: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE dispatch_offers
-            SET status = 'accepted', closed_at = now()
-          WHERE tenant_id = $1 AND job_id = $2 AND contractor_id = $3
-            AND status = 'pending' AND expires_at > now()
-          RETURNING id",
-    )
-    .bind(tenant_id)
-    .bind(job_id)
-    .bind(contractor_id)
-    .fetch_optional(&mut *tx)
-    .await?;
-    if claimed.is_none() {
-        tx.rollback().await?;
-        return Err(AppError::Conflict(
-            "This offer has expired or was withdrawn.".to_string(),
-        ));
+    // TWO WAYS A JOB REACHES A SUBCONTRACTOR, and both end here:
+    //   * SENT TO THEM (assign) — the job already names them, and there is no offer row at all;
+    //   * OFFERED TO SEVERAL (offer-to-all) — the job names nobody yet, so their own offer row is
+    //     the thing being claimed, and it has to still be open and unexpired.
+    if named != Some(contractor_id) {
+        let claimed: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE dispatch_offers
+                SET status = 'accepted', closed_at = now()
+              WHERE tenant_id = $1 AND job_id = $2 AND contractor_id = $3
+                AND status = 'pending' AND expires_at > now()
+              RETURNING id",
+        )
+        .bind(tenant_id)
+        .bind(job_id)
+        .bind(contractor_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if claimed.is_none() {
+            tx.rollback().await?;
+            return Err(AppError::Conflict(
+                "This offer has expired or was withdrawn.".to_string(),
+            ));
+        }
     }
 
     // Every other open offer on this job is closed the instant one is taken.
