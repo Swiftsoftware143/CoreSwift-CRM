@@ -658,7 +658,12 @@ pub fn canvas_for(db: PgPool) -> Arc<flow_canvas::Canvas> {
                 Arc::new(flow_canvas::store_pg::PgStore::new(db.clone()));
             let host: Arc<dyn flow_canvas::host::CrmHost> =
                 Arc::new(CoreSwiftHost::new(db.clone()));
-            let integrations = flow_canvas::Integrations::new(host);
+            // AI (INSTALL step 3): the meaning block and the template AI setup go through
+            // CoreSwift's own provider router — per account, the key the customer added.
+            let ai: Arc<dyn flow_canvas::ai::AiAssistant> = Arc::new(
+                flow_canvas::ai::TextModelAi::new(Arc::new(CoreSwiftTextModel { db: db.clone() })),
+            );
+            let integrations = flow_canvas::Integrations::new(host).with_ai(ai);
             let templates =
                 flow_canvas::templates::TemplateLibrary::builtin().unwrap_or_else(|_| {
                     flow_canvas::templates::TemplateLibrary {
@@ -681,7 +686,34 @@ pub fn canvas_for(db: PgPool) -> Arc<flow_canvas::Canvas> {
                 templates,
             ));
             let _ = ENGINE.set(canvas.engine.clone());
-            canvas.spawn_worker(std::time::Duration::from_secs(5));
+            // THE WORKER MUST RUN UNDER CORESWIFT'S SERVICE SCOPE. The crate's own `spawn_worker`
+            // starts a plain `tokio::spawn`, and a fresh task has no tenant scope here — every
+            // tenant table is fail-closed for it, so every CrmHost read (the contact, the tag,
+            // the task writer) answered "nothing" and every run ended "contact no longer exists"
+            // (measured live 2026-12-31). This is the crate's own loop — tick every 5s, the daily
+            // date check once an hour — wrapped in `spawn_service` so the reads are CoreSwift's
+            // declared cross-tenant system work, the same scope the app's other workers run in.
+            let worker = canvas.engine.clone();
+            crate::tenant_context::spawn_service(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+                let mut last_date_pass: Option<chrono::DateTime<chrono::Utc>> = None;
+                loop {
+                    interval.tick().await;
+                    if let Err(e) = worker.tick(200).await {
+                        tracing::warn!(error = %e, "canvas tick failed");
+                    }
+                    let now = chrono::Utc::now();
+                    if last_date_pass
+                        .map(|t| now - t >= chrono::Duration::hours(1))
+                        .unwrap_or(true)
+                    {
+                        last_date_pass = Some(now);
+                        if let Err(e) = worker.run_date_triggers().await {
+                            tracing::warn!(error = %e, "canvas date triggers failed");
+                        }
+                    }
+                }
+            });
             canvas
         })
         .clone()
@@ -1273,6 +1305,32 @@ pub async fn import_legacy_rules(
     }
     // Keep the old-rule answers first, in the same order the rule list was read.
     Ok(results)
+}
+
+/// CoreSwift's OWN AI router as the canvas' text model (Card 22, INSTALL.md step 3): the "branch
+/// by meaning" block and the template AI setup read this account's provider chain — the same one
+/// every other AI surface in the app uses (Integration → Provider keys). A tenant with no model
+/// key gets the router's own plain sentence, and the meaning block falls back to its "unsure"
+/// branch rather than stalling the run.
+pub struct CoreSwiftTextModel {
+    pub db: PgPool,
+}
+
+#[async_trait]
+impl flow_canvas::ai::TextModel for CoreSwiftTextModel {
+    async fn complete(&self, tenant: &str, system: &str, prompt: &str) -> HostResult<String> {
+        let tenant_id = tid(tenant)?;
+        crate::ai::router::route_to_llm_tracked(
+            &self.db,
+            tenant_id,
+            "automation_canvas",
+            "deepseek",
+            system,
+            prompt,
+        )
+        .await
+        .map_err(|e| HostError::retryable(format!("model: {e}")))
+    }
 }
 
 /// Put the caller in the request as the canvas wants them: the workspace and the person, taken from
