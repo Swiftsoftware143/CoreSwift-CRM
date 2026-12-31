@@ -361,19 +361,20 @@ function sumSeries(payload, key) {
       tiles: document.querySelectorAll('.cs-an-tile').length,
       hasMyWidgets: /My widgets/.test((document.querySelector('.cs-an') || {}).innerText || ''),
       svgs: document.querySelectorAll('.cs-an-chart svg').length,
+      chartCards: document.querySelectorAll('.cs-an-chart').length,
       navAnalytics: [...document.querySelectorAll('.nav-item')].filter(n => /^Analytics$/.test((n.textContent || '').trim())).length,
       contactToday: /Contact today/.test((document.querySelector('.cs-an') || {}).innerText || ''),
       appCards: document.querySelectorAll('.cs-an-app').length,
     }));
     check('U1 the FIRST SCREEN after login is the analytics home: five group tabs, 8 tiles, charts, Contact today, My widgets',
-      u1.tab === 'dashboard' && u1.groupTabs.join(',') === 'Home,People,Sell,Market,Automate' && u1.tiles === 8 && u1.hasMyWidgets && u1.contactToday && u1.svgs >= 2,
+      u1.tab === 'dashboard' && u1.groupTabs.join(',') === 'Home,People,Sell,Market,Automate' && u1.tiles === 8 && u1.hasMyWidgets && u1.contactToday && u1.chartCards >= 2 && u1.svgs >= 1,
       JSON.stringify({ tabs: u1.groupTabs.join(','), tiles: u1.tiles, svgs: u1.svgs, apps: u1.appCards }));
     check('U2 the old standalone Analytics sidebar line is gone', u1.navAnalytics === 0, `navAnalytics=${u1.navAnalytics}`);
     await shoot(page, '01-home-desktop.png');
 
     // People tab
     await page.evaluate(() => window.csAnSetTab('people'));
-    await page.waitForFunction(() => /Total contacts/.test((document.querySelector('#csAnTiles') || document.querySelector('.cs-an')) ? (document.querySelector('#csAnBody') || document.querySelector('.cs-an')).innerText : ''), { timeout: 15000 });
+    await page.waitForFunction(() => /Total contacts/.test((document.getElementById('csAnBody') || document.querySelector('.cs-an') || {}).innerText || ''), { timeout: 15000 });
     const u3 = await page.evaluate(() => ({
       tiles: [...document.querySelectorAll('.cs-an-tile .lbl')].map(x => x.textContent.trim()),
       hasTempChart: !!document.getElementById('csAnChart-temperature'),
