@@ -66,6 +66,10 @@ pub struct DispatchSettings {
     /// How far from the job's own coordinates a "started on site" press may come from before it is
     /// FLAGGED on the board. Miles; the account sets it, the default is a quarter of a mile.
     pub gps_tolerance_miles: f64,
+    /// MUST a job be paid for before the work starts (David 2026-12-31)? Off by default — the
+    /// account decides. When it is on, a job created without proof of prepayment is refused, and
+    /// the refusal says how to fix it rather than only saying no.
+    pub prepay_required: bool,
 }
 
 impl Default for DispatchSettings {
@@ -74,6 +78,7 @@ impl Default for DispatchSettings {
             enabled: false,
             accept_minutes: 60,
             gps_tolerance_miles: 0.2,
+            prepay_required: false,
         }
     }
 }
@@ -137,6 +142,9 @@ pub async fn read_settings(db: &PgPool, tenant_id: Uuid) -> DispatchSettings {
         if let Some(g) = d.get("gps_tolerance_miles").and_then(|v| v.as_f64()) {
             out.gps_tolerance_miles = g.clamp(MIN_GPS_TOLERANCE_MILES, MAX_GPS_TOLERANCE_MILES);
         }
+        if let Some(p) = d.get("prepay_required").and_then(|v| v.as_bool()) {
+            out.prepay_required = p;
+        }
     }
     out
 }
@@ -154,7 +162,8 @@ pub async fn write_settings(
                     COALESCE(settings, '{}'::jsonb),
                     '{dispatch}',
                     jsonb_build_object('enabled', $2::boolean, 'accept_minutes', $3::bigint,
-                                       'gps_tolerance_miles', $4::double precision),
+                                       'gps_tolerance_miles', $4::double precision,
+                                       'prepay_required', $5::boolean),
                     true),
                 updated_at = now()
           WHERE id = $1",
@@ -169,6 +178,7 @@ pub async fn write_settings(
         s.gps_tolerance_miles
             .clamp(MIN_GPS_TOLERANCE_MILES, MAX_GPS_TOLERANCE_MILES),
     )
+    .bind(s.prepay_required)
     .execute(db)
     .await?;
     Ok(())
@@ -206,7 +216,8 @@ pub async fn load_job(
         r#"SELECT id, booking_id, customer, niche, scheduled_at, location, status,
                   subcontractor_id, paid, accept_by, pay_cents, checklist, signoff_deadline,
                   signoff_at, signoff_rating, signoff_problem, released_by, window_start, window_end,
-                  start_gps_miles::float8 AS start_gps_miles, start_gps_flagged, created_at,
+                  start_gps_miles::float8 AS start_gps_miles, start_gps_flagged,
+                  prepaid, prepaid_cents, prepaid_reference, prepaid_at, created_at,
                   updated_at
              FROM dispatch_jobs
             WHERE id = $1 AND tenant_id = $2"#,
@@ -300,6 +311,12 @@ pub async fn load_job(
     out["window_end"] = json!(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("window_end"));
     out["start_gps_miles"] = json!(row.get::<Option<f64>, _>("start_gps_miles"));
     out["start_gps_flagged"] = json!(row.get::<bool, _>("start_gps_flagged"));
+    // PREPAY (David 2026-12-31): the customer paid before the work, so nobody collects at the door.
+    // Read by the owner's board AND by the subcontractor's own link.
+    out["prepaid"] = json!(row.get::<bool, _>("prepaid"));
+    out["prepaid_cents"] = json!(row.get::<Option<i64>, _>("prepaid_cents"));
+    out["prepaid_reference"] = json!(row.get::<Option<String>, _>("prepaid_reference"));
+    out["prepaid_at"] = json!(row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("prepaid_at"));
     // RED ON THE BOARD: 15 minutes past the promised window and still nobody on site.
     let st = row.get::<String, _>("status");
     let arrival_overdue = matches!(st.as_str(), "assigned" | "accepted" | "en_route")

@@ -60,6 +60,14 @@ pub struct JobBody {
     /// past the end of it is painted red on the owner's board.
     pub window_start: Option<String>,
     pub window_end: Option<String>,
+    /// PREPAY (David 2026-12-31): the customer has already paid for this booking. Dispatch records
+    /// it and shows it to the person doing the work — it never charges anybody.
+    pub prepaid: Option<bool>,
+    /// What the customer paid, in cents. A prepaid job must carry a positive amount: 0 would mean
+    /// "free", which is a different thing.
+    pub prepaid_cents: Option<i64>,
+    /// The seller's own reference (payment id, receipt number).
+    pub prepaid_reference: Option<String>,
 }
 
 pub async fn create_job(
@@ -149,11 +157,42 @@ pub async fn create_job(
         }
     }
 
+    // PREPAY: the account's own rule, then the facts of this job.
+    let settings = service::read_settings(&s.db, tenant).await;
+    let prepaid = body.prepaid.unwrap_or(false);
+    let prepaid_cents = body.prepaid_cents.filter(|c| *c > 0);
+    if prepaid && prepaid_cents.is_none() {
+        return Err(AppError::Validation(
+            "A prepaid job needs the amount the customer paid (prepaid_cents, in cents) — a              prepaid job with no amount cannot be shown to the subcontractor."
+                .into(),
+        ));
+    }
+    if !prepaid && body.prepaid_cents.is_some() {
+        return Err(AppError::Validation(
+            "prepaid_cents was sent but the job is not marked prepaid — send prepaid: true with              the amount, or leave both out."
+                .into(),
+        ));
+    }
+    if settings.prepay_required && !prepaid {
+        return Err(AppError::Validation(
+            "This account takes payment before the work starts, and this job is not prepaid. Send              prepaid: true with prepaid_cents once the customer has paid — or switch that rule off              in the dispatch settings."
+                .into(),
+        ));
+    }
+    let prepaid_reference = body
+        .prepaid_reference
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+
     let new_id = Uuid::new_v4();
     let inserted: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO dispatch_jobs (id, tenant_id, booking_id, customer, niche, scheduled_at, location,
-                                   window_start, window_end)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                   window_start, window_end,
+                                   prepaid, prepaid_cents, prepaid_reference, prepaid_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                 CASE WHEN $10 THEN now() ELSE NULL END)
          ON CONFLICT (tenant_id, booking_id) DO NOTHING
          RETURNING id",
     )
@@ -166,6 +205,9 @@ pub async fn create_job(
     .bind(&location)
     .bind(window_start)
     .bind(window_end)
+    .bind(prepaid)
+    .bind(prepaid_cents)
+    .bind(&prepaid_reference)
     .fetch_optional(&s.db)
     .await?;
 
@@ -717,6 +759,8 @@ pub struct SettingsBody {
     pub accept_minutes: Option<i64>,
     /// How far from the job's coordinates "started on site" may come from before it is flagged.
     pub gps_tolerance_miles: Option<f64>,
+    /// Must a job be paid for before the work starts (David 2026-12-31)?
+    pub prepay_required: Option<bool>,
 }
 
 pub async fn put_settings(
@@ -728,6 +772,9 @@ pub async fn put_settings(
     let mut next = service::read_settings(&s.db, tenant).await;
     if let Some(e) = body.enabled {
         next.enabled = e;
+    }
+    if let Some(p) = body.prepay_required {
+        next.prepay_required = p;
     }
     if let Some(m) = body.accept_minutes {
         if !(service::MIN_ACCEPT_MINUTES..=service::MAX_ACCEPT_MINUTES).contains(&m) {
@@ -1015,6 +1062,13 @@ fn portal_view(job: &Value, accepted: bool) -> Value {
         "accept_by": job.get("accept_by"),
         "acceptance_overdue": job.get("acceptance_overdue"),
         "paid": job.get("paid"),
+        // PREPAY (David 2026-12-31): BEFORE they accept, the subcontractor must know whether there
+        // is money to collect at the door — that is part of deciding whether to take the work. So
+        // the flag and the amount are visible pre-accept (the AMOUNT they will be paid is `pay_cents`,
+        // which is here too; this is what the CUSTOMER paid).
+        "prepaid": job.get("prepaid"),
+        "prepaid_cents": job.get("prepaid_cents"),
+        "collect_at_door": !job.get("prepaid").and_then(|v| v.as_bool()).unwrap_or(false),
         "payout": job.get("payout"),
         "proof": job.get("proof"),
         "city": loc.get("city"),
