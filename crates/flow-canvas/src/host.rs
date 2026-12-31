@@ -161,6 +161,12 @@ pub trait CrmHost: Send + Sync {
     /// Contacts whose `field` date equals `date` (or the same month and day when `yearly`).
     async fn contacts_with_date(&self, tenant: &str, field: &str, date: NaiveDate, yearly: bool) -> HostResult<Vec<String>>;
     async fn lookup(&self, tenant: &str, kind: LookupKind, parent: Option<&str>) -> HostResult<Vec<LookupItem>>;
+    /// True while an unreleased contact import holds this contact or a tag it carries: no
+    /// AUTOMATIC flow start (an event or a date) may enrol them until the user releases the hold.
+    /// Manual "add these contacts" is a person's explicit act and is not blocked here.
+    async fn contact_on_hold(&self, _tenant: &str, _contact_id: &str) -> bool {
+        false
+    }
     /// IANA time zone of the business. None = UTC.
     async fn tenant_timezone(&self, tenant: &str) -> HostResult<Option<String>>;
 }

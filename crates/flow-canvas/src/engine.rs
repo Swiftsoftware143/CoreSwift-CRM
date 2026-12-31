@@ -277,6 +277,11 @@ impl Engine {
             return Ok(vec![]);
         }
         let mut started = vec![];
+        // AN UNRELEASED IMPORT HOLDS ITS CONTACTS (importer INSTALL.md "Keep automations quiet"):
+        // an event that names a held contact starts nothing on the canvas.
+        if self.int.crm.contact_on_hold(tenant, event.contact_id()).await {
+            return Ok(started);
+        }
         for flow in self.store.live_flows_for_trigger(tenant, event.trigger_type()).await? {
             let Some(vnum) = flow.published_version else { continue };
             let version = self.store.get_version(tenant, flow.id, vnum).await?;
@@ -378,6 +383,10 @@ impl Engine {
                 let target = today - Duration::days(*offset_days as i64);
                 let contacts = self.int.crm.contacts_with_date(&flow.tenant_id, field, target, *yearly).await?;
                 for c in contacts {
+                    // A contact an unreleased import brought in waits for "Allow automations".
+                    if self.int.crm.contact_on_hold(&flow.tenant_id, &c).await {
+                        continue;
+                    }
                     let payload = json!({"type": "date_reached", "field": field, "date": target.to_string()});
                     if self.enroll(&flow, &version, &c, &node.id, payload).await?.is_some() {
                         started += 1;

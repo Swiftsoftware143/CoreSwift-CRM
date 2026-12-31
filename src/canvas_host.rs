@@ -565,6 +565,19 @@ impl CrmHost for CoreSwiftHost {
         Ok(slug.map(|s| format!("https://book.coreswiftcrm.com/{}", s)))
     }
 
+    /// An unreleased contact import holds its contacts: automatic canvas starts skip them.
+    async fn contact_on_hold(&self, tenant: &str, contact_id: &str) -> bool {
+        let (Ok(tenant_id), Ok(id)) = (tid(tenant), Uuid::parse_str(contact_id)) else {
+            return false;
+        };
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM import_jobs j WHERE j.tenant_id=$1) AND import_on_hold($2)")
+            .bind(tenant_id)
+            .bind(id)
+            .fetch_one(&self.db)
+            .await
+            .unwrap_or(false)
+    }
+
     async fn contacts_with_date(
         &self,
         tenant: &str,
@@ -579,7 +592,8 @@ impl CrmHost for CoreSwiftHost {
                JOIN custom_fields cf ON cf.id = cfv.field_id \
               WHERE cfv.tenant_id = $1 AND cf.key = $2 AND cfv.value IS NOT NULL \
                 AND ( (NOT $4 AND cfv.value::text = $3) \
-                   OR ($4 AND to_char(NULLIF(regexp_replace(cfv.value::text, '[^0-9]', '', 'g'), '')::date, 'MM-DD') = $5) )",
+                   OR ($4 AND to_char(NULLIF(regexp_replace(cfv.value::text, '[^0-9]', '', 'g'), '')::date, 'MM-DD') = $5) ) \
+                AND NOT import_on_hold(cfv.contact_id)",
         )
         .bind(tenant_id)
         .bind(field)

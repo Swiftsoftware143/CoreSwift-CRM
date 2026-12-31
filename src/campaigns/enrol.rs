@@ -66,6 +66,16 @@ pub async fn enrol_for_tag(
     if entity_type != "contact" {
         return Ok(0);
     }
+    // AN UNRELEASED IMPORT HOLDS ITS CONTACTS AND TAGS (importer INSTALL.md "Keep automations
+    // quiet"): a tag an import added (or a held contact) starts no campaign sequence.
+    if sqlx::query_scalar::<_, bool>("SELECT import_on_hold($1, $2)")
+        .bind(entity_id)
+        .bind(tag_id)
+        .fetch_one(db)
+        .await?
+    {
+        return Ok(0);
+    }
 
     // RULE 2 is checked inside `enrol_into_campaign` (the single writer), so every door — this one
     // and the engagement triggers — refuses a contact the arm's channels could not reach.
