@@ -51,8 +51,8 @@ pub async fn mint(
     ticket_id: Uuid,
     user_id: Option<Uuid>,
 ) -> Result<Option<String>, AppError> {
-    let domain: Option<String> = sqlx::query_scalar(
-        "SELECT domain FROM private_email_domains
+    let found: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, domain FROM private_email_domains
           WHERE tenant_id = $1
           ORDER BY catch_all_enabled DESC, created_at ASC
           LIMIT 1",
@@ -61,7 +61,7 @@ pub async fn mint(
     .fetch_optional(db)
     .await
     .map_err(AppError::Database)?;
-    let Some(domain) = domain else {
+    let Some((domain_id, domain)) = found else {
         return Ok(None);
     };
 
@@ -78,7 +78,32 @@ pub async fn mint(
     .await
     .map_err(AppError::Database)?;
 
-    Ok(Some(format!("{}@{}", local_part(&token), domain)))
+    // THE MAILBOX IS PART OF THE ADDRESS (found by a live probe, 2026-12-31): the receiver routes a
+    // delivery either to an ACTIVE mailbox with that exact address, or through catch-all — and
+    // catch-all is a plan feature most workspaces do not sell. Without a mailbox row an agent's
+    // reply would be refused as unauthenticated, so minting a reply address mints its mailbox too,
+    // in the same transaction. creates_ticket stays false: this address must never open a ticket,
+    // it only threads onto the one it was minted for.
+    let address = format!("{}@{}", local_part(&token), domain);
+    let mut tx = db.begin().await.map_err(AppError::Database)?;
+    sqlx::query(
+        "INSERT INTO private_email_boxes
+            (tenant_id, domain_id, local_part, email_address, status, creates_ticket, inbound_mode)
+         SELECT $1, $2, $3, $4, 'active', false, 'webhook'
+          WHERE NOT EXISTS (
+            SELECT 1 FROM private_email_boxes WHERE lower(email_address) = lower($4)
+          )",
+    )
+    .bind(tenant_id)
+    .bind(domain_id)
+    .bind(local_part(&token))
+    .bind(&address)
+    .execute(&mut *tx)
+    .await
+    .map_err(AppError::Database)?;
+    tx.commit().await.map_err(AppError::Database)?;
+
+    Ok(Some(address))
 }
 
 /// What a reply address names: the workspace, the ticket, and the person it was sent to.
