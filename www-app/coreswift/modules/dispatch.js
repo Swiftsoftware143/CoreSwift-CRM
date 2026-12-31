@@ -156,7 +156,7 @@ function dispatchRender() {
         '<label style="font-size:12px;color:var(--text-secondary)">Work type<br><input id="diNiche" data-ops="dispatch-job-niche" value="' + escapeHtmlAttr(DI_FORM.niche) + '" oninput="DI_FORM.niche=this.value"></label>' +
         '<button class="btn btn-primary btn-sm" data-ops="dispatch-job-add" onclick="diCreateJob()">Add the job</button>' +
       '</div>' +
-      '<p style="margin:8px 0 0;font-size:12px;color:var(--text-secondary)">Adding the same booking reference twice never makes a second job — you get the one that already exists.</p>');
+      '<p style="margin:8px 0 0;font-size:12px;color:var(--text-secondary)">Adding the same booking reference twice never makes a second job — you get the one that already exists. The subcontractor\'s link lasts until 7 days after the job\'s own date, and dies at once if you cancel the job or give it to somebody else.</p>');
   }
 
   wrap.innerHTML = html;
@@ -165,12 +165,13 @@ function dispatchRender() {
 function diJobRow(j) {
   const id = escapeHtmlAttr(j.id);
   const steps = [];
-  if (j.status === 'booked') {
+  if (j.status === 'booked' || j.status === 'assigned' || j.status === 'accepted') {
     const opts = DI_SUBS.length
-      ? DI_SUBS.map(function (s) { return '<option value="' + escapeHtmlAttr(s.id) + '">' + escapeHtml(s.name) + '</option>'; }).join('')
+      ? DI_SUBS.map(function (s) { return '<option value="' + escapeHtmlAttr(s.id) + '"' + (s.id === j.subcontractor_id ? ' disabled' : '') + '>' + escapeHtml(s.name) + (s.id === j.subcontractor_id ? ' (has it)' : '') + '</option>'; }).join('')
       : '<option value="">Add a subcontractor first</option>';
+    const label = j.status === 'booked' ? 'Send to them' : 'Give it to someone else';
     steps.push('<select id="diAssign_' + id + '" data-ops="dispatch-assign-pick">' + opts + '</select>' +
-      '<button class="btn btn-primary btn-sm" data-ops="dispatch-assign" onclick="diStep(\'' + id + '\',\'assign\')"' + (DI_SUBS.length ? '' : ' disabled') + '>Send to them</button>');
+      '<button class="btn btn-primary btn-sm" data-ops="dispatch-assign" onclick="diStep(\'' + id + '\',\'assign\')"' + (DI_SUBS.length ? '' : ' disabled') + '>' + label + '</button>');
   }
   if (j.status === 'assigned') steps.push('<button class="btn btn-secondary btn-sm" data-ops="dispatch-accept" onclick="diStep(\'' + id + '\',\'accept\')">Accepted</button>');
   if (j.status === 'accepted') steps.push('<button class="btn btn-secondary btn-sm" data-ops="dispatch-enroute" onclick="diStep(\'' + id + '\',\'en-route\')">On the way</button>');
@@ -178,6 +179,9 @@ function diJobRow(j) {
   if (j.status === 'in_progress') {
     steps.push('<button class="btn btn-secondary btn-sm" data-ops="dispatch-proof" onclick="diProof(\'' + id + '\')">Add a photo</button>');
     steps.push('<button class="btn btn-primary btn-sm" data-ops="dispatch-complete" onclick="diStep(\'' + id + '\',\'complete\')">Work is done</button>');
+  }
+  if (['booked', 'assigned', 'accepted', 'en_route', 'in_progress'].indexOf(j.status) >= 0) {
+    steps.push('<button class="btn btn-secondary btn-sm" data-ops="dispatch-cancel" onclick="diCancel(\'' + id + '\')">Cancel job</button>');
   }
   if (j.status === 'done') {
     steps.push('<button class="btn btn-secondary btn-sm" data-ops="dispatch-settle" onclick="diSettle(\'' + id + '\',false)">Record what we owe</button>');
@@ -262,6 +266,15 @@ async function diStep(id, step) {
     DI_MSG = 'Job moved to ' + st + (st === 'done' ? ' — remember, done is not paid yet.' : '.');
     await dispatchLoad();
   } catch (e) { DI_MSG = e.message || 'That move was refused'; dispatchRender(); }
+}
+
+async function diCancel(id) {
+  if (typeof confirm === 'function' && !confirm('Cancel this job? The subcontractor\'s link stops working straight away.')) return;
+  try {
+    const res = await API.post('/dispatch/jobs/' + id + '/cancel', {});
+    DI_MSG = 'Job cancelled — the subcontractor\'s link no longer works.';
+    await dispatchLoad();
+  } catch (e) { DI_MSG = e.message || 'That job could not be cancelled'; dispatchRender(); }
 }
 
 async function diProof(id) {

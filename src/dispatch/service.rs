@@ -333,6 +333,140 @@ pub async fn move_job(
     Ok((job, current))
 }
 
+/// CANCEL a job. Allowed from any state the work has not finished in; a finished job cannot be
+/// cancelled (it is paid or awaiting payment). Every live subcontractor link for the job is REVOKED
+/// in the same transaction, so a cancelled job's link stops working immediately.
+pub async fn cancel_job(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    actor: Option<Uuid>,
+    metadata: Value,
+) -> Result<(Value, String), AppError> {
+    let mut tx = db.begin().await?;
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM dispatch_jobs WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let current = current.ok_or_else(|| AppError::NotFound(format!("job {job_id}")))?;
+    if matches!(current.as_str(), "done" | "paid" | "cancelled") {
+        tx.rollback().await?;
+        return Err(AppError::Conflict(format!(
+            "This job is {current}, so it cannot be cancelled."
+        )));
+    }
+    sqlx::query("UPDATE dispatch_jobs SET status = 'cancelled', updated_at = now() WHERE id = $1 AND tenant_id = $2")
+        .bind(job_id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO dispatch_job_events (id, tenant_id, job_id, from_status, to_status, actor_id, metadata)
+         VALUES ($1, $2, $3, $4, 'cancelled', $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(&current)
+    .bind(actor)
+    .bind(&metadata)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE dispatch_portal_links SET revoked_at = now()
+          WHERE tenant_id = $1 AND job_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let job = load_job(db, tenant_id, job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("job {job_id}")))?;
+    Ok((job, current))
+}
+
+/// GIVE THE JOB TO SOMEBODY ELSE. Allowed once it has been sent to a subcontractor and before the
+/// work has finished. The status returns to `assigned`, the acceptance clock restarts for the new
+/// subcontractor, and every live link is REVOKED in the same transaction — the previous
+/// subcontractor's link dies the moment the job is taken away from them.
+pub async fn reassign_job(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+    contractor_id: Uuid,
+    actor: Option<Uuid>,
+) -> Result<(Value, String, Option<Uuid>), AppError> {
+    let accept_minutes = read_settings(db, tenant_id).await.accept_minutes;
+    let mut tx = db.begin().await?;
+    let row = sqlx::query(
+        "SELECT status, subcontractor_id FROM dispatch_jobs
+          WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let row = row.ok_or_else(|| AppError::NotFound(format!("job {job_id}")))?;
+    let current: String = row.get("status");
+    let previous: Option<Uuid> = row.get("subcontractor_id");
+    if !matches!(current.as_str(), "assigned" | "accepted") {
+        tx.rollback().await?;
+        return Err(AppError::Conflict(format!(
+            "This job is {current}, so it cannot be given to somebody else — that works only while it is assigned or accepted."
+        )));
+    }
+    if previous == Some(contractor_id) {
+        tx.rollback().await?;
+        return Err(AppError::Validation(
+            "That subcontractor already has this job.".into(),
+        ));
+    }
+    sqlx::query(
+        "UPDATE dispatch_jobs
+            SET status = 'assigned',
+                subcontractor_id = $3,
+                accept_by = now() + make_interval(mins => $4::int),
+                updated_at = now()
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(job_id)
+    .bind(tenant_id)
+    .bind(contractor_id)
+    .bind(accept_minutes as i32)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO dispatch_job_events (id, tenant_id, job_id, from_status, to_status, actor_id, metadata)
+         VALUES ($1, $2, $3, $4, 'assigned', $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(tenant_id)
+    .bind(job_id)
+    .bind(&current)
+    .bind(actor)
+    .bind(json!({ "reassigned_to": contractor_id, "reassigned_from": previous, "accept_minutes": accept_minutes }))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE dispatch_portal_links SET revoked_at = now()
+          WHERE tenant_id = $1 AND job_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let job = load_job(db, tenant_id, job_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("job {job_id}")))?;
+    Ok((job, current, previous))
+}
+
 /// The outbound `job.status_changed` every move emits onto the workspace's own signed webhooks
 /// (the same delivery, retries and log that already carry `booking.created`).
 pub async fn emit_status_changed(db: &PgPool, tenant_id: Uuid, job: &Value, from: &str, to: &str) {
@@ -364,6 +498,11 @@ pub async fn emit_status_changed(db: &PgPool, tenant_id: Uuid, job: &Value, from
 /// How long a subcontractor's link stays good. Long enough for a job that is booked weeks out,
 /// short enough that a link left in an old text thread cannot be used months later.
 pub const PORTAL_LINK_DAYS: i64 = 14;
+/// A link lasts SEVEN DAYS AFTER THE JOB'S OWN DATE, not a flat window from when it was minted: a job
+/// booked three weeks out must still open on the day (David, 2026-12-30).
+pub const PORTAL_LINK_DAYS_AFTER_JOB: i64 = 7;
+/// Fallback when the job carries no date yet.
+pub const PORTAL_LINK_FALLBACK_DAYS: i64 = 14;
 
 /// Mint a link for ONE job and ONE subcontractor. The token is 64 random hex characters and is the
 /// only credential the portal needs.
@@ -374,19 +513,49 @@ pub async fn create_portal_link(
     contractor_id: Uuid,
 ) -> Result<String, AppError> {
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    sqlx::query(
+    // The expiry is read off the JOB in the same statement, so a missing job mints nothing.
+    let minted = sqlx::query(
         "INSERT INTO dispatch_portal_links (id, tenant_id, job_id, contractor_id, token, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6::int))",
+         SELECT $1, $2, $3, $4, $5,
+                GREATEST(now() + interval '1 day',
+                         COALESCE((SELECT scheduled_at + make_interval(days => $6::int)
+                                     FROM dispatch_jobs
+                                    WHERE id = $3 AND tenant_id = $2),
+                                  now() + make_interval(days => $7::int)))
+          WHERE EXISTS (SELECT 1 FROM dispatch_jobs WHERE id = $3 AND tenant_id = $2)",
     )
     .bind(Uuid::new_v4())
     .bind(tenant_id)
     .bind(job_id)
     .bind(contractor_id)
     .bind(&token)
-    .bind(PORTAL_LINK_DAYS as i32)
+    .bind(PORTAL_LINK_DAYS_AFTER_JOB as i32)
+    .bind(PORTAL_LINK_FALLBACK_DAYS as i32)
     .execute(db)
     .await?;
+    if minted.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!("job {job_id}")));
+    }
     Ok(token)
+}
+
+/// Kill every live link for a job — called the moment a job is CANCELLED or GIVEN TO SOMEBODY ELSE,
+/// so an old link stops working at once instead of waiting for its date to pass.
+pub async fn revoke_portal_links(
+    db: &PgPool,
+    tenant_id: Uuid,
+    job_id: Uuid,
+) -> Result<u64, AppError> {
+    let done = sqlx::query(
+        "UPDATE dispatch_portal_links
+            SET revoked_at = now()
+          WHERE tenant_id = $1 AND job_id = $2 AND revoked_at IS NULL",
+    )
+    .bind(tenant_id)
+    .bind(job_id)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected())
 }
 
 /// What a link names: the job and the subcontractor it is scoped to. A missing, expired or revoked

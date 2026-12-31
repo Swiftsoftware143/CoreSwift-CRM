@@ -757,12 +757,12 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // names ONE job and ONE subcontractor for fourteen days. Public by design: a subcontractor is
     // not a CoreSwift user and never signs in. Nothing here lists jobs, names an account or takes an
     // id — every answer and every move comes from the token itself.
-    "/api/public/dispatch/portal/:token",
-    "/api/public/dispatch/portal/:token/accept",
-    "/api/public/dispatch/portal/:token/en-route",
-    "/api/public/dispatch/portal/:token/start",
-    "/api/public/dispatch/portal/:token/proof",
-    "/api/public/dispatch/portal/:token/complete",
+    "/api/public/dispatch/portal",
+    "/api/public/dispatch/portal/accept",
+    "/api/public/dispatch/portal/en-route",
+    "/api/public/dispatch/portal/start",
+    "/api/public/dispatch/portal/proof",
+    "/api/public/dispatch/portal/complete",
     "/api/public/subscriptions/:token",
     "/api/public/subscriptions/:token/cancel-offer",
     "/api/public/subscriptions/:token/cancel",
@@ -1200,6 +1200,7 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/jobs/:id/start",
     "/api/v1/jobs/:id/proof",
     "/api/v1/jobs/:id/complete",
+    "/api/v1/jobs/:id/cancel",
     "/api/v1/jobs/:id/payout/settle",
     "/api/v1/contractors",
     // THE DISPATCH SWITCH (kanban t_e5e36ed6): whether dispatch is on for this account and how long
@@ -3670,11 +3671,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1205,
+            1207,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1166,
+            api, 1168,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

@@ -41,6 +41,9 @@ pub fn routes() -> Router<AppState> {
         .route("/jobs/:id/start", routing::post(handlers::start_job))
         .route("/jobs/:id/proof", routing::post(handlers::add_proof))
         .route("/jobs/:id/complete", routing::post(handlers::complete_job))
+        // THE JOB IS OFF: allowed until the work is finished, and every live subcontractor link for
+        // it dies in the same breath (the portal door answers 404 from that moment).
+        .route("/jobs/:id/cancel", routing::post(handlers::cancel_job))
         .route(
             "/jobs/:id/payout/settle",
             routing::post(handlers::settle_payout),
@@ -73,15 +76,16 @@ pub fn router(state: AppState) -> Router<AppState> {
         ))
 }
 
-/// The SUBCONTRACTOR'S surface (`/api/public/dispatch/portal`): no session, no key — the token in
-/// the path IS the credential and names one job and one subcontractor. Mounted outside the guarded
-/// boundary on purpose, and named in `PUBLIC_ROUTES` so the boundary's own census knows it is open.
+/// The SUBCONTRACTOR'S surface (`/api/public/dispatch/portal`): no session, no key. The credential
+/// is the `x-dispatch-token` HEADER (never a path segment or a query argument, so it cannot land in
+/// an access log or a referrer) and it names one job and one subcontractor. Mounted outside the
+/// guarded boundary on purpose, and named in `PUBLIC_ROUTES` so the boundary's census knows it is open.
 pub fn public_router() -> Router<AppState> {
     Router::new()
-        .route("/:token", routing::get(handlers::portal_job))
-        .route("/:token/accept", routing::post(handlers::portal_accept))
-        .route("/:token/en-route", routing::post(handlers::portal_en_route))
-        .route("/:token/start", routing::post(handlers::portal_start))
-        .route("/:token/proof", routing::post(handlers::portal_proof))
-        .route("/:token/complete", routing::post(handlers::portal_complete))
+        .route("/", routing::get(handlers::portal_job))
+        .route("/accept", routing::post(handlers::portal_accept))
+        .route("/en-route", routing::post(handlers::portal_en_route))
+        .route("/start", routing::post(handlers::portal_start))
+        .route("/proof", routing::post(handlers::portal_proof))
+        .route("/complete", routing::post(handlers::portal_complete))
 }

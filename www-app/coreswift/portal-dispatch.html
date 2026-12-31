@@ -46,7 +46,10 @@ small{color:var(--dim)}
 // the access log. The query is still read as a fallback for a link pasted with one.
 const TOKEN = new URLSearchParams(location.hash.replace(/^#/, '')).get('token') ||
   new URLSearchParams(location.search).get('token') || '';
-const api = (p) => '/api/public/dispatch/portal/' + encodeURIComponent(TOKEN) + p;
+// The token is sent in a HEADER on every call (never in a path or query), so it cannot land in
+// an access log or a referrer.
+const PORTAL_API = '/api/public/dispatch/portal';
+const HDRS = () => ({ Accept: 'application/json', 'x-dispatch-token': TOKEN });
 const COLOUR = { booked:'#94a3b8', assigned:'#f59e0b', accepted:'#3b82f6', en_route:'#8b5cf6', in_progress:'#8b5cf6', done:'#10b981', paid:'#10b981', cancelled:'#ef4444' };
 const LABEL = { booked:'Waiting to be sent', assigned:'Waiting for you to accept', accepted:'Accepted — yours to do', en_route:'On the way', in_progress:'In progress', done:'Done — payment pending', paid:'Done and paid', cancelled:'Cancelled' };
 
@@ -71,8 +74,14 @@ function render(res) {
   h += '<div class="row"><span class="k">When</span><span class="v">' + esc(when(j.scheduled_at)) + '</span></div>';
   const loc = j.location || {};
   const addr = [loc.street, loc.city, loc.state, loc.zip].filter(Boolean).join(', ');
-  h += '<div class="row"><span class="k">Where</span><span class="v">' + esc(addr || '—') + '</span></div>';
-  h += '<div class="row"><span class="k">Customer</span><span class="v">' + esc(c.name || '—') + (c.phone ? '<br><small>' + esc(c.phone) + '</small>' : '') + '</div>';
+  if (j.address_visible) {
+    h += '<div class="row"><span class="k">Where</span><span class="v">' + esc(addr || '—') + '</span></div>';
+    h += '<div class="row"><span class="k">Customer</span><span class="v">' + esc(c.name || '—') + (c.phone ? '<br><small>' + esc(c.phone) + '</small>' : '') + '</div>';
+  } else {
+    const area = [j.city, j.state, j.zip].filter(Boolean).join(', ');
+    h += '<div class="row"><span class="k">Area</span><span class="v">' + esc(area || '—') + '</span></div>';
+    h += '<div class="row"><span class="k">Full address and customer</span><span class="v"><small>Shown once you accept</small></span></div>';
+  }
   if (j.accept_by && j.status === 'assigned') h += '<div class="row"><span class="k">Accept by</span><span class="v">' + esc(when(j.accept_by)) + '</span></div>';
   if (j.payout) h += '<div class="row"><span class="k">Payment</span><span class="v">' + esc(j.payout.status) + (j.payout.paid_at ? ' · ' + esc(when(j.payout.paid_at)) : '') + '</span></div>';
   if (photos.length) {
@@ -99,7 +108,7 @@ function render(res) {
 async function load() {
   if (!TOKEN) { document.getElementById('title').textContent = 'This link is not complete'; document.getElementById('subtitle').textContent = 'Open the link exactly as it was sent to you.'; return; }
   try {
-    const r = await fetch(api(''), { headers: { Accept: 'application/json' } });
+    const r = await fetch(PORTAL_API, { headers: HDRS() });
     const d = await r.json();
     if (!r.ok) throw new Error(d.message || 'This link is no longer valid.');
     render(d);
@@ -120,7 +129,7 @@ async function act(step, wantGps) {
     });
   }
   try {
-    const r = await fetch(api('/' + step), { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch(PORTAL_API + '/' + step, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, HDRS()), body: JSON.stringify(body) });
     const d = await r.json();
     if (!r.ok) { say(d.message || 'That did not work.', false); return; }
     render(d);
@@ -137,7 +146,7 @@ async function addPhoto() {
       (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }), () => resolve(null), { timeout: 8000 }));
   }
   try {
-    const r = await fetch(api('/proof'), { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ photo_url: url, gps }) });
+    const r = await fetch(PORTAL_API + '/proof', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, HDRS()), body: JSON.stringify({ photo_url: url, gps }) });
     const d = await r.json();
     if (!r.ok) { say(d.message || 'The photo was not saved.', false); return; }
     render(d); say('Photo added.', true);
