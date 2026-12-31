@@ -5,6 +5,7 @@
 pub mod fields;
 pub mod handlers;
 pub mod internal_handler;
+pub mod lookup;
 pub mod models;
 pub mod source;
 

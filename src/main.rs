@@ -1510,6 +1510,19 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         )
+        // IS THIS CALLER ALREADY OURS (David 2026-12-31): Spam Shield in Missed Call Respondr asks this
+        // while a phone is ringing, before it screens a call from an unknown number. Internal-only
+        // — the shared x-internal-key, named in route_policy::INTERNAL_ROUTES so the credential
+        // boundary demands it before the handler runs.
+        .route(
+            "/api/v1/internal/contact-lookup",
+            axum::routing::post(contacts::lookup::contact_lookup).layer(
+                axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ),
+            ),
+        )
         // FunnelSwift tag provision webhook — auto-provision free-tier contacts
         .route(
             "/api/v1/internal/tag-provision",

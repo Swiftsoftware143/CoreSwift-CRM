@@ -893,6 +893,10 @@ pub const INTERNAL_ROUTES: &[&str] = &[
     // The currency rate table's daily refresh (kanban t_44c1aaa4): the fleet's n8n cron posts
     // here, and the handler verifies the same shared key. Named so the boundary demands it too.
     "/api/internal/fx-rates/refresh",
+    // THE CALL-SCREENING LOOKUP (David 2026-12-31): Spam Shield in Missed Call Respondr asks whether a
+    // ringing number is already a contact or lead here. Internal-only — the shared key, never a
+    // session and never a workspace's issued key.
+    "/api/v1/internal/contact-lookup",
     // The same internal calendar router is mounted twice — `/api/internal/bookings` and
     // `/api/bookings/internal` (main.rs: "alternative internal calendar creation path outside auth
     // middleware"). Both mounts are named; both demand the key.
@@ -3167,6 +3171,7 @@ mod tests {
     #[test]
     fn internal_routes_are_named_and_not_public() {
         for p in [
+            "/api/v1/internal/contact-lookup",
             "/api/internal/contacts",
             "/api/internal/tags/list",
             "/api/internal/bookings/calendars",
@@ -3770,11 +3775,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1267,
+            1269,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1228,
+            api, 1230,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus
