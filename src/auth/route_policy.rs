@@ -976,6 +976,14 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // and its tag names. Both are GET, tenant-scoped by the key, and write nothing.
     "/api/external/contact-fields",
     "/api/external/tags",
+    // THE HUB'S WRITE-BACK DOORS (David 2026-12-31): the conversation note, taking a tag off,
+    // putting a contact on a list or taking them off, and a ticket an agent opens. All POST so a
+    // read_write_no_delete workspace key can call them; the workspace always comes from the key.
+    "/api/external/contacts/:id/notes",
+    "/api/external/contacts/:id/tags/remove",
+    "/api/external/lists/:list_id/contacts",
+    "/api/external/lists/:list_id/contacts/remove",
+    "/api/external/tickets",
     // WHICH WORKSPACE IS THIS KEY? (kanban t_7006ae48.) A spoke's BYOK translation: the workspace
     // its own key belongs to, answered from the key. GET, key-scoped, writes nothing.
     "/api/external/whoami",
@@ -3775,11 +3783,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1269,
+            1274,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1230,
+            api, 1235,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

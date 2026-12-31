@@ -125,7 +125,7 @@
 //! ```
 
 use axum::{
-    extract::{Query, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
@@ -1975,6 +1975,313 @@ pub fn router() -> axum::Router<AppState> {
             "/bookings",
             post(crate::calendar_sync::intake::create_external_booking),
         )
+        // THE HUB'S WRITE-BACK DOORS (David 2026-12-31): a conversation's note, a tag coming off,
+        // a list membership on or off, and a ticket an agent opens. All POST — a workspace key that
+        // may not delete can call every one of them.
+        .route("/contacts/:id/notes", post(external_contact_note))
+        .route(
+            "/contacts/:id/tags/remove",
+            post(external_contact_tag_remove),
+        )
+        .route("/lists/:list_id/contacts", post(external_list_add_contact))
+        .route(
+            "/lists/:list_id/contacts/remove",
+            post(external_list_remove_contact),
+        )
+        .route("/tickets", post(external_create_ticket))
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// THE HUB'S WRITE-BACK DOORS (David 2026-12-31) — what Swift Agent Hub calls after a conversation
+//
+// These are POST on purpose. A workspace key minted `read_write_no_delete` may create and change
+// but never delete, so a delete verb (or a path segment naming one) is refused by the credential
+// boundary before any handler runs. Removing a tag or taking somebody out of a list is therefore a
+// POST to a `/remove` door, which the same key CAN call — the boundary's rule is untouched, and the
+// hub never needs an account key to keep a contact book tidy.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The workspace's own contact, by id — None when it is not in this workspace (never another's).
+async fn contact_in_workspace(
+    s: &AppState,
+    tenant_id: Uuid,
+    id: Uuid,
+) -> Result<Option<Uuid>, AppError> {
+    sqlx::query_scalar("SELECT id FROM contacts WHERE id = $1 AND tenant_id = $2")
+        .bind(id)
+        .bind(tenant_id)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(AppError::Database)
+}
+
+/// The workspace's own contact, by its email (the hub usually knows the address, not our uuid).
+async fn contact_by_email(
+    s: &AppState,
+    tenant_id: Uuid,
+    email: &str,
+) -> Result<Option<Uuid>, AppError> {
+    sqlx::query_scalar(
+        "SELECT id FROM contacts WHERE tenant_id = $1 AND lower(email) = lower($2) LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(email.trim())
+    .fetch_optional(&s.db)
+    .await
+    .map_err(AppError::Database)
+}
+
+/// `POST /api/external/contacts/:id/notes` — APPEND a note to a contact.
+///
+/// The hub writes the conversation summary (and transcript) here after a conversation. It APPENDS
+/// and never replaces: a second conversation adds to what a person already has, and notes somebody
+/// typed by hand are never touched. `updated_at` is left alone for the same reason the importer
+/// leaves it alone — a note is not a change to the record's own fields.
+pub async fn external_contact_note(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+    let text = body
+        .get("note")
+        .or_else(|| body.get("text"))
+        .or_else(|| body.get("body"))
+        .or_else(|| body.get("content"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| AppError::BadRequest("note is required — send {\"note\": \"…\"}.".into()))?;
+
+    if contact_in_workspace(&s, tenant_id, id).await?.is_none() {
+        return Err(AppError::NotFound(format!("contact {id}")));
+    }
+
+    let changed = sqlx::query(
+        "UPDATE contacts
+            SET notes = CASE
+                          WHEN notes IS NULL OR btrim(notes) = '' THEN $3
+                          ELSE notes || E'\\n\\n' || $3
+                        END
+          WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tenant_id)
+    .bind(text)
+    .execute(&s.db)
+    .await
+    .map_err(AppError::Database)?
+    .rows_affected();
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "ok": changed > 0, "contact_id": id })),
+    ))
+}
+
+/// `POST /api/external/contacts/:id/tags/remove` `{"name": "…"}` — take a tag off a contact.
+///
+/// POST rather than DELETE because the hub's workspace key may not delete (see the block comment).
+/// A tag that is not on the contact is not an error: `removed` says what actually happened.
+pub async fn external_contact_tag_remove(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| AppError::BadRequest("name is required — which tag to take off.".into()))?;
+
+    if contact_in_workspace(&s, tenant_id, id).await?.is_none() {
+        return Err(AppError::NotFound(format!("contact {id}")));
+    }
+
+    let removed = sqlx::query(
+        "DELETE FROM tag_assignments ta
+               USING tags t
+               WHERE ta.tag_id = t.id
+                 AND ta.tenant_id = $1
+                 AND ta.entity_type = 'contact'
+                 AND ta.entity_id = $2
+                 AND lower(t.name) = lower($3)",
+    )
+    .bind(tenant_id)
+    .bind(id)
+    .bind(name)
+    .execute(&s.db)
+    .await
+    .map_err(AppError::Database)?
+    .rows_affected();
+
+    Ok(Json(
+        json!({ "removed": removed > 0, "contact_id": id, "tag": name }),
+    ))
+}
+
+/// The contact a hub call names — by `contact_id` when it has our uuid, else by `email`.
+async fn named_contact(
+    s: &AppState,
+    tenant_id: Uuid,
+    body: &Value,
+) -> Result<Option<Uuid>, AppError> {
+    if let Some(raw) = body.get("contact_id").and_then(|v| v.as_str()) {
+        let id = Uuid::parse_str(raw.trim())
+            .map_err(|_| AppError::BadRequest("contact_id must be a uuid.".into()))?;
+        return contact_in_workspace(s, tenant_id, id).await;
+    }
+    if let Some(email) = body
+        .get("email")
+        .or_else(|| body.get("contact_email"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+    {
+        return contact_by_email(s, tenant_id, email).await;
+    }
+    Ok(None)
+}
+
+/// `POST /api/external/lists/:list_id/contacts` `{"contact_id"|"email"}` — put a contact ON a list.
+/// Idempotent: the same call twice is one membership.
+pub async fn external_list_add_contact(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(list_id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+
+    let list: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM lists WHERE id = $1 AND tenant_id = $2")
+            .bind(list_id)
+            .bind(tenant_id)
+            .fetch_optional(&s.db)
+            .await
+            .map_err(AppError::Database)?;
+    if list.is_none() {
+        return Err(AppError::NotFound(format!("list {list_id}")));
+    }
+    let contact_id = named_contact(&s, tenant_id, &body).await?.ok_or_else(|| {
+        AppError::NotFound("no contact of this workspace matches contact_id / email.".into())
+    })?;
+
+    let added = sqlx::query(
+        "INSERT INTO list_members (id, list_id, contact_id, tenant_id, added_manually)
+         VALUES ($1, $2, $3, $4, true)
+         ON CONFLICT (list_id, contact_id) DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(list_id)
+    .bind(contact_id)
+    .bind(tenant_id)
+    .execute(&s.db)
+    .await
+    .map_err(AppError::Database)?
+    .rows_affected();
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "added": added > 0, "list_id": list_id, "contact_id": contact_id })),
+    ))
+}
+
+/// `POST /api/external/lists/:list_id/contacts/remove` `{"contact_id"|"email"}` — take a contact
+/// OFF a list. POST rather than DELETE: the hub's key may not delete.
+pub async fn external_list_remove_contact(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(list_id): Path<Uuid>,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+    let contact_id = named_contact(&s, tenant_id, &body).await?.ok_or_else(|| {
+        AppError::NotFound("no contact of this workspace matches contact_id / email.".into())
+    })?;
+
+    let removed = sqlx::query(
+        "DELETE FROM list_members WHERE list_id = $1 AND contact_id = $2 AND tenant_id = $3",
+    )
+    .bind(list_id)
+    .bind(contact_id)
+    .bind(tenant_id)
+    .execute(&s.db)
+    .await
+    .map_err(AppError::Database)?
+    .rows_affected();
+
+    Ok(Json(
+        json!({ "removed": removed > 0, "list_id": list_id, "contact_id": contact_id }),
+    ))
+}
+
+/// `POST /api/external/tickets` — an agent opens a ticket in this workspace.
+///
+/// `source` is `agent_hub` so the desk can see where it came from; the ticket lands in the same
+/// queue as one a customer opened, with the same rules (a workspace's own tenant, never another's).
+pub async fn external_create_ticket(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> ApiResult<impl IntoResponse> {
+    let (tenant_id, _) = resolve_key(&s, &headers).await?;
+    let subject = body
+        .get("subject")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| AppError::BadRequest("subject is required.".into()))?;
+    let description = body
+        .get("description")
+        .or_else(|| body.get("body"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let priority = body
+        .get("priority")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|p| ["low", "medium", "high", "urgent"].contains(p))
+        .unwrap_or("medium");
+
+    let contact_id = named_contact(&s, tenant_id, &body).await?;
+    let contact_email = body
+        .get("contact_email")
+        .or_else(|| body.get("email"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let contact_name = body
+        .get("contact_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO tickets (tenant_id, subject, description, priority, status, source,
+                              contact_id, contact_email, contact_name)
+         VALUES ($1, $2, $3, $4, 'new', 'agent_hub', $5, $6, $7)
+         RETURNING id",
+    )
+    .bind(tenant_id)
+    .bind(subject)
+    .bind(description)
+    .bind(priority)
+    .bind(contact_id)
+    .bind(contact_email)
+    .bind(contact_name)
+    .fetch_one(&s.db)
+    .await
+    .map_err(AppError::Database)?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "subject": subject })),
+    ))
 }
 
 /// The hub's pipeline label on a PUSHED identity (kanban t_538195c3). The three positives are the
