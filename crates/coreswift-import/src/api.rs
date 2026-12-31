@@ -28,10 +28,16 @@ fn bad(m: impl Into<String>) -> ApiErr { ApiErr(StatusCode::BAD_REQUEST, m.into(
 fn conflict(m: &str) -> ApiErr { ApiErr(StatusCode::CONFLICT, m.into()) }
 type R = Result<Json<Value>, ApiErr>;
 
+/// The wizard's own page. The host serves it at `/import` WITHOUT a login (it holds no data);
+/// every call it makes goes to `/api/imports` with the signed-in session's bearer token.
+pub const WIZARD_HTML: &str = include_str!("wizard.html");
+
 pub fn router(pool: PgPool) -> Router {
     Router::new()
-        .route("/import", get(|_: Account| async { Html(include_str!("wizard.html")) }))
         .route("/api/imports", get(list).post(upload))
+        // The same upload as JSON (base64 file): the door an API key or the MCP tool can call —
+        // a browser's multipart form is not something a JSON tool can send.
+        .route("/api/imports/upload", post(upload_json))
         .route("/api/imports/:id", get(status).delete(discard))
         .route("/api/imports/:id/mapping", put(set_mapping))
         .route("/api/imports/:id/start", post(start))
@@ -53,8 +59,53 @@ async fn upload(State(pool): State<PgPool>, a: Account, mut form: Multipart) -> 
         }
     }
     let bytes = bytes.ok_or_else(|| bad("Choose a file first."))?;
+    store(pool, a, platform, name, bytes).await
+}
+
+#[derive(Deserialize)]
+struct JsonUpload { platform: String, filename: String, content_base64: String }
+
+/// POST /api/imports/upload — the same upload as JSON, for an API key or the MCP tool.
+async fn upload_json(State(pool): State<PgPool>, a: Account, Json(b): Json<JsonUpload>) -> R {
+    let bytes = decode_base64(&b.content_base64).map_err(|_| bad("content_base64 must be standard base64."))?;
+    let name: String = b.filename.chars().take(200).collect();
+    store(pool, a, b.platform, name, bytes).await
+}
+
+/// Minimal standard-base64 decoder (padded, no whitespace) so the crate needs no extra dependency.
+fn decode_base64(s: &str) -> Result<Vec<u8>, ()> {
+    let v: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(v.len() / 4 * 3);
+    let val = |c: u8| -> Result<u32, ()> {
+        match c {
+            b'A'..=b'Z' => Ok((c - b'A') as u32),
+            b'a'..=b'z' => Ok((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Ok((c - b'0' + 52) as u32),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(()),
+        }
+    };
+    let mut i = 0;
+    while i < v.len() {
+        if i + 4 > v.len() { return Err(()) }
+        let pad = v[i + 2..i + 4].iter().filter(|&&c| c == b'=').count();
+        let a = val(v[i])?;
+        let b = val(v[i + 1])?;
+        let c = if v[i + 2] == b'=' { 0 } else { val(v[i + 2])? };
+        let d = if v[i + 3] == b'=' { 0 } else { val(v[i + 3])? };
+        let n = (a << 18) | (b << 12) | (c << 6) | d;
+        out.push((n >> 16) as u8);
+        if pad < 2 { out.push((n >> 8) as u8) }
+        if pad < 1 { out.push(n as u8) }
+        i += 4;
+    }
+    Ok(out)
+}
+
+async fn store(pool: PgPool, a: Account, platform: String, name: String, bytes: Vec<u8>) -> R {
     if bytes.len() > file::MAX_BYTES { return Err(bad("That file is over 25 MB. Split it into smaller exports.")) }
-    let nice = mapping::PLATFORMS.iter().find(|p| p.0 == platform).ok_or_else(|| bad("Unknown platform."))?.1;
+    let nice = mapping::PLATFORMS.iter().find(|p| p.0 == platform.as_str()).ok_or_else(|| bad("Unknown platform."))?.1;
     let (n, b) = (name.clone(), bytes.clone());
     let table = tokio::task::spawn_blocking(move || file::read(&n, &b)).await.map_err(oops)?.map_err(bad)?;
     let mut c = pool.acquire().await?;
@@ -94,7 +145,7 @@ async fn start(State(pool): State<PgPool>, a: Account, Path(id): Path<Uuid>) -> 
     let n = sqlx::query("UPDATE import_jobs SET status='running', error=NULL WHERE id=$1 AND tenant_id=$2 AND file IS NOT NULL
         AND (status='mapping' OR (status='failed' AND next_row < total_rows AND undo_kept IS NULL))").bind(id).bind(a.tenant_id).execute(&pool).await?.rows_affected();
     if n == 0 { return Err(conflict("This import has already started or was removed.")) }
-    engine::spawn_run(pool, id);
+    engine::spawn_run(pool, id, a.tenant_id);
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -102,7 +153,7 @@ async fn undo(State(pool): State<PgPool>, a: Account, Path(id): Path<Uuid>) -> R
     // file is cleared here so a half-undone import can never be continued forward.
     let n = sqlx::query("UPDATE import_jobs SET status='undoing', file=NULL, error=NULL WHERE id=$1 AND tenant_id=$2 AND status IN ('done','failed')").bind(id).bind(a.tenant_id).execute(&pool).await?.rows_affected();
     if n == 0 { return Err(conflict("There is nothing to undo.")) }
-    engine::spawn_undo(pool, id);
+    engine::spawn_undo(pool, id, a.tenant_id);
     Ok(Json(json!({ "ok": true })))
 }
 

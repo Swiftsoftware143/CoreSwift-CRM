@@ -51,7 +51,6 @@ pub mod calendar_sync;
 pub mod call_list;
 pub mod campaigns;
 pub mod canvas_host;
-pub mod import_host;
 pub mod checklists;
 pub mod client_portal;
 pub mod communications;
@@ -85,6 +84,8 @@ pub mod google_calendar;
 pub mod growth;
 pub mod helpdesk;
 pub mod image_store;
+pub mod import_host;
+pub mod import_mcp;
 pub mod inbound;
 pub mod incentiveswift;
 pub mod industries;
@@ -796,6 +797,7 @@ async fn main() -> anyhow::Result<()> {
     // before the container is recreated. See the function's doc comment.
     // THE UPLOAD IMPORTER'S STARTUP CHECK (David, 2026-12-30): does the wizard match this database,
     // and is there an import a restart interrupted? Logged, never fatal.
+    crate::import_host::install();
     crate::import_host::boot_checks(&state.db).await;
 
     let app = build_router(state.clone());
@@ -2612,4 +2614,11 @@ pub fn build_router(state: AppState) -> Router {
                 },
             ))
     })
+    // THE WIZARD PAGE ITSELF is plain HTML served WITHOUT a login, like the canvas screen: it
+    // holds no data and every call it makes carries the session's own bearer token to
+    // /api/imports. Behind auth, a browser link to /import could never open it at all.
+    .route(
+        "/import",
+        axum::routing::get(|| async { axum::response::Html(coreswift_import::WIZARD_HTML) }),
+    )
 }

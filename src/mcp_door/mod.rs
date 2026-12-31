@@ -199,6 +199,9 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     let registry = register_rules_tools(registry, state);
     let registry = register_slot_tools(registry, state);
     let registry = register_ad_tools(registry, state);
+    // THE UPLOAD IMPORTER as named tools (David 2026-12-31): list / get / upload / start /
+    // release the automation hold / undo (undo only on a door whose credential may delete).
+    let registry = crate::import_mcp::register(registry, state, allow_delete);
     let registry = crate::communications::mcp::register(registry, state);
     // The MAIL ASSISTANT as named tools (David 2026-12-13): ask across the whole mailbox or the
     // ticket queue, who is waiting for a reply, and one instruction turned into a plan that runs

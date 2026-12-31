@@ -1,7 +1,7 @@
 -- Tables owned by the importer. Nothing here changes an existing CoreSwift table.
 CREATE TABLE IF NOT EXISTS import_jobs (
     id              uuid PRIMARY KEY,
-    tenant_id       uuid NOT NULL,
+    tenant_id       uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     user_id         uuid,
     platform        text NOT NULL,
     filename        text NOT NULL,
@@ -29,6 +29,7 @@ CREATE INDEX IF NOT EXISTS import_jobs_tenant ON import_jobs (tenant_id, created
 -- One line per contact touched. This is what makes Undo possible.
 CREATE TABLE IF NOT EXISTS import_changes (
     job_id        uuid NOT NULL REFERENCES import_jobs(id) ON DELETE CASCADE,
+    tenant_id     uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     contact_id    uuid NOT NULL,
     created       boolean NOT NULL,
     before        jsonb NOT NULL DEFAULT '{}',
@@ -45,6 +46,7 @@ CREATE INDEX IF NOT EXISTS import_changes_contact ON import_changes (contact_id)
 CREATE TABLE IF NOT EXISTS import_issues (
     id       bigserial PRIMARY KEY,
     job_id   uuid NOT NULL REFERENCES import_jobs(id) ON DELETE CASCADE,
+    tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     row_no   int  NOT NULL,                      -- row number as seen in the spreadsheet
     skipped  boolean NOT NULL,
     message  text NOT NULL,
@@ -62,3 +64,36 @@ RETURNS boolean LANGUAGE sql STABLE AS $$
         WHERE c.contact_id = p_contact AND j.hold AND j.status <> 'undone'
           AND (c.created OR p_tag = ANY (c.tags_added)))
 $$;
+
+-- FORCED ROW-LEVEL SECURITY (the standard tenant_isolation policy, migrations 277 / 356 / 357).
+-- Every table that carries tenant_id is ENABLE + FORCE RLS, and the app runs as the non-owner
+-- role; its boot gate counts tenant tables and refuses a posture with any of them unforced.
+ALTER TABLE import_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE import_jobs FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON import_jobs;
+CREATE POLICY tenant_isolation ON import_jobs
+    FOR ALL
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+           OR current_setting('app.service', true) = 'on')
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+           OR current_setting('app.service', true) = 'on');
+
+ALTER TABLE import_changes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE import_changes FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON import_changes;
+CREATE POLICY tenant_isolation ON import_changes
+    FOR ALL
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+           OR current_setting('app.service', true) = 'on')
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+           OR current_setting('app.service', true) = 'on');
+
+ALTER TABLE import_issues ENABLE ROW LEVEL SECURITY;
+ALTER TABLE import_issues FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON import_issues;
+CREATE POLICY tenant_isolation ON import_issues
+    FOR ALL
+    USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+           OR current_setting('app.service', true) = 'on')
+    WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid
+           OR current_setting('app.service', true) = 'on');

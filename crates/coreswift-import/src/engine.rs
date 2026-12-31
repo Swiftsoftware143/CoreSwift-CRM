@@ -65,16 +65,34 @@ async fn lock(pool: &PgPool, tenant: Uuid) -> Res<PgConnection> {
     Ok(c)
 }
 
-pub fn spawn_run(pool: PgPool, id: Uuid) {
-    tokio::spawn(async move {
+/// How the host starts background work. CoreSwift's database hides every row from a task
+/// that carries no account (row-level security), and a bare `tokio::spawn` loses that
+/// account — so the host installs a spawner that carries the job's account into the task.
+/// Without one (the crate's own tests) the task simply runs normally.
+pub type Spawner = fn(Uuid, std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>);
+static SPAWNER: std::sync::OnceLock<Spawner> = std::sync::OnceLock::new();
+pub fn set_spawner(s: Spawner) {
+    let _ = SPAWNER.set(s);
+}
+fn spawn_with(tenant: Uuid, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+    let boxed: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(fut);
+    match SPAWNER.get() {
+        Some(f) => f(tenant, boxed),
+        None => {
+            tokio::spawn(boxed);
+        }
+    }
+}
+pub fn spawn_run(pool: PgPool, id: Uuid, tenant: Uuid) {
+    spawn_with(tenant, async move {
         if let Err(e) = run(&pool, id).await {
             tracing::error!(%id, error = %e, "import failed");
             let _ = sqlx::query("UPDATE import_jobs SET status='failed', error='The import stopped partway. Everything before that point is saved. You can continue it or undo it.' WHERE id=$1 AND status='running'").bind(id).execute(&pool).await;
         }
     });
 }
-pub fn spawn_undo(pool: PgPool, id: Uuid) {
-    tokio::spawn(async move {
+pub fn spawn_undo(pool: PgPool, id: Uuid, tenant: Uuid) {
+    spawn_with(tenant, async move {
         if let Err(e) = undo(&pool, id).await {
             tracing::error!(%id, error = %e, "undo failed");
             let _ = sqlx::query("UPDATE import_jobs SET status='failed', error='Undo stopped partway. Press Undo again to finish it.' WHERE id=$1 AND status='undoing'").bind(id).execute(&pool).await;
@@ -85,8 +103,8 @@ pub fn spawn_undo(pool: PgPool, id: Uuid) {
 /// Call once at startup: continues anything a restart interrupted, and clears old uploads.
 pub async fn resume(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query("DELETE FROM import_jobs WHERE status='mapping' AND created_at < now() - interval '7 days'").execute(pool).await?;
-    let jobs: Vec<(Uuid, String)> = sqlx::query_as("SELECT id, status FROM import_jobs WHERE status IN ('running','undoing')").fetch_all(pool).await?;
-    for (id, s) in jobs { if s == "running" { spawn_run(pool.clone(), id) } else { spawn_undo(pool.clone(), id) } }
+    let jobs: Vec<(Uuid, Uuid, String)> = sqlx::query_as("SELECT id, tenant_id, status FROM import_jobs WHERE status IN ('running','undoing')").fetch_all(pool).await?;
+    for (id, tenant, s) in jobs { if s == "running" { spawn_run(pool.clone(), id, tenant) } else { spawn_undo(pool.clone(), id, tenant) } }
     Ok(())
 }
 
@@ -113,7 +131,7 @@ pub async fn run(pool: &PgPool, id: Uuid) -> Res<()> {
         for i in at..end {
             let (d, row) = (&ds[i], &j.table.rows[i]);
             let raw: BTreeMap<_, _> = j.plan.iter().filter(|c| c.reason != "sensitive" || c.action != Action::Skip).map(|c| (format!("{}. {}", c.index + 1, c.header), &row.cells[c.index])).collect();
-            if let Some(r) = &d.reject { issue(&mut tx, id, row.no, true, r, &raw).await?; n[3] += 1; continue }
+            if let Some(r) = &d.reject { issue(&mut tx, tenant, id, row.no, true, r, &raw).await?; n[3] += 1; continue }
             for t in &d.tags {
                 if !tags.contains_key(&t.to_lowercase()) {
                     let tid = schema::create_tag(&mut tx, tenant, t).await?;
@@ -128,14 +146,14 @@ pub async fn run(pool: &PgPool, id: Uuid) -> Res<()> {
                     sp.commit().await?;
                     n[what] += 1;
                     if what != 3 { m.add(cid, d.fields.get("email").map(|s| s.as_str()), d.fields.get("phone").map(|s| s.as_str())) }
-                    for w in &d.warnings { issue(&mut tx, id, row.no, false, w, &raw).await? }
+                    for w in &d.warnings { issue(&mut tx, tenant, id, row.no, false, w, &raw).await? }
                 }
                 Err(e) => {
                     sp.rollback().await?;
                     // A lost connection must stop the import, not mark the rest of the file as bad.
                     if e.as_database_error().is_none() { return Err(e.into()) }
                     tracing::warn!(%id, row = row.no, error = %e, "row rejected by the database");
-                    issue(&mut tx, id, row.no, true, "CoreSwift couldn't save this row", &raw).await?;
+                    issue(&mut tx, tenant, id, row.no, true, "CoreSwift couldn't save this row", &raw).await?;
                     n[3] += 1;
                 }
             }
@@ -183,9 +201,9 @@ async fn make_fields(pool: &PgPool, id: Uuid) -> Res<()> {
     Ok(())
 }
 
-async fn issue(c: &mut PgConnection, job: Uuid, row: i32, skipped: bool, msg: &str, raw: &BTreeMap<String, &String>) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO import_issues (job_id,row_no,skipped,message,raw) VALUES ($1,$2,$3,$4,$5)")
-        .bind(job).bind(row).bind(skipped).bind(msg).bind(json!(raw)).execute(c).await.map(|_| ())
+async fn issue(c: &mut PgConnection, tenant: Uuid, job: Uuid, row: i32, skipped: bool, msg: &str, raw: &BTreeMap<String, &String>) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO import_issues (tenant_id,job_id,row_no,skipped,message,raw) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(tenant).bind(job).bind(row).bind(skipped).bind(msg).bind(json!(raw)).execute(c).await.map(|_| ())
 }
 
 /// Returns the contact and 0 created, 1 updated, 2 unchanged.
@@ -214,7 +232,7 @@ async fn save(c: &mut PgConnection, job: Uuid, j: &Job, d: &Draft, m: &Matcher, 
                 let set = after.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect();
                 stamp = Some(schema::update_contact(c, t, id, &set).await?);
             }
-            if leave { return record(c, job, id, false, before, after, cb, ca, vec![], vec![], stamp).await }
+            if leave { return record(c, t, job, id, false, before, after, cb, ca, vec![], vec![], stamp).await }
             id
         }
     };
@@ -230,20 +248,20 @@ async fn save(c: &mut PgConnection, job: Uuid, j: &Job, d: &Draft, m: &Matcher, 
     let added = schema::add_tags(c, id, tags).await?;
     let mut notes: Vec<String> = vec![];
     for n in &d.notes { if let Some(x) = schema::add_note(c, t, id, n).await? { notes.push(x) } }
-    record(c, job, id, created, before, after, cb, ca, added, notes, stamp).await
+    record(c, t, job, id, created, before, after, cb, ca, added, notes, stamp).await
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn record(c: &mut PgConnection, job: Uuid, id: Uuid, created: bool, before: BTreeMap<String, Option<String>>, after: BTreeMap<String, String>,
+async fn record(c: &mut PgConnection, tenant: Uuid, job: Uuid, id: Uuid, created: bool, before: BTreeMap<String, Option<String>>, after: BTreeMap<String, String>,
     cb: BTreeMap<Uuid, Option<String>>, ca: BTreeMap<Uuid, String>, tags: Vec<Uuid>, notes: Vec<String>, stamp: Option<chrono::DateTime<chrono::Utc>>) -> sqlx::Result<(Uuid, usize)> {
     if !created && after.is_empty() && ca.is_empty() && tags.is_empty() && notes.is_empty() { return Ok((id, 2)) }
     // A contact can appear twice in one file: keep the oldest "before" and the newest "after".
-    sqlx::query("INSERT INTO import_changes AS x (job_id,contact_id,created,before,after,custom_before,custom_after,tags_added,notes_added,stamp)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,coalesce($10,now()))
+    sqlx::query("INSERT INTO import_changes AS x (tenant_id,job_id,contact_id,created,before,after,custom_before,custom_after,tags_added,notes_added,stamp)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,coalesce($11,now()))
         ON CONFLICT (job_id,contact_id) DO UPDATE SET before = excluded.before || x.before, after = x.after || excluded.after,
           custom_before = excluded.custom_before || x.custom_before, custom_after = x.custom_after || excluded.custom_after,
           tags_added = x.tags_added || excluded.tags_added, notes_added = x.notes_added || excluded.notes_added, stamp = greatest(x.stamp, excluded.stamp)")
-        .bind(job).bind(id).bind(created).bind(json!(before)).bind(json!(after)).bind(json!(cb)).bind(json!(ca)).bind(tags).bind(notes).bind(stamp).execute(c).await?;
+        .bind(tenant).bind(job).bind(id).bind(created).bind(json!(before)).bind(json!(after)).bind(json!(cb)).bind(json!(ca)).bind(tags).bind(notes).bind(stamp).execute(c).await?;
     Ok((id, if created { 0 } else { 1 }))
 }
 

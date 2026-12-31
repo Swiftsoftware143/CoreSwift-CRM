@@ -26,24 +26,41 @@ pub fn may_import(role: &str) -> bool {
     )
 }
 
+/// The importer's background work runs under the account it belongs to: a bare `tokio::spawn`
+/// loses this app's tenant scope, and row-level security then hides every row (the import would
+/// look empty and write nothing). Install the scope-carrying spawner ONCE at boot.
+pub fn install() {
+    coreswift_import::engine::set_spawner(|tenant, fut| {
+        tokio::spawn(crate::tenant_context::run(
+            crate::tenant_context::Scope::Tenant(tenant),
+            fut,
+        ));
+    });
+}
+
 /// Startup: does the importer match this database, and is there an interrupted import to finish?
 /// Never fails the boot — it logs, in words an operator can act on.
+/// Runs in the SERVICE scope because it reads every account's `import_jobs` to resume the ones a
+/// restart interrupted; each resumed job is then spawned inside its OWN account's scope.
 pub async fn boot_checks(db: &PgPool) {
-    match coreswift_import::verify(db).await {
-        Ok(list) if list.is_empty() => {
-            tracing::info!("importer: the database matches the importer's expectations");
+    crate::tenant_context::service(async {
+        match coreswift_import::verify(db).await {
+            Ok(list) if list.is_empty() => {
+                tracing::info!("importer: the database matches the importer's expectations");
+            }
+            Ok(list) => {
+                tracing::warn!(
+                    problems = ?list,
+                    "importer: the wizard does not match this database — fix src/schema.rs in crates/coreswift-import"
+                );
+            }
+            Err(e) => tracing::warn!(error = ?e, "importer: the startup check could not run"),
         }
-        Ok(list) => {
-            tracing::warn!(
-                problems = ?list,
-                "importer: the wizard does not match this database — fix src/schema.rs in crates/coreswift-import"
-            );
+        if let Err(e) = coreswift_import::resume(db).await {
+            tracing::warn!(error = ?e, "importer: an interrupted import could not be resumed");
         }
-        Err(e) => tracing::warn!(error = ?e, "importer: the startup check could not run"),
-    }
-    if let Err(e) = coreswift_import::resume(db).await {
-        tracing::warn!(error = ?e, "importer: an interrupted import could not be resumed");
-    }
+    })
+    .await;
 }
 
 /// The account, from the session our own `auth_middleware` already verified. Refuses a signed-in
@@ -69,10 +86,8 @@ pub async fn import_account_mw(mut req: Request, next: Next) -> Response {
     ) else {
         return crate::errors::AppError::Unauthorized.into_response();
     };
-    req.extensions_mut().insert(coreswift_import::Account {
-        tenant_id,
-        user_id,
-    });
+    req.extensions_mut()
+        .insert(coreswift_import::Account { tenant_id, user_id });
     next.run(req).await
 }
 

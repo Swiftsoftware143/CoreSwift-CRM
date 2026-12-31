@@ -73,6 +73,40 @@ pub fn importer_type(stored: &str) -> &'static str {
 }
 
 /// Every table and column the importer touches, checked at startup.
+/// The CONTACT-ACTIVITY CENSUS: every CoreSwift table whose row means a contact has been
+/// USED — written to, booked, emailed, messaged, scored, sold to, enrolled — so Undo must KEEP a
+/// contact that has a row in any of them rather than delete history (David, 2026-12-31, importer
+/// INSTALL.md "Tell undo which tables show activity"). Read off information_schema on 2026-12-31;
+/// [`verify`] fails the census whenever a NEW table with a `contact_id` column appears that is on
+/// neither this list nor [`NOT_ACTIVITY`], so a future table cannot quietly become deletable.
+pub const ACTIVITY_CONTACT_TABLES: &[&str] = &[
+    "affiliate_commissions", "agency_clients", "automation_entries", "automation_stops", "bids",
+    "booking_orders", "call_results", "checkout_offer_decisions", "contact_attribution",
+    "contact_enrichment", "contact_message_log", "contact_next_steps", "contact_welcomes",
+    "coupon_redemptions", "delivery_access", "email_campaign_branch_log",
+    "email_campaign_enrollments", "esign_documents", "events", "fit_scores", "invoices",
+    "link_clicks", "link_tokens", "list_members", "message_cap_held", "opportunities",
+    "outbound_messages", "outreach_drafts", "portal_files", "prequal_submissions",
+    "product_views", "purchases", "quotes", "referral_links", "round_robin_assignments",
+    "sale_attributions", "score_history", "scores", "sequence_events", "slot_bookings",
+    "sponsorships", "subscriptions", "tasks", "tickets", "win_back_entries",
+];
+
+/// Tables with a `contact_id` column that are NOT history: the importer writes them itself, so a
+/// row there proves nothing about what a person did, and Undo removes them with the contact.
+pub const NOT_ACTIVITY: &[&str] = &["tag_assignments", "contact_field_values"];
+
+/// Tables that point at a contact through `entity_type = 'contact'` + `entity_id` (the generic
+/// polymorphic child tables). A row for the contact is history exactly like a `contact_id` row.
+pub const ACTIVITY_ENTITY_TABLES: &[&str] = &[
+    "account_health", "app_sync_logs", "audit_logs", "checklist_instances",
+    "credit_transactions", "delayed_actions", "health_thresholds", "prepopulated_data",
+];
+
+/// The canvas stores its contact id as text, and mail history is keyed by the ADDRESS, not an id.
+/// `used_since` handles both by hand; these names are what [`verify`] accepts as covered.
+pub const ACTIVITY_SPECIAL: &[&str] = &["canvas_enrollments", "email_message_log", "email_events"];
+
 const EXPECTED: &[(&str, &[&str])] = &[
     (
         "contacts",
@@ -92,9 +126,9 @@ const EXPECTED: &[(&str, &[&str])] = &[
         &["contact_id", "field_id", "value", "tenant_id"],
     ),
     ("email_suppressions", &["tenant_id", "address", "mail_class"]),
-    ("import_jobs", &["id", "plan"]),
-    ("import_changes", &["job_id"]),
-    ("import_issues", &["job_id"]),
+    ("import_jobs", &["id", "tenant_id", "plan"]),
+    ("import_changes", &["job_id", "tenant_id", "contact_id"]),
+    ("import_issues", &["job_id", "tenant_id"]),
 ];
 
 /// Lists everything that does not match the live database. Empty = good to go.
@@ -131,6 +165,42 @@ pub async fn verify(pool: &PgPool) -> sqlx::Result<Vec<String>> {
     }
     for (_, c, _) in FIELDS {
         check("contacts", c)
+    }
+    // THE ACTIVITY CENSUS (2026-12-31): a table that carries a contact id and is on no list here
+    // would silently become deletable by Undo. Report it so the next schema change is classified.
+    let by_contact: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.columns
+          WHERE table_schema = ANY (current_schemas(false)) AND column_name = 'contact_id'
+            AND table_name NOT LIKE 'import_%' ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    for t in by_contact {
+        if !ACTIVITY_CONTACT_TABLES.contains(&t.as_str())
+            && !ACTIVITY_SPECIAL.contains(&t.as_str())
+            && !NOT_ACTIVITY.contains(&t.as_str())
+        {
+            out.push(format!(
+                "table `{t}` carries a contact_id but is in neither ACTIVITY_CONTACT_TABLES nor NOT_ACTIVITY — classify it for Undo"
+            ));
+        }
+    }
+    let by_entity: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.columns
+          WHERE table_schema = ANY (current_schemas(false)) AND column_name = 'entity_type'
+          ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await?;
+    for t in by_entity {
+        if !ACTIVITY_ENTITY_TABLES.contains(&t.as_str())
+            && !ACTIVITY_CONTACT_TABLES.contains(&t.as_str())
+            && !NOT_ACTIVITY.contains(&t.as_str())
+        {
+            out.push(format!(
+                "table `{t}` carries an entity_type/entity_id pair but is not in ACTIVITY_ENTITY_TABLES — classify it for Undo"
+            ));
+        }
     }
     Ok(out)
 }
@@ -618,12 +688,13 @@ pub async fn remove_notes(
         .map(|_| ())
 }
 
-/// Undo asks this before deleting a contact the import created. True when a
-/// person or the system has used the contact since: the row was edited after
-/// the import's own stamp, OR it has notes the import did not write, OR it has
-/// history anywhere in the account — a message, a booking, a deal, a task, a
-/// logged call or a ticket. (A custom-field value is NOT history: the import
-/// itself writes those, and they are removed with the contact.)
+/// Undo asks this before deleting a contact the import created. True when a person or the
+/// system has used the contact since: the row was edited after the import's own stamp, OR it has
+/// notes the import did not write, OR it has history anywhere in an activity table — a message,
+/// an email, a booking, a deal, a task, a logged call, a ticket, a canvas run, a sale, a score,
+/// a list. The tables are the [`ACTIVITY_CONTACT_TABLES`] / [`ACTIVITY_ENTITY_TABLES`] census.
+/// (A custom-field value or a tag is NOT history: the import itself writes those, and they are
+/// removed with the contact.)
 pub async fn used_since(
     c: &mut PgConnection,
     tenant: Uuid,
@@ -632,16 +703,7 @@ pub async fn used_since(
     our_notes: &[String],
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM contacts WHERE id=$1 AND tenant_id=$2 AND updated_at > $3)
-             OR EXISTS (SELECT 1 FROM contacts k WHERE k.id=$1 AND EXISTS (
-                    SELECT 1 FROM unnest(string_to_array(coalesce(k.notes,''), E'\\n')) AS l
-                     WHERE btrim(l) <> '' AND NOT (btrim(l) = ANY($4))))
-             OR EXISTS (SELECT 1 FROM contact_message_log m WHERE m.contact_id=$1)
-             OR EXISTS (SELECT 1 FROM booking_orders o WHERE o.contact_id=$1)
-             OR EXISTS (SELECT 1 FROM opportunities d WHERE d.contact_id=$1)
-             OR EXISTS (SELECT 1 FROM tasks t WHERE t.contact_id=$1)
-             OR EXISTS (SELECT 1 FROM call_results r WHERE r.contact_id=$1)
-             OR EXISTS (SELECT 1 FROM tickets k WHERE k.contact_id=$1)",
+        "SELECT EXISTS (SELECT 1 FROM contacts WHERE id=$1 AND tenant_id=$2 AND updated_at > $3)\n             OR EXISTS (SELECT 1 FROM contacts k WHERE k.id=$1 AND EXISTS (\n                    SELECT 1 FROM unnest(string_to_array(coalesce(k.notes,''), E'\\n')) AS l\n                     WHERE btrim(l) <> '' AND NOT (btrim(l) = ANY($4))))\n             OR EXISTS (SELECT 1 FROM affiliate_commissions x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM agency_clients x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM automation_entries x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM automation_stops x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM bids x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM booking_orders x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM call_results x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM checkout_offer_decisions x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM contact_attribution x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM contact_enrichment x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM contact_message_log x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM contact_next_steps x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM contact_welcomes x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM coupon_redemptions x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM delivery_access x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM email_campaign_branch_log x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM email_campaign_enrollments x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM esign_documents x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM events x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM fit_scores x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM invoices x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM link_clicks x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM link_tokens x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM list_members x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM message_cap_held x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM opportunities x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM outbound_messages x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM outreach_drafts x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM portal_files x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM prequal_submissions x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM product_views x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM purchases x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM quotes x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM referral_links x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM round_robin_assignments x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM sale_attributions x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM score_history x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM scores x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM sequence_events x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM slot_bookings x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM sponsorships x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM subscriptions x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM tasks x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM tickets x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM win_back_entries x WHERE x.contact_id = $1)\n             OR EXISTS (SELECT 1 FROM account_health x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM app_sync_logs x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM audit_logs x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM checklist_instances x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM credit_transactions x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM delayed_actions x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM health_thresholds x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM prepopulated_data x WHERE x.entity_type = 'contact' AND x.entity_id = $1)\n             OR EXISTS (SELECT 1 FROM canvas_enrollments x WHERE x.contact_id = $1::text)\n             OR EXISTS (SELECT 1 FROM email_message_log x JOIN contacts k ON k.id = $1 WHERE x.tenant_id = $2 AND lower(x.address) = lower(k.email))\n             OR EXISTS (SELECT 1 FROM email_events x JOIN contacts k ON k.id = $1 WHERE x.tenant_id = $2 AND lower(x.address) = lower(k.email))",
     )
     .bind(id)
     .bind(tenant)

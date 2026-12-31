@@ -57,8 +57,9 @@ const NAMES={highlevel:'HighLevel',hubspot:'HubSpot',pipedrive:'Pipedrive',activ
 const KIND={text:'Text',number:'Number',date:'Date',yes_no:'Yes / no',dropdown:'Dropdown'};
 let platform='',job=null,timer=0;
 function el(t,p={},...k){const e=document.createElement(t);for(const[a,v]of Object.entries(p))a in e?e[a]=v:e.setAttribute(a,v);e.append(...k);return e}
-async function call(path,o={}){$('err').textContent='';let r;try{r=await fetch(API+path,{credentials:'same-origin',...o})}catch{throw Error('No connection. Check your internet and try again.')}
- const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.error||'Something went wrong. Please try again.');return j}
+let tok=()=>{try{return localStorage.getItem('crm_token')||''}catch{return''}};
+async function call(path,o={}){$('err').textContent='';const t=tok();let r;try{r=await fetch(API+path,{credentials:'same-origin',...o,headers:{...(o.headers||{}),...(t?{Authorization:'Bearer '+t}:{})}})}catch{throw Error('No connection. Check your internet and try again.')}
+ const j=await r.json().catch(()=>({}));if(!r.ok)throw Error(j.message||(typeof j.error==='string'?j.error:'')||'Something went wrong. Please try again.');return j}
 function fail(e){$('err').textContent=e.message;$('err').scrollIntoView({block:'center'})}
 const send=(m,b)=>({method:m,headers:{'content-type':'application/json'},body:JSON.stringify(b)});
 function show(n){for(const i of[1,2,3,4])$('s'+i).hidden=i!==n;clearTimeout(timer);scrollTo(0,0)}

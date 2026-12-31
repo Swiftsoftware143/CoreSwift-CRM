@@ -1,7 +1,7 @@
 -- Tables owned by the importer. Nothing here changes an existing CoreSwift table.
 CREATE TABLE IF NOT EXISTS import_jobs (
     id              uuid PRIMARY KEY,
-    tenant_id       uuid NOT NULL,
+    tenant_id       uuid NOT NULL, -- the account; CoreSwift's own migration adds the FK and row-level security
     user_id         uuid,
     platform        text NOT NULL,
     filename        text NOT NULL,
@@ -29,6 +29,7 @@ CREATE INDEX IF NOT EXISTS import_jobs_tenant ON import_jobs (tenant_id, created
 -- One line per contact touched. This is what makes Undo possible.
 CREATE TABLE IF NOT EXISTS import_changes (
     job_id        uuid NOT NULL REFERENCES import_jobs(id) ON DELETE CASCADE,
+    tenant_id     uuid NOT NULL,
     contact_id    uuid NOT NULL,
     created       boolean NOT NULL,
     before        jsonb NOT NULL DEFAULT '{}',
@@ -45,6 +46,7 @@ CREATE INDEX IF NOT EXISTS import_changes_contact ON import_changes (contact_id)
 CREATE TABLE IF NOT EXISTS import_issues (
     id       bigserial PRIMARY KEY,
     job_id   uuid NOT NULL REFERENCES import_jobs(id) ON DELETE CASCADE,
+    tenant_id uuid NOT NULL,
     row_no   int  NOT NULL,                      -- row number as seen in the spreadsheet
     skipped  boolean NOT NULL,
     message  text NOT NULL,
