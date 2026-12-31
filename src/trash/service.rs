@@ -233,7 +233,8 @@ pub async fn snapshot_contact(
         "referral_rewards".to_string(),
         sqlx::query_scalar(
             "SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM referral_rewards t
-              WHERE t.tenant_id = $1 AND t.contact_id = $2",
+              WHERE t.tenant_id = $1
+                AND (t.referred_contact_id = $2 OR t.referrer_contact_id = $2)",
         )
         .bind(tenant_id)
         .bind(contact_id)
@@ -244,7 +245,8 @@ pub async fn snapshot_contact(
         "referrals".to_string(),
         sqlx::query_scalar(
             "SELECT coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb) FROM referrals t
-              WHERE t.tenant_id = $1 AND t.referrer_contact_id = $2",
+              WHERE t.tenant_id = $1
+                AND (t.referrer_contact_id = $2 OR t.referred_contact_id = $2)",
         )
         .bind(tenant_id)
         .bind(contact_id)

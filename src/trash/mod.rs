@@ -26,8 +26,19 @@ fn user_of(c: &Claims) -> Result<Uuid, AppError> {
 }
 
 /// A machine credential is refused here regardless of the boundary: the Trash is a person's screen.
-fn refuse_machine(c: &Claims) -> Result<(), AppError> {
-    if c.aud.as_deref() == Some("coreswift-api") {
+/// An issued key is recognisable by its `csk_` prefix — the audience claim does NOT tell them apart
+/// (a session and a key both carry `coreswift-api`), which is exactly the mistake this replaced.
+fn refuse_machine(headers: &axum::http::HeaderMap) -> Result<(), AppError> {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .unwrap_or_default();
+    if bearer.starts_with("csk_") {
         return Err(AppError::ForbiddenReason(
             "The Trash is a signed-in person's screen — an API key cannot list or restore deleted records."
                 .to_string(),
@@ -40,8 +51,9 @@ fn refuse_machine(c: &Claims) -> Result<(), AppError> {
 pub async fn list_trash(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<Json<Value>> {
-    refuse_machine(&c)?;
+    refuse_machine(&headers)?;
     if !crate::auth::middleware::is_account_admin(&c.role) {
         return Err(AppError::ForbiddenReason(
             "Only an account admin can open the Trash.".to_string(),
@@ -60,9 +72,10 @@ pub async fn list_trash(
 pub async fn restore_entry(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    refuse_machine(&c)?;
+    refuse_machine(&headers)?;
     let tenant = tenant_of(&c)?;
     let user = user_of(&c)?;
     let deleted_by: Option<Uuid> = sqlx::query_scalar(
