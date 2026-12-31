@@ -283,6 +283,14 @@ pub fn over_cap(caps: &Caps, channel: &str, u: &Usage) -> Option<String> {
 /// message or answers Held with the reason. Nothing else in the codebase writes
 /// `contact_message_log`.
 pub async fn admit(db: &PgPool, req: &AdmitRequest) -> Result<Admit, sqlx::Error> {
+    // NEVER MESSAGE A BID CONTACT (kanban t_60eb93ed, Card 17). This is the ONE admission gate the
+    // automation and drip-campaign senders share, so the rule is enforced before any count is read:
+    // a contact connected to a government bid is HELD with a readable reason and nothing is sent.
+    if let Some(why) =
+        crate::bids::service::messaging_block(db, req.tenant_id, req.contact_id).await
+    {
+        return Ok(Admit::Held { reason: why });
+    }
     let mut tx = db.begin().await?;
     // ONE LOCK PER CONTACT. A second automation firing at the same instant waits on this line and
     // then reads the count the first one committed — it cannot slip under the same free slot.
@@ -436,6 +444,35 @@ pub async fn admit_for_rule(
     channel: &str,
 ) -> Result<bool, sqlx::Error> {
     if !rule.counts_toward_cap {
+        // NEVER MESSAGE A BID CONTACT (kanban t_60eb93ed, Card 17): a "service" automation is
+        // normally never counted and never held, so it must NOT take this shortcut past the bid
+        // rule — a contact connected to a government bid is refused whichever kind of rule it is.
+        if let Some(why) = crate::bids::service::messaging_block(db, tenant_id, contact_id).await {
+            let priority = normalise_priority(&rule.priority);
+            let stop_seq = latest_stop_seq(db, tenant_id, contact_id).await;
+            hold(
+                db,
+                &HeldMessage {
+                    tenant_id,
+                    contact_id,
+                    channel: channel.to_string(),
+                    source: "automation".to_string(),
+                    rule_id: Some(rule.id),
+                    campaign_id: None,
+                    enrolment_id: None,
+                    step_order: None,
+                    automation_name: Some(rule.name.clone()),
+                    automation_type: rule.automation_type.clone(),
+                    priority,
+                    action_type: Some(rule.action_type.clone()),
+                    action_config: rule.action_config.clone(),
+                    stop_seq,
+                },
+                &why,
+            )
+            .await?;
+            return Ok(false);
+        }
         return Ok(true);
     }
     let priority = normalise_priority(&rule.priority);
@@ -501,6 +538,12 @@ pub async fn consent_block(
     let Some((email, phone, sms_opt_in)) = row else {
         return Some("this contact no longer exists".to_string());
     };
+    // NEVER MESSAGE A BID CONTACT (kanban t_60eb93ed, Card 17): a contact connected to a government
+    // bid is refused on every channel. This is also what a message waiting on the cap is re-checked
+    // against when it is released, so a held bid contact message is dropped, never sent.
+    if let Some(why) = crate::bids::service::messaging_block(db, tenant_id, contact_id).await {
+        return Some(why);
+    }
     if channel == "sms" {
         if phone.is_none() {
             return Some("this contact has no phone number".to_string());

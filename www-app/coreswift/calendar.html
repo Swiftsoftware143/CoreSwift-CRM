@@ -20,13 +20,13 @@
   The HOSTED CALENDAR PAGE (kanban t_8457bfef).
 
   Served by the wildcard calendar vhost on `<subdomain>.coreswiftcrm.com` and on any customer domain
-  pointed at it. The page knows NOTHING about the workspace it is showing: every byte of identity and
-  every calendar comes from GET /api/public/calendar/site, which resolves the workspace from the
-  request's Host header. That is deliberate — a page that took a workspace id in the URL could be
+  pointed at it. The page knows NOTHING about the account it is showing: every byte of identity and
+  every calendar comes from GET /api/public/calendar/site, which resolves the account from the
+  request's Host header. That is deliberate — a page that took an account id in the URL could be
   pointed at somebody else's calendar by editing it.
 
   One file, inline CSS and JS on purpose: the wildcard host serves exactly this document, so there is
-  no bundle, no build step and nothing to cache-bust per workspace.
+  no bundle, no build step and nothing to cache-bust per account.
 -->
 <style>
   :root{
@@ -229,7 +229,7 @@
     el('brandName').textContent = name;
     document.title = name + ' — book an appointment';
     // The static head carries a generic booking title for a crawler that never runs this script;
-    // once the workspace IS known, the tab and the share preview name the business instead.
+    // once the account IS known, the tab and the share preview name the business instead.
     (function (meta) {
       meta.forEach(function (m) {
         var tag = document.querySelector(m.sel);
@@ -253,7 +253,7 @@
     }
     el('intro').textContent = 'Choose a place from ' + name + ', then tell us who you are. Booking takes a minute and needs no account.';
     // ARCHITECTURE 4.18 — the powered-by badge, derived server-side and painted from the payload.
-    // `site.badge` is null when the workspace's plan includes removal; there is no client-side
+    // `site.badge` is null when the account's plan includes removal; there is no client-side
     // switch that hides it, and an empty footer is not a thing a customer can configure.
     var b = site.badge;
     if (b && b.line1) {
@@ -304,7 +304,7 @@
       b.addEventListener('click', function () {
         var cal = site.calendars[Number(b.getAttribute('data-cal'))];
         var slot = cal.slots[Number(b.getAttribute('data-slot'))];
-        // A position published by the current booking engine is booked on the workspace's own
+        // A position published by the current booking engine is booked on the account's own
         // booking page: that page quotes, holds and confirms on the engine the console writes to.
         // The inline form below only ever wrote to the retired slot table, so it is used for a
         // calendar that has nothing but those older rows.
@@ -372,7 +372,7 @@
 
   // The calendar-name is the LAST path segment: <account-subdomain>/<calendar-name> (default) or
   // <calendar-subdomain>/<account>/<calendar-name> (a calendar on its own subdomain). At the root
-  // the workspace's whole list is shown. (kanban t_d4ac5433)
+  // the account's whole list is shown. (kanban t_d4ac5433)
   function calendarSlugFromPath() {
     var seg = location.pathname.split('/').filter(function (s) {
       return s && s !== 'calendar.html';

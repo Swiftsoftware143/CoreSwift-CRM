@@ -149,7 +149,7 @@ pub async fn deliver_job(
     let row_tenant: Uuid = row.get("tenant_id");
     if row_tenant != tenant_id {
         return Err((
-            "endpoint belongs to a different workspace than the queued job".to_string(),
+            "endpoint belongs to a different account than the queued job".to_string(),
             None,
         ));
     }

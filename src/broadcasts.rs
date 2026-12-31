@@ -374,6 +374,14 @@ async fn resolve(s: &AppState, t: Uuid, a: &Audience) -> Result<Resolved, AppErr
             suppressed.push((email, "unsubscribed from this newsletter list".to_string()));
             continue;
         }
+        // NEVER MESSAGE A BID CONTACT (kanban t_60eb93ed, Card 17): the address of a contact
+        // connected to a government bid is not in this audience, and the reason is named in the
+        // suppressed list the preview prints.
+        if let Some(why) = crate::bids::service::messaging_block_for_address(&s.db, t, &email).await
+        {
+            suppressed.push((email, why));
+            continue;
+        }
         // THE CLASS MATTERS: a broadcast is a campaign, and only the stoppable classes are refused. A
         // transaction receipt is not blocked by a marketing opt-out, and this must not pretend otherwise.
         match crate::mail_compliance::suppression(&s.db, t, &email, "campaign").await {

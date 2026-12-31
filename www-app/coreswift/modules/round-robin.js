@@ -68,7 +68,7 @@ function rrNewTeam() {
       '<option value="round_robin">Round robin (take turns)</option><option value="least_loaded">Least busy (fewest open bookings)</option>' +
       '</select></div>' +
     '<div class="form-group"><label>Scope</label><select id="rrScope">' +
-      '<option value="global">Whole workspace</option></select></div>' +
+      '<option value="global">Whole account</option></select></div>' +
     '<p class="form-hint">Round robin takes turns; least busy picks the teammate with the fewest open bookings. A team covers this account&rsquo;s bookings.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="rrCreateTeam()">Create</button>');
@@ -93,7 +93,7 @@ function rrDeleteTeam(id) {
       .catch(function (e) { toast('Delete failed: ' + e.message, 'error'); });
   });
 }
-// The picker reads THIS workspace's roster from GET /api/auth/team/members — the same list the
+// The picker reads THIS account's roster from GET /api/auth/team/members — the same list the
 // Inbox assignment picker uses (any signed-in member may read it). This modal used to ask for a
 // RAW USER ID and claimed "the platform exposes no endpoint that lists an account’s users";
 // that route exists and is tenant-scoped, so the id box was the only thing missing a source.
@@ -102,7 +102,7 @@ async function rrAddMember(teamId) {
   try {
     roster = famList(await API.get('/auth/team/members'), 'members');
   } catch (e) {
-    toast('Could not load the workspace members: ' + planGateText(e), 'error');
+    toast('Could not load the account members: ' + planGateText(e), 'error');
     return;
   }
   const active = roster.filter(function (u) { return u && u.id && u.is_active !== false; });
@@ -116,7 +116,7 @@ async function rrAddMember(teamId) {
     return '<option value="' + u.id + '">' + escapeHtml(label + mail) + '</option>';
   }).join('');
   showModal('Add Team Member',
-    '<div class="form-group"><label>Workspace member</label><select id="rrUserId">' + opts + '</select></div>' +
+    '<div class="form-group"><label>Account member</label><select id="rrUserId">' + opts + '</select></div>' +
     '<p class="form-hint">Everyone listed is a person on this account. Only active members are offered.</p>' +
     '<div class="form-group"><label>Weight (stored; the two strategies here do not use it)</label><input type="number" id="rrWeight" value="1" min="1"></div>' +
     '<div class="form-group"><label>Max concurrent bookings (least busy stops offering someone at this many)</label><input type="number" id="rrMax" value="10" min="1"></div>',

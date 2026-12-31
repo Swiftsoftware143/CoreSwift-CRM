@@ -1,11 +1,11 @@
 /* CoreSwift console module: media
  *
  * The MEDIA tab of the LIBRARY (kanban t_0db3e0ed). Account-level images — the branding logo,
- * email images and avatars — stored ONCE per workspace and referenced by one stable public link
+ * email images and avatars — stored ONCE per account and referenced by one stable public link
  * (/api/public/media/<id>). Replacing an image keeps its id, so every page, email and avatar
  * that uses the link shows the new picture without editing each item.
  *
- * Every action calls the same /api/media-library route the workspace API key and MCP tools reach.
+ * Every action calls the same /api/media-library route the account API key and MCP tools reach.
  */
 const MEDIA_LIB = {
   assets: [],
@@ -47,7 +47,7 @@ TAB_RENDERERS['media'] = function mediaRenderer() {
       '<button class="btn btn-secondary btn-sm" onclick="mediaLoad()">\u21bb Reload</button>') +
     '<div id="mediaUploadCard" style="background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:16px">' +
       '<h3 style="margin:0 0 4px;font-size:16px">Upload an image</h3>' +
-      '<p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px">PNG, JPEG, GIF or WebP, up to about 1.4 MB. Publish it when its public link should work on pages and in email; unpublished images are drafts only this workspace can preview.</p>' +
+      '<p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px">PNG, JPEG, GIF or WebP, up to about 1.4 MB. Publish it when its public link should work on pages and in email; unpublished images are drafts only this account can preview.</p>' +
       '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">' +
         '<div><label for="mediaName" style="display:block;font-size:12px;font-weight:600;margin-bottom:4px">Name</label>' +
           '<input id="mediaName" type="text" maxlength="120" placeholder="For example: Company logo" style="min-width:220px"></div>' +

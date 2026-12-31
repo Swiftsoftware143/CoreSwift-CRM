@@ -22,11 +22,11 @@ const STATE = {
   planId: null,    // that plan's id — the upgrade modal's Current badge keys off this, not off a name
   providers: {},
   integrations: {},
-  workspace: null  // the workspace this session is working in {id,name,is_default}; set by loadWorkspaces()
+  workspace: null  // the account this session is working in {id,name,is_default}; set by loadWorkspaces()
 };
 
-// A module the workspace's plan does not include must not offer its own write action: the button
-// can only answer 402. Measured 2026-10-16 in Chromium (Free workspace, app.coreswiftcrm.com): the
+// A module the account's plan does not include must not offer its own write action: the button
+// can only answer 402. Measured 2026-10-16 in Chromium (Free account, app.coreswiftcrm.com): the
 // Round Robin pane printed the lock AND its "+ New Team" opened a working Create form, whose POST
 // was then refused — the customer filled in a form that could never save.
 //
@@ -100,7 +100,7 @@ const API = {
       // The gate answers a human sentence on every module and every ceiling: "Support tickets is not
       // available on your current plan. Upgrade to access it." (measured 2026-10-11). That sentence
       // now goes on BOTH planMessage and message, so a panel or toast that prints e.message names the
-      // limit instead of the old internal words "Payment required" — which a free-tier workspace used
+      // limit instead of the old internal words "Payment required" — which a free-tier account used
       // to see on the Rules panel, on ticket creation and on the Industries ceiling toast (all three
       // measured in Chromium 2026-10-12). `planGate` is the flag to test; do NOT test the old string.
       let planMessage = 'This feature is not included in your current plan. Upgrade to access it.';
@@ -121,7 +121,7 @@ const API = {
       let msg = `HTTP ${res.status}`;
       // Failures answer {"error": true, "message": "<human text>"} (src/errors.rs) — a BOOLEAN
       // `error` flag with the text in `message`. Reading `e.error` first therefore threw the flag
-      // and every failed request in the workspace reported the literal string "true" instead of
+      // and every failed request in the account reported the literal string "true" instead of
       // the reason (e.g. 404 "No affiliate profile" rendered as "true"). Only strings are usable.
       try {
         const e = await res.json();
@@ -148,10 +148,10 @@ function plainKey(key) {
 }
 function plainSource(source) {
   switch (source) {
-    case 'tenant_override': return 'set for this workspace';
+    case 'tenant_override': return 'set for this account';
     case 'plan_module': return 'included in the plan';
     case 'plan_feature': return 'included in the plan';
-    case 'no_plan': return 'no plan on this workspace';
+    case 'no_plan': return 'no plan on this account';
     case 'unassigned': return 'not included in this plan';
     default: return String(source || '?');
   }
@@ -389,7 +389,7 @@ function themeToggle() {
 
 // ── THE WORKSPACE'S OWN COLOUR, NOT OURS (kanban t_f621aa30, 2026-12-05) ────────────────────────
 // Every primary button, active nav row, link and badge in this console was painted in our stock
-// indigo, so a workspace branded red still looked like the unbranded product. The branding record
+// indigo, so an account branded red still looked like the unbranded product. The branding record
 // already carries a contrast-checked palette (style.accent / style.on_primary / style.soft), so the
 // console paints ITS OWN accent variables from that record. Indigo stays the fallback for an account
 // that has never picked a colour, and the hover shade is derived per theme so a hovered button never
@@ -407,8 +407,8 @@ function applyWorkspaceAccent(style) {
   var root = document.documentElement;
   var accent = (style && /^#[0-9a-fA-F]{6}$/.test(style.accent || '')) ? style.accent : '';
   if (!accent) {
-    // No colour picked: fall back to the shipped theme values, so a workspace that never chose one
-    // is never left with the PREVIOUS tenant's accent after a workspace switch.
+    // No colour picked: fall back to the shipped theme values, so an account that never chose one
+    // is never left with the PREVIOUS tenant's accent after an account switch.
     root.style.removeProperty('--accent');
     root.style.removeProperty('--accent-hover');
     root.style.removeProperty('--accent-subtle');
@@ -569,7 +569,7 @@ async function reconcileSession() {
     const d = await res.json();
     const m = d.team_member || d.user || d.account || null;
     if (!m) return;
-    // The identity answer carries the workspace's real plan name, so the badge never waits on the
+    // The identity answer carries the account's real plan name, so the badge never waits on the
     // billing read to say which tier this account is on.
     paintPlanFromMe(d);
     const before = JSON.stringify(STATE.user);
@@ -628,7 +628,7 @@ async function resumeFromServer(token) {
   reconcileSession();
 }
 
-// The plan badge's FALLBACK source (2026-12-11). GET /api/auth/me answers the workspace's real plan
+// The plan badge's FALLBACK source (2026-12-11). GET /api/auth/me answers the account's real plan
 // name — resolved the same two steps /api/billing/subscription uses — so the level can no longer be
 // BLANK while identity is known, even when the billing read is refused (402/403) or slow. checkPlan()
 // stays the authority and overwrites this when its own read lands; an empty string is never painted,
@@ -650,7 +650,7 @@ function showApp() {
   document.getElementById('loginScreen').style.display = 'none';
   // NOTE: #appWrap ships with class="hidden" and the stylesheet has
   // `.hidden{display:none!important}` — that !important beats any inline style, so clearing
-  // the inline display alone left the whole workspace invisible (a blank dark page after every
+  // the inline display alone left the whole account invisible (a blank dark page after every
   // login). Drop the class as well as the inline style.
   var appWrap = document.getElementById('appWrap');
   appWrap.classList.remove('hidden');
@@ -660,7 +660,7 @@ function showApp() {
   var un = document.getElementById('userName');
   if (un) un.textContent = STATE.user.name || STATE.user.email || '';
   // A CLIENT ANALYTICS login (the SwiftImpact agency client's own dashboard, kanban t_000d7e38)
-  // is NOT the workspace console: it paints the one read-only analytics screen and nothing else.
+  // is NOT the account console: it paints the one read-only analytics screen and nothing else.
   // The server refuses every other route for this role; this keeps the console from calling them.
   if (STATE.user && STATE.user.role === 'client_analytics' && typeof window.csAgencyClientBoot === 'function') {
     window.csAgencyClientBoot();
@@ -675,7 +675,7 @@ function showApp() {
   // Work waiting is visible from EVERY screen, not only after opening Tasks: the badge reads the
   // same count the Tasks tab reads, and stays silent (no number) when the read fails or is gated.
   refreshFollowupBadge();
-  // Paint the workspace's own colour before the first screen, so the console never flashes our stock
+  // Paint the account's own colour before the first screen, so the console never flashes our stock
   // indigo and then changes (t_f621aa30). Fire-and-forget: the stock accent is the fallback.
   loadWorkspaceAccent();
   // DEEP LINK (?tab=billing). The mail client's storage banner has to send an owner to the screen
@@ -808,6 +808,9 @@ const MENU = [
     // recorded cash/cheque payments and shareable payment links.
     { id:'invoices', icon:'💵', label:'Invoices' },
     { id:'products', icon:'💳', label:'Products & Lifetime Value' },
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the subscription book,
+    // its reminder approval, the report and the customer's own page.
+    { id:'subscriptions', icon:'🔁', label:'Subscriptions' },
     { id:'growth', icon:'🚀', label:'Growth' },
   ]},
   { type:'group', icon:'🤝', label:'Customers', children:[
@@ -822,7 +825,9 @@ const MENU = [
     { id:'campaigns', icon:'📢', label:'Campaigns' },
     { id:'broadcast', icon:'📨', label:'Broadcast' },
     { id:'lists', icon:'📋', label:'Lists' },
-    { id:'analytics', icon:'📊', label:'Analytics' },
+    // Analytics is NOT a sidebar line (David, 2026-12-29): the analytics dashboard IS the home
+    // screen (dashboard), so the standalone entry came out. The old deep link `?tab=analytics`
+    // still lands on it — switchTab aliases it below.
   ]},
   { type:'group', icon:'📡', label:'Sending', children:[
     { id:'messages', icon:'💬', label:'Messages' },
@@ -834,6 +839,11 @@ const MENU = [
 
   { type:'group', icon:'⚡', label:'Automate', children:[
     { id:'rules', icon:'⚙️', label:'Rules' },
+    // CARD 22 (kanban t_46b01067): the visual automation canvas — blocks joined by lines, the
+    // template library, and today's rules moved onto the canvas. Sits first beside Rules: the
+    // canvas is the builder, Rules stays as it was (INSTALL.md step 7 keeps Tags, Lead Scoring
+    // and Round Robin untouched).
+    { id:'canvas', icon:'🧩', label:'Canvas' },
     { id:'message-cap', icon:'🚦', label:'Message cap' },
     { id:'tags', icon:'🏷️', label:'Tags' },
     { id:'lead-scoring', icon:'🎯', label:'Lead Scoring' },
@@ -847,6 +857,23 @@ const MENU = [
     { id:'library', icon:'📚', label:'Library' },
     { id:'booking', icon:'📅', label:'Booking' },
     { id:'bookings', icon:'🗂', label:'Bookings taken' },
+    // CARD 21 (kanban t_92ce4d0a): the calendar add-on — round robin, a whole team together,
+    // repeating visits, a service menu, seats, service-area routing, the dispatch queue, account
+    // API keys, webhooks and iCal feed links. Sits beside Booking because it extends the SAME
+    // calendars; a calendar with no staff and no services behaves exactly as today.
+    { id:'calendar-options', icon:'🗓️', label:'Calendar options' },
+    // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the sponsorship book created
+    // from each ad-slot booking, its ending reminders, the rebook link and the one Lapsed
+    // Sponsors list. Sits with the booking screens it comes from.
+    { id:'sponsorships', icon:'🤝', label:'Sponsorships' },
+    // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book sorted by the next
+    // deadline, its reminder days and the owner's own tasks.
+    { id:'bids', icon:'🏛', label:'Government Bids' },
+    // THE DISPATCH ARM (kanban t_e5e36ed6): the switch, the subcontractors and the colour-coded
+    // job board — the screen for the /api/v1/jobs doors.
+    { id:'dispatch', icon:'🚚', label:'Dispatch' },
+    // THE TRASH (David 2026-12-31): deleted contacts and deals stay restorable for 30 days.
+    { id:'trash', icon:'🗑', label:'Trash' },
   ]},
 ];
 
@@ -861,7 +888,7 @@ const SETTINGS_MENU = [
   { id:'profile', icon:'👤', label:'Profile' },
   // Billing & Plans for the CUSTOMER (2026-12-03). The screen was built for tenants —
   // GET /billing/plans, /billing/summary, /billing/credits/* and /v1/plan-requests are all
-  // scoped to the session's own workspace — yet the only nav entry lived in ADMIN_MENU, so
+  // scoped to the session's own account — yet the only nav entry lived in ADMIN_MENU, so
   // an ordinary customer had NO way to open their bill, credits, plan list or request
   // history: only the dismissible upgrade banner and a gate's "View Plans" reached the
   // modal, and once the banner was dismissed the plan list was unreachable. It belongs in
@@ -876,24 +903,24 @@ const SETTINGS_MENU = [
   // It sits with the Integration Center because it consumes the same per-app connections.
   { id:'data-mapping', icon:'🧩', label:'Data mapping' },
   // Booking engine (one model, three calendar types). Sits under Settings because it is
-  // workspace configuration, not something a member touches.
+  // account configuration, not something a member touches.
   // TAB_RENDERERS['bookings'] and TAB_LOADERS['bookings'] have existed since the slot engine
   // landed, but no MENU entry ever pointed at them, so the bookings a customer actually made
   // (and the only Cancel control) were unreachable from the console (measured 2026-11-21).
   // Tenant-side team management. roles[] hides the nav entry from a 'member': the API
   // answers 403 for any non-owner/admin token, so offering it would only dead-end.
-  // The SAME four workspace-admin roles the API's `is_account_admin` accepts — a bare
+  // The SAME four account-admin roles the API's `is_account_admin` accepts — a bare
   // ['owner','admin'] pair hid this screen from every `agency_admin`/`owner`-variant token and
   // named a role the vocabulary does not carry.
   { id:'team', icon:'👥', label:'Team & Invites', roles:['owner','account_owner','admin','agency_admin'] },
   // Webhooks (kanban t_c6049ec8). The nav entry used to sit in ADMIN_MENU's Platform group, but
-  // GET/POST/PATCH/DELETE /api/integrations/webhooks are scoped to the SIGNED-IN workspace's own
+  // GET/POST/PATCH/DELETE /api/integrations/webhooks are scoped to the SIGNED-IN account's own
   // claims.aid (src/integrations/handlers.rs) and gated by the Enterprise-only `webhooks` module —
-  // there is no platform-wide webhook list and no route that reads another workspace's endpoints.
+  // there is no platform-wide webhook list and no route that reads another account's endpoints.
   // A platform-operator-only screen therefore had nothing of its own to show and every press would
-  // have hit the operator's OWN workspace. Tenant scope it is: this is the arm (a) decision.
+  // have hit the operator's OWN account. Tenant scope it is: this is the arm (a) decision.
   { id:'webhooks', icon:'🔗', label:'Webhooks' },
-  // ONE branding record per workspace (David, 2026-11-30). Every surface reads it: the client
+  // ONE branding record per account (David, 2026-11-30). Every surface reads it: the client
   // portal sign-in page, the portal, the booking page, transactional email and invoices.
   { id:'branding', icon:'🎨', label:'Branding' },
   // THE BUSINESS PROFILE (kanban t_f88afff0, David, 2026-12-08). The profile is the ONE record
@@ -941,7 +968,7 @@ const ADMIN_MENU = [
 // ── PINNED SCREENS + REMEMBERED GROUPS (David, 2026-12-29) ────────────────────────────────
 // A star on every screen puts it in a Pinned group at the top of the sidebar; clicking the star
 // again takes it out. Which groups are open is remembered in this browser (like the day/night
-// choice): it is a personal shortcut, not workspace data, so it never leaves the machine.
+// choice): it is a personal shortcut, not account data, so it never leaves the machine.
 const NAV_BY_ID = {};
 function csBuildNavIndex() {
   [...MENU, ...SETTINGS_MENU, ...ADMIN_MENU, ...BOTTOM_MENU].forEach(function (it) {
@@ -1182,6 +1209,9 @@ function toggleGroup(gid) {
 }
 
 function switchTab(tabId) {
+  // The old standalone Analytics line is gone (CARD 20): its deep link opens the analytics home,
+  // which IS the dashboard.
+  if (tabId === 'analytics') tabId = 'dashboard';
   // The seven content screens are tabs of the Library module now (David, 2026-12-15): an old
   // sidebar id, shortcut, bookmark or link that names one opens Library on that tab instead of
   // landing on a dead id.
@@ -1215,7 +1245,7 @@ function switchTab(tabId) {
   renderTab(tabId);
   // Keep the address bar on the screen that is open, so a reload and a copied link both come back
   // HERE. replaceState, not pushState: a screen switch is not a new history entry, so Back keeps its
-  // meaning. Measured 2026-12-08: a reload of Workspaces landed on Dashboard and the URL named no
+  // meaning. Measured 2026-12-08: a reload of Accounts landed on Dashboard and the URL named no
   // screen, so no operator screen could be linked at all.
   try {
     const q = new URLSearchParams(window.location.search);
@@ -1273,7 +1303,7 @@ async function checkPlan() {
     // the route's own declared default (default_plan = the Free row). The display NAME is then read BY
     // ID from GET /api/billing/plans/:id — never by position, never hardcoded. This replaces
     // plans.find(p => p.is_current || p.is_default) || plans[0], which fell back to plans[0] because no
-    // plan carries is_current/is_default — every paid workspace was told it was on Free and upsold.
+    // plan carries is_current/is_default — every paid account was told it was on Free and upsold.
     // (GET /api/billing/features was measured as an alternative source and 404s for the 58 tenants with
     // no tenant_plans row, so it cannot be used here.)
     const sub = await API.get('/billing/subscription');
@@ -1338,7 +1368,7 @@ async function checkPlan() {
     // renderSidebar rebuilds the nav, so the follow-up count has to be repainted with it.
     if (typeof refreshFollowupBadge === 'function') refreshFollowupBadge();
     // The pane may already be open (a reload lands on the saved tab): repaint it through the same
-    // gate the click would now take, so a Free workspace never sits on a live screen of dead controls.
+    // gate the click would now take, so a Free account never sits on a live screen of dead controls.
     if (STATE.activeTab && locked[STATE.activeTab] && !PLAN_LOCK_OWN_GATE[STATE.activeTab] && TAB_RENDERERS[STATE.activeTab]) {
       renderTab(STATE.activeTab);
     }
@@ -1372,7 +1402,7 @@ async function refreshFollowupBadge() {
 
 function showUpgradeBanner() {
   // kanban cron 2026-10-31: a dismissal is the USER's answer and it must outrank the upsell.
-  // Every plan-gated call answers 402 and the 402 path calls this function, and a Free workspace
+  // Every plan-gated call answers 402 and the 402 path calls this function, and a Free account
   // fires six gated calls on load — so removing the class unconditionally re-showed the banner on
   // every reload even though dismissBanner() had written `crm_banner_dismissed`. Respect the flag;
   // the gated pane's own lock card still explains the gate to whoever lands on it.
@@ -1405,7 +1435,7 @@ async function requestPlanChange(idx, btn) {
     // support intake, which wrote a tenantless ticket whose only marker was its subject prose — so
     // the operator's cross-tenant plan queue could not show it as a plan request and nothing on the
     // row recorded WHICH plan was picked. POST /api/v1/plan-requests files the ask against the
-    // CALLER'S workspace, with the plan's slug, after the server checks the slug against the
+    // CALLER'S account, with the plan's slug, after the server checks the slug against the
     // catalogue; it answers {status:'filed'|'existing', id, plan_slug, notified} and the row is
     // committed BEFORE the operator is mailed.
     const onInbox = String(STATE.planName || '').toLowerCase() === 'inbox';
@@ -1421,9 +1451,9 @@ async function requestPlanChange(idx, btn) {
           : '')
         + (onInbox
           ? ' IMPORTANT: this upgrade must cancel the $1 Inbox subscription in the same step — the '
-            + 'workspace must never be billed $1 on top of the new plan.'
+            + 'account must never be billed $1 on top of the new plan.'
           : '')
-        + ' Workspace: ' + (user.account_name || user.company || '(unnamed)') + '.'
+        + ' Account: ' + (user.account_name || user.company || '(unnamed)') + '.'
     });
     btn.textContent = '✓ Request sent';
     btn.disabled = true;
@@ -1433,7 +1463,7 @@ async function requestPlanChange(idx, btn) {
       // THE PROMISE IS THE SERVER'S TO MAKE (2026-11-25). This screen used to answer the same
       // sentence whatever happened — "CoreSwift has been notified … and will email you" — while the
       // intake withholds the operator alert whenever sending is stopped (EMAIL_SENDING_PAUSED), when
-      // the request comes from the operator's own workspace, or from a test identity. The row is
+      // the request comes from the operator's own account, or from a test identity. The row is
       // always in the queue; only the mail differs, so the copy branches on `notified`.
       const notified = d && d.notified === true;
       // A REPEAT PRESS IS NOT A NEW REQUEST (2026-11-25). The intake answers status:'existing'
@@ -1545,7 +1575,7 @@ async function openUpgradeModal() {
     }
     plansHtml = '<div class="plans-grid">';
     plans.forEach((p, i) => {
-      // the workspace's OWN plan row decides the badge (STATE.planId from checkPlan); a name match can
+      // the account's OWN plan row decides the badge (STATE.planId from checkPlan); a name match can
       // badge two rows, and the plans[0] fallback badged Free for every tenant
       const isCurrent = String(p.id) === String(STATE.planId);
       const price = p.price_monthly || p.price || 0;
@@ -1563,7 +1593,7 @@ async function openUpgradeModal() {
       // server for `month`. A customer could therefore never buy the yearly plan the catalogue prices.
       const yearly = Math.round(Number(p.price_yearly) || 0);
       // A $0 TIER IS NOT A PURCHASE (2026-12-03). Every non-current card carried "Request this
-      // plan", so a paid workspace's Free card offered an action the server refuses — a buy screen
+      // plan", so a paid account's Free card offered an action the server refuses — a buy screen
       // with a button that cannot work. Free is included with every account (Cancel subscription is
       // the door back to it), so a $0 card says that instead of asking.
       const priced = (Number(p.price_monthly) || 0) > 0 || yearly > 0;
@@ -1591,7 +1621,7 @@ async function openUpgradeModal() {
           ${features.map(f => `<li class="check">✓ ${escapeHtml(f)}</li>`).join('')}
         </ul>
         ${isCurrent ? '' : (!priced
-          ? `<div class="form-hint" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid workspace here.</div>`
+          ? `<div class="form-hint" style="margin-top:10px">Included with every account — <strong>Cancel subscription</strong> returns a paid account here.</div>`
           : `<button class="btn btn-primary btn-sm" data-request-plan="${i}" style="margin-top:10px">Request this plan</button>`
             + (yearly > 0
               ? `<button class="btn btn-secondary btn-sm" data-request-plan="${i}" data-pay-interval="year" style="margin-top:8px;display:inline-block">Request yearly — $${yearly}/yr</button>`
@@ -1619,12 +1649,12 @@ async function openUpgradeModal() {
     // and the plan writers are operator-only -- POST/PATCH /api/billing/subscription answers 403 for
     // every tenant token (t_8d91f70c) -- so a per-plan press could never complete a change. It used
     // to render with no handler at all (kanban t_fa43f3e8). The comparison is informational and
-    // CoreSwift assigns the plan to the workspace (PUT /api/admin/tenants/:id/plan).
+    // CoreSwift assigns the plan to the account (PUT /api/admin/tenants/:id/plan).
     // 2026-11-08: a plan the operator has given a hosted payment page (`plans.checkout_url`) ALSO
     // shows that page as a second door. Nothing about it runs on this installation -- the buyer pays
-    // on the operator's own page and the workspace is switched on by hand -- which is exactly why the
+    // on the operator's own page and the account is switched on by hand -- which is exactly why the
     // request button stays first and stays wired. If the page does not open, the request still works.
-    // THE STANDALONE $1 RULE (kanban t_5d1d6d31). A workspace on Inbox that upgrades must be told
+    // THE STANDALONE $1 RULE (kanban t_5d1d6d31). An account on Inbox that upgrades must be told
     // the $1 ENDS in the same step — never $30, no stacked subscriptions, no proration surprise.
     // The server enforces it (one open plan line, closed by the plan write itself); this sentence
     // is how the customer knows it BEFORE pressing anything.
@@ -1656,7 +1686,7 @@ async function openUpgradeModal() {
     // THE ASK IS NOT LOST WHEN THE MODAL CLOSES (2026-11-28). "Request this plan" wrote the row into
     // the operator's queue and then no screen ever showed it again: a buyer who came back a day later
     // could not tell whether their request had reached us, and pressing again just re-filed the same
-    // ask. GET /api/v1/plan-requests now answers from the SESSION's own workspace (the server scopes
+    // ask. GET /api/v1/plan-requests now answers from the SESSION's own account (the server scopes
     // it on the claim, never on anything this page sends). A failed read paints nothing — a plan
     // screen must never turn a network blip into an error — and a closed request is shown as closed
     // rather than quietly dropped.
@@ -1683,7 +1713,7 @@ async function openUpgradeModal() {
       })
       .catch(function () { /* the ladder below still works */ });
     // HOW TO PAY (kanban t_3f4c16a7). This installation has no card till, so a buyer who asks for a
-    // paid plan is told a person will switch the workspace on — and nothing ever said WHERE the money
+    // paid plan is told a person will switch the account on — and nothing ever said WHERE the money
     // goes. The operator's own words are read from the ANONYMOUS price list (the same payload the
     // public pricing page reads), so one box in the admin console reaches every buyer. A failed read
     // shows nothing: a buy screen must never turn a network blip into an error, and empty = off.
@@ -1728,14 +1758,15 @@ async function openUpgradeModal() {
 // ===== TAB RENDERING =====
 // ── A PLAN THIS WORKSPACE DOES NOT OWN IS THE GATE, NOT A SCREEN OF DEAD CONTROLS (2026-12-05) ──
 // The sidebar already names the limit ("Upgrade", from GET /billing/entitlements). Until now the
-// live pane was still built underneath it, so a Free workspace was offered "Hand a lead to the
+// live pane was still built underneath it, so a Free account was offered "Hand a lead to the
 // team", "+ New Team", "+ Add Endpoint", an "Ask" box and a working-looking "Score destinations"
 // form — every one of which can only answer 402/403, on a screen whose own sentence said the
 // feature was not included. Those panes now paint the gate alone, with the feature the server
 // named and one door to the price list. Five panes keep their own gate because their UN-gated
 // first step is real work: the ticket list's intake note, the portal address step, writing help
 // articles by hand, alert rules under Notifications, and Training (which names its lessons).
-const PLAN_LOCK_OWN_GATE = { 'tickets': 1, 'client-portal': 1, 'knowledge': 1, 'notifications': 1, 'training': 1 };
+// 'dashboard' is the analytics home (CARD 20): ALWAYS ON, never gated behind a plan panel.
+const PLAN_LOCK_OWN_GATE = { 'tickets': 1, 'client-portal': 1, 'knowledge': 1, 'notifications': 1, 'training': 1, 'dashboard': 1, 'my-widgets': 1 };
 function planGatePanel(tabId) {
   const feature = (STATE.planLocked && STATE.planLocked[tabId]) || 'This screen';
   const plan = STATE.planName || 'current';
@@ -1743,7 +1774,7 @@ function planGatePanel(tabId) {
   return '<div class="card"><div class="card-body" data-plan-gate="' + escapeHtmlAttr(tabId) + '">' +
     '<p style="color:var(--text-secondary);margin:0">\u{1F512} ' + fe + ' is not included in your ' + escapeHtml(plan) +
     ' plan, so there is nothing to set up on this screen yet.</p>' +
-    '<p style="font-size:13px;color:var(--text-secondary);margin:10px 0 0">Nothing this workspace already holds is lost — ' +
+    '<p style="font-size:13px;color:var(--text-secondary);margin:10px 0 0">Nothing this account already holds is lost — ' +
     'the screen fills in the moment a plan that includes ' + fe + ' is switched on.</p>' +
     '<div style="display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap">' +
     '<button type="button" class="btn btn-primary btn-sm" onclick="switchTab(\'billing\')">See plans</button>' +
@@ -1764,6 +1795,9 @@ function renderTab(tabId) {
     if (TAB_LOADERS[tabId]) {
       TAB_LOADERS[tabId]();
     }
+    // CARD 20 — the thin strip of numbers at the top of every module page (its group tab one tap
+    // away). Absent on the analytics home itself, and a no-op for a screen with no strip.
+    if (typeof window.csAnalyticsStrip === 'function') window.csAnalyticsStrip(tabId);
   } else {
     container.innerHTML = placeholderPanel(getTabLabel(tabId), 'This feature is under development.', '🚧');
   }
@@ -1841,7 +1875,7 @@ function planGateText(e){
 // owner/admin. canManageTeam() only decides whether the controls are rendered at all, so a
 // member never sees a button that would dead-end on an error.
 function canManageTeam() {
-  // The SAME four workspace-admin roles the API's `is_account_admin` accepts. A literal
+  // The SAME four account-admin roles the API's `is_account_admin` accepts. A literal
   // owner/admin pair here told an `agency_admin` (the platform operator) that the API
   // refused them, while the API had already been fixed to admit them — the screen and the
   // route must agree, or the sentence it renders is a lie.
@@ -1919,7 +1953,7 @@ async function loadWorkspaces() {
 
 function paintSwitcher() {
   const el = document.getElementById('wsCurrentName');
-  if (el) el.textContent = WS.current ? WS.current.name : 'Workspace';
+  if (el) el.textContent = WS.current ? WS.current.name : 'Account';
 }
 
 function toggleWsMenu() {
@@ -1939,9 +1973,9 @@ async function renderWsMenu() {
     WS.items = (d && Array.isArray(d.workspaces)) ? d.workspaces : [];
   } catch (e) { /* keep the last known list; the buttons still name the server's refusal */ }
   const admin = wsCanManage();
-  let h = '<div style="padding:10px 14px 4px;font-size:.72rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.4px">Workspaces</div>';
+  let h = '<div style="padding:10px 14px 4px;font-size:.72rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.4px">Accounts</div>';
   if (!WS.items.length) {
-    h += '<div style="padding:6px 14px;font-size:.82rem;color:var(--text-secondary)">No workspaces yet.</div>';
+    h += '<div style="padding:6px 14px;font-size:.82rem;color:var(--text-secondary)">No accounts yet.</div>';
   }
   WS.items.forEach(function (w, i) {
     const cur = WS.current && WS.current.id === w.id;
@@ -1955,19 +1989,19 @@ async function renderWsMenu() {
       (admin ? '<button class="btn btn-ghost btn-xs" onclick="wsRename(' + i + ')">Rename</button>' : '') +
       (admin && !w.is_default ? '<button class="btn btn-ghost btn-xs" onclick="wsMakeDefault(' + i + ')">Make default</button>' : '') +
       // A control that can only ever answer 409 is worse than no control. The server now says whether
-      // this workspace can be deleted, and why not when it cannot, so the row explains itself in place.
+      // this account can be deleted, and why not when it cannot, so the row explains itself in place.
       (admin
         ? (w.can_delete === false
-            ? '<button class="btn btn-ghost btn-xs" disabled title="' + escapeHtmlAttr(w.delete_blocked_reason || 'This account must keep at least one workspace') + '">Delete</button>'
+            ? '<button class="btn btn-ghost btn-xs" disabled title="' + escapeHtmlAttr(w.delete_blocked_reason || 'This account must keep at least one of these') + '">Delete</button>'
             : '<button class="btn btn-danger btn-xs" onclick="wsDelete(' + i + ')" data-can-delete="1">Delete</button>')
         : '') +
       '</div>';
   });
   h += '<div class="dropdown-divider"></div>';
-  h += '<button class="dropdown-item" onclick="wsAdd()">➕ Add workspace</button>';
+  h += '<button class="dropdown-item" onclick="wsAdd()">➕ Add account</button>';
   if (STATE.user && STATE.user.platform_admin === true) {
     h += '<div class="dropdown-divider"></div>';
-    h += '<div style="padding:8px 14px 4px;font-size:.72rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.4px">Switch business</div>';
+    h += '<div style="padding:8px 14px 4px;font-size:.72rem;color:var(--text-secondary);text-transform:uppercase;letter-spacing:.4px">Switch account</div>';
     h += '<div id="wsBizList" style="padding:2px 14px 8px"><span style="font-size:.8rem;color:var(--text-secondary)">Loading…</span></div>';
   }
   menu.innerHTML = h;

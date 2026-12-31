@@ -133,7 +133,7 @@ pub async fn delete(
     let aid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     if aid == id {
         return Err(AppError::Conflict(
-            "refusing to delete the workspace you are signed in as".to_string(),
+            "refusing to delete the account you are signed in as".to_string(),
         ));
     }
     // ONE writer for workspace destruction (`tenant_purge`): the same statement the fleet door

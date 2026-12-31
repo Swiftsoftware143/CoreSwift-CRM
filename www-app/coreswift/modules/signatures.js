@@ -1,11 +1,11 @@
 /* CoreSwift console module: signatures + business profile (kanban t_f88afff0)
  *
  * TWO screens, one source of truth:
- *   • Business Profile — ONE record per workspace (name, address, phone, website, support email,
+ *   • Business Profile — ONE record per account (name, address, phone, website, support email,
  *     sender, calendar/review links, socials, logo). Every merge token reads it: change the phone
  *     here and the inbox signature, every automation message and every broadcast print the new one.
  *   • Signatures — a LIBRARY of named signatures (text + optional logo + optional PS, merge tokens
- *     allowed). One is the workspace default (inbox + broadcasts); an automation or a broadcast can
+ *     allowed). One is the account default (inbox + broadcasts); an automation or a broadcast can
  *     pick its own, and the resolution order is automation → broadcast → default → none.
  *
  * Nothing here writes a signature into a draft: the block is appended at SEND time.
@@ -79,7 +79,7 @@ function bpRender() {
 
   // Logo
   h += '<div class="card" style="margin-bottom:16px"><div class="card-header">Logo</div><div class="card-body">' +
-    '<p class="form-hint" style="margin-top:0">One logo per workspace. It is drawn in your booking page, your portal and every signature that shows an image. It travels inside each email, so changing it never breaks a message already sent.</p>' +
+    '<p class="form-hint" style="margin-top:0">One logo per account. It is drawn in your booking page, your portal and every signature that shows an image. It travels inside each email, so changing it never breaks a message already sent.</p>' +
     '<div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">' +
     (p.logo_url
       ? '<img id="bpLogoPrev" src="' + escapeHtmlAttr(p.logo_url) + '" alt="Your logo" style="height:56px;max-width:220px;object-fit:contain;background:rgba(128,128,128,.12);border-radius:8px;padding:6px">'
@@ -205,7 +205,7 @@ async function bpUploadLogo(input) {
 }
 
 async function bpRemoveLogo() {
-  if (typeof confirmThen === 'function' ? !confirmThen('Remove the workspace logo? Signatures that show a logo will print without one from now on.') : !confirm('Remove the workspace logo?')) return;
+  if (typeof confirmThen === 'function' ? !confirmThen('Remove the account logo? Signatures that show a logo will print without one from now on.') : !confirm('Remove the account logo?')) return;
   try {
     var res = await fetch('/api/account/branding/logo', {
       method: 'DELETE',
@@ -276,7 +276,7 @@ function sigRenderList() {
   if (!wrap) return;
   var h = '';
   if (!SIGS.rows.length) {
-    h = '<div class="card"><div class="card-body" data-ops="sig-empty"><p style="margin:0;color:var(--text-secondary)">No signatures yet. Press <strong>New signature</strong> — the first one becomes your workspace default and is added to every message you send from here.</p></div></div>';
+    h = '<div class="card"><div class="card-body" data-ops="sig-empty"><p style="margin:0;color:var(--text-secondary)">No signatures yet. Press <strong>New signature</strong> — the first one becomes your account default and is added to every message you send from here.</p></div></div>';
   } else {
     h = '<div class="card" style="margin-bottom:16px"><div class="card-header">Your signatures</div><div class="card-body"><div style="display:flex;flex-direction:column;gap:10px">';
     SIGS.rows.forEach(function (s) {
@@ -295,7 +295,7 @@ function sigRenderList() {
     h += '</div></div></div>';
   }
   h += '<div class="card"><div class="card-body" style="font-size:.82rem;color:var(--text-secondary)">' +
-    '<strong>Which signature a message gets:</strong> an automation\'s own choice first, then the broadcast\'s choice, then this workspace default, then none. ' +
+    '<strong>Which signature a message gets:</strong> an automation\'s own choice first, then the broadcast\'s choice, then this account default, then none. ' +
     'The block is added as the message is sent — changing a signature never rewrites a message already written.' +
     '</div></div>';
   wrap.innerHTML = h;
@@ -340,8 +340,8 @@ function sigRenderEditor() {
     '<textarea id="sigPss" data-ops="sig-pps" rows="2" placeholder="P.P.S. If it is easier, just reply to this email — {{business.calendar_link}}" oninput="sigCapture()">' + escapeHtml(e.pss_text || '') + '</textarea>' +
     '<p class="form-hint" style="margin:2px 0 0">Printed under the P.S. as <strong>P.P.S.</strong> — a second, softer nudge. Merge fields work here too.</p>' +
     sigTokenChips('sigPss') + '</div>' +
-    '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin:6px 0 12px"><input type="checkbox" id="sigShowLogo" data-ops="sig-logo"' + (e.show_logo ? ' checked' : '') + ' onchange="sigCapture()"> Show the workspace logo above the text</label>' +
-    '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin:0 0 12px"><input type="checkbox" id="sigDefault" data-ops="sig-default"' + (e.is_default ? ' checked' : '') + '> Use this as the workspace default (inbox and broadcasts)</label>' +
+    '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin:6px 0 12px"><input type="checkbox" id="sigShowLogo" data-ops="sig-logo"' + (e.show_logo ? ' checked' : '') + ' onchange="sigCapture()"> Show the account logo above the text</label>' +
+    '<label style="display:flex;gap:8px;align-items:center;font-size:.85rem;margin:0 0 12px"><input type="checkbox" id="sigDefault" data-ops="sig-default"' + (e.is_default ? ' checked' : '') + '> Use this as the account default (inbox and broadcasts)</label>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
     '<button class="btn btn-primary" data-ops="sig-save" onclick="sigSave()">Save signature</button>' +
     '<button class="btn btn-ghost" onclick="sigCancel()">Cancel</button>' +
@@ -428,7 +428,7 @@ function sigCancel() {
 async function sigMakeDefault(id) {
   try {
     await API.post('/signatures/' + id + '/default', {});
-    toast('This is now your workspace default', 'success');
+    toast('This is now your account default', 'success');
     await sigLoad();
   } catch (e) {
     toast('Could not set the default: ' + e.message, 'error');
@@ -439,7 +439,7 @@ async function sigDelete(id) {
   var s = sigFind(id);
   var name = s ? s.name : 'this signature';
   var ask = typeof confirmThen === 'function'
-    ? confirmThen('Delete "' + name + '"? Anything that used it falls back to the workspace default.')
+    ? confirmThen('Delete "' + name + '"? Anything that used it falls back to the account default.')
     : confirm('Delete "' + name + '"?');
   if (!ask) return;
   try {

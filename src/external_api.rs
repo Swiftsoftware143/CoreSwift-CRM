@@ -1159,7 +1159,7 @@ pub async fn external_whoami(
     // be missing if the workspace was deleted mid-request, and then there is nothing to name.
     let Some((name, slug)) = row else {
         return Err(AppError::NotFound(
-            "workspace: the key's workspace no longer exists".into(),
+            "account: the key's account no longer exists".into(),
         ));
     };
 
@@ -1804,7 +1804,7 @@ async fn deal_by_external_ref(
     .await?
     .ok_or_else(|| {
         AppError::NotFound(format!(
-            "no deal in this workspace carries external reference {external_ref}"
+            "no deal in this account carries external reference {external_ref}"
         ))
     })
 }

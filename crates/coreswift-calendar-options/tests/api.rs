@@ -429,7 +429,14 @@ async fn ical_feed_for_a_calendar_and_a_staff_member() {
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let path = v["path"].as_str().unwrap().to_string();
-    let (s, _, text) = call(&a, "GET", &path, None, None).await;
+    // CoreSwift mounts this crate under /api, so the path the API hands out is /api/ical/...;
+    // the crate's own router (this test) serves the same token at /ical/...
+    assert!(
+        path.starts_with("/api/ical/") && path.ends_with(".ics"),
+        "{path}"
+    );
+    let local = path.replacen("/api/ical/", "/ical/", 1);
+    let (s, _, text) = call(&a, "GET", &local, None, None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(
         text.contains("BEGIN:VEVENT")
@@ -448,7 +455,7 @@ async fn ical_feed_for_a_calendar_and_a_staff_member() {
     )
     .await;
     assert_eq!(
-        call(&a, "GET", &path, None, None).await.0,
+        call(&a, "GET", &local, None, None).await.0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(

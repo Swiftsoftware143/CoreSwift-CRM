@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------- LISTS
 function listsShell() {
   return pageHeader('Lists', 'Contact lists for segmentation',
+    '<button class="btn btn-secondary btn-sm" onclick="lsWelcome()">Account welcome</button>' +
     '<button class="btn btn-primary btn-sm" onclick="lsNewList()">+ New List</button>') +
   // NEWSLETTER SUBSCRIBERS (kanban t_b6748c6a): the per-city public subscribe lists, their live
   // member counts and the public address each publication's signup form uses. Reads
@@ -34,7 +35,7 @@ async function lsLoadNewsletter() {
     box.innerHTML = '<h3 style="margin:0 0 8px;font-size:15px">Newsletter subscribers</h3>' +
       '<p style="margin:0 0 8px;color:var(--text-secondary);font-size:13px">Each city list has its own public subscribe page. Counts below are the live members of the list it feeds.</p>' +
       dataTable(['Publication', 'City', 'Subscribers', 'Public subscribe page'], rows,
-        'No newsletter lists are mapped for this workspace.');
+        'No newsletter lists are mapped for this account.');
   } catch (e) { /* the lists table carries the error */ box.innerHTML = ''; }
 }
 async function loadListsTab() {
@@ -46,10 +47,10 @@ async function loadListsTab() {
     const rows = lists.map(function (l) {
       const dyn = l.list_type === 'dynamic';
       // THE LIST'S OWN SENDER (kanban t_198daf74): what a broadcast to this list sends as when the
-      // request names nothing. Blank = the workspace identity.
+      // request names nothing. Blank = the account identity.
       const sender = l.from_address || l.from_name
         ? ((l.from_name ? fh(l.from_name) + ' ' : '') + (l.from_address ? '&lt;' + fh(l.from_address) + '&gt;' : '')).trim()
-        : '<span class="badge badge-muted">Workspace sender</span>';
+        : '<span class="badge badge-muted">Account sender</span>';
       return [
         fh(l.name),
         l.member_count !== null && l.member_count !== undefined ? l.member_count : '—',
@@ -58,10 +59,8 @@ async function loadListsTab() {
         l.created_at ? new Date(l.created_at).toLocaleDateString() : '—',
         '<button class="btn btn-secondary btn-xs" onclick="lsMembers(\'' + l.id + '\')">Members</button>' +
         '<button class="btn btn-secondary btn-xs" onclick="lsSender(\'' + l.id + '\')">Sender</button>' +
-        // EVERY list has a welcome automation (David, 2026-12-11). The button is on every row,
-        // static or dynamic, because the automation belongs to the list, not to how membership is
-        // decided.
-        '<button class="btn btn-secondary btn-xs" onclick="lsWelcome(\'' + l.id + '\')">Welcome</button>' +
+        // NO per-list welcome any more (kanban t_13b56431): the welcome is ONE per ACCOUNT, edited
+        // from the "Account welcome" button above. A person on three lists gets one welcome.
         (dyn ? '<button class="btn btn-secondary btn-xs" onclick="lsRules(\'' + l.id + '\')">Rules</button>' +
                '<button class="btn btn-primary btn-xs" onclick="lsEvaluate(\'' + l.id + '\')">Evaluate</button>' : '')
       ];
@@ -251,14 +250,14 @@ async function lsEvaluateNow() {
   } catch (e) { toast('Evaluate failed: ' + e.message, 'error'); }
 }
 
-// The list's own sender default (kanban t_198daf74). Empty both = the workspace identity; the
-// address must sit on a domain this workspace has verified, and the server says so in the toast.
+// The list's own sender default (kanban t_198daf74). Empty both = the account identity; the
+// address must sit on a domain this account has verified, and the server says so in the toast.
 async function lsSender(listId) {
   let l = {};
   try { l = await API.get('/lists/' + listId); } catch (e) { l = {}; }
   showModal('Sender for this list',
     '<p class="config-desc" style="margin:0 0 10px">What a broadcast to this list sends as when the ' +
-      'broadcast screen leaves the sender empty. Leave both blank to use the workspace identity.</p>' +
+      'broadcast screen leaves the sender empty. Leave both blank to use the account identity.</p>' +
     '<div class="form-group"><label>From name</label>' +
       '<input type="text" id="lsFromName" placeholder="David Giraudy, Publisher, Boca Luxe Ledger" value="' +
       escapeHtml(l.from_name || '') + '"></div>' +
@@ -274,7 +273,7 @@ async function lsSaveSender(listId) {
   try {
     await API.patch('/lists/' + listId, { from_address: addr, from_name: name });
     closeModal();
-    toast((addr || name) ? 'List sender saved' : 'This list uses the workspace sender', 'success');
+    toast((addr || name) ? 'List sender saved' : 'This list uses the account sender', 'success');
     loadListsTab();
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }
@@ -347,133 +346,128 @@ function lsEvaluate(listId) {
 }
 TAB_RENDERERS['lists'] = listsShell;
 TAB_LOADERS['lists'] = loadListsTab;
-// ---------------------------------------------------------------- WELCOME AUTOMATION
-// David, 2026-12-11: "In each list you should have an automation set up - welcome email is always
-// going to be 60 seconds after the person gets on the list. Even with the affiliate list I can
-// always go in and change things."
-//
-// ONE list at a time. The dialog is bound to LS_WELCOME_ID, the read comes from the server (so a
-// second tab's edit is what you see), and Save writes only THIS list's channel.
+// ---------------------------------------------------------------- ACCOUNT WELCOME (ONE per account)
+// Kanban t_13b56431 (David 2026-12-28): "a person must not get multiple welcome emails." The
+// welcome is ONE per contact per ACCOUNT, never one per list: whichever list a new contact joins
+// first — or however else they arrive — they are welcomed once, and the engine's 'welcomed' ledger
+// refuses a second send on another list, a re-add or an import. The copy, the channel, the wait and
+// who gets it are this account's own setting (GET/PUT /api/lists/welcome).
 var LS_WELCOME = null;
-var LS_WELCOME_ID = null;
-var LS_TEMPLATES = [];
+var LS_LISTS = [];
 
 function lsWaitLabel(secs) {
-  if (secs === 0) return 'as soon as they join';
-  if (secs === 60) return '60 seconds after joining';
-  if (secs === 3600) return '1 hour after joining';
-  if (secs === 86400) return '1 day after joining';
-  return secs + ' seconds after joining';
+  if (secs === 0) return 'as soon as they arrive';
+  if (secs === 60) return '60 seconds after they arrive';
+  if (secs === 3600) return '1 hour after they arrive';
+  if (secs === 86400) return '1 day after they arrive';
+  return secs + ' seconds after they arrive';
 }
 
-async function lsWelcome(listId) {
-  LS_WELCOME_ID = listId;
+async function lsWelcome() {
   LS_WELCOME = null;
-  showModal('Welcome automation',
-    '<div class="loading-wrap"><div class="spinner"></div> Loading the automation...</div>',
+  showModal('Account welcome',
+    '<div class="loading-wrap"><div class="spinner"></div> Loading...</div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Close</button>' +
     '<button class="btn btn-primary" onclick="lsSaveWelcome()">Save</button>');
   try {
     var pack = await Promise.all([
-      API.get('/lists/' + listId + '/welcome'),
-      API.get('/comms/templates?per_page=100').catch(function () { return { templates: [] }; })
+      API.get('/lists/welcome'),
+      API.get('/lists').catch(function () { return { lists: [] }; })
     ]);
     LS_WELCOME = pack[0];
-    LS_TEMPLATES = famList(pack[1], 'templates');
+    LS_LISTS = famList(pack[1], 'lists') || [];
     lsPaintWelcome();
   } catch (e) {
     var body = document.getElementById('modalBody');
-    if (body) body.innerHTML = '<p style="color:var(--danger,#c0392b)">Could not read this list\'s welcome automation: ' + fh(e.message) + '</p>';
+    if (body) body.innerHTML = '<p style="color:var(--danger,#c0392b)">Could not read this account\'s welcome: ' + fh(e.message) + '</p>';
   }
 }
 
-function lsTemplateOptions(currentId, channel) {
-  var list = LS_TEMPLATES.filter(function (t) { return (t.channel || 'email') === channel; });
-  var html = list.map(function (t) {
-    return '<option value="' + t.id + '"' + (t.id === currentId ? ' selected' : '') + '>' + fh(t.name) + '</option>';
-  }).join('');
-  if (currentId && !list.some(function (t) { return t.id === currentId; })) {
-    html = '<option value="' + currentId + '" selected>This list\'s own template</option>' + html;
-  }
-  return html;
+function lsAudienceChanged() {
+  var sel = document.getElementById('lsAud');
+  var box = document.getElementById('lsAudListsWrap');
+  if (sel && box) box.style.display = (sel.value === 'lists') ? '' : 'none';
 }
 
-function lsChannelPanel(key, label, channel, state, extra) {
-  if (!state) {
-    return '<div style="padding:10px 0;border-top:1px solid rgba(128,128,128,.18)">' +
-      '<strong>' + label + '</strong><p style="font-size:13px;color:var(--text-secondary)">' +
-      'This list has no ' + label.toLowerCase() + ' channel yet.</p></div>';
-  }
-  var waits = (LS_WELCOME.waits || []).map(function (w) {
-    return '<option value="' + w.seconds + '"' + (Number(state.delay_seconds) === Number(w.seconds) ? ' selected' : '') + '>' + fh(w.label) + '</option>';
-  }).join('');
-  return '<div style="padding:10px 0;border-top:1px solid rgba(128,128,128,.18)">' +
-    '<label style="display:flex;gap:8px;align-items:center;font-weight:600">' +
-      '<input type="checkbox" id="lsOn_' + key + '"' + (state.on ? ' checked' : '') + '> ' + label +
-      ' — <span id="lsWhen_' + key + '">' + lsWaitLabel(Number(state.delay_seconds)) + '</span>' +
-    '</label>' +
-    '<div class="form-group" style="margin-top:8px"><label>Wait</label>' +
-      '<select id="lsDelay_' + key + '" onchange="lsWelcomeWaitChanged(\'' + key + '\')">' + waits + '</select>' +
-      '<span style="font-size:12px;color:var(--text-secondary)">Off is the tick above. A person is welcomed once by email and once by text — joining another list does not send a second one.</span>' +
-    '</div>' +
-    (extra || '') +
-    '<div class="form-group"><label>Template</label><select id="lsTpl_' + key + '">' +
-      lsTemplateOptions(state.template_id, channel) + '</select></div>' +
-    (channel === 'email'
-      ? '<div class="form-group"><label>Subject</label><input type="text" id="lsSubject_' + key + '" value="' + fh(state.subject || '') + '"></div>'
-      : '') +
-    '<div class="form-group"><label>Message</label><textarea id="lsBody_' + key + '" rows="5">' + fh(state.body || '') + '</textarea></div>' +
-  '</div>';
-}
-
-function lsWelcomeWaitChanged(key) {
-  var sel = document.getElementById('lsDelay_' + key);
-  var out = document.getElementById('lsWhen_' + key);
-  if (sel && out) out.textContent = lsWaitLabel(parseInt(sel.value, 10));
+function lsChannelChanged() {
+  var sel = document.getElementById('lsChannel');
+  var subj = document.getElementById('lsSubjectWrap');
+  var sms = document.getElementById('lsSmsNote');
+  var isSms = sel && sel.value === 'sms';
+  if (subj) subj.style.display = isSms ? 'none' : '';
+  if (sms) sms.style.display = isSms ? '' : 'none';
 }
 
 function lsPaintWelcome() {
   var body = document.getElementById('modalBody');
   if (!body || !LS_WELCOME) return;
   var w = LS_WELCOME;
+  var isSms = w.channel === 'sms';
   var sms = w.sms_gateway || {};
   var price = Number(w.sms_price_cents_per_message || 0) / 100;
   var cap = Number(w.sms_monthly_cap_cents || 0) / 100;
-  var smsNote = '<div style="font-size:12px;color:var(--text-secondary);margin:6px 0">' +
+  var waits = (w.waits || []).map(function (x) {
+    return '<option value="' + x.seconds + '"' + (Number(w.delay_seconds) === Number(x.seconds) ? ' selected' : '') + '>' + fh(x.label) + '</option>';
+  }).join('');
+  var picked = {};
+  (w.list_ids || []).forEach(function (id) { picked[id] = true; });
+  var listOpts = (LS_LISTS || []).map(function (l) {
+    return '<option value="' + escapeHtmlAttr(l.id) + '"' + (picked[l.id] ? ' selected' : '') + '>' + fh(l.name) + '</option>';
+  }).join('');
+  var smsNote = '<div id="lsSmsNote" style="font-size:12px;color:var(--text-secondary);margin:8px 0;' + (isSms ? '' : 'display:none') + '">' +
     (sms.connected
       ? 'Texts go through the fleet SMS gateway (MissedCall Respondr). Only a contact with a recorded opt-in is texted; STOP is honoured by the gateway.'
-      : 'SMS gateway not connected for this workspace: ' + fh(sms.reason || 'unknown reason') + '. A text will not leave until it is connected.') +
+      : 'SMS gateway is not connected for this account: ' + fh(sms.reason || 'unknown reason') + '. A text will not leave until it is connected.') +
     '<br>$' + price.toFixed(2) + ' per text · this month ' + (w.sms_sent_this_month || 0) + ' sent · monthly ceiling $' + cap.toFixed(2) +
-    ' · quiet hours ' + (w.quiet_hours ? w.quiet_hours.start : 9) + ':00–' + (w.quiet_hours ? w.quiet_hours.end : 20) + ':00 in the contact\'s timezone (a text outside it waits for the morning).' +
+    ' · quiet hours ' + (w.quiet_hours ? w.quiet_hours.start : 9) + ':00–' + (w.quiet_hours ? w.quiet_hours.end : 20) + ':00 in the contact\'s timezone (a text outside it waits for the morning). It counts toward the message cap.' +
     '</div>';
   body.innerHTML =
-    '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 8px">A welcome goes out after someone joins this list — once per person per channel in this workspace, so a person already welcomed by email on another list is not welcome-mailed again here. Editing here never changes another list.</p>' +
-    lsChannelPanel('email', 'Welcome email', 'email', w.email, '') +
-    lsChannelPanel('sms', 'Welcome text', 'sms', w.sms, smsNote);
+    '<p style="font-size:13px;color:var(--text-secondary);margin:0 0 8px">ONE welcome per person, per account. Whichever list a new contact joins first — or however else they arrive — they get this ONCE; joining a second list, being removed and re-added, or an import never sends another. A different greeting for one list is a normal automation, not a welcome.</p>' +
+    (w.draft ? '<p style="font-size:13px;color:var(--warning,#b45309);margin:0 0 8px">This is still the draft wording — nothing is sent until you replace the bracketed line with your own words' + (w.on ? ' (it is switched on, but a draft is never sent).' : '.') + '</p>' : '') +
+    '<label style="display:flex;gap:8px;align-items:center;font-weight:600;margin:8px 0">' +
+      '<input type="checkbox" id="lsOn"' + (w.on ? ' checked' : '') + '> Welcome new contacts in this account</label>' +
+    '<div class="form-group"><label>How it goes out</label>' +
+      '<select id="lsChannel" onchange="lsChannelChanged()">' +
+        '<option value="email"' + (isSms ? '' : ' selected') + '>Email</option>' +
+        '<option value="sms"' + (isSms ? ' selected' : '') + '>Text message (needs SMS opt-in)</option>' +
+      '</select></div>' +
+    '<div class="form-group"><label>When</label>' +
+      '<select id="lsDelay">' + waits + '</select>' +
+      '<span style="font-size:12px;color:var(--text-secondary)">Off is the tick above. Changing it later never re-welcomes anyone.</span></div>' +
+    '<div class="form-group"><label>Who gets it</label>' +
+      '<select id="lsAud" onchange="lsAudienceChanged()">' +
+        '<option value="everyone"' + (w.audience === 'lists' ? '' : ' selected') + '>Every new contact (any list, any source)</option>' +
+        '<option value="lists"' + (w.audience === 'lists' ? ' selected' : '') + '>Only people on these lists</option>' +
+      '</select></div>' +
+    '<div class="form-group" id="lsAudListsWrap" style="' + (w.audience === 'lists' ? '' : 'display:none') + '">' +
+      '<label>Lists</label><select id="lsAudLists" multiple size="6">' + listOpts + '</select></div>' +
+    '<div class="form-group" id="lsSubjectWrap" style="' + (isSms ? 'display:none' : '') + '"><label>Subject</label>' +
+      '<input type="text" id="lsSubject" value="' + fh(w.subject || '') + '"></div>' +
+    '<div class="form-group"><label>Message</label><textarea id="lsBody" rows="6">' + fh(w.body || '') + '</textarea></div>' +
+    smsNote;
 }
 
 async function lsSaveWelcome() {
-  if (!LS_WELCOME_ID) return;
-  function channelOf(key, channel) {
-    var on = document.getElementById('lsOn_' + key);
-    if (!on) return null;
-    var out = {
-      on: !!on.checked,
-      delay_seconds: parseInt(document.getElementById('lsDelay_' + key).value, 10) || 0,
-      template_id: document.getElementById('lsTpl_' + key).value,
-      body: document.getElementById('lsBody_' + key).value
-    };
-    var subj = document.getElementById('lsSubject_' + key);
-    if (subj) out.subject = subj.value;
-    return out;
+  if (!LS_WELCOME) return;
+  var ch = document.getElementById('lsChannel');
+  var aud = document.getElementById('lsAud');
+  var audLists = document.getElementById('lsAudLists');
+  var ids = [];
+  if (aud && aud.value === 'lists' && audLists) {
+    Array.prototype.forEach.call(audLists.options, function (o) { if (o.selected) ids.push(o.value); });
   }
-  var payload = { email: channelOf('email', 'email'), sms: channelOf('sms', 'sms') };
-  if (!payload.email) delete payload.email;
-  if (!payload.sms) delete payload.sms;
+  var payload = {
+    on: !!(document.getElementById('lsOn') && document.getElementById('lsOn').checked),
+    channel: ch ? ch.value : 'email',
+    delay_seconds: parseInt(document.getElementById('lsDelay').value, 10) || 0,
+    audience: aud ? aud.value : 'everyone',
+    list_ids: ids,
+    subject: (document.getElementById('lsSubject') || {}).value || '',
+    body: (document.getElementById('lsBody') || {}).value || ''
+  };
   try {
-    LS_WELCOME = await API.put('/lists/' + LS_WELCOME_ID + '/welcome', payload);
+    LS_WELCOME = await API.put('/lists/welcome', payload);
     lsPaintWelcome();
-    toast('Welcome automation saved for this list.', 'success');
-    loadListsTab();
+    toast('Account welcome saved.', 'success');
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }

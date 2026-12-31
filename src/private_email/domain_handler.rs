@@ -418,7 +418,7 @@ pub async fn readiness(
             )
         } else {
             format!(
-                "Receiving works on the platform credential, not on this workspace's own key: no signing key of its own is set for {named}, so deliveries are authenticated by the platform webhook token."
+                "Receiving works on the platform credential, not on this account's own key: no signing key of its own is set for {named}, so deliveries are authenticated by the platform webhook token."
             )
         };
         let action = if !stored_wrong_shape.is_empty() {

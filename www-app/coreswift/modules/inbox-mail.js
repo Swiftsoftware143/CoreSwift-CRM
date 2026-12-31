@@ -126,7 +126,7 @@
         + '</div></td>'
         + '<td style="padding:8px;color:var(--text-secondary)">' + count + '</td>'
         // WHO LOOKS AFTER THIS INBOX (kanban t_5f314e9a). The teammate is a real person in this
-        // account; clearing it gives the address back to the whole workspace. The write goes to
+        // account; clearing it gives the address back to the whole account. The write goes to
         // PATCH /private-email/boxes/:id, the SAME `user_id` column this inbox was provisioned with.
         + '<td style="padding:8px">' + assignSelectHtml('box', b.id, b.user_id) + '</td>'
         + '<td style="padding:8px;text-align:right;white-space:nowrap">'
@@ -151,7 +151,7 @@
   //
   // Both write the same thing: a person in THIS account (the server refuses anybody else, and refuses
   // a removed teammate). An empty choice is a real answer, not "no change": it hands the inbox or the
-  // conversation back to the whole workspace, which is what a set-only door could never do.
+  // conversation back to the whole account, which is what a set-only door could never do.
   // ─────────────────────────────────────────────────────────────────────────────────────────────
   function memberById(id) {
     if (!id) return null;
@@ -164,7 +164,7 @@
 
   function assignSelectHtml(kind, id, currentId) {
     var cur = currentId || '';
-    var opts = '<option value="">Nobody — the whole workspace</option>'
+    var opts = '<option value="">Nobody — the whole account</option>'
       + (S.members || []).map(function (m) {
         return '<option value="' + esc(m.id) + '"' + (m.id === cur ? ' selected' : '') + '>'
           + esc(memberLabel(m)) + '</option>';
@@ -248,7 +248,7 @@
   }
 
   // The plan's real inbox allowance (kanban t_c55b3bd5). This block used to tell EVERY customer
-  // "one private inbox", so a Starter workspace that bought three was told it had one. The number
+  // "one private inbox", so a Starter account that bought three was told it had one. The number
   // comes from GET /private-email/mailbox-status, whose `mailbox_limit` is the same registry figure
   // the server's own ceiling refuses on (null there = the plan sells unlimited). Until that answer
   // arrives we print no number at all rather than a default that could be wrong.
@@ -1445,19 +1445,19 @@
   // `private_email_messages.assigned_user_id` (who owns a conversation) — the same teammate, the same
   // roster, and the conversation's answer is also what the ticket queue reads through its ticket
   // link. `''` (the "Nobody" option) is sent as an explicit `null`, which the server treats as "give
-  // it back to the workspace" rather than "leave it alone".
+  // it back to the account" rather than "leave it alone".
   // ─────────────────────────────────────────────────────────────────────────────────────────────
   window.peAssign = async function (kind, id, userId) {
     var who = userId ? memberLabel(memberById(userId)) : '';
     try {
       if (kind === 'box') {
         await api().patch('/private-email/boxes/' + id, { user_id: userId || null });
-        toastMsg(userId ? 'This inbox is ' + who + "'s now" : 'This inbox is back with the whole workspace', 'success');
+        toastMsg(userId ? 'This inbox is ' + who + "'s now" : 'This inbox is back with the whole account', 'success');
         await load();
         return;
       }
       await api().patch('/private-email/messages/' + id, { assigned_user_id: userId || null });
-      toastMsg(userId ? 'Assigned to ' + who : 'Back with the whole workspace', 'success');
+      toastMsg(userId ? 'Assigned to ' + who : 'Back with the whole account', 'success');
       await load();
       window.peOpenMessage(id);
     } catch (e) {
@@ -1648,7 +1648,7 @@
         + '<div style="font-size:12px;opacity:.7">'
         + (m.assigned_user_id
           ? 'This thread is ' + esc(memberLabel(memberById(m.assigned_user_id))) + '\'s. The ticket queue shows the same person.'
-          : 'Nobody owns this thread yet — the whole workspace can see it in the shared inbox.')
+          : 'Nobody owns this thread yet — the whole account can see it in the shared inbox.')
         + '</div></div>'
         + '<div style="margin:10px 0;padding:8px 10px;border:1px solid rgba(128,128,128,.25);border-radius:6px">'
         + '<div style="font-size:12px;opacity:.7;margin-bottom:6px">Labels</div>'

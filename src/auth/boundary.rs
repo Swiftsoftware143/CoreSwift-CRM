@@ -38,7 +38,7 @@ pub const BOUNDARY_REFUSAL: &str = "Authentication required";
 /// The one user-visible sentence for "this credential may not write" (kanban t_ce51cf34). 403, not
 /// 401: the key is real and valid — it is the ROLE that refuses, and the caller is told which key to
 /// use instead.
-pub const READ_ONLY_REFUSAL: &str = "this key is read-only — use a workspace key to write";
+pub const READ_ONLY_REFUSAL: &str = "this key is read-only — use an account key to write";
 
 /// The one user-visible sentence for "a key where a console session is required" (plan §6.2/§8,
 /// kanban t_76d82f06). 403, not 401: the caller holds a real credential of the WRONG KIND, and

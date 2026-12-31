@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>Your job · CoreSwift Dispatch</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--text:#e2e8f0;--dim:#94a3b8;--accent:#3b82f6;--ok:#10b981;--warn:#f59e0b;--bad:#ef4444}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.45}
+.wrap{max-width:560px;margin:0 auto;padding:18px 16px 40px}
+h1{font-size:1.15rem;margin:0 0 4px}
+.sub{color:var(--dim);font-size:.85rem;margin:0 0 16px}
+.card{background:var(--card);border-radius:12px;padding:16px;margin-bottom:14px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.18);font-size:.92rem}
+.row:last-child{border-bottom:0}
+.row .k{color:var(--dim)}
+.row .v{text-align:right;font-weight:600}
+.status{display:inline-flex;align-items:center;gap:8px;font-weight:700;font-size:.95rem;margin-bottom:10px}
+.dot{width:11px;height:11px;border-radius:50%;display:inline-block}
+.btn{display:block;width:100%;padding:13px 16px;border:0;border-radius:10px;font-size:1rem;font-weight:700;cursor:pointer;margin-top:10px}
+.btn-primary{background:var(--accent);color:#fff}
+.btn-ok{background:var(--ok);color:#04231a}
+.btn-ghost{background:transparent;border:1px solid rgba(148,163,184,.4);color:var(--text)}
+.msg{margin-top:10px;font-size:.9rem;min-height:1.2em}
+.msg.ok{color:var(--ok)}
+.msg.bad{color:var(--bad)}
+.pay{font-size:1.6rem;font-weight:800}
+.photos{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.photos img{width:74px;height:74px;object-fit:cover;border-radius:8px;border:1px solid rgba(148,163,184,.3)}
+small{color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">Loading your job…</h1>
+  <p class="sub" id="subtitle">One moment.</p>
+  <div id="body"></div>
+</div>
+<script>
+// THE TOKEN LIVES IN THE FRAGMENT, NOT THE QUERY: the fleet's credential guard strips a
+// credential-shaped query argument from the console host on sight (301 to the bare path), and a
+// fragment is never sent to the server at all — so the link survives and the token stays out of
+// the access log. The query is still read as a fallback for a link pasted with one.
+const TOKEN = new URLSearchParams(location.hash.replace(/^#/, '')).get('token') ||
+  new URLSearchParams(location.search).get('token') || '';
+// The token is sent in a HEADER on every call (never in a path or query), so it cannot land in
+// an access log or a referrer.
+const PORTAL_API = '/api/public/dispatch/portal';
+const HDRS = () => ({ Accept: 'application/json', 'x-dispatch-token': TOKEN });
+const COLOUR = { booked:'#94a3b8', assigned:'#f59e0b', accepted:'#3b82f6', en_route:'#8b5cf6', in_progress:'#8b5cf6', done:'#10b981', paid:'#10b981', cancelled:'#ef4444' };
+const LABEL = { booked:'Waiting to be sent', assigned:'Waiting for you to accept', accepted:'Accepted — yours to do', en_route:'On the way', in_progress:'In progress', done:'Done — payment pending', paid:'Done and paid', cancelled:'Cancelled' };
+
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function when(iso) { if (!iso) return '—'; try { return new Date(iso).toLocaleString(undefined, { weekday:'short', month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }); } catch (_) { return String(iso); } }
+function money(c) { if (c == null) return '—'; return '$' + (c / 100).toFixed(2); }
+function say(text, ok) { const m = document.getElementById('msg'); if (!m) return; m.textContent = text; m.className = 'msg ' + (ok ? 'ok' : 'bad'); }
+
+let JOB = null;
+
+function render(res) {
+  const j = res.job || {};
+  JOB = j;
+  const c = j.customer || {};
+  document.getElementById('title').textContent = (c.name || 'Your job');
+  document.getElementById('subtitle').textContent = (res.subcontractor ? res.subcontractor + ' · ' : '') + (j.niche || 'work');
+  const dot = COLOUR[j.status] || '#94a3b8';
+  const photos = ((j.proof || {}).photos || []);
+  let h = '';
+  h += '<div class="card"><div class="status"><span class="dot" style="background:' + dot + '"></span>' + esc(j.acceptance_overdue ? 'Not accepted yet — the deadline has passed' : (LABEL[j.status] || j.status)) + '</div>';
+  h += '<div class="row"><span class="k">Pay for this job</span><span class="v pay">' + esc(money(j.pay_cents)) + '</span></div>';
+  h += '<div class="row"><span class="k">When</span><span class="v">' + esc(when(j.scheduled_at)) + '</span></div>';
+  if (j.window_start || j.window_end) h += '<div class="row"><span class="k">Arrival window</span><span class="v">' + esc(when(j.window_start)) + ' – ' + esc(when(j.window_end)) + '</span></div>';
+  const loc = j.location || {};
+  const addr = [loc.street, loc.city, loc.state, loc.zip].filter(Boolean).join(', ');
+  if (j.address_visible) {
+    h += '<div class="row"><span class="k">Where</span><span class="v">' + esc(addr || '—') + '</span></div>';
+    h += '<div class="row"><span class="k">Customer</span><span class="v">' + esc(c.name || '—') + (c.phone ? '<br><small>' + esc(c.phone) + '</small>' : '') + '</div>';
+  } else {
+    const area = [j.city, j.state, j.zip].filter(Boolean).join(', ');
+    h += '<div class="row"><span class="k">Area</span><span class="v">' + esc(area || '—') + '</span></div>';
+    h += '<div class="row"><span class="k">Full address and customer</span><span class="v"><small>Shown once you accept</small></span></div>';
+  }
+  if (j.accept_by && j.status === 'assigned') h += '<div class="row"><span class="k">Accept by</span><span class="v">' + esc(when(j.accept_by)) + '</span></div>';
+  if (j.checklist && j.checklist.length) {
+    h += '<div class="row"><span class="k">Checklist before you finish</span><span class="v">' +
+      j.checklist.filter(function (c) { return c.done; }).length + ' of ' + j.checklist.length + ' done</span></div>';
+    h += '<div style="margin-top:8px">' + j.checklist.map(function (c, i) {
+      return '<div class="row" data-ops="portal-checklist-item" data-index="' + i + '">' +
+        '<span class="k">' + (c.done ? '✅ ' : '⬜ ') + esc(c.label) + '</span>' +
+        '<span class="v">' + (c.done ? '<small>done</small>' : '<button class="btn btn-ghost" style="width:auto;padding:6px 10px;margin:0;font-size:.85rem" onclick="tick(' + i + ')">Tick off</button>') + '</span></div>';
+    }).join('') + '</div>';
+  }
+  if (j.payout) h += '<div class="row"><span class="k">Payment</span><span class="v">' + esc(j.payout.status) + (j.payout.paid_at ? ' · ' + esc(when(j.payout.paid_at)) : '') + '</span></div>';
+  if (photos.length) {
+    h += '<div class="row"><span class="k">Photos</span><span class="v">' + photos.length + '</span></div><div class="photos">' +
+      photos.map((p) => '<img src="' + esc(p.photo_url) + '" alt="proof photo">').join('') + '</div>';
+  }
+  h += '</div>';
+
+  h += '<div class="card" id="actions">';
+  if (j.status === 'assigned') h += '<button class="btn btn-primary" onclick="act(\'accept\')">Accept this job</button>';
+  if (j.status === 'accepted') h += '<button class="btn btn-primary" onclick="act(\'en-route\')">I am on my way</button>';
+  if (j.status === 'en_route') h += '<button class="btn btn-primary" onclick="act(\'start\', true)">I have started on site</button>';
+  if (j.status === 'in_progress') {
+    h += '<button class="btn btn-ghost" onclick="addPhoto()">Add a photo</button>';
+    h += '<button class="btn btn-ok" onclick="act(\'complete\')">The work is done</button>';
+    h += '<small>Add a before and an after photo before marking it done.</small>';
+  }
+  if (j.status === 'done') h += '<small>Your work is marked done. Payment is released by the office — the job turns paid once they confirm it.</small>';
+  if (j.status === 'paid') h += '<button class="btn btn-ghost" onclick="load()">Refresh</button><small>Paid. Thank you.</small>';
+  h += '<div class="msg" id="msg"></div></div>';
+  document.getElementById('body').innerHTML = h;
+}
+
+async function load() {
+  if (!TOKEN) { document.getElementById('title').textContent = 'This link is not complete'; document.getElementById('subtitle').textContent = 'Open the link exactly as it was sent to you.'; return; }
+  try {
+    const r = await fetch(PORTAL_API, { headers: HDRS() });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.message || 'This link is no longer valid.');
+    render(d);
+  } catch (e) {
+    document.getElementById('title').textContent = 'This link is no longer valid';
+    document.getElementById('subtitle').textContent = e.message || '';
+  }
+}
+
+async function act(step, wantGps) {
+  let body = {};
+  if (wantGps && navigator.geolocation) {
+    body.gps = await new Promise((resolve) => {
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy_m: Math.round(p.coords.accuracy || 0) }),
+        () => resolve(null), { timeout: 8000 }
+      );
+    });
+  }
+  try {
+    const r = await fetch(PORTAL_API + '/' + step, { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, HDRS()), body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) { say(d.message || 'That did not work.', false); return; }
+    render(d);
+    say('Saved.', true);
+  } catch (e) { say(e.message || 'That did not work.', false); }
+}
+
+async function tick(i) {
+  try {
+    const r = await fetch(PORTAL_API + '/checklist', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, HDRS()), body: JSON.stringify({ index: i }) });
+    const d = await r.json();
+    if (!r.ok) { say(d.message || 'That did not work.', false); return; }
+    render(d); say(d.remaining ? (d.remaining + ' item(s) left before you can finish.') : 'Checklist complete.', true);
+  } catch (e) { say(e.message || 'That did not work.', false); }
+}
+
+async function addPhoto() {
+  const url = prompt('Link to the photo (before / after):');
+  if (!url) return;
+  let gps = null;
+  if (navigator.geolocation) {
+    gps = await new Promise((resolve) => navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude }), () => resolve(null), { timeout: 8000 }));
+  }
+  try {
+    const r = await fetch(PORTAL_API + '/proof', { method: 'POST', headers: Object.assign({ 'Content-Type': 'application/json' }, HDRS()), body: JSON.stringify({ photo_url: url, gps }) });
+    const d = await r.json();
+    if (!r.ok) { say(d.message || 'The photo was not saved.', false); return; }
+    render(d); say('Photo added.', true);
+  } catch (e) { say(e.message || 'The photo was not saved.', false); }
+}
+
+load();
+</script>
+</body>
+</html>

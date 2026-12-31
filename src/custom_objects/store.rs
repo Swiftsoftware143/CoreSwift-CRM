@@ -153,7 +153,7 @@ pub async fn object_by_slug(db: &PgPool, tenant: Uuid, slug: &str) -> Result<Obj
     .map_err(AppError::Database)?
     // 404, not 403: a slug that belongs to another account must be indistinguishable from one that
     // was never created.
-    .ok_or_else(|| AppError::NotFound(format!("no object '{slug}' in this workspace")))?;
+    .ok_or_else(|| AppError::NotFound(format!("no object '{slug}' in this account")))?;
 
     Ok(Obj {
         id: row.get("id"),
@@ -235,7 +235,7 @@ pub async fn create_object(
     .map_err(|e| {
         map_db(
             e,
-            &format!("an object with slug '{slug}' already exists in this workspace"),
+            &format!("an object with slug '{slug}' already exists in this account"),
         )
     })?;
 
@@ -291,7 +291,7 @@ pub async fn archive_object(
     .fetch_optional(&mut *tx)
     .await
     .map_err(AppError::Database)?
-    .ok_or_else(|| AppError::NotFound(format!("no object '{slug}' in this workspace")))?;
+    .ok_or_else(|| AppError::NotFound(format!("no object '{slug}' in this account")))?;
 
     let id: Uuid = row.get("id");
     let already: Option<DateTime<Utc>> = row.get("archived_at");

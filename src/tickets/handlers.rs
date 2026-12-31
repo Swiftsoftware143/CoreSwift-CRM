@@ -1496,7 +1496,7 @@ pub async fn public_submit_ticket(
         tracing::warn!(
             ticket = %ticket.id,
             error = %e,
-            "website request filed, but the workspace notice was not written"
+            "website request filed, but the account notice was not written"
         );
     }
     tx.commit().await?;

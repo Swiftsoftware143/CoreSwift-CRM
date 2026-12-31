@@ -87,7 +87,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
 <body>
 <div class="card">
   <h1>CoreSwift CRM</h1>
-  <p class="sub" id="authSub">Sign in to your workspace</p>
+  <p class="sub" id="authSub">Sign in to your account</p>
   <div class="tabs">
     <div class="tab on" id="tabLogin">Sign in</div>
     <div class="tab" id="tabRegister">Create account</div>
@@ -105,12 +105,12 @@ button:disabled{opacity:.6;cursor:not-allowed}
     <div class="msg ok" id="inviteNote" style="display:none;margin:0 0 14px"></div>
     <div class="msg ok" id="rgPlanNote" style="display:none;margin:0 0 14px"></div>
     <label for="rgName">Full name</label><input id="rgName" autocomplete="name" required>
-    <!-- The workspace is NAMED at signup (David, 2026-11-14): every account gets exactly one, and its
+    <!-- The account is NAMED at signup (David, 2026-11-14): every account gets exactly one, and its
          name becomes the address the team and customers use. Never auto-named. -->
     <div id="rgWsWrap">
-      <label for="rgWs">Workspace name</label>
+      <label for="rgWs">Account name</label>
       <input id="rgWs" autocomplete="organization" placeholder="Your company name">
-      <p class="hint" id="rgWsAddr" style="margin:4px 0 10px">This becomes your address in CoreSwift — your team and your clients will see it. You can add more workspaces later if your plan allows.</p>
+      <p class="hint" id="rgWsAddr" style="margin:4px 0 10px">This becomes your address in CoreSwift — your team and your clients will see it. You can add more accounts later if your plan allows.</p>
     </div>
     <!-- "What kind of business is this?" (kanban t_57952d51): picking a trade loads its starting
          pack — one pipeline, tags, a service list without prices, draft emails and draft
@@ -124,7 +124,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
     <label for="rgEmail">Work email</label><input id="rgEmail" type="email" autocomplete="email" required>
     <!-- ONE EMAIL = ONE ACCOUNT (David, 2026-12-06, kanban t_3fc9a11a): said on the screen as well as
          in the refusal. A signup that LOOKS like it failed used to be retried, and the same human ended
-         up with two workspaces — so the way forward (sign in, or reset the password) is offered BEFORE
+         up with two accounts — so the way forward (sign in, or reset the password) is offered BEFORE
          the form is submitted, not only after it is refused. -->
     <p class="hint" id="rgOneAccount" style="margin:4px 0 10px">One email address = one CoreSwift account. Already have one? <a href="#" id="rgSignInLink" style="color:#38bdf8;font-weight:600">Sign in</a>, or <a href="/forgot-password.html" style="color:#38bdf8">reset your password</a>.</p>
     <button type="submit" id="rgBtn">Create free account</button>
@@ -139,13 +139,13 @@ button:disabled{opacity:.6;cursor:not-allowed}
 (function () {
   'use strict';
   var TOKEN_KEY = 'cs_token', USER_KEY = 'cs_user', ACCOUNT_KEY = 'cs_account';
-  // Invite landing (?invite_token=<uuid>): the workspace already exists, so the invitee only
+  // Invite landing (?invite_token=<uuid>): the account already exists, so the invitee only
   // creates their own login and joins it. POST /api/auth/register requires the token.
   var INVITE = '';
   try { INVITE = new URLSearchParams(window.location.search).get('invite_token') || ''; } catch (e) { INVITE = ''; }
   // ── The plan a signup link carried (kanban t_71a3a39f) ──────────────────────────────────────────
   // A signup link may carry `?plan=<slug>`, and nginx carries it through all eight sign-up doors.
-  // Read it HERE or the pick dies at the form: the buyer would get a Free workspace and no operator
+  // Read it HERE or the pick dies at the form: the buyer would get a Free account and no operator
   // would ever learn which plan they asked for. The public pages carry only the free start (David,
   // 2026-12-26), so this is the surviving path for an old link.
   //
@@ -190,11 +190,11 @@ button:disabled{opacity:.6;cursor:not-allowed}
     // The tab and the subtitle follow the pane. Measured live 2026-11-17: the Inbox page's
     // "Start free" CTA lands on /register/?plan=inbox, which opens the CREATE-ACCOUNT pane — and
     // the browser tab still read "Sign in" while the line under the heading said "Sign in to your
-    // workspace". A buyer who pressed Start free was being told to sign in.
+    // account". A buyer who pressed Start free was being told to sign in.
     document.title = isLogin ? 'Sign in \u2014 CoreSwift CRM' : 'Create your account \u2014 CoreSwift CRM';
     var sub = document.getElementById('authSub');
     if (sub) {
-      sub.textContent = isLogin ? 'Sign in to your workspace' : 'Create your free account \u2014 no card needed';
+      sub.textContent = isLogin ? 'Sign in to your account' : 'Create your free account \u2014 no card needed';
     }
     document.getElementById('tabLogin').classList.toggle('on', isLogin);
     document.getElementById('tabRegister').classList.toggle('on', !isLogin);
@@ -222,29 +222,29 @@ button:disabled{opacity:.6;cursor:not-allowed}
     // inside the app once the visitor is signed in, so this page prints no amount and names no
     // plan line.
     planNote.textContent = 'Your plan pick is noted. Create your free account here — '
-      + 'nothing is charged today, and your workspace starts on the free plan. '
+      + 'nothing is charged today, and your account starts on the free plan. '
       + 'Plans and their prices are shown inside the app.';
     planNote.style.display = 'block';
   }
 
   if (INVITE) {
-    // Joining an existing workspace: no workspace to name, the token decides the tenant.
+    // Joining an existing account: no account to name, the token decides the tenant.
     var wsWrap = document.getElementById('rgWsWrap');
     if (wsWrap) wsWrap.style.display = 'none';
     swap(false);
-    document.getElementById('rgBtn').textContent = 'Join workspace';
-    document.getElementById('rgFoot').textContent = 'You will be added to the workspace as soon as you sign up.';
+    document.getElementById('rgBtn').textContent = 'Join account';
+    document.getElementById('rgFoot').textContent = 'You will be added to the account as soon as you sign up.';
     var note = document.getElementById('inviteNote');
-    note.textContent = 'You have been invited to join a CoreSwift CRM workspace. Create your login below — you will join the existing workspace, not a new one.';
+    note.textContent = 'You have been invited to join a CoreSwift CRM account. Create your login below — you will join the existing account, not a new one.';
     note.style.display = 'block';
-    document.title = 'Join your workspace — CoreSwift CRM';
+    document.title = 'Join your account — CoreSwift CRM';
   }
 
-  // ── The workspace NAME is the ADDRESS (cron 2026-11-17) ──────────────────────────────────────
-  // Every account gets one workspace, and the signup model says its name "becomes the address your
+  // ── The account NAME is the ADDRESS (cron 2026-11-17) ──────────────────────────────────────
+  // Every account gets one account, and the signup model says its name "becomes the address your
   // team and customers use". The server can only build that address from the name when it is HANDED
   // the slug: with none, `signup::tenant_identity` derives it from the EMAIL's local part plus random
-  // hex, so a customer who named their workspace "Acme Plumbing" landed on
+  // hex, so a customer who named their account "Acme Plumbing" landed on
   // `bob-3f2a1c9d.coreswiftcrm.com` — an address nobody would share, and two customers called "bob"
   // got unrelated random addresses. The form therefore derives the slug from the typed name, shows
   // the address back live, and sends it with the signup.
@@ -260,14 +260,14 @@ button:disabled{opacity:.6;cursor:not-allowed}
   // must stay free to add — can never be a customer's address (2026-12-09). The SERVER is the
   // authority (`security::tenant_address::RESERVED`, the same list every door binds through); this
   // copy exists only so the answer arrives while the owner is still typing, instead of after a
-  // round trip that used to mint a workspace whose address was our own marketing page.
+  // round trip that used to mint an account whose address was our own marketing page.
   var RESERVED_ADDRESSES = { www: 1, app: 1, admin: 1, api: 1, mail: 1, inbox: 1, pmail: 1,
     smtp: 1, imap: 1, pop: 1, ns1: 1, ns2: 1, status: 1, booking: 1, docs: 1, help: 1,
     support: 1, portal: 1, login: 1, signup: 1, register: 1, cdn: 1, static: 1, assets: 1,
     calendar: 1, crm: 1, mcp: 1, dev: 1, staging: 1, autodiscover: 1, autoconfig: 1, localhost: 1 };
   function reservedSentence(slug) {
-    return "'" + slug + "' is a CoreSwift address, so it cannot be your workspace address. " +
-      'Choose a different workspace name — your booking page and calendar links use this address.';
+    return "'" + slug + "' is a CoreSwift address, so it cannot be your account address. " +
+      'Choose a different account name — your booking page and calendar links use this address.';
   }
   (function () {
     var input = document.getElementById('rgWs');
@@ -381,7 +381,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
         plan_slug: PLAN,
         note: 'I started a free account and would like the plan I picked (' + PLAN + ') switched on'
           + (CYCLE === 'yearly' ? ' on the yearly price' : '')
-          + '. My workspace is ' + ((who && who.ws) || 'the one I just created') + '.'
+          + '. My account is ' + ((who && who.ws) || 'the one I just created') + '.'
       })
     }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -457,7 +457,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
     submit('/api/auth/login', {
       email: document.getElementById('liEmail').value.trim(),
       password: document.getElementById('liPass').value
-    }, document.getElementById('liBtn'), 'Sign in', 'Welcome back — opening your workspace…');
+    }, document.getElementById('liBtn'), 'Sign in', 'Welcome back — opening your account…');
   });
 
   document.getElementById('paneRegister').addEventListener('submit', function (e) {
@@ -466,7 +466,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
     // A whitespace-only "Full name" passes the HTML `required` attribute (a space is still a
     // non-empty string, so the browser submits) and trims to "" right here — and the server used
     // to store it verbatim. Measured LIVE 2026-10-16: POST /api/auth/register {"name":"   "}
-    // answered 201 and minted a workspace labelled "   's Workspace" whose owner has no name.
+    // answered 201 and minted an account labelled "   's Account" whose owner has no name.
     // Refused here with a sentence so the user never pays a round-trip for it; the BACKEND gate
     // now refuses the same input with 422 "name: is required" at the ONE account writer
     // (auth::signup::create_account, kanban t_0ab34bd3), which BOTH /api/auth/register and the
@@ -476,12 +476,12 @@ button:disabled{opacity:.6;cursor:not-allowed}
     var btn = document.getElementById('rgBtn');
     var ws = (document.getElementById('rgWs') || {}).value || '';
     ws = ws.trim();
-    if (!INVITE && !ws) { show('Please name your workspace — it becomes your address in CoreSwift.', false); return; }
+    if (!INVITE && !ws) { show('Please name your account — it becomes your address in CoreSwift.', false); return; }
     var body = {
       name: name,
       email: document.getElementById('rgEmail').value.trim()
       // NO password (David, 2026-12-14; fleet rule bus seq 5597): sign-up collects name, email
-      // and workspace only. The account is created with no usable password and a single-use
+      // and account only. The account is created with no usable password and a single-use
       // "set your password" link is emailed. There is no auto-login — nothing is stored here.
     };
     if (!INVITE) {
@@ -520,12 +520,12 @@ button:disabled{opacity:.6;cursor:not-allowed}
       // the server derive its own, so the customer is never told their signup failed because someone
       // else already had "acme-plumbing".
       //
-      // ONLY a workspace-address clash is retried (kanban t_3fc9a11a, David 2026-12-06): every 409 used
+      // ONLY an account-address clash is retried (kanban t_3fc9a11a, David 2026-12-06): every 409 used
       // to land here, including "you already have an account with this email", so a returning visitor's
-      // form was posted THREE times. That retry storm is how one human ended up with two workspaces.
+      // form was posted THREE times. That retry storm is how one human ended up with two accounts.
       // An email refusal is answered once, in words, and never re-sent.
       var firstMsg = (first.data && (first.data.message || first.data.error)) || '';
-      var addressClash = /tenant slug|workspace address/i.test(String(firstMsg));
+      var addressClash = /tenant slug|account address/i.test(String(firstMsg));
       if (first.res.status === 409 && body.account_slug && addressClash) {
         var alt = {};
         for (var k1 in body) { alt[k1] = body[k1]; }
@@ -552,7 +552,7 @@ button:disabled{opacity:.6;cursor:not-allowed}
         var mailed = !(data && data.credentials_emailed === false);
         if (!mailed) {
           show(INVITE
-            ? 'You have joined the workspace — but we could not send the one-time link to set your password to ' + body.email + '.'
+            ? 'You have joined the account — but we could not send the one-time link to set your password to ' + body.email + '.'
             : 'Account created — but we could not send the one-time link to set your password to ' + body.email + '.',
             false);
           (function () {
@@ -569,14 +569,14 @@ button:disabled{opacity:.6;cursor:not-allowed}
           })();
           notePlanRequest(data, { name: body.name, email: body.email, ws: body.account_name });
           btn.disabled = false;
-          btn.textContent = INVITE ? 'Join workspace' : 'Check your email';
+          btn.textContent = INVITE ? 'Join account' : 'Check your email';
           return;
         }
         // The account exists and the single-use link was emailed. Show the two-step confirmation
         // and stop — no session is stored, so the customer must open the link and choose a
         // password before they can sign in.
         show(INVITE
-          ? 'You have joined the workspace. Check your email — we sent a one-time link to set your password to ' + body.email + '. The link works once and expires in seven days.'
+          ? 'You have joined the account. Check your email — we sent a one-time link to set your password to ' + body.email + '. The link works once and expires in seven days.'
           : 'Account created! Check your email — we sent a one-time link to set your password to ' + body.email +
             '. The link works once and expires in seven days. Until you use it the account cannot be signed in to.', true);
         notePlanRequest(data, { name: body.name, email: body.email, ws: body.account_name });
@@ -595,10 +595,10 @@ button:disabled{opacity:.6;cursor:not-allowed}
           msg.appendChild(d);
         })();
         btn.disabled = false;
-        btn.textContent = INVITE ? 'Join workspace' : 'Check your email';
+        btn.textContent = INVITE ? 'Join account' : 'Check your email';
     }).catch(function (err) {
       btn.disabled = false;
-      btn.textContent = INVITE ? 'Join workspace' : 'Create free account';
+      btn.textContent = INVITE ? 'Join account' : 'Create free account';
       show(err.message, false);
     });
   });

@@ -637,7 +637,7 @@ fn get_default_subject(template_type: &str, app_name: &str) -> String {
         "password_reset" => "Password Reset Request".to_string(),
         "account_claim" => format!("Your {app_name} account is ready — choose your password"),
         "email_change" => "Confirm your new sign-in email".to_string(),
-        "plan_activated" => "Your workspace is on its new plan".to_string(),
+        "plan_activated" => "Your account is on its new plan".to_string(),
         _ => format!("{} Notification", app_name),
     }
 }
@@ -888,7 +888,7 @@ fn inline_bodies(
                 .and_then(|v| v.as_str())
                 .unwrap_or("nothing is charged by this email");
             let subject = format!(
-                "Your {} workspace is now on the {} plan",
+                "Your {} account is now on the {} plan",
                 app_name, plan_name_val
             );
             let body = format!(

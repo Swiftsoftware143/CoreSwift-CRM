@@ -14,7 +14,7 @@ function icErr(title, msg) {
   // A PLAN REFUSAL ALREADY NAMES ITS OWN MODULE. The gate text is the server's own sentence
   // ("AI scoring is not available on your current plan. Upgrade to access it."), so prefixing the
   // same label again stutters the sentence the customer reads — measured 2026-10-16 in Chromium on a
-  // Free workspace: the AI Assistant pane rendered "AI scoring: AI scoring is not available on your
+  // Free account: the AI Assistant pane rendered "AI scoring: AI scoring is not available on your
   // current plan. Upgrade to access it." Drop the prefix when the message already opens with it, and
   // keep it for every other caller (a title that says WHAT failed, e.g. "Could not read your domains").
   const m = msg || 'request failed';
@@ -26,7 +26,7 @@ function icErr(title, msg) {
 }
 
 // NOTE: showAddUserModal() was removed here — the Users tab is read-only because no platform
-// route creates a user inside an arbitrary workspace, and the modal only faked one.
+// route creates a user inside an arbitrary account, and the modal only faked one.
 
 // ── Email-aware assistant (kanban t_13b99a22) ───────────────────────────────────────────────────
 // The old sendChat() appended a canned "Connect an LLM provider in the Integration Center" bubble
@@ -249,8 +249,8 @@ async function agentDecide(id, what) {
 TAB_RENDERERS['agent'] = agentShell;
 TAB_LOADERS['agent'] = agentLoad; // 2 MB minus the multipart envelope — the SAME cap the server checks
 
-// The caller's OWN workspace id, read from the signed token's `aid` claim: it is what the server
-// authors the write against, so it can never be another workspace's id and cannot be typed in.
+// The caller's OWN account id, read from the signed token's `aid` claim: it is what the server
+// authors the write against, so it can never be another account's id and cannot be typed in.
 function currentAid() {
   try { return JSON.parse(atob((STATE.token || '').split('.')[1])).aid || ''; } catch (_) { return ''; }
 }

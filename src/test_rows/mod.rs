@@ -206,7 +206,7 @@ pub fn classify(email: Option<&str>, name: &str, probe_harness: Option<&str>) ->
     if let Some(harness) = probe_harness.filter(|h| !h.trim().is_empty()) {
         return (
             Tier::B,
-            format!("workspace stamped as probe harness '{harness}'"),
+            format!("account stamped as probe harness '{harness}'"),
         );
     }
 
@@ -401,7 +401,7 @@ fn full_name(first: &str, last: &str) -> String {
 async fn workspace_refusal(db: &PgPool, tenant_id: Uuid) -> Result<Option<String>, AppError> {
     match guarded_workspace(db, tenant_id).await {
         Ok(_) => {}
-        Err(AppError::NotFound(_)) => return Ok(Some("workspace no longer exists".to_string())),
+        Err(AppError::NotFound(_)) => return Ok(Some("account no longer exists".to_string())),
         Err(e) => return Ok(Some(e.to_string())),
     }
     let emails: Vec<String> =
@@ -412,7 +412,7 @@ async fn workspace_refusal(db: &PgPool, tenant_id: Uuid) -> Result<Option<String
     let (_, human) = split_by_address_class(&emails);
     if human > 0 {
         return Ok(Some(format!(
-            "{human} person(s) sign in to this workspace — test rows in a live workspace are removed one at a time, by name"
+            "{human} person(s) sign in to this account — test rows in a live account are removed one at a time, by name"
         )));
     }
     Ok(None)
@@ -459,11 +459,10 @@ fn machine_workspace_shape(name: &str, slug: &str) -> Option<String> {
 fn workspace_probe_reason(name: &str, slug: &str, harness: Option<&str>) -> Option<String> {
     if let Some(stamp) = harness.map(str::trim).filter(|h| !h.is_empty()) {
         return Some(format!(
-            "workspace is stamped as a probe harness '{stamp}' (tenants.probe_harness)"
+            "account is stamped as a probe harness '{stamp}' (tenants.probe_harness)"
         ));
     }
-    machine_workspace_shape(name, slug)
-        .map(|shape| format!("workspace name/slug carries '{shape}'"))
+    machine_workspace_shape(name, slug).map(|shape| format!("account name/slug carries '{shape}'"))
 }
 
 /// The standing CONSOLE-BOOT fixture is infrastructure, not sweepable test data.
@@ -877,7 +876,7 @@ async fn commit_deletions(state: &AppState, claims: &Claims, ids: &[Uuid]) -> Ap
             refused.push(json!({
                 "id": id,
                 "workspace": tname,
-                "reason": format!("workspace refused: {refusal}"),
+                "reason": format!("account refused: {refusal}"),
             }));
         }
     }
@@ -971,7 +970,7 @@ async fn commit_deletions(state: &AppState, claims: &Claims, ids: &[Uuid]) -> Ap
         if (gone.rows_affected() as usize) != contact_ids.len() {
             tx.rollback().await?;
             return Err(AppError::Conflict(format!(
-                "refusing to delete: {} of {} rows in workspace {tenant_id} disappeared between the check and the delete — nothing was removed",
+                "refusing to delete: {} of {} rows in account {tenant_id} disappeared between the check and the delete — nothing was removed",
                 contact_ids.len() - gone.rows_affected() as usize,
                 contact_ids.len()
             )));

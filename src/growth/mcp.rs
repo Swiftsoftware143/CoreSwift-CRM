@@ -118,7 +118,7 @@ fn create_task_spec() -> ToolSpec {
             "priority": {"type": "string", "enum": ["low", "normal", "high"]},
             "contact_id": {"type": "string"},
             "opportunity_id": {"type": "string"},
-            "assigned_to": {"type": "string", "description": "A user id from this workspace."}
+            "assigned_to": {"type": "string", "description": "A user id from this account."}
         },
         "required": ["title"],
         "additionalProperties": false

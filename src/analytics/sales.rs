@@ -630,7 +630,11 @@ struct Bucket {
 
 /// The whole report for one view: per currency, the buckets, each with its sales and the list of
 /// sales behind the number. Every total is per currency (currencies are never added together).
-async fn build_report(db: &PgPool, tenant_id: Uuid, view: &str) -> Result<Value, AppError> {
+pub(crate) async fn build_report(
+    db: &PgPool,
+    tenant_id: Uuid,
+    view: &str,
+) -> Result<Value, AppError> {
     let sales = load_sales(db, tenant_id, None).await?;
     let touches = load_touches(db, tenant_id, &sales).await?;
 

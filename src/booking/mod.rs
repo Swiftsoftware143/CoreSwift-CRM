@@ -140,9 +140,6 @@ pub fn admin_router(pool: PgPool) -> Router {
             "/orders/:id/ad/missing-choice",
             post(ad_flow::post_missing_choice),
         )
-        // The id an operator can actually see (a held slot's booking id) cancels too.
-        .route("/bookings/:id/cancel", post(h::cancel_booking))
-        .route("/bookings/:id/creative/review", post(h::review_creative))
         .with_state(pool)
 }
 

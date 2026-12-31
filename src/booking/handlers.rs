@@ -1277,6 +1277,45 @@ pub async fn mark_attendance(
         });
     }
 
+    // kanban t_1064fdee (Card 19): the booking calendar's own triggers — "missed" and "completed".
+    // Read back who booked it and on which calendar, then fire once for that contact.
+    if let Ok((contact_id, calendar_id)) = sqlx::query_as::<_, (Option<Uuid>, Uuid)>(
+        "SELECT contact_id, calendar_id FROM booking_orders WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(t.0)
+    .fetch_one(&pool)
+    .await
+    {
+        if let Some(cid) = contact_id {
+            let trigger = if value == "no_show" {
+                "BookingNoShow"
+            } else {
+                "BookingCompleted"
+            };
+            let evidence = format!("attendance:{}:{}", value, id);
+            crate::automation::stop_rules::on_booking_event(
+                &pool,
+                t.0,
+                cid,
+                calendar_id,
+                trigger,
+                &evidence,
+            )
+            .await;
+            // THE CANVAS HEARS "ATTENDED" AS COMPLETED (Card 22, INSTALL.md step 5); the no-show arm
+            // already fires from `on_attendance_no_show` just above.
+            if value == "attended" {
+                crate::canvas_host::fire_booking(
+                    &pool,
+                    id,
+                    flow_canvas::nodes::BookingEvent::Completed,
+                )
+                .await;
+            }
+        }
+    }
+
     Ok(Json(json!({ "attendance": value, "bookings": updated })))
 }
 
@@ -1309,47 +1348,6 @@ pub async fn cancel_order(
         async move { super::notify::on_cancelled(&pool2, oid).await },
     );
     Ok(Json(res))
-}
-
-/// Cancel by BOOKING id, which is the id an operator actually sees on a held slot.
-///
-/// Measured complaint (ZaarHub CEO, 2026-11-25): he tried eight paths and every one 404'd, because the
-/// only cancel route takes an ORDER id and nothing on screen shows it. A booking line knows its order, so
-/// this resolves it and runs the SAME cancel — one implementation, two ways in.
-pub async fn cancel_booking(
-    State(pool): State<PgPool>,
-    Extension(t): Extension<TenantId>,
-    Path(booking_id): Path<Uuid>,
-) -> Result<Json<OrderWithBookings>> {
-    let order_id: Option<Uuid> = sqlx::query_scalar(
-        "SELECT b.order_id FROM booking_bookings b
-           JOIN booking_orders o ON o.id = b.order_id
-          WHERE b.id = $1 AND o.tenant_id = $2",
-    )
-    .bind(booking_id)
-    .bind(t.0)
-    .fetch_optional(&pool)
-    .await?;
-    let order_id = order_id.ok_or_else(|| {
-        crate::booking::error::BookingError::NotFound("that booking is not on this account")
-    })?;
-    let res = service::cancel_order(&pool, order_id, Some(t.0)).await?;
-    let pool2 = pool.clone();
-    let oid = order_id;
-    crate::tenant_context::spawn_scoped(
-        async move { super::notify::on_cancelled(&pool2, oid).await },
-    );
-    Ok(Json(res))
-}
-
-pub async fn review_creative(
-    State(pool): State<PgPool>,
-    Extension(t): Extension<TenantId>,
-    Path(id): Path<Uuid>,
-    Json(body): Json<CreativeReview>,
-) -> Result<Json<Booking>> {
-    let mut c = pool.acquire().await?;
-    Ok(Json(service::review_creative(&mut c, t.0, id, body).await?))
 }
 
 // ---------- public (no auth; calendar found by slug, orders by unguessable id) ----------
@@ -2081,7 +2079,7 @@ pub async fn public_deposit(
         provider,
         amount_cents = total_cents,
         provider_session = %charge.session_id,
-        "booking deposit created by the workspace's processor"
+        "booking deposit created by the account's processor"
     );
 
     Ok(Json(serde_json::json!({
@@ -2090,17 +2088,6 @@ pub async fn public_deposit(
         "session_id": charge.session_id,
         "amount_cents": total_cents,
     })))
-}
-
-pub async fn public_submit_creative(
-    State(pool): State<PgPool>,
-    Path((order_id, booking_id)): Path<(Uuid, Uuid)>,
-    Json(body): Json<Value>,
-) -> Result<Json<Booking>> {
-    let mut c = pool.acquire().await?;
-    Ok(Json(
-        service::submit_creative(&mut c, order_id, booking_id, body).await?,
-    ))
 }
 
 // ---------- manage link (public: the token in the URL is the authority) ----------

@@ -344,6 +344,40 @@ async fn record_item(
     Ok(())
 }
 
+/// The account's default product group, created on demand on this connection — the same row
+/// `products::catalog::ensure_default_group` resolves (named after the account), so a pack's
+/// services sit beside the owner's own products instead of failing the NOT NULL `group_id`.
+async fn pack_group_id(conn: &mut PgConnection, tenant: Uuid) -> Result<Uuid, sqlx::Error> {
+    if let Some(id) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM product_groups WHERE tenant_id = $1 AND is_default LIMIT 1",
+    )
+    .bind(tenant)
+    .fetch_optional(&mut *conn)
+    .await?
+    {
+        return Ok(id);
+    }
+    let name: String =
+        sqlx::query_scalar::<_, Option<String>>("SELECT name FROM tenants WHERE id = $1")
+            .bind(tenant)
+            .fetch_optional(&mut *conn)
+            .await?
+            .flatten()
+            .map(|n| n.trim().chars().take(80).collect::<String>())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "General".to_string());
+    sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO product_groups (tenant_id, name, is_default, position) \
+         VALUES ($1, $2, true, 0) \
+         ON CONFLICT (tenant_id, lower(name)) DO UPDATE SET is_default = true, updated_at = now() \
+         RETURNING id",
+    )
+    .bind(tenant)
+    .bind(&name)
+    .fetch_one(&mut *conn)
+    .await
+}
+
 /// The one writer, on an open connection (the signup transaction and the pool wrapper both call it).
 pub async fn load_conn(
     conn: &mut PgConnection,
@@ -470,18 +504,24 @@ pub async fn load_conn(
     }
 
     // 3. Service list WITHOUT prices: price_set = false, price_cents = 0, and the note says so.
+    // Every service lands in the account's DEFAULT product group: migration 357 (Card 13, the
+    // product catalogue) made `products.group_id` NOT NULL, and without a group the whole pack
+    // load failed on the first service (measured live 2026-12-30: signup with the courier pack
+    // logged "null value in column group_id of relation products" and the account got no pack).
+    let group_id = pack_group_id(&mut *conn, tenant).await?;
     for s in pack.services {
         let name = unique_name(&mut *conn, tenant, NameKind::Service, *s, pack.name).await?;
         let pid = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO products \
-                (id, tenant_id, name, interval, price_cents, currency, is_active, note, price_set, created_at, updated_at) \
+                (id, tenant_id, name, interval, price_cents, currency, is_active, note, price_set, group_id, created_at, updated_at) \
              VALUES ($1, $2, $3, 'one_off', 0, 'USD', true, \
-                     'Price not set — edit this service to add your own price.', false, NOW(), NOW())",
+                     'Price not set — edit this service to add your own price.', false, $4, NOW(), NOW())",
         )
         .bind(pid)
         .bind(tenant)
         .bind(&name)
+        .bind(group_id)
         .execute(&mut *conn)
         .await?;
         record_item(&mut *conn, tenant, load_id, pack, "service", pid, &name).await?;

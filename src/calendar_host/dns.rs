@@ -54,7 +54,7 @@ pub async fn workspace_dns(
             .bind(tenant_id)
             .fetch_optional(&s.db)
             .await?;
-    let workspace = workspace.ok_or_else(|| AppError::NotFound("Workspace not found".into()))?;
+    let workspace = workspace.ok_or_else(|| AppError::NotFound("Account not found".into()))?;
 
     let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT subdomain, custom_domain, custom_domain_status FROM workspace_hosts \
@@ -66,7 +66,7 @@ pub async fn workspace_dns(
     .await?;
     let Some((subdomain, custom_domain, status)) = row else {
         return Err(AppError::Validation(
-            "Give this workspace an address first — the DNS records point the domain at it.".into(),
+            "Give this account an address first — the DNS records point the domain at it.".into(),
         ));
     };
     let platform_host = format!("{subdomain}.{system}");
@@ -106,7 +106,7 @@ pub async fn workspace_dns(
         "http_status": serde_json::Value::Null,
         "answered_by_app": false,
         "workspace_matched": serde_json::Value::Null,
-        "verdict": "No custom domain is saved for this workspace yet, so there is nothing to check.",
+        "verdict": "No custom domain is saved for this account yet, so there is nothing to check.",
     });
 
     if let Some(domain) = custom_domain.clone() {
@@ -140,10 +140,10 @@ pub async fn workspace_dns(
                 .to_string()
         } else if status.as_deref() != Some("verified") && !answered {
             format!(
-                "The name resolves but nothing here answered for it. The record is right; the address is not connected to this workspace on our side yet. Reply to support with this page and it will be switched on: {platform_host}"
+                "The name resolves but nothing here answered for it. The record is right; the address is not connected to this account on our side yet. Reply to support with this page and it will be switched on: {platform_host}"
             )
         } else if answered {
-            format!("Live: {domain} serves this workspace's calendars over https.")
+            format!("Live: {domain} serves this account's calendars over https.")
         } else {
             format!(
                 "The name reaches the platform but answered {}. Check the Cloudflare proxy is ON (orange cloud) and the SSL mode is Flexible.",

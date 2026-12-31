@@ -298,7 +298,7 @@ impl Resolver {
         match crate::auth::middleware::workspace_exists(&self.state.db, &tenant.to_string()).await {
             Ok(true) => {}
             Ok(false) => return Err(AuthError::Revoked),
-            Err(_) => return Err(AuthError::Unavailable("workspace lookup failed".into())),
+            Err(_) => return Err(AuthError::Unavailable("account lookup failed".into())),
         }
 
         // The same meter every keyed route runs: a workspace at its daily ceiling is refused here
@@ -948,11 +948,11 @@ fn branding_specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "calendar_id": {"type": "string", "description": "The booking_calendars id."},
-                    "colour": {"type": "string", "description": "The ONE base colour as #rrggbb. Empty string or null clears the override and inherits the workspace colour."},
+                    "colour": {"type": "string", "description": "The ONE base colour as #rrggbb. Empty string or null clears the override and inherits the account colour."},
                     "scheme": {"type": "string", "enum": ["monochromatic", "analogous"], "description": "How the palette is generated from the colour. Omit to leave unchanged."},
                     "gradient": {"type": "boolean", "description": "Light gradient on headers and section backgrounds."},
                     "pattern": {"type": "string", "enum": ["none", "dots", "grid", "diagonal"], "description": "Low-contrast background texture."},
-                    "logo_url": {"type": "string", "description": "https:// address, or empty to use the workspace logo."},
+                    "logo_url": {"type": "string", "description": "https:// address, or empty to use the account logo."},
                     "font": {"type": "string", "enum": ["system", "inter", "rounded", "geometric", "humanist", "serif", "mono"], "description": "Font stack. Omit to leave unchanged."},
                     "ink": {"type": "string", "description": "Optional text colour #rrggbb. Refused if it is too close to the background to read."},
                     "background": {"type": "string", "description": "Optional page background #rrggbb."}
@@ -1021,7 +1021,7 @@ fn rules_specs() -> Vec<ToolSpec> {
                     "max_advance_days": {"type": "integer", "minimum": 1, "description": "How far ahead a buyer may book."},
                     "price_display": {"type": "string", "enum": ["shown", "private", "hidden"], "description": "Who sees the price."},
                     "embed_domains": {"type": "array", "items": {"type": "string"}, "description": "Hostnames allowed to embed this calendar. Empty = any website."},
-                    "connected_calendars": {"type": "array", "items": {"type": "string"}, "description": "Other calendars in this workspace that share time with this one: a booking on any of them blocks the same minutes here (overlap, whatever the visit lengths). Empty = this calendar shares nothing."},
+                    "connected_calendars": {"type": "array", "items": {"type": "string"}, "description": "Other calendars in this account that share time with this one: a booking on any of them blocks the same minutes here (overlap, whatever the visit lengths). Empty = this calendar shares nothing."},
                     "pickup_enabled": {"type": "boolean", "description": "Make this a pickup and delivery calendar: the booking page asks for a pickup ZIP and a drop-off ZIP before a time is offered."},
                     "pickup_area_zips": {"type": "array", "items": {"type": "string"}, "description": "The 5-digit ZIP codes this calendar collects and delivers in. A booking from outside the list is refused. Empty = serves everywhere."},
                     "ad_mail": {"type": "object", "description": "After a sponsor pays, how they send their ad: mode (both | email | form), to (the address ads go to), due_days (how many days before the issue), subject and body (with [Slot] [Date] [Due date] [What to send] [How to send it] [Ad email] [Booking number] [First name]). Send an empty object to stop asking for an ad.", "additionalProperties": true}
@@ -1350,7 +1350,7 @@ async fn set_calendar_rules(state: &AppState, ctx: &Ctx, args: Value) -> Result<
                     .map_err(|e| ToolError::Internal(format!("booking read: {e}")))?;
             if own.is_none() {
                 return Err(ToolError::Invalid(format!(
-                    "no calendar {id} in this workspace"
+                    "no calendar {id} in this account"
                 )));
             }
             if !ids.contains(&id.to_string()) {

@@ -206,6 +206,22 @@ pub const CATALOG: &[TokenDef] = &[
         fallback: "",
         example: "https://cal.com/example",
     },
+    // The calendar a message links to (kanban t_1064fdee, Card 19). Filled at send time from the
+    // calendar ID an automation names, so renaming the calendar keeps the link right.
+    TokenDef {
+        token: "calendar.name",
+        label: "Calendar name (the one this message links to)",
+        group: "Booking calendar",
+        fallback: "",
+        example: "Discovery call",
+    },
+    TokenDef {
+        token: "calendar.link",
+        label: "Calendar booking link",
+        group: "Booking calendar",
+        fallback: "",
+        example: "https://booking.coreswiftcrm.com/book/discovery-call",
+    },
     TokenDef {
         token: "business.review_link",
         label: "Review link",
@@ -353,6 +369,46 @@ pub const CATALOG: &[TokenDef] = &[
         fallback: "https://app.coreswiftcrm.com",
         example: "https://app.coreswiftcrm.com",
     },
+    // ── Sponsorship (kanban t_a3ccbad0, Card 16) ───────────────────────────────────────────────
+    // One sponsorship record per sponsor, city and placement. NOTHING here has a default: a sponsor
+    // named in the wrong city, or with no end date, must HOLD the message rather than send a guess
+    // (the sponsorship sender refuses a message with a blank one of these).
+    TokenDef {
+        token: "sponsorship.city",
+        label: "Sponsor city",
+        group: "Sponsorship",
+        fallback: "",
+        example: "Boca Raton",
+    },
+    TokenDef {
+        token: "sponsorship.placement",
+        label: "Placement",
+        group: "Sponsorship",
+        fallback: "",
+        example: "Email — TOP",
+    },
+    TokenDef {
+        token: "sponsorship.start_date",
+        label: "Sponsorship start date",
+        group: "Sponsorship",
+        fallback: "",
+        example: "January 3, 2027",
+    },
+    TokenDef {
+        token: "sponsorship.end_date",
+        label: "Sponsorship end date (last booked slot)",
+        group: "Sponsorship",
+        fallback: "",
+        example: "February 28, 2027",
+    },
+    TokenDef {
+        token: "sponsorship.rebook_link",
+        label: "Rebook link (opens this city's calendar on this placement)",
+        group: "Sponsorship",
+        fallback: "",
+        example:
+            "https://booking.coreswiftcrm.com/book/br-sponsor-signup?placement=Sponsored%20Post",
+    },
 ];
 
 /// Every catalogue token name, for the "is this token known" test.
@@ -395,6 +451,9 @@ pub fn is_known(key: &str) -> bool {
         || key.starts_with("sender.")
         || key.starts_with("object.")
         || key.starts_with("app.")
+        // The sponsorship record a reminder is about (kanban t_a3ccbad0, Card 16): city, placement,
+        // start date, end date, rebook link. Supplied by the sponsorship sender from the record.
+        || key.starts_with("sponsorship.")
         // The audience's own names (kanban t_198daf74): one Publisher signature prints the city
         // publication name per list. Supplied by the broadcast surface, never by the database.
         || key.starts_with("list.")
@@ -609,6 +668,32 @@ fn fallback_for(key: &str) -> &'static str {
         .find(|t| t.token == key)
         .map(|t| t.fallback)
         .unwrap_or("")
+}
+
+/// The tokens this message asks for that would print BLANK or a raw field name (kanban t_a3ccbad0,
+/// Card 16).
+///
+/// One predicate, used before a message leaves: a `sponsorship.*` field with no value (nothing about
+/// a sponsorship may be guessed), or any other token whose catalogue fallback is empty and has no
+/// value — i.e. the render would leave a hole or the literal `{{name}}` in the copy. A token with a
+/// written fallback (`contact.first_name` → `there`) is not blank; it is deliberately worded.
+pub fn blank_tokens(text: &str, vars: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for key in tokens_in(text) {
+        let filled = vars
+            .get(key.as_str())
+            .and_then(|v| v.as_str())
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        if filled {
+            continue;
+        }
+        let required = key.starts_with("sponsorship.") || fallback_for(&key).trim().is_empty();
+        if required && !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
 }
 
 /// Strip the tags a mail client refuses anyway, and escape HTML so a contact cannot inject an element.
@@ -887,7 +972,10 @@ impl CityVocab {
     }
 }
 
-async fn city_vocab(db: &PgPool, tenant_id: Uuid) -> CityVocab {
+/// The tenant's city vocabulary (one row per publication). Public since Card 16: the sponsorship
+/// record names a city from the same vocabulary a message's `{{city}}` does, so the two can never
+/// disagree about which cities exist.
+pub async fn city_vocab(db: &PgPool, tenant_id: Uuid) -> CityVocab {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT city, tag_name, publication FROM newsletter_public_lists \
           WHERE tenant_id = $1 AND disabled_at IS NULL ORDER BY city",

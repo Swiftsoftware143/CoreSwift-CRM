@@ -218,7 +218,7 @@ pub async fn save_settings(
         let found = listed.campaigns.iter().any(|c| c.id == cid);
         if !found {
             return Err(AppError::NotFound(
-                "That campaign is not on this workspace's connected IncentiveSwift account.".into(),
+                "That campaign is not on this account's connected IncentiveSwift account.".into(),
             ));
         }
         sqlx::query(
@@ -804,7 +804,7 @@ pub async fn ensure_draft_for_all_tenants(db: &PgPool) -> Result<usize, sqlx::Er
         match ensure_draft_automation(db, id).await {
             Ok(_) => n += 1,
             Err(e) => tracing::warn!(tenant = %id, error = %e,
-                "the ready-made Job done automation could not be seeded for this workspace"),
+                "the ready-made Job done automation could not be seeded for this account"),
         }
     }
     Ok(n)
@@ -899,8 +899,8 @@ pub async fn list(db: &PgPool, tenant_id: Uuid, limit: i64) -> Result<Value, App
             )
         } else if status == "qualified" {
             match qualified_via.as_deref() {
-                Some("books") => "Qualified — they booked. No reward is set up on this workspace.",
-                _ => "Qualified — they bought. No reward is set up on this workspace.",
+                Some("books") => "Qualified — they booked. No reward is set up on this account.",
+                _ => "Qualified — they bought. No reward is set up on this account.",
             }
             .to_string()
         } else {

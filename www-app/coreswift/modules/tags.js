@@ -9,7 +9,7 @@
 let SC_CONTACTS = [];
 let SC_CID = '';
 
-// THE SCORING EVENTS a workspace can price (lead-scoring spec, 2026-12-28). The seeded criteria
+// THE SCORING EVENTS an account can price (lead-scoring spec, 2026-12-28). The seeded criteria
 // are on every account; the list is what the Add Criterion picker offers so nobody has to type an
 // event name. Values are the event_type the engine reads.
 const SC_EVENTS = [

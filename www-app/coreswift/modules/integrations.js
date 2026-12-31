@@ -679,7 +679,7 @@ function icRenderLeadSources() {
 }
 
 // ONE vocabulary for a key's role, shared by the Integration Center list, the once-shown card and
-// the MCP page. The API answers `workspace` | `read_only` (src/personal_api_keys.rs::ROLE_*); the
+// the MCP page. The API answers `account` | `read_only` (src/personal_api_keys.rs::ROLE_*); the
 // customer-facing words are the same ones the create control offers.
 function icKeyRoleIsReadOnly(role) { return role === 'read_only'; }
 // A key that may read and write but never delete (src/personal_api_keys.rs::ROLE_READ_WRITE_NO_DELETE).
@@ -699,7 +699,7 @@ function icKeyRoleDetail(role) {
 function icKeyRoleLabel(role) {
   if (icKeyRoleIsReadOnly(role)) return 'Read-only';
   if (icKeyRoleCannotDelete(role)) return 'Read and write, no delete';
-  return 'Read and write (workspace)';
+  return 'Read and write (account)';
 }
 
 function icRenderKeys() {
@@ -735,7 +735,7 @@ function icRenderKeys() {
       '<input id="icNewKeyName" placeholder="e.g. Claude desktop" style="width:170px"></div>' +
     '<div class="form-group" style="margin:0"><label for="icNewKeyRole">Role</label>' +
       '<select id="icNewKeyRole" style="width:270px;padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-secondary);color:var(--text-primary)">' +
-        '<option value="workspace">Read and write (workspace)</option>' +
+        '<option value="workspace">Read and write (account)</option>' +
         '<option value="read_write_no_delete">Read and write — cannot delete</option>' +
         '<option value="read_only">Read-only — cannot create or change anything</option>' +
       '</select></div>' +
@@ -746,12 +746,12 @@ function icRenderKeys() {
 
 async function icCreateKey() {
   // The role picker lives in the Integration Center card; the MCP page also calls this when the
-  // account has no key yet, and there the default (a read-write workspace key) is the right answer.
+  // account has no key yet, and there the default (a read-write account key) is the right answer.
   const roleEl = document.getElementById('icNewKeyRole');
   const nameEl = document.getElementById('icNewKeyName');
   const role = (roleEl && roleEl.value) || 'workspace';
   if (role !== 'workspace' && role !== 'read_only' && role !== 'read_write_no_delete') { toast('Choose a key role', 'error'); return; }
-  const fallback = icKeyRoleIsReadOnly(role) ? 'Read-only key' : (icKeyRoleCannotDelete(role) ? 'No-delete key' : 'Workspace key');
+  const fallback = icKeyRoleIsReadOnly(role) ? 'Read-only key' : (icKeyRoleCannotDelete(role) ? 'No-delete key' : 'Account key');
   const name = ((nameEl && nameEl.value) || '').trim() || fallback;
   try {
     const d = await API.post('/personal-api-keys', { name: name, role: role });
@@ -914,7 +914,7 @@ function icRenderUpgradePaths() {
   }
   el.innerHTML = html;
 }
-// ── Webhooks: outbound endpoints, driven by the workspace's own token (kanban t_c6049ec8) ──────
+// ── Webhooks: outbound endpoints, driven by the account's own token (kanban t_c6049ec8) ──────
 // The API is REAL and this screen is its only console surface: GET/POST/PATCH/DELETE
 // /api/integrations/webhooks (src/integrations/handlers.rs), Enterprise-only via the plan module
 // `webhooks`. Two behaviours the rest of the shell's API.call cannot give this panel:

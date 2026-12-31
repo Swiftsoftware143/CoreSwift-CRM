@@ -272,7 +272,7 @@ async fn escalate(pool: &PgPool) -> u64 {
                 "UPDATE ticket_escalations SET delivered = false, detail = $2 WHERE id = $1",
             )
             .bind(r.id)
-            .bind("no workspace on this ticket — nothing to escalate to")
+            .bind("no account on this ticket — nothing to escalate to")
             .execute(pool)
             .await;
             continue;

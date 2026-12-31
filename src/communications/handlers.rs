@@ -541,7 +541,7 @@ pub async fn get_providers(
         // The panel must say WHY a workspace with sixteen verified domains sends as CoreSwift:
         // otherwise "set a provider domain and key to send from your own domain" reads as a gap.
         email_transport["note"] = json!(
-            "this workspace holds CoreSwift's own mail domain, so its mail sends from the platform identity — that is CoreSwift's own brand, not one of the workspace's product domains"
+            "this account holds CoreSwift's own mail domain, so its mail sends from the platform identity — that is CoreSwift's own brand, not one of the account's product domains"
         );
     }
     out.insert("email_transport".to_string(), email_transport);

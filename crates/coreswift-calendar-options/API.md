@@ -226,7 +226,7 @@ POST /api/calendar-options/feeds
 { "type": "calendar", "calendar_id": "cal_42" }        // or { "type": "staff", "staff_id": "stf_…" }
 ```
 ```json
-{ "feed": { "id": "…" }, "path": "/ical/csfeed_…ics" }
+{ "feed": { "id": "…" }, "path": "/api/ical/csfeed_…ics" }
 ```
 
 Put CoreSwift's address in front of `path` and add it in Google Calendar ("From URL") or Apple

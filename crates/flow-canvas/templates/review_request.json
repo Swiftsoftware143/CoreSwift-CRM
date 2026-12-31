@@ -24,13 +24,20 @@
    "help": ""
   },
   {
-   "key": "done_tag",
-   "label": "Tag you add when a job is finished",
-   "kind": "tag",
+   "key": "pipeline_id",
+   "label": "Which pipeline are your jobs in?",
+   "kind": "pipeline",
    "scope": "flow",
-   "required": true,
-   "default": "job complete",
+   "required": false,
    "help": ""
+  },
+  {
+   "key": "done_stage",
+   "label": "Which stage means the job is finished?",
+   "kind": "stage",
+   "scope": "flow",
+   "required": false,
+   "help": "The flow starts when a deal moves into this stage, not from a tag."
   }
  ],
  "nodes": [
@@ -38,8 +45,9 @@
    "id": "t1",
    "label": "Job complete",
    "config": {
-    "type": "tag_added",
-    "tag": "[[done_tag]]"
+    "type": "deal_stage_changed",
+    "pipeline_id": "[[pipeline_id]]",
+    "to_stage": "[[done_stage]]"
    }
   },
   {

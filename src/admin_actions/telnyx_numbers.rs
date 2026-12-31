@@ -84,7 +84,7 @@ pub async fn assign(
     }
     if slug.is_empty() {
         return Err(AppError::Validation(
-            "A workspace slug is required — a number with no workspace routes nowhere.".into(),
+            "An account slug is required — a number with no account routes nowhere.".into(),
         ));
     }
 
@@ -95,7 +95,7 @@ pub async fn assign(
             .await?;
     let Some((tenant_id, tenant_name)) = tenant else {
         return Err(AppError::NotFound(format!(
-            "No workspace has the slug '{slug}', so nothing was attached."
+            "No account has the slug '{slug}', so nothing was attached."
         )));
     };
 
@@ -197,7 +197,7 @@ pub async fn assign(
 
     tracing::info!(
         %tenant_id, %number,
-        "fleet Telnyx number attached to workspace {}",
+        "fleet Telnyx number attached to account {}",
         tenant_name
     );
 

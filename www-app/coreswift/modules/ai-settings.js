@@ -8,7 +8,7 @@
  * (write-only; the server answers a mask and never the key), the base URL for a custom endpoint,
  * a Test button that makes ONE real call, and the usage line.
  *
- * A provider the workspace may not use (the owner's Claude subscription, for a customer workspace)
+ * A provider the account may not use (the owner's Claude subscription, for a customer account)
  * is still LISTED, disabled, with the server's own sentence — a control that is merely hidden reads
  * as a bug, and a sentence tells the customer what to do instead.
  */
@@ -21,7 +21,7 @@ function aiSetErr(title, msg) {
 }
 
 function aiSetShell() {
-  return pageHeader('AI', 'Choose which AI provider answers for this workspace — your own key, your own model') +
+  return pageHeader('AI', 'Choose which AI provider answers for this account — your own key, your own model') +
     '<div id="aiSetWrap" data-ops="ai-settings"><div class="loading-wrap"><div class="spinner"></div> Loading AI providers...</div></div>';
 }
 
@@ -38,7 +38,7 @@ async function aiSetLoad() {
     AI_SET.chosen = prov.chosen || null;
     AI_SET.owner = !!prov.owner_workspace;
     AI_SET.usage = res[1] || null;
-    // Pick the workspace's own choice, else the first one it can actually use.
+    // Pick the account's own choice, else the first one it can actually use.
     const chosenItem = AI_SET.items.filter(function (i) { return i.chosen; })[0];
     const usable = AI_SET.items.filter(function (i) { return i.selectable; })[0];
     AI_SET.pick = (chosenItem || usable || AI_SET.items[0] || {}).key || null;
@@ -99,7 +99,7 @@ function aiSetRender() {
 
   wrap.innerHTML =
     card('🔌 Which AI provider answers',
-      '<p style="color:var(--text-secondary);margin:0 0 12px">Every AI feature in this workspace — the email assistant, ' +
+      '<p style="color:var(--text-secondary);margin:0 0 12px">Every AI feature in this account — the email assistant, ' +
       'message drafting, summaries and scoring — calls the provider you choose here. Your key is stored ' +
       'sealed against this account and is never shown back in full.</p>' +
       '<div class="form-group"><label for="aiSetProviderSel">Provider</label>' +
@@ -122,7 +122,7 @@ function aiSetFields() {
   if (!item) { el.innerHTML = ''; return; }
 
   if (!item.selectable) {
-    el.innerHTML = '<p style="color:var(--warning,#f59e0b);margin:0">' + escapeHtml(item.refused_reason || 'This provider is not available on this workspace.') + '</p>';
+    el.innerHTML = '<p style="color:var(--warning,#f59e0b);margin:0">' + escapeHtml(item.refused_reason || 'This provider is not available on this account.') + '</p>';
     return;
   }
 
@@ -186,7 +186,7 @@ async function aiSetSave() {
     const res = await API.post('/ai/providers', body);
     if (out) {
       out.innerHTML = '<p style="color:var(--success,#10b981);margin:0">Saved. ' + escapeHtml(item.label) +
-        ' is now the provider for this workspace' +
+        ' is now the provider for this account' +
         (res && res.key_set ? ' with key ' + escapeHtml(res.key_masked) : '') +
         (res && res.model ? ' — model ' + escapeHtml(res.model) : '') + '. Use Test to prove it answers.</p>';
     }

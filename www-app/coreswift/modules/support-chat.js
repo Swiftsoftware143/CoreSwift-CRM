@@ -2,10 +2,10 @@
 // The CoreSwift support chat/ticket belongs INSIDE the logged-in app, NewOaks stays on the public
 // marketing sites only, and no page carries both widgets.
 //
-// A signed-in person already had the Support Tickets screen (the workspace's own desk). What they
+// A signed-in person already had the Support Tickets screen (the account's own desk). What they
 // could not do was reach OUR desk — the desk the public help centre offers — without leaving the
 // app. This embeds the SAME support widget the help centre uses (/s/<tenant>/widget.js), addressed
-// to this deployment's own workspace: the tenant id is read from the public help-centre index
+// to this deployment's own account: the tenant id is read from the public help-centre index
 // (admin_settings.helpdesk_default_workspace, the very value the help centre embeds), so no id is
 // hardcoded here and a different deployment resolves its own desk.
 //

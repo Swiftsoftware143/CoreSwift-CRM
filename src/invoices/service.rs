@@ -1337,6 +1337,22 @@ pub async fn void_invoice(
     .bind(tenant)
     .execute(db)
     .await;
+    // STOCK (kanban t_c794675f, Card 14): a checkout on a stock-tracked item reserved one unit when
+    // it started. Voiding the invoice gives it back — the invoice will never be paid. A free-form
+    // link, or an item whose stock is not tracked (NULL), changes nothing.
+    if let Some(link_id) = row.payment_link_id {
+        let _ = sqlx::query(
+            "UPDATE products p
+                SET stock_remaining = p.stock_remaining + 1
+               FROM payment_links l
+              WHERE l.id = $1 AND l.tenant_id = $2 AND l.product_id = p.id
+                AND p.tenant_id = $2 AND p.stock_remaining IS NOT NULL",
+        )
+        .bind(link_id)
+        .bind(tenant)
+        .execute(db)
+        .await;
+    }
     // A code applied to this invoice gives its use back: the invoice will never be paid.
     if let Ok(mut ctx) = db.begin().await {
         if crate::invoices::coupons::release_for_invoice(&mut ctx, tenant, id).await {

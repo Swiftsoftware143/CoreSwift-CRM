@@ -563,7 +563,7 @@ pub async fn get_asset(
     .fetch_optional(&state.db)
     .await?;
     let row =
-        row.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+        row.ok_or_else(|| AppError::NotFound("No image with that id in this account.".into()))?;
     let actor = acting_user_id(&state, tenant, &claims).await;
     let (logo_url, avatar_url) = surface_urls(&state, tenant, actor).await?;
     Ok(Json(
@@ -588,7 +588,7 @@ pub async fn patch_asset(
     .fetch_optional(&state.db)
     .await?;
     let cur =
-        cur.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+        cur.ok_or_else(|| AppError::NotFound("No image with that id in this account.".into()))?;
     if body.name.is_none() && body.purpose.is_none() && body.is_published.is_none() {
         return Err(AppError::BadRequest(
             "Send a new name, purpose or Published flag.".into(),
@@ -643,7 +643,7 @@ pub async fn replace_asset_content(
             .await?;
     let Some((old_key,)) = cur else {
         return Err(AppError::NotFound(
-            "No image with that id in this workspace.".into(),
+            "No image with that id in this account.".into(),
         ));
     };
     let bytes = decode_image(body.data_base64.as_deref())?;
@@ -714,7 +714,7 @@ pub async fn get_asset_content(
     .fetch_optional(&state.db)
     .await?;
     let (content_type, r2_key) =
-        row.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+        row.ok_or_else(|| AppError::NotFound("No image with that id in this account.".into()))?;
     let r2 = store().ok_or_else(storage_unconfigured)?;
     let bytes = r2
         .get(&r2_key)
@@ -745,7 +745,7 @@ pub async fn delete_asset(
     .fetch_optional(&state.db)
     .await?;
     let row =
-        row.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+        row.ok_or_else(|| AppError::NotFound("No image with that id in this account.".into()))?;
     let url = public_url(row.id);
     sqlx::query(
         "UPDATE tenants SET logo_url = NULL, updated_at = NOW() WHERE id = $1 AND logo_url = $2",
@@ -777,7 +777,7 @@ pub async fn delete_asset(
         "deleted": removed > 0,
         "id": id,
         "r2_key": row.r2_key,
-        "detail": if removed > 0 { "Image deleted. Any surface that used its link no longer shows it." } else { "No image with that id in this workspace." },
+        "detail": if removed > 0 { "Image deleted. Any surface that used its link no longer shows it." } else { "No image with that id in this account." },
     })))
 }
 
@@ -805,7 +805,7 @@ pub async fn use_asset(
     .fetch_optional(&state.db)
     .await?;
     let row =
-        row.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+        row.ok_or_else(|| AppError::NotFound("No image with that id in this account.".into()))?;
     if !row.is_published {
         return Err(AppError::BadRequest(
             "Publish this image first so its link works on public pages and in email.".into(),
@@ -866,7 +866,7 @@ pub async fn signed_asset_url(
             .fetch_optional(&state.db)
             .await?;
     let (r2_key,) =
-        row.ok_or_else(|| AppError::NotFound("No image with that id in this workspace.".into()))?;
+        row.ok_or_else(|| AppError::NotFound("No image with that id in this account.".into()))?;
     let own_prefix = format!("{KEY_PREFIX}/{tenant}/");
     if !r2_key.starts_with(&own_prefix) {
         return Err(AppError::ForbiddenReason(

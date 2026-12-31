@@ -139,6 +139,15 @@ pub async fn enrol_into_phase(
     let Some((maybe_email, maybe_phone)) = contact else {
         return Ok(false);
     };
+    // NEVER MESSAGE A BID CONTACT (kanban t_60eb93ed, Card 17): a person connected to a government
+    // bid is not enrolled in an automated sequence at all, so no step of it can ever reach them
+    // (mail OR text). The reason is the same sentence the message-cap gate holds with.
+    if crate::bids::service::messaging_block(db, tenant_id, entity_id)
+        .await
+        .is_some()
+    {
+        return Ok(false);
+    }
     let address = maybe_email.filter(|a| a.contains('@'));
     let has_phone = maybe_phone
         .as_deref()
@@ -604,6 +613,9 @@ pub async fn on_booking_no_show(db: &PgPool, order_id: Uuid) -> Result<usize, sq
 /// Call-site shape for the confirmation hook: a booking must never be refused because a sequence
 /// could not be started, but a failure is logged instead of looking like "nobody was due a chase".
 pub async fn fire_booking_confirmed(db: &PgPool, order_id: Uuid) {
+    // BOOKING AGAIN TAGS THE CONTACT "rebooked" (Duet decision 2026-12-29): once per contact, set
+    // by CoreSwift itself so the no-show template's two-days-later check (and any flow) can read it.
+    crate::canvas_host::mark_rebooked(db, order_id).await;
     // The canvas hears the booking too (Card 22, INSTALL.md step 5) — same order, one place.
     crate::canvas_host::fire_booking(db, order_id, flow_canvas::nodes::BookingEvent::Booked).await;
     match on_booking_confirmed(db, order_id).await {

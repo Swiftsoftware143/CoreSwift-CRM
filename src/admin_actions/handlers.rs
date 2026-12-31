@@ -176,7 +176,7 @@ pub async fn mint_workspace_for_operator(
             .await?
     {
         return Err(AppError::Duplicate(format!(
-            "a workspace already exists for {email} ({tenant_id}) — assign the plan to it from Tenants instead"
+            "an account already exists for {email} ({tenant_id}) — assign the plan to it from Tenants instead"
         )));
     }
 
@@ -220,7 +220,7 @@ pub async fn mint_workspace_for_operator(
         email = %email,
         plan = %entry_plan_slug,
         credentials_emailed,
-        "operator minted a workspace from the console"
+        "operator minted an account from the console"
     );
 
     Ok(OperatorWorkspace {
@@ -776,7 +776,7 @@ pub async fn impersonate(
     // credential that is refused on every route (t_524bfbb9). Refuse at the mint site, with the
     // real reason, instead of handing back a dead token the caller cannot diagnose.
     if !crate::auth::middleware::workspace_exists(&s.db, target_tenant_id).await? {
-        return Err(AppError::NotFound("Workspace not found".to_string()));
+        return Err(AppError::NotFound("Account not found".to_string()));
     }
 
     use crate::auth::middleware;
@@ -1226,7 +1226,7 @@ pub async fn delete_user(
     // and ownership has to be transferred first (the refusal says so).
     if t.role == "owner" {
         return Err(AppError::ForbiddenReason(
-            "that is the workspace's owner — transfer ownership to someone else first".to_string(),
+            "that is the account's owner — transfer ownership to someone else first".to_string(),
         ));
     }
 
@@ -1266,7 +1266,7 @@ pub async fn delete_user(
         .await?;
         if others == 0 {
             return Err(AppError::BadRequest(
-                "that is the workspace's only admin — promote someone else first".to_string(),
+                "that is the account's only admin — promote someone else first".to_string(),
             ));
         }
     }
@@ -1753,7 +1753,7 @@ pub async fn bulk_delete_tenants(
         if tid.to_string() == caller_tenant {
             failed.push(json!({
                 "id": raw,
-                "error": "refusing to delete the workspace you are signed in as"
+                "error": "refusing to delete the account you are signed in as"
             }));
             continue;
         }
@@ -1770,7 +1770,7 @@ pub async fn bulk_delete_tenants(
         let (name, slug, is_portfolio) = match row {
             Some(r) => r,
             None => {
-                failed.push(json!({"id": raw, "error": "workspace not found"}));
+                failed.push(json!({"id": raw, "error": "account not found"}));
                 continue;
             }
         };
@@ -1814,7 +1814,7 @@ pub async fn bulk_delete_tenants(
             .await
         {
             Ok(r) if r.rows_affected() == 0 => {
-                failed.push(json!({"id": raw, "error": "workspace not found"}))
+                failed.push(json!({"id": raw, "error": "account not found"}))
             }
             Ok(_) => deleted.push(raw),
             Err(e) => failed.push(json!({"id": raw, "error": e.to_string()})),

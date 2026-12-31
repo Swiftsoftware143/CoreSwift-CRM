@@ -28,7 +28,10 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", 
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/mcp", post(handle).get(no_stream).delete(end_session))
+    Router::new().route(
+        "/calendar-options/mcp",
+        post(handle).get(no_stream).delete(end_session),
+    )
 }
 
 /// This server answers every request with JSON and has no server-to-client stream.
@@ -253,12 +256,12 @@ async fn run_tool(e: &AppState, key: &ApiKey, name: &str, args: &Value) -> Resul
                 .map_err(CalError::store)?;
             for list in ["times", "dates", "slots"] {
                 if let Some(arr) = a.get_mut(list).and_then(Value::as_array_mut)
-                    && arr.len() > 100 {
-                        let more = arr.len() - 100;
-                        arr.truncate(100);
-                        a["note"] =
-                            json!(format!("{more} more not shown; narrow from/to to see them"));
-                    }
+                    && arr.len() > 100
+                {
+                    let more = arr.len() - 100;
+                    arr.truncate(100);
+                    a["note"] = json!(format!("{more} more not shown; narrow from/to to see them"));
+                }
             }
             Ok(a)
         }
@@ -438,10 +441,9 @@ async fn handle(State(e): State<AppState>, headers: HeaderMap, body: Bytes) -> R
         None => StatusCode::ACCEPTED.into_response(),
         Some(v) => {
             let mut r = Json(v).into_response();
-            if init
-                && let Ok(h) = HeaderValue::from_str(&Uuid::new_v4().to_string()) {
-                    r.headers_mut().insert("mcp-session-id", h);
-                }
+            if init && let Ok(h) = HeaderValue::from_str(&Uuid::new_v4().to_string()) {
+                r.headers_mut().insert("mcp-session-id", h);
+            }
             r
         }
     }

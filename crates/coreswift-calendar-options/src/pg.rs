@@ -1,6 +1,7 @@
 //! Postgres store (feature "postgres"). Uses the SQL in migrations/postgres.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -14,8 +15,17 @@ use crate::model::*;
 use crate::store::OptionsStore;
 use crate::time::Interval;
 
+/// Encrypts a webhook's signing secret at rest. The host app provides it (CoreSwift seals through
+/// its own secret box, tenant-scoped, `key_version` beside it); without one the store keeps the
+/// value as given (the crate's own tests).
+pub trait SecretCipher: Send + Sync {
+    fn seal(&self, tenant_id: &str, plaintext: &str) -> std::result::Result<String, String>;
+    fn open(&self, tenant_id: &str, stored: &str) -> String;
+}
+
 pub struct PgStore {
     pool: PgPool,
+    cipher: Option<Arc<dyn SecretCipher>>,
 }
 
 pub const MIGRATIONS: &[(&str, &str)] = &[
@@ -55,7 +65,23 @@ fn status_str<T: Serialize>(s: &T) -> String {
 
 impl PgStore {
     pub fn new(pool: PgPool) -> Self {
-        PgStore { pool }
+        PgStore { pool, cipher: None }
+    }
+
+    /// The store CoreSwift uses: webhook signing secrets are sealed at rest by `cipher`.
+    pub fn with_cipher(pool: PgPool, cipher: Arc<dyn SecretCipher>) -> Self {
+        PgStore {
+            pool,
+            cipher: Some(cipher),
+        }
+    }
+
+    /// Seal a webhook signing secret for storage (fails closed when the host's cipher refuses).
+    fn seal_secret(&self, tenant_id: &str, plain: &str) -> Result<String> {
+        match &self.cipher {
+            Some(c) => c.seal(tenant_id, plain).map_err(CalError::Store),
+            None => Ok(plain.to_string()),
+        }
     }
 
     /// Runs both migrations. They use IF NOT EXISTS, so running again is harmless. If CoreSwift
@@ -158,12 +184,18 @@ impl PgStore {
         })
     }
 
-    fn webhook_row(r: &PgRow) -> Result<WebhookEndpoint> {
+    fn webhook_row(&self, r: &PgRow) -> Result<WebhookEndpoint> {
+        let tenant_id: String = r.try_get("tenant_id").map_err(db)?;
+        let stored: String = r.try_get("secret").map_err(db)?;
+        let secret = match &self.cipher {
+            Some(c) => c.open(&tenant_id, &stored),
+            None => stored,
+        };
         Ok(WebhookEndpoint {
             id: r.try_get("id").map_err(db)?,
-            tenant_id: r.try_get("tenant_id").map_err(db)?,
+            tenant_id,
             url: r.try_get("url").map_err(db)?,
-            secret: r.try_get("secret").map_err(db)?,
+            secret,
             events: r.try_get("events").map_err(db)?,
             active: r.try_get("active").map_err(db)?,
             created_at: r.try_get("created_at").map_err(db)?,
@@ -709,7 +741,7 @@ impl OptionsStore for PgStore {
         .bind(w.id)
         .bind(&w.tenant_id)
         .bind(&w.url)
-        .bind(&w.secret)
+        .bind(self.seal_secret(&w.tenant_id, &w.secret)?)
         .bind(&w.events)
         .bind(w.active)
         .bind(w.created_at)
@@ -724,7 +756,7 @@ impl OptionsStore for PgStore {
             .fetch_optional(&self.pool)
             .await
             .map_err(db)?;
-        r.map(|r| Self::webhook_row(&r)).transpose()
+        r.as_ref().map(|r| self.webhook_row(r)).transpose()
     }
     async fn list_webhooks(&self, tenant_id: &str) -> Result<Vec<WebhookEndpoint>> {
         let rows =
@@ -733,7 +765,7 @@ impl OptionsStore for PgStore {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(db)?;
-        rows.iter().map(Self::webhook_row).collect()
+        rows.iter().map(|r| self.webhook_row(r)).collect()
     }
     async fn delete_webhook(&self, id: Uuid) -> Result<()> {
         sqlx::query("DELETE FROM cal_webhooks WHERE id = $1")

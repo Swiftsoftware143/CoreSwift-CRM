@@ -500,7 +500,7 @@ pub async fn check_address(
         return Ok(AddressCheck {
             available: false,
             reason: Some(format!(
-                "That address is already used by the workspace '{owner}'. Pick a different name."
+                "That address is already used by the account '{owner}'. Pick a different name."
             )),
             suggestion,
             url,

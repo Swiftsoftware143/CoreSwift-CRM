@@ -67,12 +67,34 @@ pub fn router(state: AppState) -> Router<AppState> {
         // INVOICES AND PAYMENTS (kanban t_b921e0e6, Card 6): the same handlers the console screen
         // calls. Read-only keys may read; every write is refused them by the one role gate.
         .nest("/invoices", crate::invoices::routes())
+        // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the same handlers the
+        // console screen calls. Read-only keys may read; every write is refused them by the one
+        // role gate.
+        .nest("/subscriptions", crate::subscriptions::routes())
+        // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the same handlers the
+        // console screen calls. Read-only keys may read; every write is refused them by the one
+        // role gate.
+        .nest("/sponsorships", crate::sponsorships::routes())
+        // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the same handlers the console screen
+        // calls. Read-only keys may read; every write is refused them by the one role gate.
+        .nest("/bids", crate::bids::routes())
+        // THE DISPATCH ARM (kanban t_e5e36ed6): the job doors the directory writes a booking
+        // into — `/api/v1/jobs`, `/api/v1/jobs/:id`, `/api/v1/contractors` and the movement
+        // steps. Merged at the /api/v1 root because the agreed paths carry no extra segment;
+        // the one credential middleware above covers them, so the workspace is the key's.
+        .merge(crate::dispatch::routes())
+        // THE DISPATCH SWITCH: whether dispatch is on for this account and the acceptance
+        // deadline. On `/dispatch/settings` so an agent cannot mistake it for account settings.
+        .nest("/dispatch", crate::dispatch::settings_router())
         .nest(
             "/esign",
             crate::esign::routes().layer(axum::extract::DefaultBodyLimit::max(10 * 1024 * 1024)),
         )
         .nest("/templates", crate::templates::handlers::routes())
         .nest("/playbooks", crate::playbooks::routes())
+        // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the same handlers the console
+        // screen calls. Read-only keys read; every write is refused them by the one role gate.
+        .nest("/playbook-library", crate::playbook_library::routes())
         .nest("/sequence-events", crate::sequence_events::routes())
         .merge(contacts_router())
         .layer(middleware::from_fn_with_state(

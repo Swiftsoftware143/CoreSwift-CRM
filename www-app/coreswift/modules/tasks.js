@@ -8,7 +8,7 @@
    console screen. This is a tabbed console that switches views in JS without moving the path or the
    hash, so switchTab() tells the widget which screen is open via window.inlineGuidePage(tabId). */
 // ── TASKS (kanban t_97689541) ───────────────────────────────────────────────────────────────────
-// The workspace's own task list. GET /api/tasks answers {tasks:[{...contact_name, contact_score,
+// The account's own task list. GET /api/tasks answers {tasks:[{...contact_name, contact_score,
 // trigger_score}], open_count, overdue_count, generated_count}; POST /api/tasks adds one by hand;
 // POST /api/tasks/:id/complete and /reopen move it; DELETE /api/tasks/:id removes it. The card at the
 // top is the HOT-LEAD BAR (GET|PUT /api/scoring/lead-tasks): when a contact's score crosses it the
@@ -24,7 +24,7 @@ TAB_RENDERERS['tasks'] = function tasksRenderer() {
       (s === 'open' ? 'Open' : (s === 'done' ? 'Done' : 'All')) + '</button>';
   }).join(' ');
   return pageHeader('Tasks',
-    'Follow-ups this workspace owes — the ones the score engine raised, and the ones you add yourself',
+    'Follow-ups this account owes — the ones the score engine raised, and the ones you add yourself',
     '<button class="btn btn-secondary btn-sm" onclick="loadTasksTab()">\uD83D\uDD04 Reload</button> ' +
     '<button class="btn btn-primary btn-sm" onclick="showAddTaskModal()">+ New task</button>') +
     '<div style="margin-bottom:12px">' + filters + '</div>' +
@@ -53,7 +53,7 @@ function taskTile(label, value, accent) {
 
 async function loadTasksTab() {
   // The hot-lead bar is an INDEPENDENT card. It used to be loaded at the END of this function,
-  // and the empty-list branch below returns early — so a workspace with no tasks was left showing
+  // and the empty-list branch below returns early — so an account with no tasks was left showing
   // "Loading the hot-lead bar..." forever (measured on the live console, t_f621aa30). Load it first,
   // so no branch of the task list can strand it.
   loadLeadTaskBar();
@@ -118,7 +118,7 @@ async function loadLeadTaskBar() {
     const openN = (r && r.generated_open) || 0;
     el.innerHTML = '<p style="color:var(--text-secondary);margin:0 0 12px">When a contact\'s score ' +
       'reaches this bar the scoring engine creates ONE follow-up task, linked to the lead and stamped ' +
-      'with the score that raised it. This workspace has raised <b>' + escapeHtml(String(total)) +
+      'with the score that raised it. This account has raised <b>' + escapeHtml(String(total)) +
       '</b> task' + (total === 1 ? '' : 's') + ' this way, <b>' + escapeHtml(String(openN)) + '</b> still open.</p>' +
       '<div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end">' +
         '<div class="form-group" style="margin:0"><label>Create tasks automatically</label>' +
@@ -135,7 +135,7 @@ async function loadLeadTaskBar() {
       '<p class="config-desc" style="margin:10px 0 0">The engine\'s own bands: cold under 15, ' +
       'cool 15\u201339, warm 40\u201369, hot 70 and above. The default bar is 70, the start of hot.</p>';
   } catch (e) {
-    // A plan gate is not a failure (measured live 2026-12-10 on a Free workspace): this catch used to
+    // A plan gate is not a failure (measured live 2026-12-10 on a Free account): this catch used to
     // paint the gate's own sentence in the ERROR colour as "Could not read the hot-lead bar: AI scoring
     // is not available on your current plan…", so the exact customer the upgrade path exists for was
     // told the screen was broken. Every other gated screen in this console answers a 402 with a plain
@@ -210,7 +210,7 @@ function showAddTaskModal() {
     '<div class="form-group"><label>Notes (optional)</label><textarea id="ntNotes" rows="3" maxlength="4000"></textarea></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" id="ntSave" onclick="createTaskFromModal()">Add task</button>');
-  // The lead picker is the workspace's own contacts, newest first — the same route the Contacts tab
+  // The lead picker is the account's own contacts, newest first — the same route the Contacts tab
   // lists from. A failure leaves "No lead" and does not block adding the task.
   API.get('/contacts?per_page=200').then(function (r) {
     const sel = document.getElementById('ntContact');

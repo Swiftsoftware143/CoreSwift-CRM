@@ -125,25 +125,20 @@ pub async fn fire_rule(
     // proves the contact was welcomed (a 0s welcome used to run inline, leave no row, and so could
     // not be blocked from firing again — not even on the SAME list).
     if force_schedule || delay > 0 || condition.is_some() || is_welcome {
-        // A WELCOME AUTOMATION FIRES AT MOST ONCE PER CONTACT IN THIS WORKSPACE — per channel,
-        // across every list (David, 2026-12-26: "if someone goes from one automation to another
-        // there shouldn't be another welcoming email"; before this the guard was per rule, and the
-        // rule IS the list+channel, so joining a second list sent a second welcome). The same-list
-        // re-entry block is kept. Every other rule keeps its existing semantics — the scan triggers
-        // deliberately re-queue after their recheck window.
+        // A WELCOME AUTOMATION FIRES AT MOST ONCE PER CONTACT IN THIS ACCOUNT (David, 2026-12-26,
+        // and 2026-12-28: "a person must not get multiple welcome emails"). The per-channel queue
+        // check this replaces could not say no to a second CHANNEL; `contact_welcomes` can — the
+        // INSERT below is the claim (PRIMARY KEY tenant_id, contact_id), so the first arrival owns
+        // the one welcome and a second list join, a re-add or an import has nothing left to claim.
+        // Every other rule keeps its existing semantics — the scan triggers deliberately re-queue
+        // after their recheck window.
         if is_welcome
-            && crate::lists::welcome::welcome_already_queued(
-                db,
-                tenant_id,
-                rule.id,
-                &rule.action_type,
-                entity_id,
-            )
-            .await
+            && !crate::lists::welcome::claim(db, tenant_id, rule.id, &rule.action_type, entity_id)
+                .await
         {
             tracing::info!(
                 rule = %rule.id, contact = %entity_id,
-                "welcome automation already handled this contact in this workspace — not queued again"
+                "welcome already handled for this contact in this account — not queued again"
             );
             return Ok(FireOutcome::Scheduled);
         }
@@ -169,7 +164,7 @@ pub async fn fire_rule(
         }
 
         let queued_id = Uuid::new_v4();
-        sqlx::query(
+        let queued = sqlx::query(
             "INSERT INTO delayed_actions \
                 (id, tenant_id, source_rule_id, action_type, action_config, entity_type, entity_id, \
                  condition_type, condition_config, execute_at, created_at, updated_at) \
@@ -187,7 +182,15 @@ pub async fn fire_rule(
         .bind(&condition_config)
         .bind(delay as i32)
         .execute(db)
-        .await?;
+        .await;
+        if let Err(e) = queued {
+            // A claimed welcome that could not be queued gives the claim back: the person was never
+            // welcomed, and the next arrival may try again.
+            if is_welcome {
+                crate::lists::welcome::release(db, tenant_id, rule.id, entity_id).await;
+            }
+            return Err(e.into());
+        }
 
         // WAKE AT THE DUE INSTANT. The 60-second worker pass is the backstop, but a 60-second
         // welcome read by that pass alone lands somewhere in 60–120s, and David's whole point is
@@ -360,7 +363,7 @@ pub async fn sms_gateway_ready(db: &PgPool, tenant_id: Uuid) -> Value {
         None => json!({
             "connected": false,
             "base_url": Value::Null,
-            "reason": "this workspace has not connected the fleet SMS gateway (MissedCall Respondr)",
+            "reason": "this account has not connected the fleet SMS gateway (MissedCall Respondr)",
         }),
     }
 }
@@ -525,6 +528,12 @@ pub async fn fire_list_trigger(
     list_id: Uuid,
     trigger_type: &str,
 ) {
+    // THE ACCOUNT WELCOME (kanban t_13b56431): a list join may be the moment a person ARRIVES in
+    // the account — the one welcome goes here when the account has one switched on (and only if
+    // its audience includes this person). The ledger row decides; a second list never re-welcomes.
+    if trigger_type == "ListAdded" {
+        crate::lists::welcome::on_list_joined(db, tenant_id, contact_id).await;
+    }
     // The entitlement question, asked here too (see `automations_enabled`): without it this path was
     // the way around the gate the tag path honours. Per-rule since 2026-12-04 (the default cadence
     // runs on every plan).
@@ -1183,6 +1192,7 @@ pub async fn fire_appointment_booked(
     tenant_id: Uuid,
     contact_id: Uuid,
     starts_at: chrono::DateTime<chrono::Utc>,
+    calendar_id: Option<Uuid>,
 ) -> usize {
     let automations = automations_enabled(db, tenant_id).await;
     let rules = match sqlx::query_as::<_, AutomationRule>(concat!(
@@ -1204,6 +1214,11 @@ pub async fn fire_appointment_booked(
     let mut n = 0usize;
     for rule in &rules {
         if !rule_allowed(automations, rule) {
+            continue;
+        }
+        // "Starts when: appointment booked — on THIS calendar" (kanban t_1064fdee). A rule that
+        // names a calendar only fires for that calendar; one that names none fires for any.
+        if !calendar_matches(rule, calendar_id) {
             continue;
         }
         let steps = crate::automation::presets::snapshot_steps(rule);
@@ -1310,4 +1325,95 @@ pub async fn reschedule_appointment_reminders(
         .await;
     }
     moved
+}
+
+/// Does this rule's `trigger_config.calendar_id` accept this calendar?
+///
+/// Absent (or empty) = any calendar on the account. Present = ONLY that calendar. A rule that
+/// names a calendar it no longer matches never fires, which is the honest reading of "on this one".
+pub fn calendar_matches(rule: &AutomationRule, calendar_id: Option<Uuid>) -> bool {
+    match rule
+        .trigger_config
+        .get("calendar_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => true,
+        Some(want) => match (Uuid::parse_str(want), calendar_id) {
+            (Ok(w), Some(actual)) => w == actual,
+            _ => false,
+        },
+    }
+}
+
+/// A booking event that is NOT "booked" (kanban t_1064fdee, Card 19): the appointment was
+/// rescheduled, cancelled, missed (no-show) or completed.
+///
+/// Each active rule of that trigger fires ONCE per booking event — the entry ledger
+/// (`automation_entries`, unique per rule + contact) keeps a repeated event from queueing the same
+/// automation twice — and a rule limited to one calendar (`trigger_config.calendar_id`) only fires
+/// for that calendar.
+pub async fn fire_booking_trigger(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    calendar_id: Uuid,
+    trigger_type: &str,
+    evidence: &str,
+) -> usize {
+    let automations = automations_enabled(db, tenant_id).await;
+    let rules = match sqlx::query_as::<_, AutomationRule>(concat!(
+        "SELECT ",
+        rule_columns!(),
+        " FROM automation_rules WHERE tenant_id = $1 AND trigger_type = $2 \
+         AND is_active IS NOT FALSE ORDER BY execution_count ASC"
+    ))
+    .bind(tenant_id)
+    .bind(trigger_type)
+    .fetch_all(db)
+    .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(error = %e, trigger = trigger_type, "booking trigger rules lookup failed");
+            return 0;
+        }
+    };
+    let mut started = 0usize;
+    for rule in &rules {
+        if !rule_allowed(automations, rule) || !calendar_matches(rule, Some(calendar_id)) {
+            continue;
+        }
+        let steps = crate::automation::presets::snapshot_steps(rule);
+        if steps.is_empty() {
+            match enter_once(db, tenant_id, rule.id, contact_id, evidence, None).await {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(e) => {
+                    tracing::warn!(rule = %rule.id, error = %e, "booking trigger entry failed");
+                    continue;
+                }
+            }
+            match fire_rule(db, rule, tenant_id, "contact", contact_id, false).await {
+                Ok(_) => started += 1,
+                Err(e) => {
+                    tracing::warn!(rule = %rule.id, error = %e, trigger = trigger_type, "booking trigger rule failed")
+                }
+            }
+        } else {
+            match queue_preset_steps(db, rule, tenant_id, "contact", contact_id, &steps, None).await
+            {
+                Ok(q) if q > 0 => {
+                    count_fire(db, rule.id).await;
+                    started += q;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(rule = %rule.id, error = %e, trigger = trigger_type, "booking trigger steps failed")
+                }
+            }
+        }
+    }
+    started
 }

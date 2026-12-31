@@ -59,6 +59,28 @@ fn rule_with_cancelled(
     Ok(body)
 }
 
+/// POST /api/automation/rules/import-to-canvas — MOVE THE OLD RULES ONTO THE CANVAS (Card 22,
+/// INSTALL.md step 6). Every rule of this account is offered to the canvas: one that converts
+/// cleanly is published, switched on when it was on, and its old row is switched off straight
+/// away; one the canvas cannot build yet answers "draft" with a plain sentence and the old rule
+/// keeps running. Running it twice changes nothing. Only an account administrator may move rules.
+pub async fn import_rules_to_canvas(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    if !crate::auth::middleware::is_account_admin(&c.role) {
+        return Err(AppError::ForbiddenReason(
+            "Only an account administrator can move the rules onto the canvas.".into(),
+        ));
+    }
+    let user = Uuid::parse_str(&c.sub).ok();
+    let results = crate::canvas_host::import_legacy_rules(&s.db, t, user)
+        .await
+        .map_err(AppError::Internal)?;
+    Ok(Json(json!({ "results": results })))
+}
+
 pub async fn list_rules(
     State(s): State<AppState>,
     Extension(c): Extension<Claims>,
@@ -67,6 +89,33 @@ pub async fn list_rules(
     Ok(Json(
         json!({"rules": sqlx::query_as::<_,AutomationRule>(concat!("SELECT ", rule_columns!(), " FROM automation_rules WHERE tenant_id=$1 ORDER BY name")).bind(t).fetch_all(&s.db).await?}),
     ))
+}
+
+/// GET /api/automation/calendar-options — THE DROPDOWN (kanban t_1064fdee, Card 19).
+///
+/// Every automation message step, every saved template and the calendar's own "Use it in
+/// automations" panel read THIS list: the account's calendars by NAME, active first, each with the
+/// ID a rule saves. Nothing else is needed — a calendar created a second ago is in it.
+pub async fn calendar_options(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<impl IntoResponse> {
+    let t = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let cals = super::calendar_link::options(&s.db, t).await?;
+    let rows: Vec<serde_json::Value> = cals
+        .iter()
+        .map(|c| {
+            json!({
+                "id": c.id,
+                "name": c.name,
+                "kind": c.kind,
+                "slug": c.slug,
+                "is_active": c.is_active,
+                "public_url": c.public_url(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "calendars": rows })))
 }
 
 pub async fn create_rule(
@@ -142,6 +191,18 @@ pub async fn create_rule_inner(
         "EsignDeclined",
         "EsignNotSigned",
         "InvoiceSent",
+        // kanban t_80381fca (Card 15): the subscription triggers — started, renewing soon, renewed,
+        // payment failed, past due, canceled.
+        "SubscriptionStarted",
+        "SubscriptionRenewingSoon",
+        "SubscriptionRenewed",
+        "SubscriptionPaymentFailed",
+        "SubscriptionPastDue",
+        "SubscriptionCanceled",
+        // kanban t_a3ccbad0 (Card 16): the sponsorship triggers — the last booked day arrived
+        // without a rebooking, and the same sponsor booked the same city with a later end date.
+        "SponsorshipEnding",
+        "SponsorshipRebooked",
         // kanban t_b921e0e6 (Card 6): the invoice triggers — paid, partly paid, and overdue after
         // the chosen number of days past the due date (trigger_config.days).
         "InvoicePaid",
@@ -166,6 +227,12 @@ pub async fn create_rule_inner(
         "DownloadClicked",
         "PurchaseMade",
         "JobDone",
+        // kanban t_1064fdee (Card 19): the booking calendar's own events. Each may be limited to ONE
+        // calendar with trigger_config.calendar_id; absent = any calendar on this account.
+        "BookingRescheduled",
+        "BookingCanceled",
+        "BookingNoShow",
+        "BookingCompleted",
     ];
     let preset_trigger = preset
         .starts_when
@@ -204,6 +271,10 @@ pub async fn create_rule_inner(
         "start_automation",
         "StopAutomation",
         "stop_automation",
+        // kanban t_1064fdee (Card 19): send a booking link for the calendar named by
+        // action_config.calendar_id (chosen by NAME in the dropdown; the ID is what is saved).
+        "SendCalendarLink",
+        "send_calendar_link",
     ];
     let action_type = r
         .action_type
@@ -242,6 +313,55 @@ pub async fn create_rule_inner(
         &r.action_config.clone().unwrap_or_else(|| json!({})),
     );
     crate::security::ssrf::check_action_config_url(&action_type, &action_config)?;
+
+    // THE CALENDAR DROPDOWN'S TWO CHECKS (kanban t_1064fdee, Card 19). A rule saves a calendar ID;
+    // an ID that names no calendar of THIS account is refused in words, so a link can never point
+    // at another account's calendar or at nothing.
+    let send_calendar_link = matches!(
+        action_type.as_str(),
+        "SendCalendarLink" | "send_calendar_link"
+    );
+    let action_calendar = action_config
+        .get("calendar_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if send_calendar_link && action_calendar.is_none() {
+        return Err(AppError::Validation(
+            "Choose the calendar this automation sends a link to".into(),
+        ));
+    }
+    for (field, raw) in [
+        ("calendar_id", action_calendar.as_deref()),
+        (
+            "trigger_config.calendar_id",
+            trigger_config
+                .get("calendar_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ),
+    ] {
+        let Some(raw) = raw else { continue };
+        let Ok(cid) = Uuid::parse_str(raw) else {
+            return Err(AppError::Validation(format!(
+                "{field} must be the calendar's ID from the calendar list"
+            )));
+        };
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM booking_calendars WHERE id = $1 AND tenant_id = $2)",
+        )
+        .bind(cid)
+        .bind(t)
+        .fetch_one(&s.db)
+        .await?;
+        if !exists {
+            return Err(AppError::Validation(format!(
+                "{field} does not name one of this account's calendars. Pick one from the calendar list."
+            )));
+        }
+    }
 
     // the sequence: the preset's own steps (starter messages) unless the caller edited them
     let mut steps_value = r.steps.clone().unwrap_or_else(|| preset.steps.clone());

@@ -71,11 +71,11 @@ pub struct CreatedAccount {
 pub struct MintRequest<'a> {
     pub email: &'a str,
     pub name: &'a str,
-    /// A field carrying a real value (non-blank once trimmed) names/slugs the workspace
+    /// A field carrying a real value (non-blank once trimmed) names/slugs the ACCOUNT
     /// explicitly; a field that is `None` or whitespace-only falls back to the signup's own auto
-    /// arm — the name `"<owner>'s Workspace"`, the slug derived from the address (kanban
-    /// t_2e40c9a5). The two halves are judged independently, so a custom name survives a missing
-    /// slug and the other way round.
+    /// arm — the owner's own name (never `"<owner>'s Workspace"`, David 2026-12-28, kanban
+    /// t_e17a40cb), the slug derived from the address (kanban t_2e40c9a5). The two halves are
+    /// judged independently, so a custom name survives a missing slug and the other way round.
     pub account_name: Option<&'a str>,
     pub account_slug: Option<&'a str>,
     /// Join an EXISTING workspace (the signup door's invite arm) instead of minting one.
@@ -128,7 +128,7 @@ pub async fn email_holds_account(conn: &mut PgConnection, email: &str) -> Result
 /// first INSERT of the mint. Whitespace is measured the way the database and the signup page see
 /// it (`str::trim` — Unicode whitespace), so `""`, `"   "`, `"\t\n "` and `"\u{a0}"` are all
 /// refused while `"  Bob  "` becomes `Bob`, which is what `users.name` stores and what the
-/// auto-named workspace label `"<name>'s Workspace"` interpolates.
+/// auto-named ACCOUNT label (the owner's own name) is built from.
 ///
 /// A NUL BYTE IS STRIPPED, NOT REFUSED (measured live 2026-11-26 on this app's running binary).
 /// A name pasted out of a document or another CRM can carry an invisible control character, and
@@ -291,7 +291,7 @@ pub async fn create_account(
             }
             Err(e) => {
                 tracing::error!(tenant = %tenant_id, error = %e,
-                    "the default follow-up cadence could not be seeded for a new workspace");
+                    "the default follow-up cadence could not be seeded for a new account");
                 let _ = sqlx::query("ROLLBACK TO SAVEPOINT default_cadence")
                     .execute(&mut *conn)
                     .await;
@@ -319,7 +319,7 @@ pub async fn create_account(
             }
             Err(e) => {
                 tracing::error!(tenant = %tenant_id, error = %e,
-                    "the ready-made Job done automation could not be seeded for a new workspace");
+                    "the ready-made Job done automation could not be seeded for a new account");
                 let _ = sqlx::query("ROLLBACK TO SAVEPOINT job_done_draft")
                     .execute(&mut *conn)
                     .await;
@@ -349,7 +349,7 @@ pub async fn create_account(
             }
             Err(e) => {
                 tracing::error!(tenant = %tenant_id, error = %e,
-                    "the template library could not be seeded for a new workspace");
+                    "the template library could not be seeded for a new account");
                 let _ = sqlx::query("ROLLBACK TO SAVEPOINT template_library")
                     .execute(&mut *conn)
                     .await;
@@ -360,12 +360,13 @@ pub async fn create_account(
         }
     }
 
-    // ── 1e. the default lead-temperature tags (kanban t_6eb0d9fc) ─────────────────────────────
-    // hot / warm arrive WITH the workspace, the same two names and colours FunnelSwift
-    // seeds as system tags so a tag pushed across the connection matches 1:1 by name (warm is the
-    // default: a contact that is not tagged hot counts as warm). A savepoint
-    // like the template library: a default tag is a product default, never a condition of having
-    // an account (the worker's `temperature::ensure_all` sweep fills any workspace that missed it).
+    // ── 1e. the ONE starter tag: `hot` (kanban t_6eb0d9fc, narrowed by t_e17a40cb) ──────────
+    // David 2026-12-28: no tag vocabulary pre-populates — a brand-new account is minted with the
+    // one tag it needs to function, `hot` (a contact not tagged hot counts as warm; the `warm` tag
+    // is created the first time someone applies it). No click tags, no source tags, no lifecycle
+    // tags, and NO worker sweep backfills them: every other tag is created when first used. A
+    // savepoint like the template library: a default tag is a product default, never a condition
+    // of having an account.
     if sqlx::query("SAVEPOINT temperature_tags")
         .execute(&mut *conn)
         .await
@@ -379,7 +380,7 @@ pub async fn create_account(
             }
             Err(e) => {
                 tracing::error!(tenant = %tenant_id, error = %e,
-                    "the default lead-temperature tags could not be seeded for a new workspace");
+                    "the starter `hot` tag could not be seeded for a new account");
                 let _ = sqlx::query("ROLLBACK TO SAVEPOINT temperature_tags")
                     .execute(&mut *conn)
                     .await;
@@ -390,10 +391,12 @@ pub async fn create_account(
         }
     }
 
-    // ── 1f. the per-tenant link-type catalogue + its system tags (migration 332) ──────────────
-    // Same best-effort shape as the temperature tags above: a default catalogue is a product
-    // default, never a condition of having an account (the worker's
-    // `tracked_links::system_tags::ensure_all` sweep fills any workspace that missed it).
+    // ── 1f. the per-tenant link-type catalogue (migration 332) ────────────────────────────────
+    // The CATALOGUE only (settings rows: which link types exist). No tag rows are minted here
+    // (t_e17a40cb): a link type's click tag is created the first time a tracked link of that type
+    // is made. Same best-effort shape: a default catalogue is a product default, never a condition
+    // of having an account (the worker's `tracked_links::system_tags::ensure_all` sweep fills any
+    // workspace that missed it — catalogue rows only).
     if sqlx::query("SAVEPOINT link_categories")
         .execute(&mut *conn)
         .await
@@ -407,7 +410,7 @@ pub async fn create_account(
             }
             Err(e) => {
                 tracing::error!(tenant = %tenant_id, error = %e,
-                    "the link-type catalogue could not be seeded for a new workspace");
+                    "the link-type catalogue could not be seeded for a new account");
                 let _ = sqlx::query("ROLLBACK TO SAVEPOINT link_categories")
                     .execute(&mut *conn)
                     .await;
@@ -435,7 +438,7 @@ pub async fn create_account(
             }
             Err(e) => {
                 tracing::error!(tenant = %tenant_id, error = %e,
-                    "the default scoring criteria could not be seeded for a new workspace");
+                    "the default scoring criteria could not be seeded for a new account");
                 let _ = sqlx::query("ROLLBACK TO SAVEPOINT scoring_rules")
                     .execute(&mut *conn)
                     .await;
@@ -468,7 +471,7 @@ pub async fn create_account(
             }
             Err(e) => {
                 tracing::error!(tenant = %tenant_id, error = %e,
-                    "the product gallery examples could not be seeded for a new workspace");
+                    "the product gallery examples could not be seeded for a new account");
                 let _ = sqlx::query("ROLLBACK TO SAVEPOINT product_examples")
                     .execute(&mut *conn)
                     .await;
@@ -675,24 +678,25 @@ fn supplied(value: Option<&str>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// The workspace's name and slug, exactly as the signup has always derived them — except that a
-/// supplied field which is not a customisation falls back to the derived one (kanban t_2e40c9a5).
+/// The account's name and slug, exactly as the signup derives them — except that a supplied field
+/// which is not a customisation falls back to the derived one (kanban t_2e40c9a5).
 ///
-/// `owner_name` is the CALLER'S name already trimmed by `create_account` (kanban t_0ab34bd3) —
-/// the auto arm interpolates it into `"<name>'s Workspace"`, so `"  Bob  "` mints
-/// `Bob's Workspace` and never `"  Bob  's Workspace"`.
+/// `owner_name` is the CALLER'S name already trimmed and NUL-stripped by `create_account`
+/// (kanban t_0ab34bd3) — the auto arm is the owner's OWN NAME (David 2026-12-28, kanban
+/// t_e17a40cb): a signup that supplies no account name is named after the person, NEVER
+/// `"<First Last>'s Workspace"`.
 ///
 /// `account_name`/`account_slug` are OPTIONAL and both used to be bound VERBATIM when supplied, so
 /// `POST /api/auth/register` with `"account_name": "   "` stored `tenants.name = "   "` — a
 /// workspace with a blank label in the tenant list. (`users.name` was never affected: the owner is
 /// a real name. Cosmetic, but a label nobody can read.) Both halves are now trimmed, and a half
 /// that trims away is not treated as "a workspace called nothing" but as NOT SUPPLIED: the name
-/// falls back to `"<owner>'s Workspace"`, the slug to the address-derived one. One rule per column,
+/// falls back to the owner's own name, the slug to the address-derived one. One rule per column,
 /// so a custom name is never thrown away because the slug was omitted (the old tuple match did
 /// exactly that), and no caller that used to get a `201` now gets a refusal — a blank explicit
 /// value is a caller saying "no preference", which is precisely what the auto arm is for.
 fn tenant_identity(req: &MintRequest<'_>, owner_name: &str) -> Result<(String, String), AppError> {
-    let name = supplied(req.account_name).unwrap_or_else(|| format!("{}'s Workspace", owner_name));
+    let name = supplied(req.account_name).unwrap_or_else(|| owner_name.trim().to_string());
 
     // The ADDRESS is the workspace's own host label (`<slug>.coreswiftcrm.com`), so it is checked
     // by the ONE predicate every door shares (`security::tenant_address`) instead of being bound
@@ -709,7 +713,7 @@ fn tenant_identity(req: &MintRequest<'_>, owner_name: &str) -> Result<(String, S
             let local_part = req.email.split('@').next().unwrap_or("user");
             let base = format!("{}-{}", local_part, &Uuid::new_v4().to_string()[..8]);
             crate::security::tenant_address::normalise(&base)
-                .unwrap_or_else(|| format!("workspace-{}", &Uuid::new_v4().to_string()[..8]))
+                .unwrap_or_else(|| format!("account-{}", &Uuid::new_v4().to_string()[..8]))
         }
     };
 
@@ -724,7 +728,7 @@ fn workspace_name(tenant_name: &str) -> String {
     let clipped: String = tenant_name.trim().chars().take(120).collect();
     let clipped = clipped.trim_end();
     if clipped.is_empty() {
-        "My Workspace".to_string()
+        "Account".to_string()
     } else {
         clipped.to_string()
     }
@@ -766,7 +770,7 @@ async fn load_tenant(
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or_else(|| AppError::NotFound(format!("Workspace {} not found", id)))
+    .ok_or_else(|| AppError::NotFound(format!("Account {} not found", id)))
 }
 
 #[cfg(test)]
@@ -801,7 +805,7 @@ mod tests {
     }
 
     /// The same trim reaches the value, not just the gate: this is what `users.name` binds and what
-    /// `tenant_identity` interpolates into `"<name>'s Workspace"`.
+    /// `tenant_identity` uses as the auto account name.
     #[test]
     fn a_padded_owner_name_is_trimmed_for_the_store_and_the_label() {
         assert_eq!(validated_owner_name("  Bob  ").unwrap(), "Bob");
@@ -834,7 +838,7 @@ mod tests {
         for blank in ["", " ", "   ", "\t\n ", "\u{a0}", " \u{2003} "] {
             let (name, slug) = identity(Some(blank), Some("probe-x"));
             assert_eq!(
-                name, "Bob's Workspace",
+                name, "Bob",
                 "a blank account_name ({blank:?}) must not be the stored label"
             );
             assert_eq!(name.trim(), name, "{blank:?} left padding on the label");
@@ -875,7 +879,7 @@ mod tests {
     #[test]
     fn a_missing_pair_still_derives_both_fields() {
         let (name, slug) = identity(None, None);
-        assert_eq!(name, "Bob's Workspace");
+        assert_eq!(name, "Bob");
         assert!(
             slug.starts_with("probe-x-"),
             "address-derived slug, got {slug:?}"
@@ -883,7 +887,7 @@ mod tests {
         assert_eq!(slug.len(), "probe-x-".len() + 8);
 
         let (name, slug) = identity(None, Some("  acme "));
-        assert_eq!(name, "Bob's Workspace");
+        assert_eq!(name, "Bob");
         assert_eq!(slug, "acme");
     }
 
@@ -917,7 +921,7 @@ mod tests {
 
         // A blank label can never be stored (the column is NOT NULL and a blank workspace name is
         // what the console's own validator refuses).
-        assert_eq!(workspace_name("   "), "My Workspace");
+        assert_eq!(workspace_name("   "), "Account");
     }
 
     /// One mint request, with only the two optional account fields varying.

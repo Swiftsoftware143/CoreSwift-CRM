@@ -6,7 +6,7 @@
 
 
 // ========== ASYNC TAB LOADERS (fetch real data) ==========
-// Harness identities live in DELIBERATE TEST workspaces (`tenants.probe_harness IS NOT NULL`), and
+// Harness identities live in DELIBERATE TEST accounts (`tenants.probe_harness IS NOT NULL`), and
 // only the SERVER knows that truth. Until 2026-12-02 this screen hid them by GUESSING from the address
 // shape, which both badged real people whose address looks probe-ish and could miss a probe with a
 // plain address; worse, the server's own `?include_probe=1` door (added 2026-11-30) had no screen at
@@ -14,7 +14,7 @@
 // and this switch is the control that sends it.
 let CS_SHOW_TEST_USERS = false;
 // PAGING (2026-12-02). The API has honoured page/per_page since 2026-11-25 and the console pinned one
-// fixed page of 50 with no way past it, so on a workspace with more than 50 people the rest were
+// fixed page of 50 with no way past it, so on an account with more than 50 people the rest were
 // unreachable and the caption ("137 people") sat above 50 rows. These three hold the rendered state.
 let USERS_PAGE = 1;
 let USERS_ACCUM = [];      // the rows rendered so far (pages 1..n)
@@ -111,12 +111,12 @@ async function loadProfileTab() {
       '<button class="btn btn-secondary" data-ops="profile-logout-all" onclick="signOutEverywhere()">Sign out of all devices</button>') +
     '<br>' +
     // CONTACTS IN YOUR OWN ADDRESS BOOK (kanban t_c335f8fa). Apple Contacts, Thunderbird and Outlook
-    // can subscribe to this workspace's contacts over CardDAV. A DAV client cannot send a session
+    // can subscribe to this account's contacts over CardDAV. A DAV client cannot send a session
     // token, so it signs in with the person's email and an APP PASSWORD minted here — the console
     // password itself is never pasted into a mail client, and revoking a password cuts that device
     // off without touching anything else.
     card('Contacts and calendar in your own apps (Apple, Thunderbird, Outlook)',
-      '<p style="color:var(--text-secondary);margin:0 0 12px">Add this workspace&rsquo;s contacts <em>and</em> its calendar to <strong>Apple Contacts</strong>, <strong>Apple Calendar</strong>, <strong>Thunderbird</strong> or <strong>Outlook</strong> and keep them in step both ways: a card or an event you add on your phone appears in the console, and one you create here appears on the device. No invitations are sent from the calendar.</p>' +
+      '<p style="color:var(--text-secondary);margin:0 0 12px">Add this account&rsquo;s contacts <em>and</em> its calendar to <strong>Apple Contacts</strong>, <strong>Apple Calendar</strong>, <strong>Thunderbird</strong> or <strong>Outlook</strong> and keep them in step both ways: a card or an event you add on your phone appears in the console, and one you create here appears on the device. No invitations are sent from the calendar.</p>' +
       '<div class="form-group"><label>Contacts server address</label>' +
         '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><code id="davServerUrl">https://app.coreswiftcrm.com/dav/</code>' +
         '<button type="button" class="btn btn-secondary" onclick="tlCopyUrl(document.getElementById(\'davServerUrl\').textContent, this)">Copy</button></div>' +
@@ -144,7 +144,7 @@ async function loadProfileTab() {
       '<a class="btn btn-secondary" href="/contact.html">✉️ Contact us</a>' +
       '<span class="form-hint" style="margin-left:10px">/contact.html</span>', '') +
     '<br>' +
-    // DOWNLOAD MY DATA (kanban t_e2ec5452) — the customer's OWN copy of the workspace. Until now
+    // DOWNLOAD MY DATA (kanban t_e2ec5452) — the customer's OWN copy of the account. Until now
     // the only export was two CSV tables (contacts, opportunities), so an account leaving could
     // not take its pipelines, tickets, bookings, automations or mail with it. The document is built
     // FRESH on each press by GET /api/v1/account/export from the session's account — there is no id
@@ -155,12 +155,12 @@ async function loadProfileTab() {
       '<p id="dlDataMsg" role="status" style="margin:10px 0 0;font-size:13px;display:none"></p>', '') +
     '<br>' +
     // WHAT YOUR PLAN HAS USED (2026-12-11). The Android companion's Profile tab has shown the
-    // workspace's live counters since 1.0.3, and the console showed the plan's NAME and nothing
-    // about its ceilings — so the browser user had no way to see how close the workspace was to
+    // account's live counters since 1.0.3, and the console showed the plan's NAME and nothing
+    // about its ceilings — so the browser user had no way to see how close the account was to
     // the contact allowance the gates enforce. Both surfaces now read ONE answer,
     // GET /api/auth/me/usage, so the phone and the browser can never count differently.
     card('Your plan and what it has used',
-      '<p style="color:var(--text-secondary);margin:0 0 12px">Live counts from this workspace, beside the ceilings your ' + escapeHtml(plan || 'current') + ' plan sets. Nothing here is estimated.</p>' +
+      '<p style="color:var(--text-secondary);margin:0 0 12px">Live counts from this account, beside the ceilings your ' + escapeHtml(plan || 'current') + ' plan sets. Nothing here is estimated.</p>' +
       '<div id="planUsageBody"><div class="loading-wrap"><div class="spinner"></div></div></div>', '') +
     '<br>' +
     // DANGER ZONE (fleet standard §7, kanban t_48b65042) — the account's own exit doors, below a
@@ -655,7 +655,7 @@ function downloadMyData() {
 // ── DANGER ZONE: cancel plan (close) and delete account and data (erase) ─────────────────────────
 // Fleet standard §3-§7 (docs/account-closure-erasure-standard-2026-11-24.md). TWO operations, never
 // one button: `close` ends access and keeps the data (reversible for 30 days), `erase` destroys the
-// workspace (irreversible, only the billing documents tax law requires are kept). One dialog shape
+// account (irreversible, only the billing documents tax law requires are kept). One dialog shape
 // serves both; the SERVER owns every rule — the typed word, the password, the platform-admin
 // refusal, the portfolio refusal — so each refusal sentence is printed here exactly as received.
 // Posted directly, not through API.call, for the same reason changePassword is: API.call's 401 arm
@@ -677,16 +677,16 @@ const DANGER_ACTIONS = {
     title: 'Delete account and data?',
     word: 'DELETE',
     endpoint: '/api/auth/erase-data',
-    intro: 'This permanently deletes this workspace and everything in it. <strong>It cannot be undone</strong> and there is no restore.',
+    intro: 'This permanently deletes this account and everything in it. <strong>It cannot be undone</strong> and there is no restore.',
     deleted: [
       'contacts, companies, deals, pipelines, tags and lists',
       'tickets, help-desk articles and conversations',
       'calendars, bookings and booking forms',
       'automations, webhooks and connected apps',
       'email campaigns, templates, mailboxes and messages',
-      'every person who signs in to this workspace, their sessions and every API key'
+      'every person who signs in to this account, their sessions and every API key'
     ],
-    kept: 'only the billing documents we must keep for tax (the plan you were on, its price history and payment records). They are detached from your workspace name; nothing else survives.',
+    kept: 'only the billing documents we must keep for tax (the plan you were on, its price history and payment records). They are detached from your account name; nothing else survives.',
     confirmLabel: 'Delete permanently',
     busyLabel: 'Deleting',
     done: 'Your account and its data have been deleted. Billing documents kept for tax were retained. You cannot sign in with this address again.'
@@ -842,7 +842,7 @@ function teamPeopleHtml(d) {
   return card('People in this account — ' + seatLine,
     '<div class="table-wrap"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Added</th><th>Status</th><th></th></tr></thead>' +
     '<tbody>' + body + '</tbody></table></div>' +
-    '<p style="color:var(--text-secondary);font-size:.8rem;margin:10px 0 0">Removing somebody takes their access away and puts their conversations and inboxes back in the workspace. Nothing is deleted.</p>');
+    '<p style="color:var(--text-secondary);font-size:.8rem;margin:10px 0 0">Removing somebody takes their access away and puts their conversations and inboxes back in the account. Nothing is deleted.</p>');
 }
 
 // A SEAT WHOSE PASSWORD MAIL NEVER WENT OUT (kanban follow-up to t_d841df4f). The roster already
@@ -1214,19 +1214,19 @@ async function wsSwitch(idx) {
     toast('Switched to ' + (ws.name || w.name), 'success');
     window.location.reload();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not switch workspace', 'error');
+    toast((e && e.message) ? e.message : 'Could not switch account', 'error');
   } finally { WS.busy = false; }
 }
 
-// A new workspace is named in the console's own dialog, not a browser prompt() (t_9d56667e).
+// A new account is named in the console's own dialog, not a browser prompt() (t_9d56667e).
 async function wsAdd() {
   if (WS.busy) return;
-  showModal('New workspace',
-    '<p class="config-desc">A workspace keeps its own contacts, deals, bookings and mail. You switch between them from the header.</p>' +
-    '<div class="form-group"><label for="wsNewName">Name for the new workspace</label>' +
+  showModal('New account',
+    '<p class="config-desc">An account keeps its own contacts, deals, bookings and mail. You switch between them from the header.</p>' +
+    '<div class="form-group"><label for="wsNewName">Name for the new account</label>' +
     '<input type="text" id="wsNewName" maxlength="80" placeholder="e.g. Miami office"></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
-    '<button class="btn btn-primary" onclick="wsCreate()">Create workspace</button>');
+    '<button class="btn btn-primary" onclick="wsCreate()">Create account</button>');
   const el = document.getElementById('wsNewName');
   if (el) el.focus();
 }
@@ -1235,25 +1235,25 @@ async function wsCreate() {
   if (WS.busy) return;
   const el = document.getElementById('wsNewName');
   const name = ((el && el.value) || '').trim();
-  if (!name) { toast('Give the workspace a name first.', 'error'); if (el) el.focus(); return; }
+  if (!name) { toast('Give the account a name first.', 'error'); if (el) el.focus(); return; }
   WS.busy = true;
   try {
     await API.post('/workspaces', { name: name });
     closeModal();
-    toast('Workspace added', 'success');
+    toast('Account added', 'success');
     await loadWorkspaces();
     renderWsMenu();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not add the workspace.', 'error');
+    toast((e && e.message) ? e.message : 'Could not add the account.', 'error');
   } finally { WS.busy = false; }
 }
 
-// Renaming a workspace happens in the console's own dialog (t_9d56667e), prefilled with its name.
+// Renaming an account happens in the console's own dialog (t_9d56667e), prefilled with its name.
 function wsRename(idx) {
   const w = WS.items[idx];
   if (!w || WS.busy) return;
-  showModal('Rename workspace',
-    '<div class="form-group"><label for="wsRenameName">New name for this workspace</label>' +
+  showModal('Rename account',
+    '<div class="form-group"><label for="wsRenameName">New name for this account</label>' +
     '<input type="text" id="wsRenameName" maxlength="80" value="' + escapeHtmlAttr(String(w.name || '')) + '"></div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="wsRenameSave(' + Number(idx) + ')">Save name</button>');
@@ -1266,17 +1266,17 @@ async function wsRenameSave(idx) {
   if (!w || WS.busy) return;
   const el = document.getElementById('wsRenameName');
   const name = ((el && el.value) || '').trim();
-  if (!name) { toast('Give the workspace a name first.', 'error'); if (el) el.focus(); return; }
+  if (!name) { toast('Give the account a name first.', 'error'); if (el) el.focus(); return; }
   if (name === w.name) { closeModal(); return; }
   WS.busy = true;
   try {
     await API.patch('/workspaces/' + w.id, { name: name });
     closeModal();
-    toast('Workspace renamed', 'success');
+    toast('Account renamed', 'success');
     await loadWorkspaces();
     renderWsMenu();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not rename the workspace.', 'error');
+    toast((e && e.message) ? e.message : 'Could not rename the account.', 'error');
   } finally { WS.busy = false; }
 }
 
@@ -1286,26 +1286,26 @@ async function wsMakeDefault(idx) {
   WS.busy = true;
   try {
     await API.post('/workspaces/' + w.id + '/default', {});
-    toast('Default workspace changed', 'success');
+    toast('Default account changed', 'success');
     await loadWorkspaces();
     renderWsMenu();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not change the default workspace', 'error');
+    toast((e && e.message) ? e.message : 'Could not change the default account', 'error');
   } finally { WS.busy = false; }
 }
 
 async function wsDelete(idx) {
   const w = WS.items[idx];
   if (!w || WS.busy) return;
-  if (!confirmThen('Delete "' + w.name + '"? An account must always keep at least one workspace.')) return;
+  if (!confirmThen('Delete "' + w.name + '"? An account must always keep at least one.')) return;
   WS.busy = true;
   try {
     await API.del('/workspaces/' + w.id);
-    toast('Workspace deleted', 'success');
+    toast('Account deleted', 'success');
     await loadWorkspaces();
     renderWsMenu();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not delete workspace', 'error');
+    toast((e && e.message) ? e.message : 'Could not delete account', 'error');
   } finally { WS.busy = false; }
 }
 
@@ -1342,7 +1342,7 @@ async function wsSwitchBusiness(idx) {
     localStorage.removeItem('crm_workspace');
     window.location.reload();
   } catch (e) {
-    toast((e && e.message) ? e.message : 'Could not switch business', 'error');
+    toast((e && e.message) ? e.message : 'Could not switch account', 'error');
   } finally { WS.busy = false; }
 }
 
@@ -1462,7 +1462,7 @@ TAB_RENDERERS['users'] = () => {
         '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:12px">' +
         // SEARCH (2026-12-02). GET /api/admin/users grew `q` on 2026-11-25 because scrolling
         // through a fixed page of 50 to find one person was the owner's complaint — and no screen
-        // ever sent it. The server matches name, email and workspace name, and answers the
+        // ever sent it. The server matches name, email and account name, and answers the
         // FILTERED total beside the rows.
         '<input type="text" id="usersSearch" value="' + escapeHtmlAttr(USERS_Q) + '"' +
         ' placeholder="Search name, email or account"' +
@@ -1470,7 +1470,7 @@ TAB_RENDERERS['users'] = () => {
         ' style="padding:8px 10px;border:1px solid var(--border,#333);border-radius:6px;background:var(--bg-secondary,#111);color:inherit;font-size:.85rem;min-width:260px">' +
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:.85rem">' +
         '<input type="checkbox" id="usersIncludePortfolio" onchange="csUsersFilterChange()"> Include portfolio companies</label>' +
-        // Harness workspaces are hidden by the SERVER unless asked for. This control asks, so the
+        // Harness accounts are hidden by the SERVER unless asked for. This control asks, so the
         // operator can audit them without them posing as customers.
         '<label style="display:inline-flex;align-items:center;gap:6px;font-size:.85rem">' +
         '<input type="checkbox" id="usersIncludeProbe" onchange="csUsersFilterChange()"> Include test identities</label></div>') +
@@ -1529,7 +1529,7 @@ TAB_RENDERERS['team'] = () => {
           '<label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Invite link &mdash; send this to your teammate</label>' +
           '<div style="display:flex;gap:8px"><input id="inviteUrl" readonly style="flex:1;padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-secondary);color:var(--text-primary);font-size:.85rem">' +
           '<button class="btn btn-secondary" id="inviteCopyBtn" onclick="copyInviteUrl()">📋 Copy</button></div>' +
-          '<p style="color:var(--text-secondary);font-size:.82rem;margin:8px 0 0">Single use, expires 7 days after creation. Opening it lets them create an account that joins this account and choose their own password.</p>' +
+          '<p style="color:var(--text-secondary);font-size:.82rem;margin:8px 0 0">Single use, expires 7 days after creation. Opening it lets them create a login that joins this account and choose their own password.</p>' +
         '</div>', 'A link is for a teammate who would rather pick their own password; the form above is the one that emails ours.') +
       '<div id="invitesWrap"><div class="loading-wrap"><div class="spinner"></div> Loading invites...</div></div>';
   };
@@ -1600,13 +1600,13 @@ async function csLoadUsersTable(page, append) {
         escapeHtml(u.name || '—'),
         escapeHtml(u.email || '—'),
         `<span class="badge ${u.is_platform_admin?'badge-primary':'badge-muted'}">${escapeHtml(roleLabel(u.role))}${u.is_platform_admin?' · platform':''}</span>`,
-        // THE PLAN THE WORKSPACE IS ON (2026-12-02). The API resolves it from the workspace's own
+        // THE PLAN THE WORKSPACE IS ON (2026-12-02). The API resolves it from the account's own
         // active `tenant_plans` row, so this column and Billing & Plans can never disagree. A
-        // workspace with no plan row says so plainly — "no plan" grants every key, and printing a
+        // account with no plan row says so plainly — "no plan" grants every key, and printing a
         // guessed "Free" would state a level the customer is not on.
         (u.plan_name
           ? `<span class="badge badge-primary" title="${escapeHtmlAttr(u.plan_slug || '')}">${escapeHtml(u.plan_name)}</span>`
-          : '<span class="badge badge-muted" title="this workspace has no plan row">no plan</span>'),
+          : '<span class="badge badge-muted" title="this account has no plan row">no plan</span>'),
         escapeHtml(u.tenant_name || '—') + (u.is_portfolio ? ' <span class="badge badge-muted">portfolio</span>' : '')
           + (u.is_probe ? ' <span class="badge badge-muted">test</span>' : ''),
         escapeHtml(u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'),
@@ -1651,7 +1651,7 @@ TAB_LOADERS['users'] = async () => { await csLoadUsersTable(1, false); };
 // ── Profile → what your plan has used (2026-12-11) ──────────────────────────────────────────────
 // GET /api/auth/me/usage is the SAME answer the Android companion reads on its Profile tab, so the
 // two surfaces count the same rows. A read that fails paints a sentence, never zeros: "0 contacts"
-// would be a claim about the workspace, and an unreachable API cannot make one.
+// would be a claim about the account, and an unreachable API cannot make one.
 async function loadPlanUsage() {
   const area = document.getElementById('planUsageBody');
   if (!area) return;
@@ -1680,11 +1680,11 @@ async function loadPlanUsage() {
           : pct + '% of the ' + num(limit) + ' contacts your plan includes.')
         : ''))
       : 'Your plan sets no contact ceiling.');
-  row('Pipelines', num(u.pipelines), 'Sales pipelines in this workspace.');
-  row('People', num(u.users), 'Team members who can sign in to this workspace.');
+  row('Pipelines', num(u.pipelines), 'Sales pipelines in this account.');
+  row('People', num(u.users), 'Team members who can sign in to this account.');
   row('Support tickets', num(u.tickets), u.tickets_readable === false ? 'The ticket list could not be read just now.' : 'Tickets on file, open and closed.');
   row('Industries', num(u.industries), 'Industry dashboards configured here.');
-  row('API calls today', num(u.api_calls_today), 'Requests made with this workspace’s API keys since midnight.');
+  row('API calls today', num(u.api_calls_today), 'Requests made with this account’s API keys since midnight.');
   h += '</tbody></table>';
   area.innerHTML = h;
 }

@@ -523,7 +523,7 @@ async fn resolve_owner(
         return match id {
             Some(id) => Ok(Some(id)),
             None => Err(AppError::Validation(format!(
-                "owner_email \"{email}\" is not a user in this workspace"
+                "owner_email \"{email}\" is not a user in this account"
             ))),
         };
     }
@@ -1120,7 +1120,7 @@ async fn fire_stage_hooks(
             tenant_id,
             deal_id,
             "automation",
-            Some("Stage hook ran the workspace's StageChanged workflow"),
+            Some("Stage hook ran the account's StageChanged workflow"),
             &Actor::system("stage hook"),
             json!({ "action": "workflow" }),
         )

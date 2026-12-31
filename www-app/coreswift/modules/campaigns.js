@@ -31,7 +31,7 @@ function cmReviewRequest() {
     '<input type="number" id="rrWait" value="3" min="1" max="30"></div>' +
     '<div class="form-group"><label>Campaign name (optional)</label>' +
     '<input type="text" id="rrName" placeholder="Review request"></div>' +
-    '<p class="form-hint">The ask and the reminder carry your workspace name, logo and accent colour. You can preview both before anyone is written to.</p>',
+    '<p class="form-hint">The ask and the reminder carry your account name, logo and accent colour. You can preview both before anyone is written to.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-primary" onclick="cmSubmitReview()">Build it</button>');
 }
@@ -182,7 +182,7 @@ async function cmDetails(id) {
     const triggers = famList(await API.get('/campaigns/' + id + '/triggers'), 'triggers');
     const enrolls = famList(await API.get('/campaigns/' + id + '/enrollments'), 'enrollments');
     // The signature LIBRARY (kanban t_f88afff0): each sequence may sign differently. A failure here
-    // must not hide the campaign, so it degrades to "workspace default" only.
+    // must not hide the campaign, so it degrades to "account default" only.
     let sigList = [];
     try { sigList = (await API.get('/signatures')).signatures || []; } catch (e) { sigList = []; }
     let h = card('📢 ' + fh(camp.name) + ' — steps',
@@ -227,26 +227,26 @@ async function cmDetails(id) {
       '<div id="cmPreviewBox" style="margin-top:12px"></div>', '');
     // ── THE SEQUENCE'S SIGNATURE (kanban t_f88afff0) ────────────────────────────────────────────
     // "A different signature per automation": pick one here and every step of THIS sequence signs
-    // with it; leave it on the default and the workspace signature follows the business record.
+    // with it; leave it on the default and the account signature follows the business record.
     h += '<br>' + card('✍️ Signature for this sequence',
-      '<p class="config-desc" style="margin:0 0 10px">Every email in this sequence ends with this signature. Choose the workspace default, or give this sequence its own — two sequences can sign differently.</p>' +
+      '<p class="config-desc" style="margin:0 0 10px">Every email in this sequence ends with this signature. Choose the account default, or give this sequence its own — two sequences can sign differently.</p>' +
       '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
         '<div style="flex:1;min-width:260px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">Signature</label>' +
-        '<select id="cmSignature"><option value="">Workspace default</option>' +
+        '<select id="cmSignature"><option value="">Account default</option>' +
         sigList.map(function (sg) {
           return '<option value="' + escapeHtml(sg.id) + '"' + (sg.id === camp.signature_id ? ' selected' : '') + '>' +
-            escapeHtml(sg.name) + (sg.is_default ? ' (workspace default)' : '') + '</option>';
+            escapeHtml(sg.name) + (sg.is_default ? ' (account default)' : '') + '</option>';
         }).join('') + '</select></div>' +
         '<button class="btn btn-secondary btn-sm" onclick="cmSaveSignature(\'' + id + '\')">Save signature</button>' +
       '</div>' +
       '<div class="badge ' + (camp.signature_id ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
-        (camp.signature_id ? 'This sequence carries its own signature' : 'This sequence uses the workspace default') + '</div>', '');
+        (camp.signature_id ? 'This sequence carries its own signature' : 'This sequence uses the account default') + '</div>', '');
     // ── THE SEQUENCE'S SENDER (kanban t_198daf74; David's sender ruling 2026-12-22) ──────────────
     // The From name and From address every email in THIS sequence leaves as — "David Giraudy,
-    // Publisher, Boca Luxe Ledger" from david@<newsletter domain>. Empty sends as the workspace
-    // identity. The address must sit on a domain the workspace has verified.
+    // Publisher, Boca Luxe Ledger" from david@<newsletter domain>. Empty sends as the account
+    // identity. The address must sit on a domain the account has verified.
     h += '<br>' + card('📇 Sender for this sequence',
-      '<p class="config-desc" style="margin:0 0 10px">What recipients see in their inbox as the sender. Leave both empty to send as the workspace identity; fill them in and only this sequence sends as that name and address.</p>' +
+      '<p class="config-desc" style="margin:0 0 10px">What recipients see in their inbox as the sender. Leave both empty to send as the account identity; fill them in and only this sequence sends as that name and address.</p>' +
       '<div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">' +
         '<div style="flex:1;min-width:240px"><label style="display:block;font-size:.8rem;color:var(--text-secondary);margin-bottom:6px">From name</label>' +
         '<input type="text" id="cmFromName" placeholder="David Giraudy, Publisher, Boca Luxe Ledger" value="' + escapeHtml(camp.from_name || '') + '"></div>' +
@@ -255,7 +255,7 @@ async function cmDetails(id) {
         '<button class="btn btn-secondary btn-sm" onclick="cmSaveSender(\'' + id + '\')">Save sender</button>' +
       '</div>' +
       '<div class="badge ' + ((camp.from_address || camp.from_name) ? 'badge-success' : 'badge-muted') + '" style="margin-top:10px">' +
-        ((camp.from_address || camp.from_name) ? 'This sequence sends with its own sender' : 'This sequence sends as the workspace identity') + '</div>', '');
+        ((camp.from_address || camp.from_name) ? 'This sequence sends with its own sender' : 'This sequence sends as the account identity') + '</div>', '');
     // ── THE BOOKING CHAIN (kanban t_7ddbd0c4) ───────────────────────────────────────────────────
     // Three separate questions, so three separate switches: does a booking END this sequence, does
     // a booking START one, and does a recorded no-show offer a re-book. Each is a plain checkbox
@@ -345,18 +345,18 @@ async function cmSaveReviewUrl(cid) {
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }
 // ── the sequence's signature (kanban t_f88afff0) ────────────────────────────────────────────────
-// '' means "workspace default" and is sent deliberately, because the server reads an empty string as
+// '' means "account default" and is sent deliberately, because the server reads an empty string as
 // CLEAR and an absent field as "leave it" — the two answers must not be the same request.
 async function cmSaveSignature(cid) {
   const sel = document.getElementById('cmSignature');
   const val = sel ? (sel.value || '') : '';
   try {
     await API.patch('/campaigns/' + cid, { signature_id: val });
-    toast(val ? 'Signature saved for this sequence' : 'This sequence uses the workspace default', 'success');
+    toast(val ? 'Signature saved for this sequence' : 'This sequence uses the account default', 'success');
     cmDetails(cid);
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }
-// Saving the sequence's own sender (kanban t_198daf74). Both empty clears back to the workspace
+// Saving the sequence's own sender (kanban t_198daf74). Both empty clears back to the account
 // identity; the address is validated on the server, so an unverified domain comes back as the
 // reason in the toast and nothing is saved.
 async function cmSaveSender(cid) {
@@ -364,7 +364,7 @@ async function cmSaveSender(cid) {
   const addr = ((document.getElementById('cmFromAddr') || {}).value || '').trim();
   try {
     await API.patch('/campaigns/' + cid, { from_address: addr, from_name: name });
-    toast((addr || name) ? 'Sender saved for this sequence' : 'This sequence sends as the workspace identity', 'success');
+    toast((addr || name) ? 'Sender saved for this sequence' : 'This sequence sends as the account identity', 'success');
     cmDetails(cid);
   } catch (e) { toast('Save failed: ' + e.message, 'error'); }
 }

@@ -307,7 +307,7 @@ impl DeliveryOutcome {
 
 /// The error text every un-deliverable email used to produce, kept verbatim so historical rows
 /// and the new permanent failure are recognisably the same class.
-pub const NOT_CONFIGURED_PREFIX: &str = "Email is not configured for this workspace";
+pub const NOT_CONFIGURED_PREFIX: &str = "Email is not configured for this account";
 
 /// A non-empty environment variable, trimmed.
 fn env_nonempty(key: &str) -> Option<String> {
@@ -422,11 +422,11 @@ fn transport_status_from(byok: Option<&ByokDisplay>, platform: Option<PlatformMa
         "note": match source {
             TransportSource::Tenant => match byok_source {
                 Some(ByokSource::PrivateEmail) =>
-                    "using this workspace's verified domain from the Private Email tab",
-                _ => "using this workspace's own provider credentials",
+                    "using this account's verified domain from the Private Email tab",
+                _ => "using this account's own provider credentials",
             },
             TransportSource::Platform => "using the platform mail transport (set a provider domain and key to send from your own domain)",
-            TransportSource::None => "no email transport is configured for this workspace",
+            TransportSource::None => "no email transport is configured for this account",
         }
     })
 }
@@ -1095,7 +1095,7 @@ async fn deliver_via_mailgun(
         Some(u) => u,
         None => {
             return DeliveryOutcome::permanent(format!(
-                "{NOT_CONFIGURED_PREFIX}: no Mailgun domain/key on this workspace and no platform EMAIL_API_URL/EMAIL_API_KEY. Set a provider domain and key in Provider settings."
+                "{NOT_CONFIGURED_PREFIX}: no Mailgun domain/key on this account and no platform EMAIL_API_URL/EMAIL_API_KEY. Set a provider domain and key in Provider settings."
             ))
         }
     };
@@ -1640,7 +1640,7 @@ pub async fn private_byok_for(
         tracing::info!(
             tenant = %tenant_id,
             byok_source = ByokSource::PrivateEmail.as_str(),
-            "workspace holds this deployment's own mail domain — its platform mail carries the app's own sending identity, not one of its product domains"
+            "account holds this deployment's own mail domain — its platform mail carries the app's own sending identity, not one of its product domains"
         );
         return None;
     }
@@ -1686,7 +1686,7 @@ pub async fn load_delivery_config(
             tenant = %tenant_id,
             mailgun_domain_set = tenant_domain.is_some(),
             mailgun_api_key_set = tenant_key.is_some(),
-            "Workspace has half a Mailgun configuration — falling back to a verified Private Email domain, else the platform mail transport"
+            "Account has half a Mailgun configuration — falling back to a verified Private Email domain, else the platform mail transport"
         );
     }
 
@@ -1716,7 +1716,7 @@ pub async fn load_delivery_config(
             tenant = %tenant_id,
             byok_source = b.source.as_str(),
             domain = %b.domain,
-            "Workspace sending identity resolved for this delivery"
+            "Account sending identity resolved for this delivery"
         );
     }
 

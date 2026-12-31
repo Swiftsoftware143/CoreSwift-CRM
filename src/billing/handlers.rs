@@ -1094,8 +1094,7 @@ pub async fn assign_tenant_plan(
 
         match owner {
             None => {
-                notified_reason =
-                    Some("this workspace has no owner address to write to".to_string());
+                notified_reason = Some("this account has no owner address to write to".to_string());
             }
             Some((owner_id, owner_email, owner_name, owner_is_operator)) => {
                 let price = price_monthly.to_f64();
@@ -1146,8 +1145,7 @@ pub async fn assign_tenant_plan(
                         tenant = %tenant_id,
                         "plan-activated email WITHHELD: the recipient is a synthetic (harness) identity"
                     );
-                    notified_reason =
-                        Some("this workspace's address is a test identity".to_string());
+                    notified_reason = Some("this account's address is a test identity".to_string());
                 } else if owner_is_operator {
                     tracing::info!(
                         recipient = %owner_email,
@@ -1155,7 +1153,7 @@ pub async fn assign_tenant_plan(
                         "plan-activated email WITHHELD: the owner is a platform operator"
                     );
                     notified_reason =
-                        Some("the workspace belongs to a platform operator".to_string());
+                        Some("the account belongs to a platform operator".to_string());
                 } else {
                     let vars = json!({
                         "name": owner_name,
@@ -1187,7 +1185,7 @@ pub async fn assign_tenant_plan(
             }
         }
     } else {
-        notified_reason = Some("the workspace was already on this plan".to_string());
+        notified_reason = Some("the account was already on this plan".to_string());
     }
 
     tracing::info!(
@@ -1320,48 +1318,6 @@ pub async fn cancel_subscription(
     Ok(Json(
         json!({"message": "Subscription canceled, downgraded to Free plan"}),
     ))
-}
-
-/// GET /api/billing/features — Get effective features for current tenant
-pub async fn get_features(
-    State(s): State<AppState>,
-    Extension(c): Extension<Claims>,
-) -> ApiResult<impl IntoResponse> {
-    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
-
-    let row = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<String>, serde_json::Value, serde_json::Value)>(
-        r#"SELECT p.id, p.slug, p.payment_processor, p.thank_you_url, p.features, COALESCE(tp.feature_overrides, '{}'::jsonb)
-           FROM tenant_plans tp
-           JOIN plans p ON tp.plan_id = p.id
-           WHERE tp.tenant_id = $1 AND tp.status IN ('active', 'trialing')"#
-    )
-    .bind(tid)
-    .fetch_optional(&s.db)
-    .await?;
-
-    let (plan_id, plan_slug, payment_processor, thank_you_url, plan_features, overrides) = match row
-    {
-        Some(r) => r,
-        None => {
-            return Err(AppError::NotFound(
-                "No active subscription — assign a plan first".to_string(),
-            ))
-        }
-    };
-
-    let (features, limits) = merge_features(&plan_features, &overrides);
-
-    Ok(Json(json!(FeaturesResponse {
-        plan: PlanSummary {
-            id: plan_id,
-            name: plan_slug.clone(),
-            slug: plan_slug,
-            payment_processor,
-            thank_you_url
-        },
-        features,
-        limits,
-    })))
 }
 
 /// GET /api/billing/credits/balance — Get available credit balance

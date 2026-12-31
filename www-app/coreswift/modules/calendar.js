@@ -641,12 +641,12 @@ TAB_LOADERS['bookings'] = loadBookingsTab;
   };
 })();
 
-// ── Workspace switcher (top bar) ── (2026-11-12)
+// ── Account switcher (top bar) ── (2026-11-12)
 // The five /api/workspaces routes (list/create/rename/set-default/delete) plus the new
 // POST /api/workspaces/:id/switch live HERE, in the top-bar menu next to the plan badge — never in
-// the side menu. Every rule is the SERVER's and is printed in its own words: one workspace always
-// remains, a duplicate name is refused, the first workspace is the default, deleting the default
-// promotes the oldest remaining one, the workspace you are signed into cannot be deleted, a
+// the side menu. Every rule is the SERVER's and is printed in its own words: one account always
+// remains, a duplicate name is refused, the first account is the default, deleting the default
+// promotes the oldest remaining one, the account you are signed into cannot be deleted, a
 // portfolio business cannot be deleted, and a plan that declares max_workspaces refuses with its
 // 402 sentence. A member sees Switch + Add; an owner/admin also sees Rename / Delete / Make default.
 const WS = { items: [], current: null, busy: false, biz: [] };
@@ -696,13 +696,13 @@ async function bkInit() {
     }
     if (!window.BK_WS) {
       try {
-        // The caller's OWN workspace slug. This asked for `GET /account/profile`, a route that
+        // The caller's OWN account slug. This asked for `GET /account/profile`, a route that
         // does not exist: the account router's `/:id` matches it and the handler tries to parse
         // "profile" as a UUID, so the server answered 400 ("UUID parsing failed: invalid
         // character: found `p` at 0") and BK_WS stayed EMPTY on every visit. The cost was visible
         // on this very screen: the owner's own calendar address was never shown, and the shared
         // link silently degraded to the one-segment form the calendar cannot disambiguate.
-        // `GET /account` IS the real surface — it carries the workspace's `slug` — and the signed
+        // `GET /account` IS the real surface — it carries the account's `slug` — and the signed
         // in account id picks the caller's own row even for a platform admin, whose list holds
         // every tenant.
         const accRes = await dmCall('GET', '/account');
@@ -805,7 +805,7 @@ function bkListPanel() {
       })() +
       // WHICH WORKSPACE (2026-11-23): calendars belong to one, and an account with a calendar per
       // newsletter is unreadable without it.
-      '<td class="muted">' + escapeHtml(c.workspace_name || 'Default workspace') + '</td>' +
+      '<td class="muted">' + escapeHtml(c.workspace_name || 'Default account') + '</td>' +
       '<td>' + escapeHtml(c.currency || 'usd').toUpperCase() + '</td>' +
       '<td class="muted">' + escapeHtml(c.timezone || '') + '</td>' +
       '<td style="text-align:right;white-space:nowrap">' +
@@ -813,12 +813,12 @@ function bkListPanel() {
         '<button class="btn btn-secondary btn-sm" onclick="event.stopPropagation();bkOpen(\'' + c.id + '\')">Open</button></td></tr>';
   }).join('');
   return bkHostPanel() +
-    '<div class="card"><table class="table"><thead><tr><th>Calendar</th><th>Type</th><th>Can clients book?</th><th>Workspace</th><th>Currency</th><th>Time zone</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    '<div class="card"><table class="table"><thead><tr><th>Calendar</th><th>Type</th><th>Can clients book?</th><th>Account</th><th>Currency</th><th>Time zone</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 }
 
 /* COPY A CALENDAR — ASK THE TWO THINGS THAT MAKE THE COPY USEFUL (David, 2026-11-23).
  *
- * "if a user clicks on clone a calendar this should be another thing to say which workspace as well as
+ * "if a user clicks on clone a calendar this should be another thing to say which account as well as
  * a rename so it's just not a clone hyphen."
  *
  * So the dialog asks for a NAME (pre-filled with the source's, so one word makes it distinct), shows the
@@ -840,16 +840,16 @@ function bkCloneOpen(id) {
         return '<option value="' + w.id + '"' + (String(w.id) === String(defWs) ? ' selected' : '') + '>' +
           escapeHtml(w.name) + (w.is_default ? ' (default)' : '') + '</option>';
       }).join('')
-    : '<option value="">Default workspace</option>';
+    : '<option value="">Default account</option>';
   showModal('Copy &ldquo;' + escapeHtml(src.name) + '&rdquo;',
     '<div class="form-group"><label for="bkCloneName">New name</label>' +
       '<input id="bkCloneName" value="' + escapeHtml(src.name) + '" oninput="bkCloneSync()"></div>' +
     '<div class="form-group"><label for="bkCloneSlug">Web address</label>' +
       '<input id="bkCloneSlug" value="' + escapeHtml(bkSlug(src.name)) + '">' +
       '<span class="muted">Each word joined by a hyphen — this is the public link, and you can edit it.</span></div>' +
-    '<div class="form-group"><label for="bkCloneWs">Workspace</label>' +
+    '<div class="form-group"><label for="bkCloneWs">Account</label>' +
       '<select id="bkCloneWs">' + opts + '</select>' +
-      '<span class="muted">The copy lands in this workspace; the original stays where it is.</span></div>' +
+      '<span class="muted">The copy lands in this account; the original stays where it is.</span></div>' +
     '<p class="muted" style="margin:10px 0 0">Copied: hours, resources, prices, bundles, tags, lists, ' +
       'notification emails and reminders. Not copied: bookings, orders and the Google Mirror.</p>',
     '<button class="btn btn-secondary" onclick="closeModal()">Cancel</button>' +
@@ -877,7 +877,7 @@ async function bkCloneDo(id) {
     });
     closeModal();
     await bkInit();
-    bkFlash('Copied into ' + (r.workspace_name || 'the workspace') + ' as “' + r.name + '”.', true);
+    bkFlash('Copied into ' + (r.workspace_name || 'the account') + ' as “' + r.name + '”.', true);
     // Land on the copy: the owner should see what arrived, not hunt for it in the list.
     await bkOpen(r.id);
   } catch (e) {
@@ -1036,10 +1036,10 @@ function bkDetailPanel() {
     '<button class="btn btn-secondary btn-sm" onclick="bkSaveCalAddress()">Save name and address</button>' +
     '<span class="bk-flash" id="bkCalAddrFlash"></span>' +
     (bkSharedLink(cal.slug) !== bkFullLink(cal.slug)
-      ? '<p class="muted" style="margin:4px 0 0;font-size:12px">Also: <a href="' + bkSharedLink(cal.slug) + '" target="_blank" rel="noopener">' + bkSharedLink(cal.slug) + '</a> — the same calendar, and the link to publish if this name might be used by another workspace.</p>'
+      ? '<p class="muted" style="margin:4px 0 0;font-size:12px">Also: <a href="' + bkSharedLink(cal.slug) + '" target="_blank" rel="noopener">' + bkSharedLink(cal.slug) + '</a> — the same calendar, and the link to publish if this name might be used by another account.</p>'
       : '') +
     (bkWsLink(cal.slug)
-      ? '<p class="muted" style="margin:4px 0 0;font-size:12px">On your own workspace address: <code>' + bkWsLink(cal.slug) + '</code></p>'
+      ? '<p class="muted" style="margin:4px 0 0;font-size:12px">On your own account address: <code>' + bkWsLink(cal.slug) + '</code></p>'
       : '') +
     '<span class="bk-flash" id="bkFlash"></span>' +
     bkEmbedPanel(cal.slug) + '</div>';
@@ -1055,6 +1055,9 @@ function bkDetailPanel() {
     + '</div></div>';
   html += bkThemePanel(cal);
   html += bkRulesPanel(cal);
+  // kanban t_1064fdee (Card 19): the calendar in the automation dropdown, right beside its rules.
+  html += bkAutomationPanel(cal);
+  setTimeout(function () { bkLoadAuto(cal.id); }, 0);
   html += bkRedirectPanel();
   html += bkPayPanel(cal);
   setTimeout(bkLoadPayWire, 0);
@@ -1079,6 +1082,58 @@ function bkDetailPanel() {
 }
 
 
+// THE CALENDAR IN THE AUTOMATION DROPDOWN (kanban t_1064fdee, Card 19).
+//
+// Automations pick a calendar BY NAME from the account's own list and save its ID — a calendar
+// created here is in the dropdown at once, with nothing else to set up. These buttons open the
+// automation builder already set to this calendar.
+function bkAutomationPanel(cal) {
+  const btn = (trigger, label) => '<button class="btn btn-secondary btn-sm" onclick="bkAutoNew(\'' + cal.id + '\',\'' + trigger + '\')">' + label + '</button>';
+  return '<div class="card" style="margin-top:10px"><div class="card-body">' +
+    '<h3 style="margin-top:0">Use it in automations</h3>' +
+    '<p class="muted" style="margin:2px 0 8px;font-size:12px">The automation builder lists this calendar by name and saves the calendar itself, never its web address — so renaming it keeps every link right, and switching it off pauses those automations instead of sending a dead link.</p>' +
+    '<div id="bkAutoList" class="muted" style="font-size:12px">Loading…</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">' +
+      btn('AppointmentBooked', 'Send this calendar&#39;s link when someone books') +
+      btn('BookingRescheduled', 'When a booking is rescheduled') +
+      btn('BookingCanceled', 'When a booking is cancelled') +
+      btn('BookingNoShow', 'When someone misses their time') +
+      btn('BookingCompleted', 'When the appointment is done') +
+    '</div>' +
+  '</div></div>';
+}
+
+function bkAutoNew(calendarId, trigger) {
+  if (typeof openNewRuleWithPreset !== 'function') {
+    toast('Open the Automations screen to add one', 'info');
+    return;
+  }
+  openNewRuleWithPreset({ trigger_type: trigger, trigger_config: { calendar_id: calendarId }, action_type: 'SendCalendarLink', calendar_id: calendarId });
+}
+
+async function bkLoadAuto(calId) {
+  const el = document.getElementById('bkAutoList');
+  if (!el) return;
+  try {
+    const res = await API.get('/automation/rules');
+    const rules = (res && res.rules) || [];
+    const mine = rules.filter(function (r) {
+      const tc = r.trigger_config || {}, ac = r.action_config || {};
+      return tc.calendar_id === calId || ac.calendar_id === calId;
+    });
+    if (!mine.length) {
+      el.innerHTML = 'No automation uses this calendar yet.';
+      return;
+    }
+    el.innerHTML = mine.map(function (r) {
+      const paused = r.paused_reason ? ' <span style="color:var(--error)">paused — ' + escapeHtml(r.paused_reason) + '</span>' : '';
+      return '<div>' + escapeHtml(r.name || '') + ' · ' + (r.is_active === false ? 'draft' : 'active') + paused + '</div>';
+    }).join('');
+  } catch (e) {
+    el.innerHTML = 'Could not read the automations just now.';
+  }
+}
+
 function bkFullLink(slug) {
   // The booking subdomain on the account's OWN main domain (e.g.
   // https://booking.swiftsoftware.net/b/demo) is the customer-facing link; the shared host
@@ -1091,8 +1146,8 @@ function bkFullLink(slug) {
   return 'https://booking.coreswiftcrm.com/book/' + slug;
 }
 
-/* The addresses this calendar answers on. The SHARED one carries the workspace in the path, because
- * a calendar's name is unique per workspace and two owners may hold the same name — so that link is
+/* The addresses this calendar answers on. The SHARED one carries the account in the path, because
+ * a calendar's name is unique per account and two owners may hold the same name — so that link is
  * the safe one to publish, and it always resolves. */
 function bkWsLink(slug) {
   var ws = (BK_WS || '');
@@ -1151,7 +1206,7 @@ function bkThemePanel(cal) {
     '<h3 style="margin-top:0">Look and feel</h3>' +
     '<p class="muted" style="margin-top:-6px">What your clients see on the booking page. Pick ONE colour and a scheme model — the page generates the button, the highlight, the tints, the gradient and the texture from it, and every label is contrast-checked before it is saved.</p>' +
     '<div class="bk-form">' +
-      '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThInherit" style="width:auto"' + (inherit ? ' checked' : '') + ' onchange="bkThemeInheritToggle()"> Use my workspace colour and style<span class="muted" style="font-weight:400">Uncheck to give this one calendar its own brand.</span></label>' +
+      '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThInherit" style="width:auto"' + (inherit ? ' checked' : '') + ' onchange="bkThemeInheritToggle()"> Use my account colour and style<span class="muted" style="font-weight:400">Uncheck to give this one calendar its own brand.</span></label>' +
       '<label>Brand colour — the ONE colour<input id="bkThBrand" type="color" value="' + escapeHtml(t.brand || '#6366f1') + '"' + disabled + ' oninput="bkSyncThemeHex()"></label>' +
       '<label>Hex<input id="bkThBrandHex" maxlength="7" placeholder="#6366f1" value="' + escapeHtml(t.brand || '') + '" style="font-family:ui-monospace,monospace"' + disabled + ' oninput="bkSyncThemePicker()"></label>' +
       '<label>Scheme model<select id="bkThScheme"' + disabled + '>' + schemes.map(function (o) {
@@ -1170,10 +1225,10 @@ function bkThemePanel(cal) {
       '<label style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="bkThBgOn" style="width:auto"' + (t.bg ? ' checked' : '') + ' onchange="bkThemeAdvancedToggle()"> Override the page background</label>' +
       '<label>Page background<input id="bkThBg" type="color" value="' + escapeHtml(t.bg || '#f8fafc') + '"' + (t.bg ? '' : ' disabled') + ' oninput="bkSyncBgHex()"></label>' +
       '<label>Background hex<input id="bkThBgHex" maxlength="7" value="' + escapeHtml(t.bg || '#f8fafc') + '" style="font-family:ui-monospace,monospace"' + (t.bg ? '' : ' disabled') + ' oninput="bkSyncBgPicker()"></label>' +
-      '<label>Logo for this booking page<input type="file" id="bkThLogoFile" accept="image/png,image/jpeg,image/gif,image/webp" onchange="bkUploadLogo(this)"><span class="muted" style="font-weight:400">PNG, JPEG, GIF or WebP. A large image is shrunk for you. It goes on this page, and becomes your workspace logo everywhere else too.</span></label>' +
-      '<label>Or paste a logo address (https)<input id="bkThLogo" placeholder="https://…/logo.png" value="' + escapeHtml(t.logo_url || '') + '" oninput="bkPaintLogoPreview()"><span class="muted" style="font-weight:400">Leave it empty to use your workspace logo.</span></label>' +
+      '<label>Logo for this booking page<input type="file" id="bkThLogoFile" accept="image/png,image/jpeg,image/gif,image/webp" onchange="bkUploadLogo(this)"><span class="muted" style="font-weight:400">PNG, JPEG, GIF or WebP. A large image is shrunk for you. It goes on this page, and becomes your account logo everywhere else too.</span></label>' +
+      '<label>Or paste a logo address (https)<input id="bkThLogo" placeholder="https://…/logo.png" value="' + escapeHtml(t.logo_url || '') + '" oninput="bkPaintLogoPreview()"><span class="muted" style="font-weight:400">Leave it empty to use your account logo.</span></label>' +
       '<div id="bkThLogoPreview" style="margin:0 0 10px">' + bkLogoPreviewHtml(t.logo_url) + '</div>' +
-      '<div class="bk-form"><label>&nbsp;</label><div style="padding-top:6px"><button type="button" class="btn btn-secondary btn-sm" onclick="bkUseWorkspaceLogo()">Use my workspace logo</button> <button type="button" class="btn btn-ghost btn-sm" onclick="bkClearLogo()">Remove from this page</button></div></div>' +
+      '<div class="bk-form"><label>&nbsp;</label><div style="padding-top:6px"><button type="button" class="btn btn-secondary btn-sm" onclick="bkUseWorkspaceLogo()">Use my account logo</button> <button type="button" class="btn btn-ghost btn-sm" onclick="bkClearLogo()">Remove from this page</button></div></div>' +
       '<label>Checkout link for paid items<input id="bkCheckout" placeholder="https://…/pay" value="' + escapeHtml((cal.settings && cal.settings.checkout_url) || '') + '"><span class="muted" style="font-weight:400">When a booking costs money, the buyer is sent here with their reference. Leave empty and the thank-you page says a payment link is coming.</span></label>' +
     '</div>' +
     '<button class="btn btn-primary" onclick="bkSaveTheme()">Save look</button>' +
@@ -1212,7 +1267,7 @@ async function bkSaveTheme() {
   var inherit = (document.getElementById('bkThInherit') || {}).checked;
   var theme = { font: document.getElementById('bkThFont').value };
   // PER-CALENDAR OVERRIDE, FIELD BY FIELD. Inheriting means the keys are absent from the saved theme,
-  // so the page falls back to the workspace's colour and scheme. Unchecking writes this calendar's
+  // so the page falls back to the account's colour and scheme. Unchecking writes this calendar's
   // own ONE colour plus its scheme model and treatments; the server refuses a colour that cannot
   // carry a readable label, and says why.
   if (!inherit) {
@@ -1234,7 +1289,7 @@ async function bkSaveTheme() {
   }
   // ALWAYS written, including empty (2026-12-05): before this, the field only sent a logo when it
   // was non-empty, so an owner who cleared it stayed stuck with the wrong picture. An empty value is
-  // valid server-side and the public page then falls back to the workspace logo.
+  // valid server-side and the public page then falls back to the account logo.
   theme.logo_url = (document.getElementById('bkThLogo').value || '').trim();
   try {
     var checkout = (document.getElementById('bkCheckout').value || '').trim();
@@ -1251,7 +1306,7 @@ async function bkSaveTheme() {
  * (2026-12-05). The panel used to ask for a pasted https address — the only picture surface in this
  * app that did — so an owner whose logo was on their laptop had no way to put it on the booking page,
  * and one whose logo was already uploaded under Branding had to go and find its address. The upload
- * writes the SAME workspace logo the Branding screen writes (POST /api/account/branding/logo, the
+ * writes the SAME account logo the Branding screen writes (POST /api/account/branding/logo, the
  * only writer of tenants.logo_url), and this page's theme then points at the served copy. */
 var BK_LOGO_MAX_BYTES = 2031616;
 
@@ -1266,7 +1321,7 @@ function bkLogoAbsolute(u) {
 function bkLogoPreviewHtml(u) {
   var abs = bkLogoAbsolute(u);
   if (!abs) {
-    return '<span class="muted" style="font-size:12.5px">No logo of its own — the page shows your workspace logo, or just your business name if you have none.</span>';
+    return '<span class="muted" style="font-size:12.5px">No logo of its own — the page shows your account logo, or just your business name if you have none.</span>';
   }
   return '<img src="' + escapeHtml(abs) + '" alt="Logo preview" style="height:44px;width:auto;max-width:220px;object-fit:contain;border-radius:6px;background:#fff;padding:4px;border:1px solid #e2e8f0">';
 }
@@ -1322,15 +1377,15 @@ async function bkUseWorkspaceLogo() {
     var d = await API.get('/account/branding');
     var abs = bkLogoAbsolute(d && d.logo_url);
     if (!abs) {
-      bkFlash('Your workspace has no logo yet — upload one here, or add it under Branding.', false);
+      bkFlash('Your account has no logo yet — upload one here, or add it under Branding.', false);
       return;
     }
     var field = document.getElementById('bkThLogo');
     if (field) field.value = abs;
     bkPaintLogoPreview();
     await bkSaveTheme();
-    bkFlash('Saved — this page uses your workspace logo.');
-  } catch (e) { bkFlash('Could not read your workspace logo: ' + e.message, false); }
+    bkFlash('Saved — this page uses your account logo.');
+  } catch (e) { bkFlash('Could not read your account logo: ' + e.message, false); }
 }
 
 function bkClearLogo() {
@@ -1431,7 +1486,7 @@ function bkRenderNotify() {
     '<div class="bk-form">' +
     // NO SILENT FIRST OPTION (the bug that made a Palm Bay calendar appear to save an Apopka list):
     // the dropdown starts empty, so submitting without choosing cannot store whichever list happens to
-    // sort first. The workspace's own city is suggested first to make the right choice the easy one.
+    // sort first. The account's own city is suggested first to make the right choice the easy one.
     '<label>List<select id="bkNewList">' +
       '<option value="">Choose a list…</option>' +
       (BK.lists || []).slice().sort(function (a, b) {
@@ -1524,21 +1579,21 @@ async function bkSaveNotify() {
   } catch (e) { bkFlash(e.message, false); }
 }
 
-/* What the booking ADDRESS does at its root. Per workspace, because the address belongs to the
+/* What the booking ADDRESS does at its root. Per account, because the address belongs to the
  * business, not to one calendar: send visitors anywhere (including another calendar), or let
  * CoreSwift list what this business can book. */
-/* AN ADDRESS PER WORKSPACE (David, 2026-11-23): "each workspace might have multiple calendars so
+/* AN ADDRESS PER WORKSPACE (David, 2026-11-23): "each account might have multiple calendars so
  * they need to be able to have their sub domain". An account selling one newsletter per town gets one
- * public address per newsletter, and each address lists only that workspace's calendars. Nothing is
+ * public address per newsletter, and each address lists only that account's calendars. Nothing is
  * provisioned outside the app for a new address: the wildcard already answers any
  * <label>.coreswiftcrm.com over https, so an address works the moment it is saved. */
 /* CHECK EVERY CALENDAR IN ONE READ (ZaarHub, 2026-11-23). Verifying ten calendars by clicking through
  * ten forms is what made a correct rule look like a broken one. One call answers with every calendar's
- * workspace, address, positions, tag rule and list rule — and names what looks wrong. */
+ * account, address, positions, tag rule and list rule — and names what looks wrong. */
 function bkSummaryPanel() {
   var d = BK.summary;
   if (!d) return '<div class="card" style="margin-bottom:18px"><h3 style="margin-top:0">Check every calendar</h3>' +
-    '<p class="muted" style="margin-top:-6px">One read of every calendar on this account: workspace, address, positions, tag rule and list rule — and anything that looks wrong.</p>' +
+    '<p class="muted" style="margin-top:-6px">One read of every calendar here: account, address, positions, tag rule and list rule — and anything that looks wrong.</p>' +
     '<button class="btn btn-secondary" onclick="bkLoadSummary()">Check every calendar</button></div>';
   var lines = (d.lines || []).map(function (l) { return '<li>' + escapeHtml(l) + '</li>'; }).join('');
   var problems = (d.problems || []);
@@ -1589,9 +1644,9 @@ function bkWorkspaceHostsPanel() {
     '</tr>';
   }).join('');
   return '<div class="card" style="margin-bottom:18px">' +
-    '<h3 style="margin-top:0">Address per workspace</h3>' +
-    '<p class="muted" style="margin-top:-6px">Each workspace can have its own public address, and it lists only that workspace&rsquo;s calendars. Letters, numbers and hyphens — it becomes <em>your-name.' + escapeHtml(d.system_domain) + '</em>.</p>' +
-    '<table class="table"><thead><tr><th>Workspace</th><th>Address on our domain</th><th>Live link</th><th>Your own domain</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<h3 style="margin-top:0">Address per account</h3>' +
+    '<p class="muted" style="margin-top:-6px">Each account can have its own public address, and it lists only that account&rsquo;s calendars. Letters, numbers and hyphens — it becomes <em>your-name.' + escapeHtml(d.system_domain) + '</em>.</p>' +
+    '<table class="table"><thead><tr><th>Account</th><th>Address on our domain</th><th>Live link</th><th>Your own domain</th></tr></thead><tbody>' + rows + '</tbody></table>' +
     '<div id="bkDnsPanel"></div>' +
     '<span class="bk-flash" id="bkwsFlash"></span>' +
     '</div>';
@@ -1612,9 +1667,9 @@ function bkWsFlash(msg, ok) {
 }
 
 /* WHERE THE DNS RECORDS COME FROM (David, 2026-11-23): "have instructions where users can get the DNS
- * information to put in Cloudflare". Pressing DNS on a workspace asks the server for the exact records
+ * information to put in Cloudflare". Pressing DNS on an account asks the server for the exact records
  * and a live verdict on them, and prints both here — the table to copy and the sentence saying what is
- * still missing. The records are computed from the workspace's platform address, so they cannot drift
+ * still missing. The records are computed from the account's platform address, so they cannot drift
  * from what this app actually answers on. */
 async function bkShowDns(id) {
   var box = document.getElementById('bkDnsPanel');
@@ -1658,7 +1713,7 @@ async function bkSaveWsDomain(id) {
 async function bkSaveWsHost(id) {
   var input = document.getElementById('bkws_' + id);
   var value = input ? (input.value || '').trim() : '';
-  if (!value) { bkWsFlash('Type the address this workspace should answer on.', false); return; }
+  if (!value) { bkWsFlash('Type the address this account should answer on.', false); return; }
   try {
     var r = await API.patch('/calendar-host/workspaces/' + id, { subdomain: value });
     await bkLoadWsHosts();
@@ -2069,7 +2124,7 @@ function bkDeleteField(id) {
 /* WHERE EACH OF YOUR ADDRESSES SENDS A VISITOR (David, 2026-11-25).
  *
  * "That feature should be found anywhere that users put their custom domain, even sender domain." So this
- * lists EVERY address the account owns — the account booking address, each workspace address, each
+ * lists EVERY address the account owns — the account booking address, each account address, each
  * calendar's own address and each sending domain — with one destination box each. A sending domain opens
  * to nothing at all without one, which is exactly what looks broken to whoever types it.
  */
@@ -2104,7 +2159,7 @@ async function bkLoadRedirects() {
   try {
     const r = await API.get('/domain-redirects');
     const rows = r.addresses || [];
-    if (!rows.length) { box.innerHTML = '<p class="muted">No addresses yet — add a workspace or custom domain and they appear here.</p>'; return; }
+    if (!rows.length) { box.innerHTML = '<p class="muted">No addresses yet — add an account or custom domain and they appear here.</p>'; return; }
     box.innerHTML = rows.map(function (a, i) {
       const target = a.sends_visitors_to || '';
       return '<div class="paystep" style="margin-bottom:10px">' +
@@ -2707,7 +2762,7 @@ function bkMirrorPanel(cal) {
     '<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(128,128,128,.18)">' +
       '<strong style="font-size:13px">Bookings from another app (the intake door)</strong>' +
       '<p class="muted" style="margin:4px 0 8px;font-size:12px">MissedCall, a phone system or any future app pushes the booking it captured here with this account&#39;s API key. It lands on this calendar and timeline, tagged with its source, and a retry with the same <code>external_ref</code> creates nothing twice.</p>' +
-      '<pre id="bkMirrorCurl" style="white-space:pre-wrap;font-size:11.5px;background:rgba(128,128,128,.10);padding:10px;border-radius:8px;margin:0 0 8px">POST ' + escapeHtml(location.origin) + '/api/external/bookings\nAuthorization: Bearer &lt;your workspace API key&gt;\n{\n  "external_ref": "call-12345",\n  "source": "missed_call",\n  "calendar": "' + escapeHtml(cal.slug) + '",\n  "starts_at": "2026-12-10T15:00:00Z",\n  "customer": { "name": "Ada Lovelace", "email": "ada@example.com", "phone": "+1..." },\n  "notes": "Booked by phone"\n}</pre>' +
+      '<pre id="bkMirrorCurl" style="white-space:pre-wrap;font-size:11.5px;background:rgba(128,128,128,.10);padding:10px;border-radius:8px;margin:0 0 8px">POST ' + escapeHtml(location.origin) + '/api/external/bookings\nAuthorization: Bearer &lt;your account API key&gt;\n{\n  "external_ref": "call-12345",\n  "source": "missed_call",\n  "calendar": "' + escapeHtml(cal.slug) + '",\n  "starts_at": "2026-12-10T15:00:00Z",\n  "customer": { "name": "Ada Lovelace", "email": "ada@example.com", "phone": "+1..." },\n  "notes": "Booked by phone"\n}</pre>' +
       '<button class="btn btn-secondary btn-sm" onclick="bkMirrorCopy()">Copy the request</button>' +
       '<span class="muted" style="font-size:12px;margin-left:8px">A key is minted under Settings &rarr; API keys.</span>' +
     '</div></div></div>';

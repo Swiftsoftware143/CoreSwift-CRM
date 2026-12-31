@@ -108,7 +108,7 @@
 </div>
 <script>
 (function(){
-  var parts = location.pathname.split('/').filter(Boolean);   // /help/<workspace>
+  var parts = location.pathname.split('/').filter(Boolean);   // /help/<your-account>
   var W = new URLSearchParams(location.search).get('w') || parts[1] || '';
   var API = location.origin;
   var main = document.getElementById('main');
@@ -134,7 +134,7 @@
 
   // The same chat the site has, so "one stop" is real: browse, then talk if the answer is not here.
   // Loaded on EVERY arm of the page. MEASURED 2026-11-20: this used to run only when at least one
-  // article was published, so a workspace with an empty knowledge base showed one sentence and
+  // article was published, so an account with an empty knowledge base showed one sentence and
   // nothing to click — the public help centre was a dead end for every customer.
   function talkToHuman(){
     var who = TENANT || W;
@@ -154,20 +154,20 @@
       '</p></div>';
   }
 
-  // /help with no workspace on it is the door the site's own /guide redirect lands on. The server
-  // answers for this deployment's workspace now, so the page ASKS instead of deciding by itself that
-  // nobody meant a business; this card is only for a deployment that has no workspace configured.
+  // /help with no account on it is the door the site's own /guide redirect lands on. The server
+  // answers for this deployment's account now, so the page ASKS instead of deciding by itself that
+  // nobody meant a business; this card is only for a deployment that has no account configured.
   function noWorkspaceCard(){
     main.innerHTML = '<div class="card"><h2>This address is a business\'s help centre</h2>' +
-      '<div class="muted" style="margin:-4px 0 8px">A help centre always belongs to one business, so it needs that business\'s workspace name in the address.</div>' +
-      '<p style="margin:14px 0 0">Looking for the CoreSwift user guide? Sign in to your workspace and open <strong>User Guide</strong> in the sidebar — it stays behind the sign-in so setup details are not published to the open web.</p>' +
+      '<div class="muted" style="margin:-4px 0 8px">A help centre always belongs to one business, so it needs that business\'s account name in the address.</div>' +
+      '<p style="margin:14px 0 0">Looking for the CoreSwift user guide? Sign in to your account and open <strong>User Guide</strong> in the sidebar — it stays behind the sign-in so setup details are not published to the open web.</p>' +
       '<p style="margin:14px 0 0"><a class="cta" href="/login">Sign in</a><a class="cta" href="/contact.html" style="margin-left:8px">Send us a message</a></p></div>';
     document.title = 'Help — CoreSwift CRM';
   }
 
   function index(){
     get(API+'/api/public/helpdesk/kb/index?w='+encodeURIComponent(W)).then(function(d){
-      // A resolved workspace is what an article link needs; keep the handle the server answered with
+      // A resolved account is what an article link needs; keep the handle the server answered with
       // so opening an article from a bare /help still says which business it is about.
       if(!W && d.tenant_id) W = d.tenant_id;
       if(d.tenant_id) TENANT = d.tenant_id;

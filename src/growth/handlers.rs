@@ -995,7 +995,7 @@ pub async fn create_prequal(
         // the form cascade with it — is the caller's to fix with a different address, not a 500.
         sqlx::Error::Database(db) if db.constraint() == Some("prequal_forms_slug_public") => {
             AppError::Duplicate(format!(
-                "\"{slug}\" is already the public address of another workspace's form. Choose a different one."
+                "\"{slug}\" is already the public address of another account's form. Choose a different one."
             ))
         }
         other => AppError::from(other),

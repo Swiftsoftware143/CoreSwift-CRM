@@ -180,7 +180,7 @@ pub async fn set_workspace_host(
             .bind(tenant_id)
             .fetch_optional(&s.db)
             .await?;
-    let workspace = workspace.ok_or_else(|| AppError::NotFound("Workspace not found".into()))?;
+    let workspace = workspace.ok_or_else(|| AppError::NotFound("Account not found".into()))?;
 
     // A caller may set either the platform label, the workspace's own domain, or both. Blank fields
     // mean "leave what is there", so the DNS panel can be used before an address exists.
@@ -205,7 +205,7 @@ pub async fn set_workspace_host(
     };
     if asked.is_empty() && custom.is_none() {
         return Err(AppError::Validation(
-            "Type the address you want this workspace to answer on, or the domain that should point here."
+            "Type the address you want this account to answer on, or the domain that should point here."
                 .into(),
         ));
     }

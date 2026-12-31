@@ -31,7 +31,7 @@
 //!     tag when the link is clicked (the existing tracked-link machinery), and points at `/p/<slug>`.
 
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::header;
+use axum::http::{header, HeaderMap};
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -72,6 +72,44 @@ fn opt2(v: &Option<Option<String>>) -> Option<String> {
 
 fn byte_opt(v: &Option<Option<String>>) -> Option<Option<String>> {
     v.as_ref().map(|inner| opt_text(inner))
+}
+
+/// Deserialise a present `stock_remaining` field as-is, keeping JSON `null` visible to `stock_or`
+/// (serde's `Option` turns `null` into `None`, the same value as an absent field).
+fn stock_field<'de, D>(d: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Value::deserialize(d)?))
+}
+
+/// Read the owner's stock field. `None` (field absent) keeps what the row held; JSON `null` stops
+/// tracking (unlimited); a whole number is how many are left (0 = sold out). Negative or fractional
+/// is refused in words rather than stored.
+fn stock_or(v: &Option<Value>, old: Option<i32>) -> Result<Option<i32>, AppError> {
+    match v {
+        None => Ok(old),
+        Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let n = n.as_i64().ok_or_else(|| {
+                AppError::Validation(
+                    "The stock must be a whole number of items (leave it blank for unlimited)."
+                        .into(),
+                )
+            })?;
+            if !(0..=1_000_000).contains(&n) {
+                return Err(AppError::Validation(
+                    "The stock must be a whole number between 0 and 1,000,000 items (leave it \
+                     blank for unlimited)."
+                        .into(),
+                ));
+            }
+            Ok(Some(n as i32))
+        }
+        Some(_) => Err(AppError::Validation(
+            "The stock must be a whole number of items (leave it blank for unlimited).".into(),
+        )),
+    }
 }
 
 fn interval_label(iv: &str) -> &'static str {
@@ -319,7 +357,7 @@ fn product_filter_sql() -> &'static str {
             p.suggest_next_product_id, sn.name AS suggest_next_name,
             p.is_example, p.is_active, p.group_id, g.name AS group_name,
             p.interval, p.price_cents, p.currency, p.price_set, p.note, p.slug,
-            p.affiliate_commission_bp, p.created_at, p.updated_at
+            p.affiliate_commission_bp, p.stock_remaining, p.created_at, p.updated_at
        FROM products p
        JOIN product_groups g ON g.id = p.group_id AND g.tenant_id = p.tenant_id
        LEFT JOIN products sn ON sn.id = p.suggest_next_product_id AND sn.tenant_id = p.tenant_id
@@ -482,6 +520,7 @@ fn row_to_product(r: &sqlx::postgres::PgRow) -> Value {
         "note": get("note"),
         "slug": get("slug"),
         "affiliate_commission_bp": r.try_get::<Option<i32>, _>("affiliate_commission_bp").ok().flatten(),
+        "stock_remaining": r.try_get::<Option<i32>, _>("stock_remaining").ok().flatten(),
         "created_at": r.try_get::<chrono::DateTime<chrono::Utc>, _>("created_at").ok(),
         "updated_at": r.try_get::<chrono::DateTime<chrono::Utc>, _>("updated_at").ok(),
     })
@@ -924,6 +963,12 @@ pub struct ProductBody {
     pub price_set: Option<bool>,
     #[serde(default)]
     pub affiliate_commission_bp: Option<Option<i32>>,
+    /// How many are left (Card 14). Absent = unchanged; `null` = stop tracking (unlimited); a
+    /// number = units left (0 = sold out). Read by `stock_or` — never trusted from the browser
+    /// checkout, this is the OWNER's field. Deserialised through `stock_field` because serde's
+    /// `Option` swallows a JSON `null` as "absent", which would make clearing the limit impossible.
+    #[serde(default, deserialize_with = "stock_field")]
+    pub stock_remaining: Option<serde_json::Value>,
     /// Convenience on create: one image address saved as the cover.
     #[serde(default)]
     pub image_url: Option<String>,
@@ -959,6 +1004,13 @@ pub async fn create_product(
         Some(v) => check_visibility(v)?,
         None => "private".to_string(),
     };
+    // SUBSCRIPTIONS (kanban t_80381fca, Card 15): a recurring item goes on sale only after its
+    // reminder messages and timing are approved (and, for customers, after the renewal terms are
+    // on record — Decision 4).
+    if visibility == "public" && interval != "one_off" {
+        crate::subscriptions::service::publish_reminder_gate(&state.db, tenant, None, &name)
+            .await?;
+    }
     let price_display = match b.price_display.as_deref() {
         Some(v) => check_price_display(v)?,
         None => {
@@ -993,6 +1045,7 @@ pub async fn create_product(
     };
     let id = Uuid::new_v4();
     let slug = slug_for(&name, id);
+    let stock = stock_or(&b.stock_remaining, None)?;
     let bp = b.affiliate_commission_bp.flatten();
     if let Some(v) = bp {
         if !(1..=9000).contains(&v) {
@@ -1008,8 +1061,8 @@ pub async fn create_product(
             (id, tenant_id, group_id, name, description, sku, category, item_type, visibility,
              tax_note, price_display, button_label, interest_tag, after_purchase_flow, addons,
              suggest_next_product_id, interval, price_cents, currency, price_set, note, slug,
-             affiliate_commission_bp)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)",
+             affiliate_commission_bp, stock_remaining)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)",
     )
     .bind(id)
     .bind(tenant)
@@ -1034,6 +1087,7 @@ pub async fn create_product(
     .bind(opt2(&b.note))
     .bind(&slug)
     .bind(bp)
+    .bind(stock)
     .execute(&state.db)
     .await
     .map_err(map_unique)?;
@@ -1087,7 +1141,8 @@ pub async fn update_product(
         "SELECT p.name, p.group_id, p.interval, p.currency, p.price_cents, p.price_set,
                 p.item_type, p.visibility, p.price_display, p.is_active, p.affiliate_commission_bp,
                 p.description, p.sku, p.category, p.tax_note, p.button_label, p.interest_tag,
-                p.after_purchase_flow, p.addons, p.suggest_next_product_id, p.note
+                p.after_purchase_flow, p.addons, p.suggest_next_product_id, p.note,
+                p.stock_remaining
            FROM products p WHERE p.id = $1 AND p.tenant_id = $2",
     )
     .bind(id)
@@ -1111,6 +1166,7 @@ pub async fn update_product(
     let cur_bp: Option<i32> = cur
         .try_get("affiliate_commission_bp")
         .map_err(AppError::Database)?;
+    let cur_stock: Option<i32> = cur.try_get("stock_remaining").map_err(AppError::Database)?;
 
     // Moving groups is allowed only while the product has no purchases or subscriptions.
     if let Some(new_group) = b.group_id {
@@ -1172,6 +1228,14 @@ pub async fn update_product(
         Some(v) => check_visibility(v)?,
         None => cur_visibility,
     };
+    // SUBSCRIPTIONS (kanban t_80381fca, Card 15): a recurring item goes on sale only after its
+    // reminder messages and timing are approved (and, for customers, after the renewal terms are
+    // on record — Decision 4). Checked on the effective values, so editing a public recurring item
+    // keeps requiring the approval.
+    if visibility == "public" && interval != "one_off" {
+        crate::subscriptions::service::publish_reminder_gate(&state.db, tenant, Some(id), &name)
+            .await?;
+    }
     let price_display = match b.price_display.as_deref() {
         Some(v) => check_price_display(v)?,
         None => cur_display,
@@ -1186,6 +1250,7 @@ pub async fn update_product(
         Some(v) => v,
         None => cur_bp,
     };
+    let stock = stock_or(&b.stock_remaining, cur_stock)?;
     if let Some(v) = bp {
         if !(1..=9000).contains(&v) {
             return Err(AppError::Validation(
@@ -1230,7 +1295,7 @@ pub async fn update_product(
                 interest_tag = $12, after_purchase_flow = $13, addons = $14,
                 suggest_next_product_id = $15, group_id = $16, is_active = $17,
                 interval = $18, price_cents = $19, currency = $20, price_set = $21, note = $22,
-                affiliate_commission_bp = $23, updated_at = now()
+                affiliate_commission_bp = $23, stock_remaining = $24, updated_at = now()
           WHERE id = $1 AND tenant_id = $2",
     )
     .bind(id)
@@ -1256,6 +1321,7 @@ pub async fn update_product(
     .bind(price_set)
     .bind(&note)
     .bind(bp)
+    .bind(stock)
     .execute(&state.db)
     .await
     .map_err(map_unique)?;
@@ -2591,7 +2657,7 @@ pub async fn seed_examples_tx(
         },
         Ex {
             name: "CRM account",
-            description: "A CoreSwift CRM workspace for your team: contacts, deals, invoices and automations, billed monthly.",
+            description: "A CoreSwift CRM account for your team: contacts, deals, invoices and automations, billed monthly.",
             item_type: "software",
             category: "Software",
             display: "start_free",
@@ -2719,7 +2785,7 @@ pub async fn seed_examples_tx(
     Ok(created)
 }
 
-// ── PUBLIC GALLERY + ITEM PAGE ───────────────────────────────────────────────────────────────
+// ── PUBLIC GALLERY + ITEM PAGE + THE REQUEST FORM (Cards 13 + 14) ───────────────────────────
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -2729,33 +2795,141 @@ fn esc(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn public_shell(title: &str, body: &str) -> String {
+/// What the public pages read from the account: the name it trades under, its logo, its colour and
+/// (when the owner set one) the address its "Start free" button sends a visitor to.
+struct ShopBrand {
+    business: String,
+    logo: Option<String>,
+    color: String,
+    signup_url: Option<String>,
+}
+
+/// The software's signup page a "Start free" item sends a visitor to when the account has not
+/// named its own. `tenants.settings.shop.signup_url` overrides it per account (a per-account
+/// setting with an editable default — never a per-business choice coded into the page).
+const DEFAULT_SIGNUP_URL: &str = "https://app.coreswiftcrm.com/login?register=1";
+
+/// Only a real hex colour reaches the page's CSS; anything else falls back to the standing accent.
+fn safe_color(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some(c)
+            if c.starts_with('#')
+                && (4..=9).contains(&c.len())
+                && c[1..].chars().all(|ch| ch.is_ascii_hexdigit()) =>
+        {
+            c.to_string()
+        }
+        _ => "#2563eb".to_string(),
+    }
+}
+
+async fn shop_brand(db: &PgPool, tenant_id: Uuid) -> ShopBrand {
+    let row: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT name,
+                NULLIF(btrim(coalesce(branding_name, '')), ''),
+                NULLIF(btrim(coalesce(logo_url, '')), ''),
+                NULLIF(btrim(coalesce(primary_color, '')), ''),
+                NULLIF(btrim(coalesce(settings->'shop'->>'signup_url', '')), '')
+           FROM tenants WHERE id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    match row {
+        Some((name, branding, logo, color, signup)) => ShopBrand {
+            business: branding.or(name).unwrap_or_else(|| "Shop".to_string()),
+            logo,
+            color: safe_color(color.as_deref()),
+            signup_url: signup.filter(|u| u.starts_with("http://") || u.starts_with("https://")),
+        },
+        None => ShopBrand {
+            business: "Shop".to_string(),
+            logo: None,
+            color: "#2563eb".to_string(),
+            signup_url: None,
+        },
+    }
+}
+
+fn embed_mode(v: Option<&str>) -> bool {
+    matches!(
+        v.map(str::trim),
+        Some("1") | Some("true") | Some("yes") | Some("on")
+    )
+}
+
+fn public_shell(title: &str, brand: &ShopBrand, embed: bool, body: &str) -> String {
+    let logo = match brand.logo.as_deref() {
+        Some(u) => format!(
+            "<img src=\"{}\" alt=\"{}\" style=\"height:32px;max-width:180px;object-fit:contain;vertical-align:middle\">",
+            esc(u),
+            esc(&brand.business)
+        ),
+        None => String::new(),
+    };
+    let embedded = if embed { " embed" } else { "" };
     format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
          <title>{title}</title><style>\
          body{{font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;margin:0;background:#f6f8fb;color:#111827}}\
-         .wrap{{max-width:960px;margin:0 auto;padding:28px 18px 60px}}\
+         .wrap{{max-width:960px;margin:0 auto;padding:22px 16px 60px}}\
+         .shopbar{{display:flex;align-items:center;gap:10px;margin-bottom:14px;font-weight:700;font-size:15px}}\
+         body.embed{{background:#fff}} body.embed .shopbar{{display:none}} body.embed .wrap{{padding:10px 10px 24px;max-width:none}}\
          .card{{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:18px;box-shadow:0 1px 2px rgba(0,0,0,.04)}}\
-         .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}}\
-         .thumb{{height:140px;border-radius:10px;background:#eaf2ff;display:flex;align-items:center;justify-content:center;overflow:hidden}}\
+         .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px}}\
+         .thumb{{height:140px;border-radius:10px;background:#eef2ff;display:flex;align-items:center;justify-content:center;overflow:hidden}}\
          .thumb img{{width:100%;height:100%;object-fit:cover}}\
          .muted{{color:#6b7280;font-size:13px}}\
          .price{{font-weight:700;font-size:17px}}\
-         .btn{{display:inline-block;background:#2563eb;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600}}\
-         h1{{font-size:24px;margin:0 0 6px}}\
+         .btn{{display:inline-block;background:{color};color:#fff;padding:12px 20px;border-radius:9px;text-decoration:none;font-weight:600;border:0;font-size:15px;cursor:pointer}}\
+         h1{{font-size:24px;margin:0 0 6px}} h2{{font-size:18px;margin:0 0 6px}}\
          .pill{{display:inline-block;background:#eef2ff;color:#3730a3;border-radius:999px;padding:2px 10px;font-size:12px;margin-right:6px}}\
          .hero{{display:flex;gap:18px;flex-wrap:wrap}}\
-         .hero img{{max-width:340px;width:100%;border-radius:10px;border:1px solid #e5e7eb}}\
-         label{{font-size:13px;color:#374151}}\
+         .hero img{{max-width:360px;width:100%;border-radius:10px;border:1px solid #e5e7eb}}\
+         .shots{{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}}\
+         .shots img{{width:76px;height:56px;object-fit:cover;border-radius:6px;border:1px solid #e5e7eb}}\
+         label{{font-size:13px;color:#374151;display:block;margin-top:10px}}\
+         input,textarea{{width:100%;box-sizing:border-box;padding:9px 10px;border:1px solid #d1d5db;border-radius:8px;font-size:14px;font-family:inherit;margin-top:4px}}\
+         .check{{display:flex;gap:8px;align-items:flex-start;font-weight:400;margin-top:12px}} .check input{{width:auto;margin-top:3px}}\
          .opt{{padding:6px 10px;border:1px solid #d1d5db;border-radius:8px;margin:4px 6px 0 0;display:inline-block;font-size:13px}}\
-         </style></head><body><div class=\"wrap\">{body}</div></body></html>"
+         @media(max-width:600px){{.wrap{{padding:14px 12px 40px}} h1{{font-size:21px}} .hero{{gap:12px}}}}\
+         </style></head><body class=\"shop{embedded}\"><div class=\"wrap\">\
+         <div class=\"shopbar\">{logo}<span>{business}</span></div>\
+         {body}</div>\
+         <script>(function(){{\
+           if(!/[?&]embed=1/.test(location.search))return;\
+           function h(){{try{{parent.postMessage({{type:'coreswift-shop-height',height:document.documentElement.scrollHeight}},'*');}}catch(e){{}}}}\
+           window.addEventListener('load',h);window.addEventListener('resize',h);setTimeout(h,200);\
+         }})();</script></body></html>",
+        title = esc(title),
+        color = esc(&brand.color),
+        logo = logo,
+        business = esc(&brand.business),
+        body = body,
+        embedded = embedded,
     )
 }
 
 fn missing_html(what: &str) -> Response {
+    let brand = ShopBrand {
+        business: "Shop".to_string(),
+        logo: None,
+        color: "#2563eb".to_string(),
+        signup_url: None,
+    };
     let html = public_shell(
         "Not found",
+        &brand,
+        false,
         &format!(
             "<div class=\"card\"><h1>Not available</h1><p class=\"muted\">{}</p></div>",
             esc(what)
@@ -2775,6 +2949,8 @@ fn public_card(p: &Value) -> String {
     let cat = p.get("category").and_then(Value::as_str).unwrap_or("");
     let summary = p.get("price_summary").and_then(Value::as_str).unwrap_or("");
     let cover = p.get("cover_image").and_then(Value::as_str).unwrap_or("");
+    let stock = p.get("stock_remaining").and_then(Value::as_i64);
+    let sold_out = stock == Some(0);
     let thumb = if cover.is_empty() {
         format!("<span class=\"muted\">{}</span>", esc(t))
     } else {
@@ -2785,12 +2961,20 @@ fn public_card(p: &Value) -> String {
     } else {
         format!("{t} · {cat}")
     };
+    let stock_line = if sold_out {
+        "<div class=\"muted\">Sold out</div>".to_string()
+    } else {
+        match stock {
+            Some(n) => format!("<div class=\"muted\">{n} left</div>"),
+            None => String::new(),
+        }
+    };
     format!(
         "<a class=\"card\" style=\"text-decoration:none;color:inherit\" href=\"/p/{slug}\">\
          <div class=\"thumb\">{thumb}</div>\
          <div style=\"margin-top:10px;font-weight:700\">{name}</div>\
          <div class=\"muted\">{meta}</div>\
-         <div class=\"price\" style=\"margin-top:8px\">{summary}</div></a>",
+         <div class=\"price\" style=\"margin-top:8px\">{summary}</div>{stock_line}</a>",
         slug = esc(slug),
         name = esc(name),
         meta = esc(&meta),
@@ -2801,26 +2985,20 @@ fn public_card(p: &Value) -> String {
 #[derive(Debug, Default, Deserialize)]
 pub struct ShopQuery {
     pub group: Option<String>,
+    #[serde(default)]
+    pub embed: Option<String>,
 }
 
-/// `GET /shop/:slug` — the account's PUBLIC gallery (public visibility only).
-pub async fn public_shop_page(
-    State(state): State<AppState>,
-    Path(slug): Path<String>,
-    Query(q): Query<ShopQuery>,
+/// Render one account's PUBLIC gallery: Public items only — a private item is never listed here and
+/// an internal item is never reachable anywhere public.
+async fn render_gallery(
+    state: &AppState,
+    tenant_id: Uuid,
+    slug: Option<&str>,
+    q: &ShopQuery,
 ) -> Response {
-    let tenant: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, COALESCE(NULLIF(btrim(branding_name), ''), name) FROM tenants
-          WHERE slug = $1 AND is_active = true",
-    )
-    .bind(&slug)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten();
-    let Some((tenant_id, business)) = tenant else {
-        return missing_html("That shop does not exist.");
-    };
+    let brand = shop_brand(&state.db, tenant_id).await;
+    let embed = embed_mode(q.embed.as_deref());
     let groups = match list_groups(&state.db, tenant_id).await {
         Ok(g) => g,
         Err(_) => Vec::new(),
@@ -2833,7 +3011,7 @@ pub async fn public_shop_page(
         include_examples: Some(false),
         ..Default::default()
     };
-    let products = match list_products(&state, tenant_id, &f).await {
+    let products = match list_products(state, tenant_id, &f).await {
         Ok(v) => v,
         Err(_) => return missing_html("That shop could not be loaded."),
     };
@@ -2842,6 +3020,11 @@ pub async fn public_shop_page(
         .and_then(Value::as_array)
         .map(|a| a.iter().filter(|p| p["visibility"] == "public").collect())
         .unwrap_or_default();
+    let base = match slug {
+        Some(s) => format!("/shop/{}", s),
+        None => "/shop".to_string(),
+    };
+    let keep_embed = if embed { "&embed=1" } else { "" };
     let chips: String = groups
         .iter()
         .filter_map(|g| {
@@ -2849,31 +3032,191 @@ pub async fn public_shop_page(
             let name = g.get("name").and_then(Value::as_str)?;
             let active = chosen.map(|c| c.to_string() == id).unwrap_or(false);
             Some(format!(
-                "<a class=\"opt\" style=\"{}\" href=\"/shop/{s}?group={id}\">{name}</a>",
+                "<a class=\"opt\" style=\"{}\" href=\"{base}?group={id}{keep}\">{name}</a>",
                 if active {
-                    "background:#2563eb;color:#fff;border-color:#2563eb"
+                    "background:#111827;color:#fff;border-color:#111827"
                 } else {
                     ""
                 },
-                s = esc(&slug),
+                base = esc(&base),
                 id = esc(id),
+                keep = keep_embed,
                 name = esc(name)
             ))
         })
         .collect();
     let cards: String = items.iter().map(|p| public_card(p)).collect();
     let body = format!(
-        "<div class=\"card\" style=\"margin-bottom:18px\"><h1>{}</h1>\
+        "<div class=\"card\" style=\"margin-bottom:16px\"><h1>{}</h1>\
          <div class=\"muted\">Browse what we sell. Pick an item to see its price and options.</div>\
-         <div style=\"margin-top:10px\"><a class=\"opt\" href=\"/shop/{s}\">All groups</a>{chips}</div></div>\
+         <div style=\"margin-top:10px\"><a class=\"opt\" href=\"{base}{all_keep}\">All groups</a>{chips}</div></div>\
          <div class=\"grid\">{cards}</div><div class=\"muted\" style=\"margin-top:14px\">{n} item(s)</div>",
-        esc(&business),
-        s = esc(&slug),
+        esc(&brand.business),
+        base = esc(&base),
+        all_keep = if embed { "?embed=1" } else { "" },
         chips = chips,
-        cards = if cards.is_empty() { "<div class=\"card muted\">No public items yet.</div>".to_string() } else { cards },
+        cards = if cards.is_empty() {
+            "<div class=\"card muted\">No public items yet.</div>".to_string()
+        } else {
+            cards
+        },
         n = items.len()
     );
-    Html(public_shell(&format!("{business} — Shop"), &body)).into_response()
+    Html(public_shell(
+        &format!("{} — Shop", brand.business),
+        &brand,
+        embed,
+        &body,
+    ))
+    .into_response()
+}
+
+/// `GET /shop/:slug` — the account's PUBLIC gallery (public visibility only).
+pub async fn public_shop_page(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Query(q): Query<ShopQuery>,
+) -> Response {
+    let tenant: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM tenants WHERE slug = $1 AND is_active = true")
+            .bind(&slug)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+    match tenant {
+        Some(t) => render_gallery(&state, t, Some(&slug), &q).await,
+        None => missing_html("That shop does not exist."),
+    }
+}
+
+/// `GET /shop` — the account's own address (its hosted host, e.g. `<name>.coreswiftcrm.com`, or its
+/// own domain) resolves the account from the HOST header and shows that account's gallery. On a
+/// host that names no account there is no shop.
+pub async fn public_shop_by_host(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ShopQuery>,
+) -> Response {
+    let raw = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let system = crate::calendar_host::system_domain(&state);
+    let mut tenant: Option<Uuid> = crate::calendar_host::resolve_host(&state.db, &raw, &system)
+        .await
+        .ok()
+        .flatten()
+        .map(|h| h.tenant_id);
+    if tenant.is_none() {
+        let host = raw
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches('.')
+            .to_lowercase();
+        if !host.is_empty() {
+            tenant = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM tenants WHERE is_active AND lower(coalesce(custom_domain, '')) = $1 LIMIT 1",
+            )
+            .bind(&host)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+        }
+    }
+    match tenant {
+        Some(t) => render_gallery(&state, t, None, &q).await,
+        None => {
+            missing_html("This address has no shop. Open the shop from the account's own page.")
+        }
+    }
+}
+
+/// The item's ONE call to action, decided on the server from the stored item: "start free" goes to
+/// the software's signup page, "request a quote" opens the quote request, an item with an active
+/// payment link sells through it ("Buy now"), anything else is a booking request. An archived item
+/// or one with no stock left has no button at all.
+struct ItemCta {
+    kind: &'static str,
+    label: String,
+    url: String,
+}
+
+async fn active_link_code(state: &AppState, tenant_id: Uuid, product_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT code FROM payment_links WHERE tenant_id = $1 AND product_id = $2 AND is_active
+          ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(tenant_id)
+    .bind(product_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+}
+
+async fn item_cta(state: &AppState, tenant_id: Uuid, product_id: Uuid, p: &Value) -> ItemCta {
+    let archived = !p.get("is_active").and_then(Value::as_bool).unwrap_or(true);
+    let stock = p.get("stock_remaining").and_then(Value::as_i64);
+    let display = p
+        .get("price_display")
+        .and_then(Value::as_str)
+        .unwrap_or("amount");
+    let slug = p.get("slug").and_then(Value::as_str).unwrap_or("");
+    let label = p
+        .get("button_label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if archived {
+        return ItemCta {
+            kind: "archived",
+            label: "No longer available".to_string(),
+            url: String::new(),
+        };
+    }
+    if stock == Some(0) {
+        return ItemCta {
+            kind: "sold_out",
+            label: "Sold out".to_string(),
+            url: String::new(),
+        };
+    }
+    if display == "start_free" {
+        let brand = shop_brand(&state.db, tenant_id).await;
+        return ItemCta {
+            kind: "start_free",
+            label: label.unwrap_or_else(|| "Start free".to_string()),
+            url: brand
+                .signup_url
+                .unwrap_or_else(|| DEFAULT_SIGNUP_URL.to_string()),
+        };
+    }
+    if display == "quote" {
+        return ItemCta {
+            kind: "quote",
+            label: label.unwrap_or_else(|| "Request a quote".to_string()),
+            url: format!("/api/public/products/{slug}/request"),
+        };
+    }
+    if let Some(code) = active_link_code(state, tenant_id, product_id).await {
+        return ItemCta {
+            kind: "buy",
+            label: label.unwrap_or_else(|| "Buy now".to_string()),
+            url: format!("/buy/{code}"),
+        };
+    }
+    ItemCta {
+        kind: "booking",
+        label: label.unwrap_or_else(|| "Book now".to_string()),
+        url: format!("/api/public/products/{slug}/request"),
+    }
 }
 
 /// `GET /api/public/products/:slug` — the public item JSON (public / private reachable by slug;
@@ -2906,18 +3249,21 @@ async fn public_item(state: &AppState, slug: &str) -> Result<Value, AppError> {
     let id: Uuid = row.try_get("id").map_err(AppError::Database)?;
     let detail = get_product(state, tenant, id).await?;
     let mut p = detail.get("product").cloned().unwrap_or(json!({}));
+    let cta = item_cta(state, tenant, id, &p).await;
     if let Some(o) = p.as_object_mut() {
         o.insert(
-            "purchase_note".into(),
-            json!("To buy this item, use the payment link the seller sent you."),
+            "cta".into(),
+            json!({ "kind": cta.kind, "label": cta.label, "url": cta.url }),
         );
     }
     Ok(p)
 }
 
-/// `GET /p/:slug` — one item's public page. Records a view; if the page is opened with a known
-/// contact's email (`?e=`) the item's interest tag is applied. A private item is reachable by its
-/// unguessable slug; an internal item is 404.
+/// `GET /p/:slug` — one item's public page: photos, details, options, add-ons and ONE main button
+/// (Book now / Request a quote / Buy now / Start free). Records a view; if the page is opened with a
+/// known contact's email (`?e=`) the item's interest tag is applied. A private item is reachable by
+/// its unguessable slug; an internal item is 404. `?embed=1` renders the bare page for a website
+/// iframe (it reports its height to the host page).
 pub async fn public_item_page(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -2986,30 +3332,18 @@ pub async fn public_item_page(
                     .await;
         }
     }
-    let business: String = sqlx::query_scalar(
-        "SELECT COALESCE(NULLIF(btrim(branding_name), ''), name) FROM tenants WHERE id = $1",
-    )
-    .bind(tenant_id)
-    .fetch_optional(&state.db)
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or_else(|| "Shop".into());
+    let brand = shop_brand(&state.db, tenant_id).await;
+    let embed = embed_mode(q.get("embed").map(String::as_str));
     let name = p.get("name").and_then(Value::as_str).unwrap_or("");
     let desc = p.get("description").and_then(Value::as_str).unwrap_or("");
     let summary = p.get("price_summary").and_then(Value::as_str).unwrap_or("");
-    let button = p
-        .get("button_label")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Buy now");
-    let cover = p.get("cover_image").and_then(Value::as_str).unwrap_or("");
     let addons = p.get("addons").and_then(Value::as_str).unwrap_or("");
     let t = p
         .get("item_type")
         .and_then(Value::as_str)
         .unwrap_or("product");
-    let archived = !p.get("is_active").and_then(Value::as_bool).unwrap_or(true);
+    let currency = p.get("currency").and_then(Value::as_str).unwrap_or("USD");
+    let stock = p.get("stock_remaining").and_then(Value::as_i64);
     let variants: Vec<&Value> = p
         .get("variants")
         .and_then(Value::as_array)
@@ -3020,9 +3354,8 @@ pub async fn public_item_page(
         let on = v.get("option_name").and_then(Value::as_str).unwrap_or("");
         let lb = v.get("label").and_then(Value::as_str).unwrap_or("");
         let extra = v.get("amount_cents").and_then(Value::as_i64);
-        let cur = p.get("currency").and_then(Value::as_str).unwrap_or("USD");
         let line = match extra {
-            Some(c) => format!("{on}: {lb} ({})", money_short(c, cur)),
+            Some(c) => format!("{on}: {lb} ({})", money_short(c, currency)),
             None => format!("{on}: {lb}"),
         };
         opts.push_str(&format!("<span class=\"opt\">{}</span>", esc(&line)));
@@ -3042,54 +3375,127 @@ pub async fn public_item_page(
             .collect();
         format!("<div style=\"margin-top:12px\"><label>Add-ons</label><div>{items}</div></div>")
     };
-    // The purchase button: a payment link for this product when one is active (and the item is
-    // not archived), else the button is shown as the item's call to action without a link.
-    let link_code: Option<String> = if archived {
-        None
-    } else {
-        sqlx::query_scalar::<_, String>(
-            "SELECT code FROM payment_links WHERE tenant_id = $1 AND product_id = $2 AND is_active
-              ORDER BY created_at DESC LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(product_id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten()
-    };
-    let cta = match link_code {
-        Some(code) => format!(
-            "<a class=\"btn\" href=\"/buy/{}\">{}</a>",
-            esc(&code),
-            esc(button)
-        ),
-        None => format!(
-            "<div class=\"muted\" style=\"margin-top:12px\">{}</div>",
-            if archived {
-                "This item is no longer available.".to_string()
-            } else {
-                format!("Ask {} how to buy this item.", esc(&business))
-            }
-        ),
-    };
-    let img = if cover.is_empty() {
+    // The photos: the cover first, then the rest of the item's gallery.
+    let cover = p.get("cover_image").and_then(Value::as_str).unwrap_or("");
+    let images: Vec<String> = p
+        .get("images")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| i.get("url").and_then(Value::as_str).map(str::to_string))
+                .filter(|u| !u.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let main_img = if cover.is_empty() {
         String::new()
     } else {
         format!("<img src=\"{}\" alt=\"{}\">", esc(cover), esc(name))
+    };
+    let more: String = images
+        .iter()
+        .filter(|u| cover.is_empty() || u.as_str() != cover)
+        .take(8)
+        .map(|u| format!("<img src=\"{}\" alt=\"{}\">", esc(u), esc(name)))
+        .collect();
+    let shots = if more.is_empty() {
+        String::new()
+    } else {
+        format!("<div class=\"shots\">{more}</div>")
+    };
+    // The stock line: shown only when the owner tracks stock.
+    let stock_line = match stock {
+        Some(0) => "<div class=\"muted\" style=\"margin-top:8px\"><strong>Sold out</strong></div>"
+            .to_string(),
+        Some(n) => format!("<div class=\"muted\" style=\"margin-top:8px\">{n} left in stock</div>"),
+        None => String::new(),
+    };
+    // ONE main button.
+    let cta = item_cta(&state, tenant_id, product_id, &p).await;
+    let (button_html, form_html) = match cta.kind {
+        "archived" => (
+            "<div class=\"muted\" style=\"margin-top:14px\">This item is no longer available.</div>"
+                .to_string(),
+            String::new(),
+        ),
+        "sold_out" => (
+            "<div class=\"card\" style=\"display:inline-block;margin-top:14px;padding:10px 14px\">\
+             <strong>Sold out</strong> <span class=\"muted\">— none left right now.</span></div>"
+                .to_string(),
+            String::new(),
+        ),
+        "start_free" | "buy" => (
+            format!(
+                "<a class=\"btn\" id=\"ctaMain\" href=\"{}\">{}</a>",
+                esc(&cta.url),
+                esc(&cta.label)
+            ),
+            String::new(),
+        ),
+        kind => {
+            let kind = if kind == "quote" { "quote" } else { "booking" };
+            let action = format!("/api/public/products/{}/request", slug);
+            let button = format!(
+                "<button class=\"btn\" id=\"reqOpen\" type=\"button\" data-kind=\"{kind}\">{}</button>",
+                esc(&cta.label)
+            );
+            let form = format!(
+                "<div id=\"reqBox\" style=\"display:none;margin-top:16px;max-width:520px\">\
+                 <h2>{}</h2>\
+                 <form id=\"reqForm\" novalidate>\
+                 <input type=\"hidden\" id=\"reqKind\" value=\"{kind}\">\
+                 <label>Your name<input id=\"reqName\" autocomplete=\"name\" required maxlength=\"120\"></label>\
+                 <label>Email<input id=\"reqEmail\" type=\"email\" autocomplete=\"email\" required maxlength=\"254\"></label>\
+                 <label>Phone (optional)<input id=\"reqPhone\" autocomplete=\"tel\" maxlength=\"40\"></label>\
+                 <label>Anything we should know?<textarea id=\"reqNote\" rows=\"3\" maxlength=\"1000\"></textarea></label>\
+                 <label class=\"check\"><input type=\"checkbox\" id=\"reqConsent\"><span>Email me news and offers from {biz}. Leave this unticked and you will only hear from them about this request.</span></label>\
+                 <div style=\"margin-top:14px\"><button class=\"btn\" id=\"reqSend\" type=\"submit\">Send request</button></div>\
+                 <div id=\"reqMsg\" class=\"muted\" style=\"margin-top:8px\"></div>\
+                 </form></div>\
+                 <script>(function(){{\
+                   var open=document.getElementById('reqOpen');\
+                   var box=document.getElementById('reqBox');\
+                   if(open&&box){{open.addEventListener('click',function(e){{e.preventDefault();box.style.display='block';open.style.display='none';var n=document.getElementById('reqName');if(n)n.focus();}});}}\
+                   var f=document.getElementById('reqForm');\
+                   if(!f)return;\
+                   f.addEventListener('submit',function(e){{\
+                     e.preventDefault();\
+                     var msg=document.getElementById('reqMsg'),btn=document.getElementById('reqSend');\
+                     var body={{kind:document.getElementById('reqKind').value,name:document.getElementById('reqName').value,email:document.getElementById('reqEmail').value,phone:document.getElementById('reqPhone').value||null,note:document.getElementById('reqNote').value||null,marketing_opt_in:document.getElementById('reqConsent').checked}};\
+                     btn.disabled=true;msg.textContent='Sending\\u2026';\
+                     fetch('{action}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(body)}})\
+                       .then(function(r){{return r.json().then(function(j){{return {{ok:r.ok,j:j}};}});}})\
+                       .then(function(x){{\
+                         if(x.ok&&x.j&&x.j.ok){{msg.textContent='';f.innerHTML='<p><strong>'+String(x.j.message||'Thank you.').replace(/[<>&]/g,'')+'</strong></p>';}}\
+                         else{{btn.disabled=false;msg.textContent=(x.j&&x.j.message)||'Something went wrong. Please try again.';}}\
+                       }})\
+                       .catch(function(){{btn.disabled=false;msg.textContent='Something went wrong. Please try again.';}});\
+                   }});\
+                 }})();</script>",
+                if kind == "quote" {
+                    "Request a quote"
+                } else {
+                    "Book this"
+                },
+                biz = esc(&brand.business),
+                action = esc(&action),
+            );
+            (button, form)
+        }
     };
     let body = format!(
         "<div class=\"card\"><div class=\"muted\" style=\"margin-bottom:8px\">{business}</div>\
          <div class=\"hero\"><div style=\"flex:1;min-width:240px\"><h1>{name}</h1>\
          <div><span class=\"pill\">{t}</span></div>\
-         <div class=\"price\" style=\"margin:12px 0\">{summary}</div>\
+         <div class=\"price\" style=\"margin:12px 0\">{summary}</div>{stock_line}\
          <div>{desc}</div>{opts_block}{addon_block}\
-         <div style=\"margin-top:18px\">{cta}</div></div>\
-         <div style=\"flex:1;min-width:240px\">{img}</div></div></div>",
-        business = esc(&business),
+         <div style=\"margin-top:18px\">{button_html}</div></div>\
+         <div style=\"flex:1;min-width:240px\">{main_img}{shots}</div></div>{form_html}</div>",
+        business = esc(&brand.business),
         name = esc(name),
         t = esc(t),
         summary = esc(summary),
+        stock_line = stock_line,
         desc = if desc.trim().is_empty() {
             String::new()
         } else {
@@ -3097,10 +3503,251 @@ pub async fn public_item_page(
         },
         opts_block = opts_block,
         addon_block = addon_block,
-        cta = cta,
-        img = img,
+        button_html = button_html,
+        main_img = main_img,
+        shots = shots,
+        form_html = form_html,
     );
-    Html(public_shell(name, &body)).into_response()
+    Html(public_shell(name, &brand, embed, &body)).into_response()
+}
+
+/// The body of a public "Book now" / "Request a quote" request. NO price field is read: the quote is
+/// priced from the stored item, so a price the browser sends (or edits) changes nothing.
+#[derive(Debug, Deserialize)]
+pub struct ItemRequestBody {
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub marketing_opt_in: Option<bool>,
+}
+
+/// `POST /api/public/products/:slug/request` — "Book now" / "Request a quote" from the item page.
+/// Creates (or reuses, matched by EMAIL) the contact, a deal, and a DRAFT quote carrying this item
+/// at the server's price. An internal item is 404; an archived item is closed.
+pub async fn public_item_request(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Json(b): Json<ItemRequestBody>,
+) -> ApiResult<Json<Value>> {
+    let p = public_item(&state, &slug).await?;
+    let tenant_id = sqlx::query_scalar::<_, Uuid>("SELECT tenant_id FROM products WHERE slug = $1")
+        .bind(&slug)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(AppError::Database)?
+        .ok_or_else(|| AppError::NotFound("That item was not found.".into()))?;
+    let product_id: Uuid = p
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| AppError::NotFound("That item was not found.".into()))?;
+    if !p.get("is_active").and_then(Value::as_bool).unwrap_or(true) {
+        return Err(AppError::Conflict(
+            "This item is no longer available.".into(),
+        ));
+    }
+    let product_name = p
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let display = p
+        .get("price_display")
+        .and_then(Value::as_str)
+        .unwrap_or("amount");
+    let kind = match b.kind.as_deref().map(str::trim) {
+        Some("quote") => "quote",
+        Some("booking") | Some("book") => "booking",
+        None => {
+            if display == "quote" {
+                "quote"
+            } else {
+                "booking"
+            }
+        }
+        Some(_) => {
+            return Err(AppError::Validation(
+                "A request is either a booking or a quote.".into(),
+            ))
+        }
+    };
+    let buyer_name: String = b
+        .name
+        .as_deref()
+        .map(clean)
+        .unwrap_or_default()
+        .chars()
+        .take(120)
+        .collect();
+    if buyer_name.is_empty() {
+        return Err(AppError::Validation("Enter your name.".into()));
+    }
+    let email = b.email.as_deref().map(clean).unwrap_or_default();
+    if email.is_empty() {
+        return Err(AppError::Validation(
+            "Enter your email address so the seller can reply.".into(),
+        ));
+    }
+    if !links::email_ok(&email) {
+        return Err(AppError::Validation(
+            "Enter a valid email address, like name@example.com.".into(),
+        ));
+    }
+    let phone = b.phone.as_deref().map(clean).filter(|s| !s.is_empty());
+    if let Some(ph) = &phone {
+        if !links::phone_ok(ph) {
+            return Err(AppError::Validation(
+                "Enter a valid phone number (10 digits or more).".into(),
+            ));
+        }
+    }
+    let note: Option<String> = b
+        .note
+        .as_deref()
+        .map(clean)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(1000).collect());
+    // 1. The contact: an EXISTING contact with this email is reused; only a stranger is created.
+    let contact_id = crate::deals::writer::find_or_create_contact(
+        &state,
+        tenant_id,
+        &email,
+        Some(&buyer_name),
+        phone.as_deref(),
+    )
+    .await?
+    .ok_or_else(|| {
+        AppError::Validation("Enter your email address so the seller can reply.".into())
+    })?;
+    // 2. The marketing answer, exactly as the box was left — never assumed.
+    if let Some(opt_in) = b.marketing_opt_in {
+        let _ = crate::mail_compliance::record_consent(
+            &state.db,
+            tenant_id,
+            &email,
+            opt_in,
+            if opt_in {
+                "Public item page — marketing box ticked"
+            } else {
+                "Public item page — marketing box left unticked"
+            },
+        )
+        .await;
+    }
+    // 3. The deal (the ONE deal writer).
+    let price_cents = p
+        .get("price_cents")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let currency = p
+        .get("currency")
+        .and_then(Value::as_str)
+        .unwrap_or("USD")
+        .to_string();
+    let kind_word = if kind == "quote" {
+        "Quote request"
+    } else {
+        "Booking request"
+    };
+    let mut deal_notes = format!("{kind_word} from the public item page (/p/{slug}).");
+    if let Some(n) = &note {
+        deal_notes.push_str(" Visitor wrote: ");
+        deal_notes.push_str(n);
+    }
+    let deal_title: String = format!("{product_name} — {buyer_name}")
+        .chars()
+        .take(255)
+        .collect();
+    let actor = crate::deals::writer::Actor::system("public item page");
+    let outcome = crate::deals::writer::upsert(
+        &state,
+        tenant_id,
+        crate::deals::models::DealUpsert {
+            external_ref: None,
+            name: Some(deal_title),
+            pipeline_id: None,
+            pipeline: None,
+            stage_id: None,
+            stage: None,
+            contact_id: Some(contact_id),
+            contact_email: None,
+            contact_name: None,
+            contact_phone: None,
+            company_id: None,
+            company_name: None,
+            value: Some(price_cents as f64 / 100.0),
+            currency: Some(currency.clone()),
+            probability: None,
+            expected_close_date: None,
+            owner_id: None,
+            owner_email: None,
+            source: Some("Public item page".to_string()),
+            notes: Some(deal_notes),
+            status: None,
+            lost_reason: None,
+            exchange_rate: None,
+            collaborator_ids: None,
+            custom_fields: None,
+            metadata: None,
+        },
+        &actor,
+    )
+    .await?;
+    let deal_id = outcome.deal.id;
+    // 4. The DRAFT quote with this item at the SERVER price (unit_price_cents left empty -> the
+    //    quote reader takes the product's stored price).
+    let quote = crate::quotes::service::create_quote(
+        &state.db,
+        tenant_id,
+        None,
+        crate::quotes::service::QuoteInput {
+            contact_id: Some(contact_id),
+            deal_id: Some(deal_id),
+            notes: Some(format!(
+                "{kind_word} from the public item page: {product_name} — {buyer_name} asked for a {}.",
+                if kind == "quote" { "quote" } else { "booking" }
+            )),
+            terms: None,
+            expires_in_days: None,
+            expires_at: None,
+            currency: Some(currency),
+            discount_cents: None,
+            tax_rate_percent: None,
+            accepted_stage_id: None,
+            require_signature: None,
+            items: Some(vec![crate::quotes::service::ItemInput {
+                product_id: Some(product_id),
+                name: None,
+                description: None,
+                quantity: Some(json!(1)),
+                unit_price_cents: None,
+            }]),
+        },
+    )
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "kind": kind,
+        "quote_number": quote.quote_number,
+        "message": format!(
+            "Thank you — {} has your {} and will reply by email.",
+            brand_name(&state, tenant_id).await,
+            kind_word.to_lowercase()
+        ),
+    })))
+}
+
+async fn brand_name(state: &AppState, tenant_id: Uuid) -> String {
+    shop_brand(&state.db, tenant_id).await.business
 }
 
 /// `GET /api/products/:id` etc. live in `products::router`.

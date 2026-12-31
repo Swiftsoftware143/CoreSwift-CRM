@@ -2,7 +2,9 @@
 //!
 //! Pipeline analytics, score distribution, tag usage, and client usage stats.
 
+pub mod admin;
 pub mod handlers;
+pub mod home;
 pub mod sales;
 
 use crate::AppState;
@@ -29,6 +31,10 @@ pub fn routes() -> Router<AppState> {
             axum::routing::get(sales::get_window).patch(sales::set_window),
         )
         .route("/sales/deal/:id", axum::routing::get(sales::sale_detail))
+        // CARD 20 — the account analytics home: one payload for every tile, the six charts, the
+        // Contact-today list and the filters, plus the module strips. Same handlers at /api/v1.
+        .route("/home", axum::routing::get(home::home))
+        .route("/strips", axum::routing::get(home::strips))
 }
 
 /// Build the analytics router with auth middleware.

@@ -20,6 +20,13 @@ seeing one more mount, so a fixer must be able to show this path in the output.
 It follows `.route(`, `.nest(`, `.nest_service(` and `.merge(`, and it follows a MERGED nest argument
 (`kb::router(s).merge(canned::router(s))` is three routers, not one). A call that builds a router is
 recognised by its name: `router` or `*_router`; anything else in a nest argument is a layer, not a gap.
+
+SURFACE census (kanban t_30a87823): `scripts/dead-surface-census.py` answers the other question — for
+each mounted route, is there a console call, a named MCP tool, a published doc entry or an allowlist
+that reaches it, and does any console call name a route the app does not mount. Its route set is the
+`/tmp/mounted-routes.txt` dump (plus the NESTS rows resolved through a delegating builder), never this
+parser's own count. Its KNOWN CONCRETE MISS below went with the route: `/api/booking/bookings/:id/cancel`
+was deleted as a dead endpoint (the console cancels by order).
 """
 import os
 import re

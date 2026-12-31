@@ -111,6 +111,92 @@ pub async fn start_worker(
     })?;
     sched.add(job_outbox).await?;
 
+    // Job 1d-bis: every 60 seconds — THE 72-HOUR PAYOUT RELEASE (kanban t_e5e36ed6). The rule:
+    // a subcontractor is never left unpaid because a customer went quiet. A completed job whose
+    // sign-off deadline has passed with NO problem reported has its pending payout released here,
+    // and the move goes out as `job.status_changed`. 35 seconds past so it never collides with the
+    // delayed-action pass, the IMAP pass or the outbox reaper on the same tick.
+    let db_hold = db.clone();
+    let job_hold = Job::new_async("35/60 * * * * *", move |_uuid, _lock| {
+        let db = db_hold.clone();
+        svc(async move {
+            match crate::dispatch::service::release_due_payouts(&db).await {
+                Ok(released) if released.is_empty() => {}
+                Ok(released) => {
+                    tracing::info!(
+                        jobs = released.len(),
+                        "dispatch: released held payouts after the sign-off window"
+                    );
+                    for (tenant, job_id) in released {
+                        if let Ok(Some(job)) =
+                            crate::dispatch::service::load_job(&db, tenant, job_id).await
+                        {
+                            crate::dispatch::service::emit_status_changed(
+                                &db, tenant, &job, "done", "paid",
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "dispatch: the 72h payout release pass failed")
+                }
+            }
+        })
+    })?;
+    sched.add(job_hold).await?;
+
+    // Job 1d-ter: every 60 seconds — OFFER EXPIRY AND RE-OFFER (kanban t_e5e36ed6). An offer past
+    // its window is closed, and a job nobody accepted (acceptance deadline passed, no offer still
+    // open) goes back to `booked` with its links revoked, so it never sits looking assigned to
+    // somebody who never took it. 45 seconds past so it never collides with the other passes.
+    let db_offer = db.clone();
+    let job_offer = Job::new_async("45/60 * * * * *", move |_uuid, _lock| {
+        let db = db_offer.clone();
+        svc(async move {
+            match crate::dispatch::service::expire_due_offers(&db).await {
+                Ok(due) if due.is_empty() => {}
+                Ok(due) => {
+                    tracing::info!(
+                        jobs = due.len(),
+                        "dispatch: offers expired — jobs returned for re-offer"
+                    );
+                    for (tenant, job_id) in due {
+                        if let Ok(Some(job)) =
+                            crate::dispatch::service::load_job(&db, tenant, job_id).await
+                        {
+                            crate::dispatch::service::emit_status_changed(
+                                &db, tenant, &job, "assigned", "booked",
+                            )
+                            .await;
+                        }
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "dispatch: the offer-expiry pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_offer).await?;
+
+    // Job 1d-quater: once a day, 04:20 — THE TRASH RETENTION (David 2026-12-31). A deleted contact or
+    // deal stays restorable for 30 days; this drops the entries whose time is up (and any already
+    // restored). Nothing else purges the Trash, so this pass IS the promise.
+    let db_trash = db.clone();
+    let job_trash = Job::new_async("0 20 4 * * *", move |_uuid, _lock| {
+        let db = db_trash.clone();
+        svc(async move {
+            match crate::trash::service::purge_due(&db).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(
+                    dropped = n,
+                    "trash: purged entries past the 30-day retention"
+                ),
+                Err(e) => tracing::error!(error = %e, "trash: the retention pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_trash).await?;
+
     // Job 1e: every 60 seconds — the message cap's waiting list (kanban t_3381e438). Sends the
     // messages that waited for room once there is room (priority first, then oldest first, after
     // re-checking stop rules and consent), skips the ones that waited 7 days, and clears granted
@@ -187,6 +273,18 @@ pub async fn start_worker(
         })
     })?;
     sched.add(job_scan).await?;
+
+    // Job 2c: Every minute — THE ACCOUNT WELCOME BACKSTOP (kanban t_13b56431). A contact that
+    // arrived through a writer which reports neither `contact_created` nor a list join is still
+    // welcomed once; the ledger decides, so the instant paths and this pass never send twice.
+    let dbwel = db.clone();
+    let job_welcome = Job::new_async("35 * * * * *", move |_uuid, _lock| {
+        let db = dbwel.clone();
+        svc(async move {
+            crate::lists::welcome::run_welcome_scan(&db).await;
+        })
+    })?;
+    sched.add(job_welcome).await?;
 
     // Job 2q: Every minute — QUOTES (kanban t_6adfc57b, Card 4): expire every quote whose date
     // has passed (fires QuoteExpired once), then start the "not accepted after N days"
@@ -285,30 +383,14 @@ pub async fn start_worker(
     })?;
     sched.add(job3b).await?;
 
-    // Job 3d: Every 10 minutes — seed the default lead-temperature tags (hot / warm) in every
-    // active workspace that is missing either of them (kanban t_6eb0d9fc). Signup seeds inside
-    // its own transaction; this sweep covers every other door that mints a tenant, so "every
-    // account has the default tags" is a property of the DATA and not of nine call sites.
-    let db3d = db.clone();
-    let job3d = Job::new_async("0 7/10 * * * *", move |_uuid, _lock| {
-        let db = db3d.clone();
-        svc(async move {
-            match crate::tags::temperature::ensure_all(&db).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(
-                    seeded = n,
-                    "temperature tags: seeded default tags in workspaces missing them"
-                ),
-                Err(e) => tracing::error!(error = %e, "temperature tags: sweep failed this tick"),
-            }
-        })
-    })?;
-    sched.add(job3d).await?;
+    // (Job 3d — the 10-minute lead-temperature tag sweep — is RETIRED: David 2026-12-28, kanban
+    //  t_e17a40cb. A brand-new account is minted with ONLY the `hot` tag by signup, and no tag is
+    //  backfilled into any existing/portfolio account by code.)
 
-    // Job 3e: Every 10 minutes — seed the per-tenant link-type catalogue + its system tags in
-    // every active workspace that has none. Signup seeds inside its own transaction; this sweep
-    // covers every other door that mints a tenant, the same "property of the DATA, not of nine
-    // call sites" shape as Job 3d above.
+    // Job 3e: Every 10 minutes — seed the per-tenant link-type CATALOGUE in every active
+    // workspace that has none (the settings catalogue only — NO tags are minted: a link's click
+    // tag is created the first time a link of that type is made, kanban t_e17a40cb). Signup seeds
+    // inside its own transaction; this sweep covers every other door that mints a tenant.
     let db3e = db.clone();
     let job3e = Job::new_async("0 9/10 * * * *", move |_uuid, _lock| {
         let db = db3e.clone();
@@ -317,9 +399,11 @@ pub async fn start_worker(
                 Ok(0) => {}
                 Ok(n) => tracing::info!(
                     seeded = n,
-                    "link-type catalogue: seeded the default catalogue + system tags in workspaces missing them"
+                    "link-type catalogue: seeded the default catalogue in accounts missing them"
                 ),
-                Err(e) => tracing::error!(error = %e, "link-type catalogue: sweep failed this tick"),
+                Err(e) => {
+                    tracing::error!(error = %e, "link-type catalogue: sweep failed this tick")
+                }
             }
         })
     })?;
@@ -336,7 +420,7 @@ pub async fn start_worker(
                 Ok(0) => {}
                 Ok(n) => tracing::info!(
                     seeded = n,
-                    "lead scoring: seeded the default scoring criteria in workspaces missing them"
+                    "lead scoring: seeded the default scoring criteria in accounts missing them"
                 ),
                 Err(e) => tracing::error!(error = %e, "lead scoring: seed sweep failed this tick"),
             }
@@ -359,7 +443,7 @@ pub async fn start_worker(
                 Ok(sweep) if sweep.minted == 0 => {}
                 Ok(sweep) => tracing::info!(
                     minted = sweep.minted,
-                    "account keys: keyed workspaces that had none"
+                    "account keys: keyed accounts that had none"
                 ),
                 Err(e) => tracing::error!(error = %e, "account keys: sweep failed this tick"),
             }
@@ -530,6 +614,114 @@ pub async fn start_worker(
         })
     })?;
     sched.add(job_outbox).await?;
+
+    // Job 11: EVERY MINUTE, at :40 — subscription reminders (kanban t_80381fca, Card 15). Sends due
+    // service notices (renewal/trial/price/card/payment) after re-checking the record, and alerts the
+    // account owner when a sent notice's address hard-bounced. Idempotent: a notice is a row.
+    let db_subn = db.clone();
+    let job_subn = Job::new_async("40 * * * * *", move |_uuid, _lock| {
+        let db = db_subn.clone();
+        svc(async move {
+            match crate::subscriptions::service::send_due_notices(&db, None).await {
+                Ok(rep) => {
+                    if rep.notices_sent > 0 || rep.notices_failed > 0 {
+                        tracing::info!(
+                            sent = rep.notices_sent,
+                            skipped = rep.notices_skipped,
+                            failed = rep.notices_failed,
+                            "subscription reminders pass"
+                        );
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "subscription reminder pass failed"),
+            }
+            if let Ok(n) = crate::subscriptions::service::alert_bounced_notices(&db).await {
+                if n > 0 {
+                    tracing::info!(
+                        alerted = n,
+                        "subscription reminder bounces told to the owner"
+                    );
+                }
+            }
+        })
+    })?;
+    sched.add(job_subn).await?;
+
+    // Job 12: EVERY 5 MINUTES, at :50 — the renewal charge job (kanban t_80381fca, Card 15). Charges
+    // each due subscription once per renewal period (unique idempotency key), records the charge as
+    // a purchase, advances the period, and runs the day-1/3/5/7 retry ladder. Never charges outside
+    // the owner's own workspace until the renewal terms are on record.
+    let db_subb = db.clone();
+    let job_subb = Job::new_async("50 */5 * * * *", move |_uuid, _lock| {
+        let db = db_subb.clone();
+        svc(async move {
+            match crate::subscriptions::service::renewal_scan(&db, None).await {
+                Ok(rep) => {
+                    if rep.charges_succeeded > 0
+                        || rep.charges_failed > 0
+                        || rep.subscriptions_canceled > 0
+                        || rep.subscriptions_paused > 0
+                    {
+                        tracing::info!(
+                            charged = rep.charges_succeeded,
+                            failed = rep.charges_failed,
+                            canceled = rep.subscriptions_canceled,
+                            paused = rep.subscriptions_paused,
+                            "subscription renewal pass"
+                        );
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "subscription renewal pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_subb).await?;
+
+    // Job 13: EVERY MINUTE, at :45 — sponsorship ending reminders (kanban t_a3ccbad0, Card 16).
+    // Sends the 30 and 7 day reminders that are due, after re-checking the sponsorship record; a
+    // message with a blank field is HELD (never sent) and a task is raised for David.
+    let db_spn = db.clone();
+    let job_spn = Job::new_async("45 * * * * *", move |_uuid, _lock| {
+        let db = db_spn.clone();
+        svc(async move {
+            match crate::sponsorships::service::send_due_reminders(&db, None).await {
+                Ok(n) => {
+                    if n > 0 {
+                        tracing::info!(sent = n, "sponsorship reminders pass");
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "sponsorship reminder pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_spn).await?;
+
+    // Job 14: EVERY 5 MINUTES, at :55 — the sponsorship reconcile pass (kanban t_a3ccbad0, Card 16).
+    // Re-reads each sponsorship from its live bookings, moves the status (upcoming / active / ended /
+    // rebooked), schedules or cancels the ending reminders, fires SponsorshipEnding on the last
+    // booked day, and the day after, adds a sponsor who did not rebook to Lapsed Sponsors with the
+    // city tag. Idempotent.
+    let db_spr = db.clone();
+    let job_spr = Job::new_async("55 */5 * * * *", move |_uuid, _lock| {
+        let db = db_spr.clone();
+        svc(async move {
+            match crate::sponsorships::service::reconcile(&db, None).await {
+                Ok(rep) => {
+                    if rep.ended > 0 || rep.rebooked > 0 || rep.reminders_sent > 0 {
+                        tracing::info!(
+                            active = rep.active,
+                            ended = rep.ended,
+                            rebooked = rep.rebooked,
+                            lapsed = rep.lapsed,
+                            "sponsorship reconcile pass"
+                        );
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "sponsorship reconcile pass failed"),
+            }
+        })
+    })?;
+    sched.add(job_spr).await?;
 
     sched.start().await?;
     tracing::info!("Flawless Follow-up background worker started (10 cron jobs)");

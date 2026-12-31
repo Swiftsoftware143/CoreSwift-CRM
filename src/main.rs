@@ -30,6 +30,9 @@ pub mod audit;
 pub mod auth;
 pub mod automation;
 pub mod badge;
+/// GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book, its deadline reminders and
+/// the rule that a bid contact is never messaged automatically.
+pub mod bids;
 pub mod billing;
 pub mod billing_instructions;
 mod body_deadline;
@@ -42,6 +45,8 @@ mod broadcasts;
 pub mod business_profile;
 pub mod cadence;
 pub mod calendar_host;
+/// CARD 21 — the CoreSwift calendar add-on (coreswift-calendar-options).
+pub mod calendar_options;
 pub mod calendar_sync;
 pub mod call_list;
 pub mod campaigns;
@@ -63,6 +68,9 @@ pub mod data_mapping;
 pub mod dav;
 mod db;
 pub mod deals;
+/// THE DISPATCH ARM (kanban t_e5e36ed6): the fulfilment half of a booking — jobs, contractors,
+/// the forward-only status machine and the outbound `job.status_changed`.
+pub mod dispatch;
 mod docs_serve;
 pub mod domain_redirects;
 pub mod email;
@@ -101,6 +109,8 @@ pub mod mcp_door;
 pub mod media_library;
 /// The ONE merge-token vocabulary (kanban t_f88afff0). See `src/merge_tokens.rs`.
 pub mod merge_tokens;
+/// THE TRASH (David 2026-12-31): deleted contacts and deals stay restorable for 30 days.
+pub mod trash;
 // MESSAGE CAP (kanban t_3381e438): the per-contact count across channels, the waiting list and
 // the drop — 2 per 24 hours / 5 per 7 days, with the text sub-cap inside it.
 pub mod message_cap;
@@ -134,6 +144,7 @@ pub mod personal_api_keys;
 pub mod pipelines;
 pub mod plan_requests;
 pub mod plans;
+pub mod playbook_library;
 pub mod playbooks;
 pub mod portfolio;
 pub mod private_email;
@@ -154,6 +165,9 @@ pub mod sender_identity;
 pub mod sequence_events;
 pub mod signatures;
 pub mod sql_json;
+pub mod subscriptions;
+// SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16).
+pub mod sponsorships;
 pub mod support_widgets;
 pub mod tag_provision_handler;
 pub mod tags;
@@ -180,6 +194,7 @@ use axum::{
     routing::get,
     Router,
 };
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::signal;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer, trace::TraceLayer};
@@ -205,6 +220,10 @@ pub struct AppState {
     /// `None` = this deployment has no bucket wired, and the portal says so instead of writing bytes
     /// into Postgres — see `client_portal::r2` for why that is the honest failure.
     pub r2: Option<crate::client_portal::r2::R2>,
+    /// CARD 21 — the calendar add-on engine (round robin, collective, recurring, service menu,
+    /// group seats, service-area routing, dispatch, /v1 API, webhooks, iCal, MCP). Built ONCE at
+    /// boot from the app pool; the routers in `calendar_options` hold the same Arc.
+    pub calendar_options: Arc<coreswift_calendar_options::engine::Engine>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -232,8 +251,10 @@ impl AppState {
             install_tenant = %install_tenant,
             "route proof: dbfree state — lazy pools (no dial), no redis, no listener"
         );
+        let db = crate::db::lazy_pool(&config.database_url, config.db_max_connections);
         Self {
-            db: crate::db::lazy_pool(&config.database_url, config.db_max_connections),
+            calendar_options: crate::calendar_options::build_engine(db.clone()),
+            db,
             redis: None,
             rate_limiter: crate::rate_limiter::RateLimiterState::from_config(config),
             config: config.clone(),
@@ -446,6 +467,14 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "legal library sample pre-population skipped"),
     }
 
+    // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69): seed the shared catalogue (80 playbooks, 9
+    // categories, 16 packs). Idempotent; a changed definition bumps its version so an account
+    // previews and accepts the update instead of having it pushed.
+    match crate::playbook_library::service::seed_catalog(&owner_db).await {
+        Ok(n) => tracing::info!(rows = n, "playbook library catalogue seeded"),
+        Err(e) => tracing::warn!(error = %e, "playbook library catalogue seed skipped"),
+    }
+
     // Seal any provider key still stored in plaintext (CS-21). Idempotent and non-fatal: every read
     // path passes through `secret_box::open`, which understands both forms, so a failure here cannot
     // take the app down or lose a credential.
@@ -461,7 +490,7 @@ async fn main() -> anyhow::Result<()> {
         Ok((minted, unrecoverable)) => tracing::info!(
             minted,
             unrecoverable,
-            "personal API key backfill complete — every workspace holds a key"
+            "personal API key backfill complete — every account holds a key"
         ),
         Err(e) => tracing::warn!(error = %e, "personal API key backfill skipped"),
     }
@@ -665,13 +694,21 @@ async fn main() -> anyhow::Result<()> {
             "client portal file storage is NOT configured (R2_* unset): uploads will be refused"
         ),
     }
+    let calendar_options = crate::calendar_options::build_engine(db.clone());
+    // The webhook retry worker: one task, every 15 seconds, picks up due deliveries (first attempt,
+    // retries with backoff) in the service scope — see `calendar_options::spawn_worker`.
+    let _webhook_worker = crate::calendar_options::spawn_worker(calendar_options.clone());
     let state = AppState {
         db,
         redis: Some(redis),
         rate_limiter: crate::rate_limiter::RateLimiterState::from_config(&config),
         config: config.clone(),
         r2,
+        calendar_options,
     };
+    // The booking service (which carries no AppState) reaches the engine through this handle, so a
+    // cancellation made in CoreSwift's own screens also ends the add-on's staff claim.
+    crate::calendar_options::install(state.calendar_options.clone());
 
     // The MCP door validates its tool registry the first time it is built (a duplicate name, an
     // unannotated tool or a non-object schema is a defect a customer would meet as a 500). Build it
@@ -790,6 +827,19 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!(queued = n, "ad reminders queued");
             }
             tokio::time::sleep(crate::booking::notify::REMINDER_TICK).await;
+        }
+    });
+
+    // CARD 20 — the analytics nightly summary: rolls the last three days up per account, per day,
+    // in the account's own time zone. Its own tick, announces itself, and is a plain SQL upsert over
+    // the base tables (it never starts an automation, never sends a message). Runs once at boot so
+    // a fresh deploy has the summary filled, then every 6 hours.
+    let db_for_analytics = state.db.clone();
+    crate::tenant_context::spawn_service(async move {
+        tracing::info!("analytics summary tick started");
+        loop {
+            crate::analytics::home::run_nightly_tick(&db_for_analytics).await;
+            tokio::time::sleep(std::time::Duration::from_secs(6 * 3600)).await;
         }
     });
 
@@ -1215,6 +1265,14 @@ async fn security_headers_middleware(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> impl IntoResponse {
+    // THE PUBLIC GALLERY IS MEANT TO BE EMBEDDED (kanban t_c794675f, Card 14): `/shop`,
+    // `/shop/<account>` and `/p/<item>` are framed on the owner's own website (the console prints
+    // the iframe snippet), so they are sent WITHOUT X-Frame-Options and with `frame-ancestors *`
+    // instead. Every other surface keeps `DENY`.
+    let embeddable = {
+        let path = req.uri().path();
+        path == "/shop" || path.starts_with("/shop/") || path.starts_with("/p/")
+    };
     let mut response = next.run(req).await;
 
     // Security headers
@@ -1222,9 +1280,16 @@ async fn security_headers_middleware(
         "X-Content-Type-Options",
         HeaderValue::from_static("nosniff"),
     );
-    response
-        .headers_mut()
-        .insert("X-Frame-Options", HeaderValue::from_static("DENY"));
+    if embeddable {
+        response.headers_mut().insert(
+            "Content-Security-Policy",
+            HeaderValue::from_static("frame-ancestors *"),
+        );
+    } else {
+        response
+            .headers_mut()
+            .insert("X-Frame-Options", HeaderValue::from_static("DENY"));
+    }
     response.headers_mut().insert(
         "X-XSS-Protection",
         HeaderValue::from_static("1; mode=block"),
@@ -1673,6 +1738,12 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/incentiveswift", incentiveswift::router(state.clone()))
         .nest("/api/templates", templates::handlers::router(state.clone()))
         .nest("/api/playbooks", playbooks::router(state.clone()))
+        // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): 80 playbooks, 9 categories, 16 packs.
+        // The same handlers are reachable with a workspace key under /api/v1/playbook-library.
+        .nest(
+            "/api/playbook-library",
+            playbook_library::router(state.clone()),
+        )
         .nest(
             "/api/sequence-events",
             sequence_events::router(state.clone()),
@@ -1746,6 +1817,20 @@ pub fn build_router(state: AppState) -> Router {
         .nest_service(
             "/api/public/booking",
             booking::public_router(state.db.clone()),
+        )
+        // CARD 21 — THE CALENDAR ADD-ON (coreswift-calendar-options), mounted on CoreSwift's own
+        // tables. ONE nest at /api carries its three machine doors (the crate's own router paths are
+        // kept, so the vendored crate's tests still describe them):
+        //   /api/calendar-options/...     signed-in owner (JWT + AuthContext)
+        //   /api/v1/calendars|bookings    a customer's own app, with an account key (cswk_...)
+        //   /api/ical/:token              the iCal feed
+        //   /api/calendar-options/mcp     the MCP server, same account key
+        // The public booking widget has its own nest because its path must not collide with the
+        // existing /api/public/booking/* pages.
+        .nest_service("/api", calendar_options::owner_service(&state))
+        .nest_service(
+            "/api/public/calendar-options",
+            calendar_options::widget_service(&state),
         )
         .nest("/api/bookings", bookings::router(state.clone()))
         .nest(
@@ -1862,6 +1947,32 @@ pub fn build_router(state: AppState) -> Router {
         // page is `/i/:code`, the checkout link `/buy/:code`, and their JSON doors are under
         // `/api/public/invoices` and `/api/public/pay-links` (PUBLIC_ROUTES).
         .nest("/api/invoices", invoices::router(state.clone()))
+        // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the console's
+        // subscription book, its reminder approval, retention switches, report and "run due now".
+        // The same handlers are the issued-key `/api/v1/subscriptions` door; the customer's own
+        // page is `/s/:token` + `/api/public/subscriptions` (PUBLIC_ROUTES).
+        .nest("/api/subscriptions", subscriptions::router(state.clone()))
+        // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the sponsorship book,
+        // its ending reminders, the rebook link, the Lapsed Sponsors list and "run due now". The
+        // same handlers are the issued-key `/api/v1/sponsorships` door.
+        .nest("/api/sponsorships", sponsorships::router(state.clone()))
+        // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book sorted by the next
+        // deadline, its reminder days and the owner's tasks. Nothing here sends a message. The same
+        // handlers are the issued-key `/api/v1/bids` door.
+        .nest("/api/bids", bids::router(state.clone()))
+        // THE DISPATCH ARM (kanban t_e5e36ed6): the owner's dispatch board and its switch — the
+        // console mount of the same handlers the issued-key `/api/v1/jobs` surface calls.
+        .nest("/api/dispatch", dispatch::router(state.clone()))
+        // THE TRASH (David 2026-12-31): what was deleted and can still be put back. A signed-in
+        // person's screen — the boundary already refuses an API key on the console surface.
+        .nest("/api/trash", trash::router(state.clone()))
+        // THE SUBCONTRACTOR'S PORTAL (kanban t_e5e36ed6): the link is the credential — one job, one
+        // subcontractor, fourteen days. Public by design and named in PUBLIC_ROUTES.
+        .nest("/api/public/dispatch/portal", dispatch::public_router())
+        // THE CUSTOMER'S SIGN-OFF (kanban t_e5e36ed6): the answer that releases (or holds) the
+        // subcontractor's payout. Public by design — the customer has no account — and the token is
+        // the credential, sent in the x-dispatch-token header.
+        .nest("/api/public/dispatch/signoff", dispatch::signoff_router())
         // E-SIGNATURES (kanban t_f606caf8, Card 5): the console's signature requests. The same
         // handlers are the issued-key `/api/v1/esign` door; the signer's page is `/sign/:code` +
         // `/api/public/esign`. The 10 MB body limit is what a 6 MB PDF (base64) needs.
@@ -2057,6 +2168,13 @@ pub fn build_router(state: AppState) -> Router {
             "/i/:code",
             axum::routing::get(invoices::handlers::public_page),
         )
+        // THE CUSTOMER'S SUBSCRIPTION PAGE (kanban t_80381fca, Card 15): `/s/<portal token>` — see
+        // the plan, update the card, change plan, pause, resume, cancel online in one click from any
+        // reminder. The JSON arms live at `/api/public/subscriptions/:token/**` (PUBLIC_ROUTES).
+        .route(
+            "/s/:token",
+            axum::routing::get(subscriptions::handlers::public_page),
+        )
         // THE PAYMENT LINK CHECKOUT (kanban t_b921e0e6, Card 6): `/buy/<code>` — the 1/2/3 step
         // checkout page for a shareable link; JSON arms at `/api/public/pay-links/:code[/start]`.
         .route(
@@ -2096,6 +2214,12 @@ pub fn build_router(state: AppState) -> Router {
             "/shop/:slug",
             axum::routing::get(products::catalog::public_shop_page),
         )
+        // `GET /shop` — the account's own address (its hosted host or own domain) resolves the
+        // account from the Host header and shows that account's gallery (Card 14, t_c794675f).
+        .route(
+            "/shop",
+            axum::routing::get(products::catalog::public_shop_by_host),
+        )
         .route(
             "/p/:slug",
             axum::routing::get(products::catalog::public_item_page),
@@ -2103,6 +2227,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/public/products/:slug",
             axum::routing::get(products::catalog::public_item_json),
+        )
+        // `POST /api/public/products/:slug/request` — the item page's ONE request form: "Book now"
+        // and "Request a quote" create the contact, the deal and the draft quote (Card 14).
+        .route(
+            "/api/public/products/:slug/request",
+            axum::routing::post(products::catalog::public_item_request),
         )
         .nest(
             "/api/public/affiliates",
@@ -2134,6 +2264,18 @@ pub fn build_router(state: AppState) -> Router {
         .nest(
             "/api/public/esign",
             esign::public_router()
+                .layer(axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ))
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::newsletter_rate_limit_middleware,
+                )),
+        )
+        .nest(
+            "/api/public/subscriptions",
+            subscriptions::public_router()
                 .layer(axum::middleware::from_fn_with_state(
                     body_read_deadline,
                     body_deadline::body_read_deadline_middleware,
@@ -2411,6 +2553,14 @@ pub fn build_router(state: AppState) -> Router {
             .api_router()
             .layer(axum::middleware::from_fn(
                 crate::canvas_host::canvas_user_mw,
+            ))
+            // THE SAME PLAN DOOR AS THE RULES SCREEN. The canvas is the Automations feature, sold on
+            // Professional and up; without this layer a free workspace could run automations on the
+            // canvas while /api/automation answered 402 (measured 2026-12-31: an ungated canvas is
+            // an entitlement hole). Runs between our auth (Claims present) and the canvas user.
+            .layer(axum::middleware::from_fn_with_state(
+                crate::features::FeatureGate::new(state.db.clone(), "automation", "Automations"),
+                crate::features::gate_mw,
             ))
             .layer(axum::middleware::from_fn(
                 move |req: axum::extract::Request, next: axum::middleware::Next| {

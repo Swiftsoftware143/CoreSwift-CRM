@@ -40,7 +40,7 @@ pub const DEFAULT_APP_URL: &str = "https://app.coreswiftcrm.com";
 
 /// The refusal a checkout owes a buyer when no processor is set up. The card pins this sentence; it is
 /// deliberately a sentence, not an error code, and it is used only where NOTHING was attempted.
-pub const NOT_SET_UP: &str = "Payments are not set up for this workspace yet";
+pub const NOT_SET_UP: &str = "Payments are not set up for this account yet";
 
 pub fn is_known(provider: &str) -> bool {
     PROVIDERS.contains(&provider)
@@ -259,7 +259,7 @@ pub async fn resolve_for_checkout(
 ) -> Result<Resolved, AppError> {
     let (provider, _setting_source) = active_for(db, tenant_id).await.ok_or_else(|| {
         AppError::ServiceUnavailable(format!(
-            "{NOT_SET_UP}: no payment processor has been chosen for this workspace. Nothing was charged."
+            "{NOT_SET_UP}: no payment processor has been chosen for this account. Nothing was charged."
         ))
     })?;
 
@@ -320,7 +320,7 @@ pub async fn resolve_slot(
     // A BUYER NEVER LEARNS THE GATEWAY (David, 2026-12-11): the sentence names the RAIL they pressed,
     // never the processor behind it.
     Err(AppError::ServiceUnavailable(if provider == PAYPAL {
-        "PayPal is not open on this workspace yet, so no payment was taken. Nothing was charged."
+        "PayPal is not open on this account yet, so no payment was taken. Nothing was charged."
             .to_string()
     } else {
         format!("{NOT_SET_UP}: the card rail has no working credentials. Nothing was charged.")

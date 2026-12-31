@@ -518,6 +518,11 @@ pub struct LinkBuyer {
     /// refused sale.
     #[serde(default)]
     pub affiliate_code: Option<String>,
+    /// The marketing checkbox on the checkout (kanban t_c794675f, Card 14): a SEPARATE box,
+    /// unchecked by default. Recorded in the consent log exactly as it was left — buying never
+    /// signs anyone up for marketing.
+    #[serde(default)]
+    pub marketing_opt_in: Option<bool>,
 }
 
 fn non_empty(v: &Option<String>) -> Option<String> {
@@ -802,6 +807,33 @@ pub async fn start_link_checkout(
             redirect_url: url,
             reused: true,
         });
+    }
+
+    // STOCK (kanban t_c794675f, Card 14): reserve one unit here, inside the checkout's own
+    // transaction. The UPDATE is guarded on stock_remaining > 0, so two buyers racing for the last
+    // unit are serialized by Postgres: the loser's UPDATE matches no row and the checkout is
+    // refused BEFORE any invoice, payment or money. NULL = stock not tracked, and nothing changes.
+    if let Some(pid) = link.product_id {
+        let reserved: Option<Option<i32>> = sqlx::query_scalar(
+            "UPDATE products
+                SET stock_remaining = CASE WHEN stock_remaining IS NULL THEN NULL
+                                           ELSE stock_remaining - 1 END
+              WHERE id = $1 AND tenant_id = $2
+                AND (stock_remaining IS NULL OR stock_remaining > 0)
+              RETURNING stock_remaining",
+        )
+        .bind(pid)
+        .bind(link.tenant_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(AppError::Database)?;
+        if reserved.is_none() {
+            // Sold out between the page loading and the press: nothing was written.
+            tx.rollback().await.ok();
+            return Err(AppError::Conflict(
+                "That item just sold out — there are none left in stock.".to_string(),
+            ));
+        }
     }
 
     // The code is locked, checked and priced INSIDE this transaction: a second buyer racing the

@@ -405,6 +405,14 @@
 //!        now counts 808 mounted routes / 785 on /api** (808 = 785 + 23 root-level mounts), which
 //!        is what the census test pins.
 //!
+//!   +2 mounts (2026-12-30, kanban t_c794675f), PUBLIC GALLERY AND CHECKOUT (Card 14): the item
+//!        page's ONE request form `POST /api/public/products/:slug/request` (PUBLIC_ROUTES: "Book
+//!        now" / "Request a quote" create the contact, the deal and the draft quote; an internal
+//!        item is 404) and the account's own address `GET /shop` (a root-level mount: the account
+//!        comes from the Host header, not the URL). Neither adds a guarded arm. The router now
+//!        counts 1004 mounted routes / 968 on /api** (1004 = 968 + 36 root-level mounts), which
+//!        is what the census test pins.
+//!
 //! # Credentials accepted
 //!
 //! * **App JWT** — `Authorization: Bearer <jwt>`, HS256 over `JWT_SECRET`, `iss=coreswift`,
@@ -738,6 +746,36 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the public item read by its unguessable
     // slug (public or private-by-slug; an internal item answers 404).
     "/api/public/products/:slug",
+    // The item page's ONE request form (kanban t_c794675f, Card 14): "Book now" / "Request a
+    // quote" create the contact, the deal and the draft quote. Public by the same unguessable
+    // slug; an internal item answers 404 here too.
+    "/api/public/products/:slug/request",
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the customer's own
+    // subscription page arms. The unguessable portal token in the path is the credential and
+    // answers ONE subscription of ONE workspace; the tenant always comes from the row.
+    // THE SUBCONTRACTOR'S PORTAL (kanban t_e5e36ed6): the token in the path is the credential and
+    // names ONE job and ONE subcontractor for fourteen days. Public by design: a subcontractor is
+    // not a CoreSwift user and never signs in. Nothing here lists jobs, names an account or takes an
+    // id — every answer and every move comes from the token itself.
+    "/api/public/dispatch/portal",
+    "/api/public/dispatch/portal/accept",
+    "/api/public/dispatch/portal/en-route",
+    "/api/public/dispatch/portal/start",
+    "/api/public/dispatch/portal/proof",
+    "/api/public/dispatch/portal/checklist",
+    "/api/public/dispatch/portal/complete",
+    // THE CUSTOMER'S SIGN-OFF (kanban t_e5e36ed6): the work being asked about and the customer's
+    // answer. Public by design — a customer has no account — and the token rides the header, never
+    // the URL, so it cannot land in an access log. Nothing here lists jobs.
+    "/api/public/dispatch/signoff",
+    "/api/public/subscriptions/:token",
+    "/api/public/subscriptions/:token/cancel-offer",
+    "/api/public/subscriptions/:token/cancel",
+    "/api/public/subscriptions/:token/pause",
+    "/api/public/subscriptions/:token/resume",
+    "/api/public/subscriptions/:token/change-plan",
+    "/api/public/subscriptions/:token/update-card",
+    "/api/public/subscriptions/:token/monthly-reminders",
     "/api/public/invoices/:code",
     "/api/public/invoices/:code/pay",
     // The one-click upsell's two buttons on the PAID invoice page (kanban t_2cfbb71f, Card 6C):
@@ -818,6 +856,16 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // call (503) while `AFFILIATE_HMAC_SECRET` is unset, so naming it here grants no access by
     // itself. Declared so the door is measurable rather than an accident of the path.
     "/api/internal/provision",
+    // CARD 21 — THE CALENDAR ADD-ON's public booking widget (coreswift-calendar-options): a visitor
+    // with no account opens a PUBLISHED calendar and books. The calendar id is in the path and the
+    // crate's own host gate refuses an unpublished/unknown one before any handler reads a row; the
+    // three arms are the setup read, the availability read and the booking write.
+    "/api/public/calendar-options/booking/:cal/setup",
+    "/api/public/calendar-options/booking/:cal/availability",
+    "/api/public/calendar-options/booking/:cal/book",
+    // The iCal feed: the token in the path IS the credential (24 random bytes from the OS CSPRNG,
+    // stored only as a SHA-256 hash, revocable). An unknown or revoked token answers 404.
+    "/api/ical/:token",
 ];
 
 /// Service-to-service routes: reachable with the app's own shared key and nothing else.
@@ -1101,6 +1149,80 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the invoice book and the shareable
     // checkout links over an issued key or a session. A read_only key reads the lists and one
     // invoice/link; every write is refused it by the one role gate.
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the subscription book, the
+    // reminder approval, the retention switches, the report and the customer-page invoices — over
+    // an issued workspace key or a session. Read-only keys read; every write is refused them.
+    "/api/v1/subscriptions",
+    "/api/v1/subscriptions/report",
+    "/api/v1/subscriptions/settings",
+    "/api/v1/subscriptions/reminders/preview",
+    "/api/v1/subscriptions/reminders/approve",
+    "/api/v1/subscriptions/retention",
+    "/api/v1/subscriptions/retention/:kind",
+    "/api/v1/subscriptions/run-due",
+    "/api/v1/subscriptions/:id",
+    "/api/v1/subscriptions/:id/cancel",
+    "/api/v1/subscriptions/:id/pause",
+    "/api/v1/subscriptions/:id/resume",
+    "/api/v1/subscriptions/:id/change-price",
+    "/api/v1/subscriptions/:id/renewal-date",
+    "/api/v1/subscriptions/:id/reminders",
+    // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the sponsorship book, the
+    // report, one record and its reminders — over an issued workspace key or a session. Read-only
+    // keys read; every write (record a sponsorship, move an end date, run the due pass) is refused.
+    "/api/v1/sponsorships",
+    "/api/v1/sponsorships/report",
+    "/api/v1/sponsorships/run-due",
+    "/api/v1/sponsorships/:id",
+    "/api/v1/sponsorships/:id/end-date",
+    // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the bid book, the reminder days and one
+    // bid — over an issued workspace key or a session. Read-only keys read; every write (record a
+    // bid, move a deadline or a status, change the reminder days) is refused. Nothing here sends.
+    "/api/v1/bids",
+    "/api/v1/bids/settings",
+    "/api/v1/bids/:id",
+    // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the shared library (80 playbooks, 9
+    // categories, 16 packs) over an issued workspace key or a session. Read-only keys read the
+    // catalogue, a playbook, a pack, the answers, the updates and the report; every write
+    // (install, turn on/off, save answers, confirm a Check-first note, accept an update, the admin
+    // gates, the tier map and the account picker) is refused them by the one role gate.
+    "/api/v1/playbook-library/catalog",
+    "/api/v1/playbook-library/answers",
+    "/api/v1/playbook-library/packs",
+    "/api/v1/playbook-library/packs/:code",
+    "/api/v1/playbook-library/packs/:code/install",
+    "/api/v1/playbook-library/playbooks/:code",
+    "/api/v1/playbook-library/playbooks/:code/install",
+    "/api/v1/playbook-library/playbooks/:code/turn-on",
+    "/api/v1/playbook-library/playbooks/:code/turn-off",
+    "/api/v1/playbook-library/playbooks/:code/confirm-check",
+    "/api/v1/playbook-library/playbooks/:code/tier",
+    "/api/v1/playbook-library/updates",
+    "/api/v1/playbook-library/updates/:code/accept",
+    "/api/v1/playbook-library/report",
+    "/api/v1/playbook-library/gates",
+    "/api/v1/playbook-library/gates/:gate/confirm",
+    "/api/v1/playbook-library/accounts",
+    // THE DISPATCH ARM (kanban t_e5e36ed6): the job doors the directory writes a booking into and
+    // every movement step behind them. A read_only key may read the job and the contractor list;
+    // every write (create, assign, the move steps, the payout door) is refused it by the one role
+    // gate. Nothing here is public: a job names a customer.
+    "/api/v1/jobs",
+    "/api/v1/jobs/:id",
+    "/api/v1/jobs/:id/assign",
+    "/api/v1/jobs/:id/accept",
+    "/api/v1/jobs/:id/en-route",
+    "/api/v1/jobs/:id/start",
+    "/api/v1/jobs/:id/proof",
+    "/api/v1/jobs/:id/complete",
+    "/api/v1/jobs/:id/cancel",
+    "/api/v1/jobs/:id/offer-to-all",
+    "/api/v1/jobs/:id/payout/settle",
+    "/api/v1/contractors",
+    // THE DISPATCH SWITCH (kanban t_e5e36ed6): whether dispatch is on for this account and how long
+    // a subcontractor has to accept a job — read over a key, written over a key by a key that is
+    // allowed to write (a read_only key reads it and is refused the PUT by the one role gate).
+    "/api/v1/dispatch/settings",
     "/api/v1/invoices",
     "/api/v1/invoices/from-quote",
     "/api/v1/invoices/payment-links",
@@ -1188,6 +1310,18 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/media-library/assets/:id/content",
     "/api/media-library/assets/:id/use",
     "/api/media-library/assets/:id/signed-url",
+    // CARD 21 — the calendar add-on's own API for a customer's app. The credential is the add-on's
+    // account key (`cswk_...`, SHA-256 hashed at rest, scoped, revocable, rate-limited), checked by
+    // the crate's own door; the boundary only needs a bearer, exactly like /api/mcp. The MCP server
+    // sits beside them on its own path (see SELF_AUTHENTICATING_ROUTES).
+    "/api/v1/calendars",
+    "/api/v1/calendars/:cal",
+    "/api/v1/calendars/:cal/availability",
+    "/api/v1/bookings",
+    "/api/v1/bookings/:id",
+    "/api/v1/bookings/:id/reschedule",
+    "/api/v1/bookings/:id/cancel",
+    "/api/calendar-options/mcp",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1265,6 +1399,40 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/esign/:id/download-link"),
     ("GET", "/api/v1/esign/:id/verify"),
     // INVOICES AND PAYMENT LINKS (kanban t_b921e0e6, Card 6): the reads a read_only key may make.
+    // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the reads a read_only key
+    // may make; the writes on the same prefix are refused it.
+    ("GET", "/api/v1/subscriptions"),
+    ("GET", "/api/v1/subscriptions/report"),
+    ("GET", "/api/v1/subscriptions/settings"),
+    ("GET", "/api/v1/subscriptions/reminders/preview"),
+    ("GET", "/api/v1/subscriptions/retention"),
+    ("GET", "/api/v1/subscriptions/:id"),
+    // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the reads a read_only key may
+    // make; the writes on the same prefix are refused it.
+    ("GET", "/api/v1/sponsorships"),
+    ("GET", "/api/v1/sponsorships/report"),
+    ("GET", "/api/v1/sponsorships/:id"),
+    // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the reads a read_only key may make; the
+    // writes on the same prefix are refused it.
+    ("GET", "/api/v1/bids"),
+    ("GET", "/api/v1/bids/settings"),
+    ("GET", "/api/v1/bids/:id"),
+    // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the reads a read_only key may make;
+    // every write on the same prefix is refused it.
+    ("GET", "/api/v1/playbook-library/catalog"),
+    ("GET", "/api/v1/playbook-library/answers"),
+    ("GET", "/api/v1/playbook-library/packs"),
+    ("GET", "/api/v1/playbook-library/packs/:code"),
+    ("GET", "/api/v1/playbook-library/playbooks/:code"),
+    ("GET", "/api/v1/playbook-library/updates"),
+    ("GET", "/api/v1/playbook-library/report"),
+    ("GET", "/api/v1/playbook-library/gates"),
+    // THE DISPATCH ARM (kanban t_e5e36ed6): the reads a read_only key may make; the creates and
+    // every status move on the same prefix are refused it.
+    ("GET", "/api/v1/jobs"),
+    ("GET", "/api/v1/jobs/:id"),
+    ("GET", "/api/v1/contractors"),
+    ("GET", "/api/v1/dispatch/settings"),
     ("GET", "/api/v1/invoices"),
     ("GET", "/api/v1/invoices/:id"),
     ("GET", "/api/v1/invoices/payment-links"),
@@ -1341,7 +1509,14 @@ pub fn is_dual_credential_route(path: &str) -> bool {
 /// its own conformance probe. Nothing is widened: the door cannot serve a call without a resolved
 /// caller, and it is still listed in [`API_KEY_ROUTES`], so the census keeps treating it as private.
 // AFFILIATE PROVISIONING RECEIVER (CEO card t_080ad5a1): the handler verifies an HMAC over timestamp+body and refuses everything when AFFILIATE_HMAC_SECRET is unset, so IT is the credential boundary. Without this exemption the global middleware answers 401 "Authentication required" before the handler ever runs, which made a fully built receiver unreachable - measured, not inferred: a correctly signed request with a valid idempotency key was refused 401 and created nothing.
-pub const SELF_AUTHENTICATING_ROUTES: &[&str] = &["/api/mcp", "/api/internal/provision"];
+pub const SELF_AUTHENTICATING_ROUTES: &[&str] = &[
+    "/api/mcp",
+    "/api/internal/provision",
+    // CARD 21: the calendar add-on's MCP server resolves its own `cswk_` account key and answers an
+    // MCP-shaped 401 for a missing / wrong / revoked one — the generic boundary body would be
+    // unparseable for an MCP client. Nothing is widened: every tool call needs a resolved caller.
+    "/api/calendar-options/mcp",
+];
 // Recompiled on purpose (2026-12-12): the running binary answered /api/internal/provision with the generic
 // boundary refusal while /api/mcp answered in its own protocol shape, i.e. the mechanism works and this
 // entry was not in the artifact. Touching the file forces a fresh compile rather than another silent reuse.
@@ -1859,6 +2034,80 @@ mod tests {
             src: include_str!("../invoices/mod.rs"),
             func: "routes",
         },
+        // SUBSCRIPTIONS AND RENEWAL REMINDERS (kanban t_80381fca, Card 15): the issued-key nest and
+        // the customer's anonymous arms (its console nest and the page are left out — no allowlist
+        // names them, and a session-only surface is guarded by default).
+        Nest {
+            prefix: "/api/v1/subscriptions",
+            src: include_str!("../subscriptions/mod.rs"),
+            func: "routes",
+        },
+        // SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the issued-key nest (its
+        // console nest is left out — no allowlist names it, and a session-only surface is guarded by
+        // default). No anonymous arm: the reminders are sent by the scheduler, never by a visitor.
+        Nest {
+            prefix: "/api/v1/sponsorships",
+            src: include_str!("../sponsorships/mod.rs"),
+            func: "routes",
+        },
+        // GOVERNMENT BID TRACKER (kanban t_60eb93ed, Card 17): the issued-key nest (its console nest
+        // is left out — no allowlist names it, and a session-only surface is guarded by default). No
+        // anonymous arm: a bid record is never public.
+        Nest {
+            prefix: "/api/v1/bids",
+            src: include_str!("../bids/mod.rs"),
+            func: "routes",
+        },
+        // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): the issued-key nest. No anonymous
+        // arm — the library carries no customer data, but an install names an account.
+        Nest {
+            prefix: "/api/v1/playbook-library",
+            src: include_str!("../playbook_library/mod.rs"),
+            func: "routes",
+        },
+        // THE DISPATCH ARM (kanban t_e5e36ed6): merged into the `/api/v1` guarded router, so its
+        // ten paths share that prefix and the one key-or-session middleware. No anonymous arm — a
+        // job names a customer — and no console nest yet, so nothing else is counted here.
+        Nest {
+            prefix: "/api/v1",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "routes",
+        },
+        // The dispatch switch: its own `/dispatch/settings` nest under the issued-key surface.
+        Nest {
+            prefix: "/api/v1/dispatch",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "settings_router",
+        },
+        // The console mount of the same handlers — the owner's dispatch board and its switch.
+        Nest {
+            prefix: "/api/dispatch",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "router",
+        },
+        // THE TRASH (David 2026-12-31): list what was deleted and put one back. Console only.
+        Nest {
+            prefix: "/api/trash",
+            src: include_str!("../trash/mod.rs"),
+            func: "router",
+        },
+        // The subcontractor's portal: token-scoped public paths, header credential.
+        Nest {
+            prefix: "/api/public/dispatch/portal",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "public_router",
+        },
+        // The customer's sign-off: the answer that releases or holds the payout.
+        Nest {
+            prefix: "/api/public/dispatch/signoff",
+            src: include_str!("../dispatch/mod.rs"),
+            func: "signoff_router",
+        },
+        Nest {
+            prefix: "/api/public/subscriptions",
+            src: include_str!("../subscriptions/mod.rs"),
+            func: "public_router",
+        },
         Nest {
             prefix: "/api/public/invoices",
             src: include_str!("../invoices/mod.rs"),
@@ -2179,21 +2428,14 @@ mod tests {
         // `/api/v1/playbooks` and `/api/v1/sequence-events`, and
         // `every_allowlist_entry_names_a_mounted_route` went red against a correctly mounted router.
         // One row per sub-mount, `routes()` being the function that carries the leaves.
-        Nest {
-            prefix: "/api/v1/tags",
-            src: include_str!("../tags/mod.rs"),
-            func: "routes",
-        },
+        // (`/api/v1/tags` and `/api/v1/analytics` were listed a SECOND time here as well as above —
+        // the same mount counted twice, which made the pinned total read higher than the mounts that
+        // exist. kanban t_30a87823: `no_nest_row_is_listed_twice` now refuses that.)
         // PRODUCT CATALOGUE (kanban t_f7f2e9da, Card 13): the gallery handlers mounted a second
         // time at /api/v1/products so an issued key reaches the same surface the console calls.
         Nest {
             prefix: "/api/v1/products",
             src: include_str!("../products/mod.rs"),
-            func: "routes",
-        },
-        Nest {
-            prefix: "/api/v1/analytics",
-            src: include_str!("../analytics/mod.rs"),
             func: "routes",
         },
         Nest {
@@ -2297,7 +2539,177 @@ mod tests {
             src: include_str!("../dav/mod.rs"),
             func: "console_router",
         },
+        // kanban t_30a87823 (2026-12-30): THIRTEEN `.nest("..")` calls in `main.rs`'s `build_router`
+        // had no row here, so the census counted NONE of their routes — the mounts were served, the
+        // console called them, and `mounted_routes()` reported the console's call as a call to a
+        // route that does not exist (measured: `/api/products` called 20 times, `/api/bids` 9,
+        // `/api/playbooks` 9, `/api/signatures` 18, `/api/subscriptions` 11, `/api/templates` 9,
+        // `/api/outbox` 5, `/api/sponsorships` 5, `/api/cadence` 2, `/api/csv`-style helpers …).
+        // `every_nest_main_rs_makes_has_a_row_in_the_table` below now fails when a mount is added to
+        // main.rs without a row, which is the guard that would have caught these.
+        Nest {
+            prefix: "/api/products",
+            src: include_str!("../products/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/app-cards",
+            src: include_str!("../app_cards.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/templates",
+            src: include_str!("../templates/handlers.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/playbooks",
+            src: include_str!("../playbooks/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/v1/admin/training",
+            src: include_str!("../training/admin.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/cadence",
+            src: include_str!("../cadence/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/subscriptions",
+            src: include_str!("../subscriptions/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/sponsorships",
+            src: include_str!("../sponsorships/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/bids",
+            src: include_str!("../bids/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/playbook-library",
+            src: include_str!("../playbook_library/mod.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/business-profile",
+            src: include_str!("../business_profile.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/signatures",
+            src: include_str!("../signatures.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/outbox",
+            src: include_str!("../outbox/mod.rs"),
+            func: "router",
+        },
+        // The signed link a tracked link answers on (`/t/:token`), nested by main.rs at /t.
+        Nest {
+            prefix: "/t",
+            src: include_str!("../tracked_links/mod.rs"),
+            func: "signed_router",
+        },
+        // CARD 21 — the calendar add-on (coreswift-calendar-options) is VENDORED in the crate and
+        // main.rs mounts it with ONE `nest_service("/api", ...)` that merges four of the crate's
+        // routers (owner, /v1 API, iCal feed, MCP). The census follows each router's own file, so
+        // every path the console or the docs name is visible to the route census.
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/owner.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/public.rs"),
+            func: "api_routes",
+        },
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/public.rs"),
+            func: "feed_routes",
+        },
+        Nest {
+            prefix: "/api",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/mcp.rs"),
+            func: "routes",
+        },
+        Nest {
+            prefix: "/api/public/calendar-options",
+            src: include_str!("../../crates/coreswift-calendar-options/src/api/public.rs"),
+            func: "widget_routes",
+        },
     ];
+
+    /// A `.nest("..")` in `main.rs` with no row in NESTS is a mount `mounted_routes()` cannot see:
+    /// its routes are served and the census counts them nowhere, so a console call to one reads as a
+    /// call to a route that does not exist. Measured 2026-12-30 (kanban t_30a87823): thirteen mounts
+    /// (`/api/products`, `/api/bids`, `/api/subscriptions`, `/api/sponsorships`, `/api/templates`,
+    /// `/api/playbooks`, `/api/cadence`, `/api/outbox`, `/api/signatures`, `/api/business-profile`,
+    /// `/api/app-cards`, `/api/v1/admin/training`, `/t`) were live and absent from the table. This
+    /// pins the CLASS so it cannot recur.
+    #[test]
+    fn every_nest_main_rs_makes_has_a_row_in_the_table() {
+        const MAIN: &str = include_str!("../main.rs");
+        let start = MAIN
+            .find("pub fn build_router(state: AppState) -> Router {")
+            .expect("the mount table moved again: point this test at it");
+        let end = MAIN
+            .find(".with_state(state.clone());")
+            .expect("the mount table's end marker moved")
+            .max(start);
+        let mut missing: Vec<String> = Vec::new();
+        for part in MAIN[start..end].split(".nest(").skip(1) {
+            let rest = part.trim_start();
+            if !rest.starts_with('"') {
+                continue;
+            }
+            let close = match rest[1..].find('"') {
+                Some(i) => i + 1,
+                None => continue,
+            };
+            let prefix = &rest[1..close];
+            if !NESTS.iter().any(|n| n.prefix == prefix) {
+                missing.push(prefix.to_string());
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "main.rs nests {missing:?} with no NESTS row — mounted_routes() cannot see them, so the \
+             census counts the console's call to them as a call to a missing route. Add the row."
+        );
+    }
+
+    /// The same mount listed twice counts the same routes twice: the pinned total then reads higher
+    /// than the mounts that exist and a route the table has never reviewed hides in the noise
+    /// (measured 2026-12-30, kanban t_30a87823: `/api/v1/tags` and `/api/v1/analytics` each had two
+    /// identical rows).
+    #[test]
+    fn no_nest_row_is_listed_twice() {
+        // (prefix, src, func): SEVERAL distinct routers legitimately share one prefix — six
+        // different modules merge at `/api/helpdesk`, four at the root — so only a row identical in
+        // all three fields is the same mount counted twice.
+        let mut rows: Vec<(&str, &str, &str)> =
+            NESTS.iter().map(|n| (n.prefix, n.src, n.func)).collect();
+        rows.sort();
+        let before = rows.len();
+        rows.dedup();
+        assert_eq!(
+            before,
+            rows.len(),
+            "a (prefix, src, func) row is listed twice in NESTS — delete the duplicate row"
+        );
+    }
 
     /// The body of `fn <func>`, assuming rustfmt puts the closing brace at column 0.
     fn fn_body(src: &'static str, func: &str) -> &'static str {
@@ -2394,12 +2806,60 @@ mod tests {
     fn mounted_routes() -> Vec<String> {
         let mut out = main_own_routes();
         for n in NESTS {
-            let body = fn_body(n.src, n.func);
-            for path in route_literals(body) {
+            let mut seen: Vec<String> = Vec::new();
+            for path in nest_literals(n.src, n.func, &mut seen) {
                 let leaf = if path == "/" { "" } else { path };
                 out.push(format!("{}{}", n.prefix, leaf));
             }
         }
+        out
+    }
+
+    /// A CONSOLE builder that delegates — `pub fn router(state) { routes().layer(..) }` — holds no
+    /// `.route("..")` literal of its own, so reading only its own body counted its mount as
+    /// mounted-by-nothing. Measured 2026-12-30 (kanban t_30a87823): 63 console-alias paths (for
+    /// example `/api/products`, `/api/invoices`, `/api/bids`) were live in the served console and
+    /// absent from `mounted_routes()`, which is the opposite of a dead route — it is a route the
+    /// census could not SEE. Follow a call to a builder defined in the same source file (depth
+    /// capped, cycle safe) and take its literals.
+    fn nest_literals(src: &'static str, func: &str, seen: &mut Vec<String>) -> Vec<&'static str> {
+        if seen.iter().any(|s| s == func) || seen.len() > 6 {
+            return Vec::new();
+        }
+        seen.push(func.to_string());
+        let body = fn_body(src, func);
+        let direct = route_literals(body);
+        let out = if !direct.is_empty() {
+            direct
+        } else {
+            let mut found: Vec<&'static str> = Vec::new();
+            let bytes = body.as_bytes();
+            let mut i = 0usize;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c.is_ascii_alphabetic() || c == b'_' {
+                    let start = i;
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                    {
+                        i += 1;
+                    }
+                    let name = &body[start..i];
+                    let mut j = i;
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    let defined = src.contains(&format!("\nfn {name}("))
+                        || src.contains(&format!("\npub fn {name}("));
+                    if j < bytes.len() && bytes[j] == b'(' && name != func && defined {
+                        found.extend(nest_literals(src, name, seen));
+                    }
+                    continue;
+                }
+                i += 1;
+            }
+            found
+        };
+        seen.pop();
         out
     }
 
@@ -2437,8 +2897,14 @@ mod tests {
     fn the_self_authenticating_set_is_named_and_is_not_public() {
         assert_eq!(
             SELF_AUTHENTICATING_ROUTES,
-            &["/api/mcp", "/api/internal/provision"]
+            &[
+                "/api/mcp",
+                "/api/internal/provision",
+                "/api/calendar-options/mcp"
+            ]
         );
+        assert!(is_self_authenticating("/api/calendar-options/mcp"));
+        assert!(API_KEY_ROUTES.contains(&"/api/calendar-options/mcp"));
         assert!(is_self_authenticating("/api/mcp"));
         assert!(!is_self_authenticating("/api/mcp/x"));
         assert!(!is_self_authenticating("/api/objects"));
@@ -3237,25 +3703,81 @@ mod tests {
     /// under `/api`) and the two root-level pages `GET /shop/:slug` (the public gallery) and
     /// `GET /p/:slug` (one item's public page) (+2, outside `/api`) → 1002 / 967 (1002 = 967 + 35
     /// root-level).
+    ///
+    /// CARD 15 (kanban t_80381fca — subscriptions and renewal reminders) adds twenty-four as this
+    /// table reads it: `subscriptions::routes` (15 `.route(..)` calls, once under the issued-key
+    /// `/api/v1/subscriptions` nest — the console `/api/subscriptions` mount carries no allowlist
+    /// entry and is left out), `subscriptions::public_router` (8 under `/api/public/subscriptions`)
+    /// and the root-level customer page `GET /s/:token` (+1, outside `/api`) → 1028 / 991
+    /// (1028 = 991 + 37 root-level).
+    ///
+    /// CARD 16 (kanban t_a3ccbad0 — sponsorship records and rebooking) adds five as this table
+    /// reads it: `sponsorships::routes` (5 `.route(..)` calls, once under the issued-key
+    /// `/api/v1/sponsorships` nest — the console `/api/sponsorships` mount carries no allowlist
+    /// entry and is left out; no anonymous arm exists) → 1033 / 996 (1033 = 996 + 37 root-level).
+    ///
+    /// CARD 17 (kanban t_60eb93ed — government bid tracker) adds three as this table reads it:
+    /// `bids::routes` (3 `.route(..)` calls — `/`, `/settings`, `/:id` — once under the issued-key
+    /// `/api/v1/bids` nest; the console `/api/bids` mount carries no allowlist entry and is left
+    /// out; no anonymous arm exists, a bid record is never public) → 1036 / 999 (1036 = 999 + 37
+    /// root-level).
+    /// CENSUS REPAIR + NEW MOUNTS (2026-12-30, kanban t_30a87823 — the no dead code sweep). The walk
+    /// could not see two classes of live mount and both are repaired in THIS file:
+    ///   * thirteen `.nest("..")` calls in `main.rs` had no NESTS row (`/api/products`, `/api/bids`,
+    ///     `/api/subscriptions`, `/api/sponsorships`, `/api/templates`, `/api/playbooks`,
+    ///     `/api/cadence`, `/api/outbox`, `/api/signatures`, `/api/business-profile`,
+    ///     `/api/app-cards`, `/api/v1/admin/training`, `/t`) — served, called by the console, and
+    ///     counted nowhere. `every_nest_main_rs_makes_has_a_row_in_the_table` now refuses a mount
+    ///     with no row.
+    ///   * a console builder that DELEGATES (`router()` -> `routes().layer(..)`) holds no literal of
+    ///     its own, so the console alias of a key-nest family (`/api/invoices`, `/api/esign`, …
+    ///     63 paths) read as "no route at all". `nest_literals` follows the delegate.
+    ///   * `/api/v1/tags` and `/api/v1/analytics` were each listed TWICE in NESTS: one mount counted
+    ///     twice. One row of each is deleted and `no_nest_row_is_listed_twice` refuses a repeat.
+    /// The first real census after the repair: 1146 mounted `.route(..)` calls / 1107 on `/api**`
+    /// (1146 = 1107 + 39 root-level). THREE of those were then DELETED by the same card because no
+    /// screen, no tool, no doc and no allowlist named them: `GET /api/billing/features` (the legacy
+    /// five-boolean readout, superseded by `/api/billing/entitlements`), `POST
+    /// /api/booking/bookings/:id/cancel` (the console cancels by ORDER, which cancels its bookings)
+    /// and `POST /api/booking/bookings/:id/creative/review` (the retired advertiser-creative flow —
+    /// the sponsor's own decision at `/api/public/booking/ad/:token/decision` replaced it) →
+    /// 1143 mounted / 1104 on `/api**` (1143 = 1104 + 39 root-level).
+    /// THE PLAYBOOK LIBRARY v5 (2026-12-30, kanban t_0a9c4d69 — Card 18) adds 34 as this table
+    /// reads it: `playbook_library::routes` (17 `.route(..)` calls) once under the issued-key
+    /// `/api/v1/playbook-library` nest AND once under the console `/api/playbook-library` nest →
+    /// 1187 mounted / 1148 on `/api**` (1187 = 1148 + 39 root-level, unchanged). Re-measured from
+    /// the router, never incremented by hand.
+    /// CARD 21 (2026-12-31, kanban t_92ce4d0a — the CoreSwift calendar add-on): the vendored
+    /// `coreswift-calendar-options` crate is mounted with ONE `nest_service("/api", ...)` that merges
+    /// its owner router (27 routes, `/api/calendar-options/...`), its `/v1` API (7, `/api/v1/...`),
+    /// its iCal feed (1, `/api/ical/:token`) and its MCP server (1, `/api/calendar-options/mcp`),
+    /// plus the public widget (3, `/api/public/calendar-options/booking/:cal/...`) — 39 routes, all
+    /// on `/api`. RE-MEASURED from the router, never incremented by hand: the census had ALREADY
+    /// drifted 17 behind HEAD before this card (route counts are pinned by a `cargo test` the deploy
+    /// gate does not run), so the pin is the number the assertion below reports: 1267 / 1228
+    /// (1267 = 1228 + the 39 root-level mounts). The two subcontractor-history routes (David
+    /// 2026-12-31) are mounted on BOTH surfaces — /api/v1 and the console's /api/dispatch — so
+    /// two routes move the census by four.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1002,
+            1267,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 967,
+            api, 1228,
             "the /api mount count moved — re-read the census in the module docs"
         );
-        // ...and the 27 root-level mounts are the served surfaces plus the inbound receivers plus
+        // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus
         // the DAV tree (`/portal/logo`, the three `/dav…` mounts and the two
         // `/.well-known/{carddav,caldav}` entries), plus the one shared legal page per document
         // kind `/legal/:doc_key` (kanban t_f8e502b0), plus the quote page `/q/:code` and the
-        // signing page `/sign/:code`.
-        assert_eq!(mounted.len() - api, 35);
+        // signing page `/sign/:code`, plus the signed tracked-link hop `/t/:token` and its
+        // completion arm `/t/:token/complete` (kanban t_30a87823 — the NESTS row had been missing).
+        assert_eq!(mounted.len() - api, 39);
     }
 
     /// FLEET STANDARD §6 (docs/account-closure-erasure-standard-2026-11-24.md) — the exit doors are

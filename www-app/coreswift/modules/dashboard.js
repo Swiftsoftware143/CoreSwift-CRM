@@ -38,7 +38,7 @@ function dashWonValue(stats) {
 
 // Open pipeline: the money still in play, and how many deals carry it. Every tile on this screen
 // names its own source, and this one's is GET /api/deals/report — whose per-pipeline `reporting`
-// block is ALREADY converted to the workspace's reporting currency (`unconverted_count` names any
+// block is ALREADY converted to the account's reporting currency (`unconverted_count` names any
 // deal that had no rate, so the figure can say so instead of quietly leaving it out). Same rule as
 // won value: one number per currency, never dollars added to euros (David, 2026-11-20).
 // Returns null when the route did not answer, so the tile paints '—' rather than a fabricated 0.
@@ -228,7 +228,7 @@ TAB_LOADERS['dashboard'] = async () => {
 // `summary` splits permanent refusals from retryable ones) and paints ONLY when the server
 // reported at least one failure — a failed or gated read paints nothing, because "no mail is
 // failing" is a claim about the account, not about the request.
-// Workspace admins only, because the door it opens is the admin Monitoring screen.
+// Account admins only, because the door it opens is the admin Monitoring screen.
 const DASH_MAIL_ADMIN_ROLES = ['owner', 'account_owner', 'admin', 'agency_admin'];
 function paintDashMailFailures() {
   const box = document.getElementById('dashMailFail');
@@ -261,7 +261,7 @@ function paintDashMailFailures() {
 }
 
 // ── CUSTOMERS WAITING ON A FIRST REPLY — the first screen says who is still waiting ───────────
-// Measured 2026-12-06: a customer email ("Can I move my consultation?") sat `new` in its workspace
+// Measured 2026-12-06: a customer email ("Can I move my consultation?") sat `new` in its account
 // for sixteen days. The bell carries one notice per arrival, but a notice scrolls away and the
 // Tickets tab is a place you have to remember to open. This card reads the SAME count the Open
 // Tickets tile reads (the `awaiting_reply` block of GET /api/tickets/stats): unanswered, still in
@@ -300,7 +300,7 @@ function paintDashAwaiting(tickets) {
 }
 
 // ── FOLLOW-UPS — the behaviour the product runs by default, on the first screen ──────────────
-// A new workspace lands on a Dashboard whose tiles are all zero, while the default cadence
+// A new account lands on a Dashboard whose tiles are all zero, while the default cadence
 // (src/automation/defaults.rs) is quietly creating one follow-up task per new lead — visible only
 // if the customer thinks to open the Tasks tab. This card reads the SAME list the Tasks tab reads
 // (GET /api/tasks?status=open&limit=5 answers open_count / overdue_count plus the rows) and paints

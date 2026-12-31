@@ -8,12 +8,12 @@
 // ── Duplicates: the pipeline-cleanliness report ── (kanban 2026-11-01)
 // GET /api/account-match/duplicates answers
 //   { groups:[{kind:'phone'|'name', key, count, contact_ids:[uuid]}], total_groups, contacts_in_groups }
-// — contacts of the SIGNED-IN workspace that share a normalised phone number, or a normalised
+// — contacts of the SIGNED-IN account that share a normalised phone number, or a normalised
 // first+last name. Email is deliberately not a key: `idx_contacts_tenant_email` is unique per
 // tenant, so an email collision is impossible and a report keyed on it could only return {}.
 //
 // The route is gated by the `account_match` module (granted on every paid plan, off on Free), so a
-// Free workspace gets a 402 and this pane must print the SERVER's sentence rather than an empty
+// Free account gets a 402 and this pane must print the SERVER's sentence rather than an empty
 // "no duplicates" table — "you have none" and "you are not allowed to look" are different answers.
 //
 // The pane DETECTS; it does not merge on its own. A group of two or more records carries a Merge
@@ -337,7 +337,7 @@ function dupMergeReportHtml(rep, done) {
     foot + '</div>';
 }
 
-// The merge log: every merge this workspace has made, newest first.
+// The merge log: every merge this account has made, newest first.
 async function dupLoadMergeLog(el) {
   let data = null;
   try { data = await API.get('/account-match/merges?limit=20'); } catch (_) { return; }

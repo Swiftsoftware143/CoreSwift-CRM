@@ -161,6 +161,31 @@ pub async fn suppression(
     .flatten()
 }
 
+/// Record a visitor's OWN marketing choice from a public form — the separate, unchecked box on the
+/// item page and on a payment-link checkout (kanban t_c794675f, Card 14). Buying never signs anyone
+/// up: the answer is whatever the box held. `granted: false` is a real answer too (they were asked
+/// and left it unticked), so it is written as history in the same log rather than assumed.
+pub async fn record_consent(
+    db: &PgPool,
+    tenant_id: Uuid,
+    address: &str,
+    granted: bool,
+    how: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO email_consent (tenant_id, address, mail_class, state, how)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(tenant_id)
+    .bind(normalise(address))
+    .bind(CLASS_BULK)
+    .bind(if granted { "granted" } else { "revoked" })
+    .bind(how)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Record an opt-out / bad address. Idempotent: pressing the button twice is one suppression.
 pub async fn suppress(
     db: &PgPool,

@@ -1,7 +1,7 @@
 /* CoreSwift console module: agency
  *
  * The SwiftImpact Solutions agency roster (kanban t_000d7e38, Muse bus 9566/9571/9572/9574).
- * Lives INSIDE the signed-in SwiftImpact account only — the server refuses every other workspace
+ * Lives INSIDE the signed-in SwiftImpact account only — the server refuses every other account
  * (tenants.is_agency), and the nav hides this line for them too. Separate from Portfolio
  * Companies (portfolio sync): this is the agency's own CLIENT list.
  *
@@ -165,7 +165,7 @@ TAB_RENDERERS['agency'] = agencyShell;
 TAB_LOADERS['agency'] = agencyLoad;
 
 /* The client's analytics-ONLY dashboard (role `client_analytics`). showApp() hands over to this
- * instead of the workspace console: one sidebar-less screen reading GET /api/agency/client/analytics
+ * instead of the account console: one sidebar-less screen reading GET /api/agency/client/analytics
  * (the ONLY data route the server admits for that role) plus Sign out. Every client gets it —
  * there is no toggle that leaves a client without analytics. */
 window.csAgencyClientBoot = async function () {

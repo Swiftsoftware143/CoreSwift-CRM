@@ -283,7 +283,7 @@ pub async fn create(
                             "code": 409,
                             "error": true,
                             "message": format!(
-                                "That email already belongs to a contact in this workspace: {} {}",
+                                "That email already belongs to a contact in this account: {} {}",
                                 existing_contact.first_name,
                                 existing_contact.last_name
                             ),
@@ -686,7 +686,10 @@ pub async fn delete(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
     Path(id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
+    // AN API KEY CANNOT DELETE A RECORD (David 2026-12-31) — a signed-in person can, a key cannot.
+    crate::trash::refuse_machine(&headers)?;
     let account_id = Uuid::parse_str(&claims.aid).map_err(|_| AppError::Unauthorized)?;
     let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
 
@@ -718,6 +721,45 @@ pub async fn delete(
             ));
         }
     }
+
+    // WHO MAY DELETE (David 2026-12-31): an account admin. A contact carries no owner column, so
+    // there is no "the record's owner" to fall back on — admins only, and the refusal says so.
+    if !crate::auth::middleware::is_account_admin(&claims.role) {
+        return Err(AppError::ForbiddenReason(
+            "Only an account admin can delete a contact.".to_string(),
+        ));
+    }
+
+    // INTO THE TRASH FIRST: the contact, every child row the delete would cascade away, and the
+    // deals that point at it (their link is SET NULL, so the snapshot is what puts them back).
+    if let Some(snapshot) =
+        crate::trash::service::snapshot_contact(&state.db, account_id, id).await?
+    {
+        let label = crate::trash::service::contact_label(&snapshot["row"]);
+        crate::trash::service::record(
+            &state.db,
+            account_id,
+            "contact",
+            id,
+            &label,
+            &snapshot,
+            Some(user_id),
+            &crate::trash::service::name_of(&state.db, user_id).await,
+        )
+        .await?;
+    }
+
+    // NOTHING QUEUED MAY REACH A DELETED PERSON (David 2026-12-31): every outbox job that names
+    // this contact by id is retired here, with the same statement set that retires the contact.
+    let _ = sqlx::query(
+        "UPDATE delivery_job SET status = 'cancelled', updated_at = NOW()
+          WHERE tenant_id = $1 AND status IN ('pending', 'in_flight')
+            AND payload::text LIKE '%' || $2 || '%'",
+    )
+    .bind(account_id)
+    .bind(id.to_string())
+    .execute(&state.db)
+    .await;
 
     let mut tx = state.db.begin().await?;
 

@@ -35,7 +35,7 @@ use crate::AppState;
 /// Every read name this module adds. The door's startup validation refuses a duplicate, and the
 /// directory tool (`tools/list`) is what a client discovers, so the names are pinned here for the
 /// census and for the proof script.
-pub const OBJECT_READ_NAMES: [&str; 46] = [
+pub const OBJECT_READ_NAMES: [&str; 63] = [
     "coreswift_list_lists",
     "coreswift_list_list_members",
     "coreswift_list_tags",
@@ -106,10 +106,36 @@ pub const OBJECT_READ_NAMES: [&str; 46] = [
     "coreswift_list_product_groups",
     "coreswift_product_report",
     "coreswift_product_revenue",
+    // Subscriptions and renewal reminders (kanban t_80381fca, Card 15): the book, one
+    // subscription in full (with its notices and charges) and the report.
+    "coreswift_list_subscriptions",
+    "coreswift_get_subscription",
+    "coreswift_subscription_report",
+    // Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16): the sponsorship book, one
+    // record in full (its ending reminders and events) and the report.
+    "coreswift_list_sponsorships",
+    "coreswift_get_sponsorship",
+    "coreswift_sponsorship_report",
+    // Government bid tracker (kanban t_60eb93ed, Card 17): the bid book sorted by the next
+    // deadline and one bid in full (its reminder tasks and what was cleared).
+    "coreswift_list_bids",
+    "coreswift_get_bid",
+    // Lead scoring (kanban t_30a87823): the rule book and one contact's score.
+    "coreswift_list_scoring_rules",
+    "coreswift_contact_score",
+    // The playbook library v5 (kanban t_0a9c4d69, Card 18): the catalogue, one playbook, one pack,
+    // this account's answers, the pending updates, the results report and the admin account list.
+    "coreswift_library_catalog",
+    "coreswift_library_playbook",
+    "coreswift_library_pack",
+    "coreswift_library_answers",
+    "coreswift_library_updates",
+    "coreswift_library_report",
+    "coreswift_library_accounts",
 ];
 
 /// Every writer name this module adds. Each needs a key that may write (`Role::Workspace`).
-pub const OBJECT_WRITE_NAMES: [&str; 64] = [
+pub const OBJECT_WRITE_NAMES: [&str; 82] = [
     "coreswift_create_contact",
     "coreswift_update_contact",
     "coreswift_create_deal",
@@ -210,6 +236,30 @@ pub const OBJECT_WRITE_NAMES: [&str; 64] = [
     "coreswift_add_product_image",
     "coreswift_create_product_group",
     "coreswift_create_product_payment_link",
+    // Subscriptions and renewal reminders (kanban t_80381fca, Card 15).
+    "coreswift_approve_subscription_reminders",
+    "coreswift_set_subscription_retention",
+    // Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16).
+    "coreswift_create_sponsorship",
+    "coreswift_set_sponsorship_end_date",
+    // Government bid tracker (kanban t_60eb93ed, Card 17): record a bid, move a deadline or a
+    // status (Submitted / Lost / No bid clears the open tasks) and change the reminder days.
+    "coreswift_create_bid",
+    "coreswift_update_bid",
+    "coreswift_set_bid_reminder_days",
+    // Lead scoring (kanban t_30a87823).
+    "coreswift_create_scoring_rule",
+    "coreswift_update_scoring_rule",
+    // The playbook library v5 (kanban t_0a9c4d69, Card 18).
+    "coreswift_library_save_answers",
+    "coreswift_library_install_playbook",
+    "coreswift_library_install_pack",
+    "coreswift_library_turn_on_playbook",
+    "coreswift_library_turn_off_playbook",
+    "coreswift_library_confirm_check",
+    "coreswift_library_accept_update",
+    "coreswift_library_confirm_gate",
+    "coreswift_library_set_tier",
 ];
 
 macro_rules! add_tool {
@@ -434,12 +484,107 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
         create_product_payment_link_spec(),
         create_product_payment_link
     );
+    // Subscriptions and renewal reminders (kanban t_80381fca, Card 15).
+    let reg = add_tool!(reg, state, list_subscriptions_spec(), list_subscriptions);
+    let reg = add_tool!(reg, state, get_subscription_spec(), get_subscription);
+    let reg = add_tool!(reg, state, subscription_report_spec(), subscription_report);
+    let reg = add_tool!(
+        reg,
+        state,
+        set_subscription_retention_spec(),
+        set_subscription_retention
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        approve_subscription_reminders_spec(),
+        approve_subscription_reminders
+    );
+    // Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16).
+    let reg = add_tool!(reg, state, list_sponsorships_spec(), list_sponsorships);
+    let reg = add_tool!(reg, state, get_sponsorship_spec(), get_sponsorship);
+    let reg = add_tool!(reg, state, sponsorship_report_spec(), sponsorship_report);
+    let reg = add_tool!(reg, state, create_sponsorship_spec(), create_sponsorship);
+    let reg = add_tool!(
+        reg,
+        state,
+        set_sponsorship_end_date_spec(),
+        set_sponsorship_end_date
+    );
+    // Government bid tracker (kanban t_60eb93ed, Card 17).
+    let reg = add_tool!(reg, state, list_bids_spec(), list_bids);
+    let reg = add_tool!(reg, state, get_bid_spec(), get_bid);
+    let reg = add_tool!(reg, state, create_bid_spec(), create_bid);
+    let reg = add_tool!(reg, state, update_bid_spec(), update_bid);
+    let reg = add_tool!(
+        reg,
+        state,
+        set_bid_reminder_days_spec(),
+        set_bid_reminder_days
+    );
     let reg = add_tool!(
         reg,
         state,
         report_marketing_text_spec(),
         report_marketing_text
     );
+    // The playbook library v5 (kanban t_0a9c4d69, Card 18).
+    let reg = add_tool!(reg, state, library_catalog_spec(), library_catalog);
+    let reg = add_tool!(reg, state, library_playbook_spec(), library_playbook);
+    let reg = add_tool!(reg, state, library_pack_spec(), library_pack);
+    let reg = add_tool!(reg, state, library_answers_spec(), library_answers);
+    let reg = add_tool!(reg, state, library_updates_spec(), library_updates);
+    let reg = add_tool!(reg, state, library_report_spec(), library_report);
+    let reg = add_tool!(reg, state, library_accounts_spec(), library_accounts);
+    let reg = add_tool!(
+        reg,
+        state,
+        library_save_answers_spec(),
+        library_save_answers
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_install_playbook_spec(),
+        library_install_playbook
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_install_pack_spec(),
+        library_install_pack
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_turn_on_playbook_spec(),
+        library_turn_on_playbook
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_turn_off_playbook_spec(),
+        library_turn_off_playbook
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_confirm_check_spec(),
+        library_confirm_check
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_accept_update_spec(),
+        library_accept_update
+    );
+    let reg = add_tool!(
+        reg,
+        state,
+        library_confirm_gate_spec(),
+        library_confirm_gate
+    );
+    let reg = add_tool!(reg, state, library_set_tier_spec(), library_set_tier);
     let reg = add_tool!(reg, state, list_campaigns_spec(), list_campaigns);
     let reg = add_tool!(reg, state, list_files_spec(), list_files);
     let reg = add_tool!(reg, state, portal_clients_spec(), portal_clients);
@@ -462,12 +607,17 @@ pub fn register(reg: Registry, state: &AppState, allow_delete: bool) -> Registry
     };
     let reg = add_tool!(reg, state, create_campaign_spec(), create_campaign);
     let reg = add_tool!(reg, state, update_campaign_spec(), update_campaign);
-    add_tool!(
+    let reg = add_tool!(
         reg,
         state,
         update_campaign_step_spec(),
         update_campaign_step
-    )
+    );
+    // Lead scoring (kanban t_30a87823): the four tools the Lead Scoring screen needs on the door.
+    let reg = add_tool!(reg, state, list_scoring_rules_spec(), list_scoring_rules);
+    let reg = add_tool!(reg, state, contact_score_spec(), contact_score);
+    let reg = add_tool!(reg, state, create_scoring_rule_spec(), create_scoring_rule);
+    add_tool!(reg, state, update_scoring_rule_spec(), update_scoring_rule)
 }
 
 // ── writes: one body builder, one forwarder ──────────────────────────────────────────────────
@@ -2988,7 +3138,7 @@ fn create_invoice_spec() -> ToolSpec {
             "deal_id": { "type": "string" },
             "currency": { "type": "string" },
             "discount_cents": { "type": "integer", "minimum": 0 },
-            "coupon_code": { "type": "string", "description": "A discount code from this workspace." },
+            "coupon_code": { "type": "string", "description": "A discount code from this account." },
             "tax_rate_percent": { "type": "number", "minimum": 0 },
             "deposit_cents": { "type": "integer", "minimum": 0 },
             "deposit_percent": { "type": "number", "minimum": 0, "maximum": 100 },
@@ -4009,8 +4159,9 @@ fn create_product_spec() -> ToolSpec {
          (product/service/software/package), visibility (public/private/internal), price_cents in \
          whole cents, interval (one_off/weekly/monthly/quarterly/yearly), currency, price_display \
          (amount/from/start_free/quote), button_label, interest_tag, after_purchase_flow, addons, \
-         suggest_next_product_id, group_id, image_url and the per-item affiliate_commission_bp. \
-         No group_id = the account's default group.",
+         suggest_next_product_id, group_id, image_url, the per-item affiliate_commission_bp and \
+         stock_remaining (how many are left; null = unlimited). No group_id = the account's default \
+         group.",
     )
     .schema(json!({
         "type": "object",
@@ -4033,7 +4184,8 @@ fn create_product_spec() -> ToolSpec {
             "suggest_next_product_id": { "type": "string" },
             "group_id": { "type": "string" },
             "image_url": { "type": "string" },
-            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 }
+            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 },
+            "stock_remaining": { "type": ["integer", "null"], "minimum": 0 }
         },
         "required": ["name"],
         "additionalProperties": true
@@ -4051,7 +4203,8 @@ fn update_product_spec() -> ToolSpec {
         "WRITE. Change a catalogue item (any of the create fields). Send is_active=false to ARCHIVE \
          it (new checkouts stop; purchases and subscriptions keep working) or true to unarchive. \
          Changing group_id is refused once the item has purchases or subscriptions. Editing an \
-         Example row makes it a real item.",
+         Example row makes it a real item. stock_remaining sets how many are left (null clears the \
+         limit); each checkout holds one unit.",
     )
     .schema(json!({
         "type": "object",
@@ -4073,7 +4226,8 @@ fn update_product_spec() -> ToolSpec {
             "addons": { "type": "string" },
             "suggest_next_product_id": { "type": "string" },
             "group_id": { "type": "string" },
-            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 }
+            "affiliate_commission_bp": { "type": "integer", "minimum": 1, "maximum": 9000 },
+            "stock_remaining": { "type": ["integer", "null"], "minimum": 0 }
         },
         "required": ["product_id"],
         "additionalProperties": true
@@ -4253,6 +4407,1143 @@ async fn create_product_payment_link(
         "POST",
         &format!("v1/products/{pid}/payment-links"),
         body,
+    )
+    .await
+}
+
+// ── Subscriptions and renewal reminders (kanban t_80381fca, Card 15) ──────────────────────────
+
+fn list_subscriptions_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_subscriptions",
+        "READ. This workspace's subscriptions (newest first): plan, amount, interval, status \
+         (Trial / Active / Past due / Paused / Canceling / Canceled), renewal date, the card on \
+         file, the customer's page link and the report numbers (active, monthly recurring \
+         revenue, new, canceled, recovered payments). Optional filters: status, q (plan or \
+         customer name/email).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["trialing", "active", "past_due", "paused", "canceling", "canceled"] },
+            "q": { "type": "string" }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_subscriptions(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    if let Some(s) = args.get("status").and_then(|v| v.as_str()) {
+        q.push(format!("status={}", super::url_encode(s)));
+    }
+    if let Some(s) = args.get("q").and_then(|v| v.as_str()) {
+        q.push(format!("q={}", super::url_encode(s)));
+    }
+    let path = if q.is_empty() {
+        "v1/subscriptions".to_string()
+    } else {
+        format!("v1/subscriptions?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_subscription_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_subscription",
+        "READ. One subscription in full: the record, every reminder/notice scheduled or sent (the \
+         legal record: kind, when, to whom, the exact subject and body), every renewal charge \
+         attempt (with idempotency key and outcome) and the terms the customer accepted.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The subscription id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_subscription(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/subscriptions/{id}")).await
+}
+
+fn subscription_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_subscription_report",
+        "READ. The subscriptions report: active subscriptions, monthly recurring revenue, new \
+         (last 30 days), canceled (last 30 days), recovered payments, plus whether auto-renewal \
+         is live for this workspace.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn subscription_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/subscriptions/report").await
+}
+
+fn set_subscription_retention_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_subscription_retention",
+        "WRITE. Switch one keeping-them item on or off for this workspace: first_30_days, \
+         monthly_results, risk_alert, gift_6_month or gift_12_month. They start in DRAFT (off) \
+         until switched on.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "kind": { "type": "string", "enum": ["first_30_days", "monthly_results", "risk_alert", "gift_6_month", "gift_12_month"] },
+            "enabled": { "type": "boolean" }
+        },
+        "required": ["kind", "enabled"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_subscription_retention(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let kind = args
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ToolError::Invalid("kind is required".to_string()))?;
+    if ![
+        "first_30_days",
+        "monthly_results",
+        "risk_alert",
+        "gift_6_month",
+        "gift_12_month",
+    ]
+    .contains(&kind)
+    {
+        return Err(ToolError::Invalid(format!(
+            "unknown keeping-them item: {kind}"
+        )));
+    }
+    let body = json!({
+        "enabled": args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
+    });
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/subscriptions/retention/{kind}"),
+        body,
+    )
+    .await
+}
+
+fn approve_subscription_reminders_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_approve_subscription_reminders",
+        "WRITE. Approve every reminder message and its timing for a recurring catalogue item, so \
+         the item may go on sale. Send confirm=true only after reading the preview (the preview \
+         is the same copy the customer receives). The approved snapshot is kept on the item.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "product_id": { "type": "string" },
+            "confirm": { "type": "boolean" }
+        },
+        "required": ["product_id", "confirm"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn approve_subscription_reminders(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let pid = id_arg(args, "product_id")?;
+    let body = json!({
+        "product_id": pid,
+        "confirm": args.get("confirm").and_then(|v| v.as_bool()).unwrap_or(false),
+        "approved_by": "MCP tool",
+    });
+    forward(st, ctx, "POST", "v1/subscriptions/reminders/approve", body).await
+}
+
+// ── Sponsorship records and rebooking (kanban t_a3ccbad0, Card 16) ────────────────────────────
+
+fn list_sponsorships_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_sponsorships",
+        "READ. This workspace's sponsorship records (newest end date first): sponsor, city, \
+         placement, start date, end date, status (upcoming / active / ended / rebooked), the \
+         rebook link, how many ending reminders are scheduled or sent, and the report.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["upcoming", "active", "ended", "rebooked"] },
+            "city": { "type": "string", "description": "Only this city (e.g. Boca Raton)." },
+            "q": { "type": "string", "description": "Search sponsor, city or placement." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_sponsorships(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    for key in ["status", "city", "q"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            q.push(format!("{key}={}", super::url_encode(v.trim())));
+        }
+    }
+    let path = if q.is_empty() {
+        "v1/sponsorships".to_string()
+    } else {
+        format!("v1/sponsorships?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_sponsorship_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_sponsorship",
+        "READ. One sponsorship in full: the record (city, placement, start and end date, \
+         status), its ending reminders (30 and 7 days before the end date — scheduled, sent, \
+         held with the reason, or cancelled), the rebook link, and what happened to it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "id": { "type": "string", "description": "The sponsorship id (uuid)." } },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_sponsorship(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/sponsorships/{id}")).await
+}
+
+fn sponsorship_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_sponsorship_report",
+        "READ. The sponsorship report: active, upcoming, ended and rebooked sponsorships, how \
+         many sponsors are on the Lapsed Sponsors list, reminders scheduled / sent / held, and \
+         how many sponsorships have no end date (those send no email).",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn sponsorship_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/sponsorships/report").await
+}
+
+fn create_sponsorship_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_sponsorship",
+        "WRITE. Record a sponsorship by hand for one city (an ad-slot calendar) and one \
+         placement. Ad-slot bookings record themselves; use this for a sponsorship sold \
+         offline. The end date is optional: without one nothing is emailed and a task is \
+         created for the owner.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "calendar_id": { "type": "string", "description": "The city's ad-slot calendar id." },
+            "resource_id": { "type": "string", "description": "The placement (position) id on that calendar." },
+            "sponsor_email": { "type": "string", "description": "The sponsor's email address." },
+            "sponsor_name": { "type": "string" },
+            "start_date": { "type": "string", "description": "YYYY-MM-DD (optional)." },
+            "end_date": { "type": "string", "description": "YYYY-MM-DD (optional)." }
+        },
+        "required": ["calendar_id", "resource_id", "sponsor_email"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_sponsorship(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let body = json!({
+        "calendar_id": id_arg(args, "calendar_id")?,
+        "resource_id": id_arg(args, "resource_id")?,
+        "sponsor_email": required(args, "sponsor_email")?,
+        "sponsor_name": args.get("sponsor_name").and_then(|v| v.as_str()).unwrap_or(""),
+        "start_date": args.get("start_date").and_then(|v| v.as_str()),
+        "end_date": args.get("end_date").and_then(|v| v.as_str()),
+    });
+    forward(st, ctx, "POST", "v1/sponsorships", body).await
+}
+
+fn set_sponsorship_end_date_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_sponsorship_end_date",
+        "WRITE. Set or move one sponsorship's end date (YYYY-MM-DD; send an empty string to \
+         clear it). The ending reminders move with it. Clearing the date cancels the reminders \
+         and asks the owner for a date. A sponsorship never renews or charges.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The sponsorship id (uuid)." },
+            "end_date": { "type": "string", "description": "YYYY-MM-DD, or empty to clear it." }
+        },
+        "required": ["id", "end_date"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_sponsorship_end_date(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let raw = required(args, "end_date")?;
+    let body = if raw.trim().is_empty() {
+        json!({ "end_date": null })
+    } else {
+        json!({ "end_date": raw.trim() })
+    };
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/sponsorships/{id}/end-date"),
+        body,
+    )
+    .await
+}
+
+// ── Government bid tracker (kanban t_60eb93ed, Card 17) ──────────────────────────────────────
+
+fn list_bids_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_bids",
+        "READ. This workspace's government bids, sorted by the NEXT DEADLINE (soonest first; a bid \
+         with no deadline sorts last): title, agency, solicitation number, the due date and time \
+         with its time zone, the questions deadline, status (Reviewing, Bidding, Submitted, Won, \
+         Lost, No bid), the agency contact and how many reminder tasks are open. Also returns the \
+         report (bids with no due date, overdue bids) and the reminder days in force.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
+            "q": { "type": "string", "description": "Search title, agency, solicitation number, bidding business or notes." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_bids(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut q: Vec<String> = Vec::new();
+    for key in ["status", "q"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            q.push(format!("{key}={}", super::url_encode(v.trim())));
+        }
+    }
+    let path = if q.is_empty() {
+        "v1/bids".to_string()
+    } else {
+        format!("v1/bids?{}", q.join("&"))
+    };
+    forward_get(st, ctx, &path).await
+}
+
+fn get_bid_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_get_bid",
+        "READ. One government bid in full: every field, the agency contact, and its reminder tasks \
+         (which days before the deadline, their due dates, and the ones cleared with the reason).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The bid id (uuid)." }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn get_bid(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    forward_get(st, ctx, &format!("v1/bids/{id}")).await
+}
+
+/// The bid fields both writers accept, copied from the arguments that are present.
+fn bid_fields(args: &Value) -> Value {
+    let mut body = serde_json::Map::new();
+    for key in [
+        "title",
+        "agency",
+        "solicitation_number",
+        "link",
+        "bidding_business",
+        "due_at",
+        "question_deadline",
+        "deadline_tz",
+        "status",
+        "notes",
+        "contact_id",
+    ] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            body.insert(key.to_string(), json!(v));
+        }
+    }
+    Value::Object(body)
+}
+
+fn create_bid_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_bid",
+        "WRITE. Record one government bid opportunity. The due date carries a TIME AND A TIME ZONE: \
+         send a wall clock like 2027-01-15T14:00 with deadline_tz (America/New_York), or a full \
+         instant like 2027-01-15T14:00:00-05:00. The owner's reminder tasks (14, 7 and 2 days before \
+         the due date and 2 days before the questions deadline by default) are created at once; a \
+         date that has already passed is skipped and one task is made due today instead. Nothing is \
+         emailed, and a contact connected to the bid is never messaged automatically.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "title": { "type": "string", "description": "What the opportunity is." },
+            "agency": { "type": "string" },
+            "solicitation_number": { "type": "string" },
+            "link": { "type": "string", "description": "http(s) link to the notice." },
+            "bidding_business": { "type": "string", "description": "Which business is bidding." },
+            "due_at": { "type": "string", "description": "2027-01-15T14:00 (with deadline_tz) or 2027-01-15T14:00:00-05:00." },
+            "question_deadline": { "type": "string", "description": "Same format as due_at (optional)." },
+            "deadline_tz": { "type": "string", "description": "IANA zone, e.g. America/New_York (default)." },
+            "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
+            "notes": { "type": "string" },
+            "contact_id": { "type": "string", "description": "The agency contact (a contact id in this account). Never messaged automatically." }
+        },
+        "required": ["title"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_bid(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut body = bid_fields(args);
+    body["title"] = json!(required(args, "title")?);
+    forward(st, ctx, "POST", "v1/bids", body).await
+}
+
+fn update_bid_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_bid",
+        "WRITE. Change a government bid: move the due date or the questions deadline (its reminder \
+         tasks move with it), set the status (Submitted, Lost and No bid CLEAR the tasks still open), \
+         or edit any other field. Send an empty string to clear a deadline or the contact. Nothing \
+         is emailed.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "The bid id (uuid)." },
+            "title": { "type": "string" },
+            "agency": { "type": "string" },
+            "solicitation_number": { "type": "string" },
+            "link": { "type": "string" },
+            "bidding_business": { "type": "string" },
+            "due_at": { "type": "string", "description": "New due date+time; empty string clears it." },
+            "question_deadline": { "type": "string", "description": "New questions deadline; empty string clears it." },
+            "deadline_tz": { "type": "string" },
+            "status": { "type": "string", "enum": ["reviewing", "bidding", "submitted", "won", "lost", "no_bid"] },
+            "notes": { "type": "string" },
+            "contact_id": { "type": "string", "description": "A contact id in this account; empty string clears it." }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_bid(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let id = id_arg(args, "id")?;
+    let body = bid_fields(args);
+    forward(st, ctx, "PATCH", &format!("v1/bids/{id}"), body).await
+}
+
+fn set_bid_reminder_days_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_set_bid_reminder_days",
+        "WRITE. Set how many days before a bid's due date and questions deadline the owner's own \
+         reminder tasks fall (defaults 14, 7, 2 and 2). Every open bid's tasks are re-scheduled at \
+         once. These are tasks in the owner's task list — nothing is emailed.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "due_days_before": {
+                "type": "array",
+                "items": { "type": "integer" },
+                "description": "Days before the due date, e.g. [14, 7, 2]."
+            },
+            "question_days_before": {
+                "type": "array",
+                "items": { "type": "integer" },
+                "description": "Days before the questions deadline, e.g. [2]."
+            }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn set_bid_reminder_days(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut body = serde_json::Map::new();
+    for key in ["due_days_before", "question_days_before"] {
+        if let Some(arr) = args.get(key).and_then(|v| v.as_array()) {
+            body.insert(key.to_string(), json!(arr));
+        }
+    }
+    forward(st, ctx, "PUT", "v1/bids/settings", Value::Object(body)).await
+}
+
+// ── LEAD SCORING (kanban t_30a87823) ──────────────────────────────────────────────────────────
+//
+// The Lead Scoring screen shipped before the door named anything on it: a customer could read
+// their rules and scores on the screen and through the REST surface, and an agent holding a key
+// could reach them only through the generic `coreswift_api` tool, which names nothing. These four
+// tools are the door for that screen: the rule book, one contact's score, creating a criterion and
+// changing one. Nothing here sends or mails — a rule only changes how a contact ranks.
+
+fn list_scoring_rules_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_scoring_rules",
+        "READ. This workspace's lead-scoring rules: one row per criterion — the name, the event \
+         that earns (or loses) points, the points, the direction and whether the criterion is \
+         switched on. Every account starts with a default set, so the list is never empty. A \
+         contact's score is the fit points plus the points its events earned, faded over time.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn list_scoring_rules(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "scoring/rules").await
+}
+
+fn contact_score_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_contact_score",
+        "READ. One contact's lead score in full: total (0-100), the category the engine places it \
+         in (interested / qualified / hot), the fit half and the engagement half, and when it was \
+         last calculated. Read-only — nothing is re-scored by reading it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "contact_id": { "type": "string", "description": "The contact's id." }
+        },
+        "required": ["contact_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn contact_score(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let contact_id = id_arg(args, "contact_id")?;
+    forward_get(st, ctx, &format!("scoring/scores/{contact_id}")).await
+}
+
+fn create_scoring_rule_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_create_scoring_rule",
+        "WRITE. Add one lead-scoring criterion: a name, the event that earns (or loses) points \
+         (for example email_opened, link_clicked, form_submitted, meeting_booked), how many points \
+         it is worth, and the direction (add or subtract). The rule is live for every contact from \
+         the next scoring pass; no contact is messaged.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "What the criterion is called on the screen." },
+            "event_type": { "type": "string", "description": "The event that earns the points, e.g. email_opened." },
+            "points": { "type": "integer", "description": "How many points the event is worth." },
+            "direction": { "type": "string", "description": "add (default) or subtract." }
+        },
+        "required": ["name", "event_type", "points"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn create_scoring_rule(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    required(args, "name")?;
+    required(args, "event_type")?;
+    if args.get("points").and_then(|v| v.as_i64()).is_none() {
+        return Err(ToolError::Invalid(
+            "points is required (an integer)".to_string(),
+        ));
+    }
+    let payload = body(args, &["name", "event_type", "points", "direction"]);
+    forward(st, ctx, "POST", "scoring/rules", Value::Object(payload)).await
+}
+
+fn update_scoring_rule_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_update_scoring_rule",
+        "WRITE. Change one lead-scoring criterion by rule_id: its name, the event it listens to, \
+         how many points it is worth, the direction, or whether it counts at all (is_active). Send \
+         only what changes — a field left out keeps its value. Switch a criterion off instead of \
+         deleting it and every visit already scored by it keeps its history.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "rule_id": { "type": "string", "description": "The rule's id from coreswift_list_scoring_rules." },
+            "name": { "type": "string" },
+            "event_type": { "type": "string" },
+            "points": { "type": "integer" },
+            "direction": { "type": "string", "description": "add or subtract." },
+            "is_active": { "type": "boolean", "description": "Whether the criterion counts." }
+        },
+        "required": ["rule_id"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn update_scoring_rule(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let rule_id = id_arg(args, "rule_id")?;
+    let mut obj = serde_json::Map::new();
+    for key in ["name", "event_type", "direction"] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            obj.insert(key.to_string(), json!(v));
+        }
+    }
+    if let Some(p) = args.get("points").and_then(|v| v.as_i64()) {
+        obj.insert("points".to_string(), json!(p));
+    }
+    if let Some(a) = args.get("is_active").and_then(|v| v.as_bool()) {
+        obj.insert("is_active".to_string(), json!(a));
+    }
+    if obj.is_empty() {
+        return Err(ToolError::Invalid(
+            "send at least one field to change".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PATCH",
+        &format!("scoring/rules/{rule_id}"),
+        Value::Object(obj),
+    )
+    .await
+}
+
+// ── THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18) ─────────────────────────────────────
+// The same handlers the console screen calls: browse the shared library (80 playbooks, 9
+// categories, 16 packs), save the account's answers once, install a playbook or a pack as DRAFTS,
+// confirm a Check-first note (who + when), and turn an installed playbook on or off. Nothing here
+// sends: turn-on is the one door that can, and it refuses in words when a gate is unmet.
+
+fn lib_slug_arg(args: &Value, key: &str) -> Result<String, ToolError> {
+    let code = required(args, key)?;
+    if code.is_empty()
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ToolError::Invalid(format!(
+            "{key} must be a library code such as 'courier' or 'contract-to-closing'"
+        )));
+    }
+    Ok(code)
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn into_payload(args: &Value) -> Value {
+    match args
+        .get("into")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => json!({ "into": id }),
+        None => json!({}),
+    }
+}
+
+fn library_catalog_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_catalog",
+        "READ. The playbook library as this account sees it: 9 categories with their counts, the \
+         playbooks (goal, industry, pipeline, automations, stops, report, Check-first note, plan \
+         tier, locked reason, installed/activated state), the packs, and this account's saved \
+         answers. Optional filters: category, industry, goal, q. Changes nothing.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "category": { "type": "string", "description": "e.g. 'Home services'." },
+            "industry": { "type": "string", "description": "e.g. 'Courier'." },
+            "goal": { "type": "string", "description": "e.g. 'Get customers'." },
+            "q": { "type": "string", "description": "Words to look for." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_catalog(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut path = "v1/playbook-library/catalog".to_string();
+    let mut parts: Vec<String> = Vec::new();
+    for key in ["category", "industry", "goal", "q"] {
+        if let Some(v) = args
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            parts.push(format!("{key}={}", pct_encode(v)));
+        }
+    }
+    if !parts.is_empty() {
+        path.push('?');
+        path.push_str(&parts.join("&"));
+    }
+    forward_get(st, ctx, &path).await
+}
+
+fn library_playbook_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_playbook",
+        "READ. One playbook from the library: its goal, pipeline stages, automations, stops, report \
+         and every message rendered with THIS account's saved answers, plus whether it is installed, \
+         activated, locked by plan tier, and the one sentence that would block turning it on.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string", "description": "e.g. 'contract-to-closing' (from coreswift_library_catalog)." }
+        },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_playbook(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward_get(st, ctx, &format!("v1/playbook-library/playbooks/{code}")).await
+}
+
+fn library_pack_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_pack",
+        "READ. One pack from the library: every playbook it installs (shared definitions, never \
+         copies), whether it is already installed, and whether a release gate still hides it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "pack_code": { "type": "string", "description": "e.g. 'courier'." }
+        },
+        "required": ["pack_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_pack(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "pack_code")?;
+    forward_get(st, ctx, &format!("v1/playbook-library/packs/{code}")).await
+}
+
+fn library_answers_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_answers",
+        "READ. This account's four saved answers (business name, main service, booking link, who \
+         messages come from) and the industry it chose — the values every installed message reuses.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_answers(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/answers").await
+}
+
+fn library_updates_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_updates",
+        "READ. Installed playbooks whose shared definition changed since this account installed it: \
+         what would change, message by message. Nothing is applied until coreswift_library_accept_update.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_updates(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/updates").await
+}
+
+fn library_report_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_report",
+        "READ. This account's own results for each installed playbook (running, finished, stopped). \
+         The results report is on Professional and up.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_report(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/report").await
+}
+
+fn library_accounts_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_library_accounts",
+        "READ (platform admin). The accounts an admin can install a playbook into with `into` — \
+         the 'Install into' picker.",
+    )
+    .schema(json!({ "type": "object", "properties": {}, "additionalProperties": false }))
+    .min_role(Role::ReadOnly)
+}
+
+async fn library_accounts(st: &AppState, ctx: &Ctx, _args: &Value) -> Result<Value, ToolError> {
+    forward_get(st, ctx, "v1/playbook-library/accounts").await
+}
+
+fn library_save_answers_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_save_answers",
+        "WRITE. Save this account's four answers once (business name, main service, booking link, who \
+         messages come from) and optionally its industry. Every playbook installed afterwards fills \
+         them into its messages. Nothing is sent.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "business": { "type": "string" },
+            "service": { "type": "string" },
+            "link": { "type": "string" },
+            "sender": { "type": "string" },
+            "industry": { "type": "string", "description": "One of the library's industries, e.g. 'Courier', 'Real estate', 'Dental and medical'." }
+        },
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_save_answers(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let mut obj = serde_json::Map::new();
+    for key in ["business", "service", "link", "sender", "industry"] {
+        if let Some(v) = args.get(key).and_then(|v| v.as_str()) {
+            obj.insert(key.to_string(), json!(v));
+        }
+    }
+    if obj.is_empty() {
+        return Err(ToolError::Invalid(
+            "send at least one answer to save".to_string(),
+        ));
+    }
+    forward(
+        st,
+        ctx,
+        "PUT",
+        "v1/playbook-library/answers",
+        Value::Object(obj),
+    )
+    .await
+}
+
+fn library_install_playbook_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_install_playbook",
+        "WRITE. Install ONE playbook into this account as DRAFTS: its pipeline and stages, one draft \
+         campaign (email and text steps filled from the account's saved answers), its team tasks and \
+         its draft messages. Installing the same playbook twice adds nothing. Nothing is sent. A \
+         platform admin may pass `into` (another account's id) to place it there instead.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string", "description": "From coreswift_library_catalog." },
+            "into": { "type": "string", "description": "Platform admin only: the account to install into." }
+        },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_install_playbook(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/install"),
+        into_payload(args),
+    )
+    .await
+}
+
+fn library_install_pack_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_install_pack",
+        "WRITE. Install a whole pack as DRAFTS (Courier 10, Government contracting 7, Home services \
+         14, Real estate 10, Law office 8, Dental and medical 8, Pharmacy 6, Restaurant 8 …). A pack \
+         already installed adds nothing. Nothing is sent. A platform admin may pass `into`.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "pack_code": { "type": "string", "description": "From coreswift_library_catalog." },
+            "into": { "type": "string", "description": "Platform admin only: the account to install into." }
+        },
+        "required": ["pack_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_install_pack(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "pack_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/packs/{code}/install"),
+        into_payload(args),
+    )
+    .await
+}
+
+fn library_turn_on_playbook_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_turn_on_playbook",
+        "WRITE — THIS IS THE ONE DOOR THAT CAN MAKE AN INSTALLED PLAYBOOK SEND. Refused in words \
+         when: the answers are missing, the Check-first note is not confirmed (who + when), the plan \
+         tier does not include it, a message carries wiring/bank instructions or private \
+         health/case details, a referral reward is not allowed in this industry, or the playbook is \
+         a government-contracting one (those never send automatically).",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string" }
+        },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_turn_on_playbook(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/turn-on"),
+        json!({}),
+    )
+    .await
+}
+
+fn library_turn_off_playbook_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_turn_off_playbook",
+        "WRITE. Turn an installed playbook back to DRAFT: its campaign stops sending and its \
+         installed copy is kept.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "playbook_code": { "type": "string" } },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_turn_off_playbook(
+    st: &AppState,
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/turn-off"),
+        json!({}),
+    )
+    .await
+}
+
+fn library_confirm_check_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_confirm_check",
+        "WRITE. Record that a person confirmed this playbook's Check-first note (who checked it and \
+         when — sent as `who`). An unconfirmed note blocks turning the playbook on.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string" },
+            "who": { "type": "string", "description": "The person who checked it." }
+        },
+        "required": ["playbook_code", "who"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_confirm_check(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    let who = required(args, "who")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/playbooks/{code}/confirm-check"),
+        json!({ "who": who }),
+    )
+    .await
+}
+
+fn library_accept_update_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_accept_update",
+        "WRITE. Accept the newer shared wording for one installed playbook. A message the account \
+         EDITED is kept as it is; only unedited messages take the new wording.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": { "playbook_code": { "type": "string" } },
+        "required": ["playbook_code"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_accept_update(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/updates/{code}/accept"),
+        json!({}),
+    )
+    .await
+}
+
+fn library_confirm_gate_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_confirm_gate",
+        "WRITE (platform admin). Record the owner's confirmation of a release gate — \
+         `legal_privacy_review` opens the Law office, Dental and medical and Pharmacy packs. Sent \
+         with who confirmed it.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "gate": { "type": "string", "description": "e.g. 'legal_privacy_review'." },
+            "who": { "type": "string" }
+        },
+        "required": ["gate", "who"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_confirm_gate(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let gate = lib_slug_arg(args, "gate")?;
+    let who = required(args, "who")?;
+    forward(
+        st,
+        ctx,
+        "POST",
+        &format!("v1/playbook-library/gates/{gate}/confirm"),
+        json!({ "who": who }),
+    )
+    .await
+}
+
+fn library_set_tier_spec() -> ToolSpec {
+    ToolSpec::write(
+        "coreswift_library_set_tier",
+        "WRITE (platform admin). Move one playbook to another plan tier without a release: 0 = every \
+         plan, 1 = Starter and up, 2 = Professional and up, 3 = Enterprise and Agency.",
+    )
+    .schema(json!({
+        "type": "object",
+        "properties": {
+            "playbook_code": { "type": "string" },
+            "min_plan_rank": { "type": "integer", "minimum": 0, "maximum": 3 }
+        },
+        "required": ["playbook_code", "min_plan_rank"],
+        "additionalProperties": false
+    }))
+    .min_role(Role::Workspace)
+}
+
+async fn library_set_tier(st: &AppState, ctx: &Ctx, args: &Value) -> Result<Value, ToolError> {
+    let code = lib_slug_arg(args, "playbook_code")?;
+    let rank = args
+        .get("min_plan_rank")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| ToolError::Invalid("min_plan_rank is required (0 to 3)".to_string()))?;
+    forward(
+        st,
+        ctx,
+        "PUT",
+        &format!("v1/playbook-library/playbooks/{code}/tier"),
+        json!({ "min_plan_rank": rank }),
     )
     .await
 }

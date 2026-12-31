@@ -75,6 +75,20 @@ pub async fn db_scope_middleware(
             };
         }
 
+        // CARD 21: the calendar add-on's own account key (`cswk_...`). Its tenant comes from
+        // `cal_api_keys` (stored only as a SHA-256 hash) in the service scope, because the add-on's
+        // own tables carry no row-level security. The crate's door still does the full check
+        // (revoked, scope, rate limit) — this only decides whose rows the request may see.
+        if token.starts_with("cswk_") {
+            let found =
+                tenant_context::service(crate::calendar_options::peek_key_tenant(&state, token))
+                    .await;
+            return match found {
+                Some(tenant) => tenant_context::scope(Some(tenant), next.run(req)).await,
+                None => tenant_context::run(Scope::Deny, next.run(req)).await,
+            };
+        }
+
         // A session JWT: the workspace its `aid` claim names. Only a three-segment token is even
         // tried — an opaque credential would otherwise log a verification warning per request.
         // Signature/expiry only; the auth middleware still performs the full session checks
@@ -88,7 +102,7 @@ pub async fn db_scope_middleware(
                     tracing::warn!(
                         workspace = %claims.aid,
                         path = %path,
-                        "session carries no usable workspace id — running fail-closed"
+                        "session carries no usable account id — running fail-closed"
                     );
                 }
                 return tenant_context::scope(tenant, next.run(req)).await;

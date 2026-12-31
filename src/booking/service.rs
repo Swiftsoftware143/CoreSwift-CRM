@@ -95,7 +95,7 @@ pub async fn calendar_by_slug(
     let first = rows.next().ok_or(BookingError::NotFound("calendar"))?;
     if rows.next().is_some() {
         return Err(BookingError::conflict(
-            "that calendar name exists in more than one workspace — open it from the workspace's own address, or with the workspace in the link",
+            "that calendar name exists in more than one account — open it from the account's own address, or with the account in the link",
         ));
     }
     Ok(first)
@@ -1567,7 +1567,7 @@ async fn resolve_item(
 }
 
 /// Fail with Conflict if adding `quantity` would oversell. Caller must hold the resource row lock.
-async fn check_capacity(
+pub(crate) async fn check_capacity(
     conn: &mut PgConnection,
     kind: CalendarKind,
     tz: Tz,
@@ -1628,7 +1628,7 @@ async fn check_capacity(
     Ok(())
 }
 
-async fn lock_resources(conn: &mut PgConnection, mut ids: Vec<Uuid>) -> Result<()> {
+pub(crate) async fn lock_resources(conn: &mut PgConnection, mut ids: Vec<Uuid>) -> Result<()> {
     ids.sort();
     ids.dedup();
     sqlx::query("SELECT id FROM booking_resources WHERE id = ANY($1) ORDER BY id FOR UPDATE")
@@ -1699,7 +1699,7 @@ pub async fn quote(
 /// products on one issue, which is the normal case.
 ///
 /// Returns the number of slots closed so the caller can report it.
-async fn apply_date_exclusivity(
+pub(crate) async fn apply_date_exclusivity(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     calendar_id: Uuid,
     resource_id: Uuid,
@@ -2397,6 +2397,14 @@ pub async fn create_order(
         crate::booking::capture::apply_all(pool, cal, cid, &ctx).await;
     }
 
+    // SPONSORSHIP RECORDS (kanban t_a3ccbad0, Card 16): an ad-slot booking creates or refreshes the
+    // sponsor's record for that city and placement (end date = the last booked slot) and its two
+    // ending reminders. Best effort AFTER the booking stands: a record failure never loses a sale.
+    if let Err(e) = crate::sponsorships::service::sync_for_order(pool, order.id).await {
+        tracing::warn!(order = %order.id, error = %e,
+            "the booking stands but its sponsorship record could not be refreshed");
+    }
+
     Ok(OrderWithBookings {
         order,
         bookings,
@@ -2527,6 +2535,12 @@ pub async fn confirm_order(
     .await?;
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // A CONFIRMED AD-SLOT BOOKING IS THE SPONSORSHIP (kanban t_a3ccbad0, Card 16): the record and
+    // its ending reminders are refreshed from the live bookings.
+    if let Err(e) = crate::sponsorships::service::sync_for_order(pool, order.id).await {
+        tracing::warn!(order = %order.id, error = %e,
+            "the confirmed booking stands but its sponsorship record could not be refreshed");
+    }
     // BOOKED (kanban t_1f2acf89): stop this contact's sales follow-ups, then start the appointment
     // reminders anchored on the booked time.
     if let Some(cid) = order.contact_id {
@@ -2537,7 +2551,14 @@ pub async fn confirm_order(
         .fetch_one(pool)
         .await
         {
-            crate::automation::stop_rules::on_booking(pool, order.tenant_id, cid, starts).await;
+            crate::automation::stop_rules::on_booking(
+                pool,
+                order.tenant_id,
+                cid,
+                starts,
+                Some(order.calendar_id),
+            )
+            .await;
         }
     }
     // A CONFIRMED BOOKING BY A REFERRED PERSON IS THE "they booked" QUALIFIER (kanban t_7b2f3629):
@@ -2607,61 +2628,42 @@ pub async fn cancel_order(
     }
     let bookings = bookings_of(&mut tx, order.id).await?;
     tx.commit().await?;
+    // A CANCELLED AD-SLOT BOOKING NO LONGER HOLDS ITS DATES (kanban t_a3ccbad0, Card 16): the
+    // sponsorship's end date and its ending reminders are recomputed from what is still booked.
+    if let Err(e) = crate::sponsorships::service::sync_for_order(pool, order.id).await {
+        tracing::warn!(order = %order.id, error = %e,
+            "the cancelled booking stands but its sponsorship record could not be refreshed");
+    }
     // CANCELLED (kanban t_1f2acf89): the appointment's reminders go with it.
     if let Some(cid) = order.contact_id {
         crate::automation::stop_rules::on_booking_cancelled(pool, order.tenant_id, cid).await;
+        // kanban t_1064fdee: "starts when a booking is cancelled" — for the calendar named, if any.
+        crate::automation::stop_rules::on_booking_event(
+            pool,
+            order.tenant_id,
+            cid,
+            order.calendar_id,
+            "BookingCanceled",
+            &format!("booking-cancelled:{}", order.id),
+        )
+        .await;
     }
+    // THE CANVAS HEARS THE CANCELLATION (Card 22, INSTALL.md step 5). An order with no contact
+    // fires nothing — the canvas starts per contact.
+    crate::canvas_host::fire_booking(pool, order.id, flow_canvas::nodes::BookingEvent::Cancelled)
+        .await;
     // A cancelled booking's event leaves the connected calendar with it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);
+    // CARD 21 — ONE CANCEL, WHICHEVER DOOR STARTED IT. A booking made through the calendar add-on
+    // carried a staff time claim (and the add-on's own record); cancelling it here must end both,
+    // or the staff member stays busy forever on the add-on's side.
+    let ids: Vec<Uuid> = bookings.iter().map(|b| b.id).collect();
+    crate::calendar_options::on_cancelled_in_app(pool, &ids).await;
     Ok(OrderWithBookings {
         order,
         bookings,
         repeat: None,
     })
-}
-
-// ---------- ad creative ----------
-
-/// Advertiser submits copy/artwork for one booking. Stored in `meta.creative`, status "pending".
-pub async fn submit_creative(
-    conn: &mut PgConnection,
-    order_id: Uuid,
-    booking_id: Uuid,
-    creative: Value,
-) -> Result<Booking> {
-    sqlx::query_as::<_, Booking>(
-        "UPDATE booking_bookings
-         SET meta = meta || jsonb_build_object('creative', $3::jsonb, 'creative_status', 'pending')
-         WHERE id = $1 AND order_id = $2 AND status <> 'cancelled' RETURNING *",
-    )
-    .bind(booking_id)
-    .bind(order_id)
-    .bind(creative)
-    .fetch_optional(conn)
-    .await?
-    .ok_or(BookingError::NotFound("booking"))
-}
-
-pub async fn review_creative(
-    conn: &mut PgConnection,
-    tenant: Uuid,
-    booking_id: Uuid,
-    r: CreativeReview,
-) -> Result<Booking> {
-    let status = if r.approved { "approved" } else { "rejected" };
-    sqlx::query_as::<_, Booking>(
-        "UPDATE booking_bookings b
-         SET meta = b.meta || jsonb_build_object('creative_status', $3::text, 'creative_note', $4::text)
-         FROM booking_orders o
-         WHERE b.id = $1 AND o.id = b.order_id AND o.tenant_id = $2 RETURNING b.*",
-    )
-    .bind(booking_id)
-    .bind(tenant)
-    .bind(status)
-    .bind(r.note.unwrap_or_default())
-    .fetch_optional(conn)
-    .await?
-    .ok_or(BookingError::NotFound("booking"))
 }
 
 // ============================================================================================
@@ -2684,7 +2686,6 @@ pub struct ManageBooking {
     pub quantity: i32,
     pub price_cents: i64,
     pub status: String,
-    pub creative_status: Option<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -2719,9 +2720,9 @@ pub async fn manage_view(pool: &PgPool, token: &str) -> Result<ManageView> {
     let mut conn = pool.acquire().await?;
     let order = order_by_token(&mut conn, token).await?;
     let cal = calendar_by_id(&mut conn, order.calendar_id).await?;
-    let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>, i32, i64, String, Option<String>)>(
+    let rows = sqlx::query_as::<_, (Uuid, String, String, DateTime<Utc>, DateTime<Utc>, i32, i64, String)>(
         "SELECT b.id, r.name, COALESCE(s.label, ''), b.starts_at, b.ends_at, b.quantity, b.price_cents,
-                b.status, b.meta->>'creative_status'
+                b.status
            FROM booking_bookings b
            JOIN booking_resources r ON r.id = b.resource_id
            LEFT JOIN booking_slots s ON s.id = b.slot_id
@@ -2734,17 +2735,7 @@ pub async fn manage_view(pool: &PgPool, token: &str) -> Result<ManageView> {
     let bookings = rows
         .into_iter()
         .map(
-            |(
-                id,
-                resource_name,
-                label,
-                starts_at,
-                ends_at,
-                quantity,
-                price_cents,
-                status,
-                creative_status,
-            )| {
+            |(id, resource_name, label, starts_at, ends_at, quantity, price_cents, status)| {
                 ManageBooking {
                     id,
                     resource_name,
@@ -2754,7 +2745,6 @@ pub async fn manage_view(pool: &PgPool, token: &str) -> Result<ManageView> {
                     quantity,
                     price_cents,
                     status,
-                    creative_status,
                 }
             },
         )
@@ -2905,7 +2895,24 @@ pub async fn manage_reschedule(
     // created for the new time.
     if let Some(cid) = order.contact_id {
         crate::automation::stop_rules::on_reschedule(pool, order.tenant_id, cid, new_start).await;
+        // kanban t_1064fdee: "starts when a booking is rescheduled".
+        crate::automation::stop_rules::on_booking_event(
+            pool,
+            order.tenant_id,
+            cid,
+            order.calendar_id,
+            "BookingRescheduled",
+            &format!("booking-rescheduled:{}", order.id),
+        )
+        .await;
     }
+    // THE CANVAS HEARS THE MOVE (Card 22, INSTALL.md step 5).
+    crate::canvas_host::fire_booking(
+        pool,
+        order.id,
+        flow_canvas::nodes::BookingEvent::Rescheduled,
+    )
+    .await;
     // A reschedule MOVES the mirrored event instead of writing a second one: the bookings row keeps
     // its external event id, and `push` sees the new start/end and PATCHes it.
     crate::calendar_sync::nudge(pool.clone(), order.tenant_id, order.calendar_id);

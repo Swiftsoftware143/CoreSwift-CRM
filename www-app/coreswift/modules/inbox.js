@@ -307,10 +307,10 @@ function inboxShell() {
 }
 
 // ── Mail transport banner (t_d9d6120a) ─────────────────────────────────────────
-// Which transport carries THIS workspace's mail, straight from GET /api/comms/providers. The
+// Which transport carries THIS account's mail, straight from GET /api/comms/providers. The
 // delivery path resolves the transport from the same two stores, so this panel cannot name one the
 // send path would not use. "none" is rendered as an explicit error: without it, messages are
-// queued and then fail permanently without the workspace ever finding out.
+// queued and then fail permanently without the account ever finding out.
 function peTransportCard(t) {
   if (!t) return icErr('Mail transport unknown', 'the provider panel returned no transport block, so it cannot say where your mail goes.');
   var dom = escapeHtml(t.domain || ''), from = escapeHtml(t.from || '');
@@ -591,7 +591,7 @@ function peCredentialCell(d) {
 // customer who bought catch-all had to call the API. This cell is that missing screen: it reads the
 // row's own value and offers the opposite state.
 //
-// The SERVER is the only judge of the entitlement. On refusal (a free/starter workspace answers 400)
+// The SERVER is the only judge of the entitlement. On refusal (a free/starter account answers 400)
 // the toast prints the server's sentence VERBATIM — the plan it names AND its price are read from
 // the plan catalogue by the server — instead of a client-side guess about which plans sell it, so
 // the copy cannot drift from
@@ -800,7 +800,7 @@ function peVerifyCell(d) {
   return badge
     + ' <button class="btn btn-ghost btn-xs" onclick="peRecheckDomain(\'' + d.id + '\')" title="Ask Mailgun again for this domain">Re-check</button>'
     // The records checklist (kanban t_2b371936). GET /api/private-email/domains/:id/records was
-    // reachable ONLY from the first-run setup page, which the Inbox tab renders while the workspace
+    // reachable ONLY from the first-run setup page, which the Inbox tab renders while the account
     // has no mailbox — so every established customer (the ones adding a SECOND domain) had no way to
     // see the DNS values a new domain needs. This is that door, on the row that owns the domain.
     + ' <button class="btn btn-ghost btn-xs" onclick="peShowDomainRecords(\'' + d.id + '\')" title="The DNS records this domain needs">DNS records</button>';
@@ -1642,7 +1642,7 @@ function peNewBoxPaint() {
 // Inbox -> Mailboxes -> Edit — the ONE place an address's signature is CHOSEN (kanban t_030e1845,
 // approved by David). Library -> Signatures stays the ONE place a signature is WRITTEN (text, P.S.,
 // P.P.S., logo). The dropdown has the four approved choices:
-//   Workspace default    the workspace's default Library signature (what every address did before)
+//   Account default    the account's default Library signature (what every address did before)
 //   Choose from Library  any row of Library -> Signatures, with a server-rendered live preview
 //   Write one for this address  Name/Title/Company/Phone/Line + P.S. + P.P.S. + preview
 //   No signature         nothing is printed at all
@@ -1662,7 +1662,7 @@ function peEditBox(id) {
   showModal('Mailbox ' + (b.email_address || ''),
     '<div class="form-group"><label for="peBoxSigMode">Signature for this address</label>' +
       '<select id="peBoxSigMode">' +
-        '<option value="inherit">Workspace default</option>' +
+        '<option value="inherit">Account default</option>' +
         '<option value="library">Choose from Library</option>' +
         '<option value="custom">Write one for this address</option>' +
         '<option value="off">No signature</option>' +
@@ -1678,7 +1678,7 @@ function peEditBox(id) {
       fld('peBoxSigLine', 'Line', b.signature_line, 'one short line under the details') +
       fld('peBoxSigPs', 'P.S.', b.signature_ps_text, 'the call to action — prints only when typed') +
       fld('peBoxSigPss', 'P.P.S.', b.signature_pss_text, 'a second, softer nudge — prints only when typed') +
-      '<span class="form-hint">A blank field uses the workspace value for that field. The P.S. and P.P.S. print only when typed.</span>' +
+      '<span class="form-hint">A blank field uses the account value for that field. The P.S. and P.P.S. print only when typed.</span>' +
     '</div>' +
     '<div class="form-group"><label>Preview</label>' +
       '<div id="peBoxSigPreview" style="border:1px solid var(--line);border-radius:8px;padding:12px;background:#fff">' +
@@ -1727,12 +1727,12 @@ function peEditBox(id) {
     preview();
   }
 
-  // The workspace's Library, default first (the endpoint orders it that way).
+  // The account's Library, default first (the endpoint orders it that way).
   API.get('/signatures').then(function (d) {
     const rows = (d && d.signatures) || [];
     const def = rows.filter(function (r) { return r.is_default; })[0];
     const opt = modeEl.querySelector('option[value="inherit"]');
-    if (opt) opt.textContent = def ? ('Workspace default — ' + def.name) : 'Workspace default';
+    if (opt) opt.textContent = def ? ('Account default — ' + def.name) : 'Account default';
     if (!rows.length) {
       libEl.innerHTML = '<option value="">No signatures in the Library yet — write one in Library &rarr; Signatures</option>';
     } else {

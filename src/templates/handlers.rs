@@ -492,7 +492,7 @@ pub async fn install(
     }
     if already_campaign.is_some() {
         return Err(AppError::Conflict(
-            "This template is already installed in this workspace.".into(),
+            "This template is already installed in this account.".into(),
         ));
     }
 
@@ -509,7 +509,7 @@ pub async fn install(
             if let sqlx::Error::Database(ref d) = e {
                 if d.is_unique_violation() {
                     return AppError::Duplicate(
-                        "This template is already installed in this workspace.".into(),
+                        "This template is already installed in this account.".into(),
                     );
                 }
             }
@@ -716,7 +716,7 @@ pub async fn refresh_catalogue(
         "added": added,
         "total": total,
         "message": if added == 0 {
-            "Every seeded template is already in this workspace."
+            "Every seeded template is already in this account."
         } else {
             "New templates were added as drafts. Nothing is installed, activated or sent."
         },

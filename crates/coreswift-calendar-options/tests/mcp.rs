@@ -1,4 +1,4 @@
-//! MCP server at /mcp: handshake, tool list by scope, and booking through tools.
+//! MCP server at /calendar-options/mcp (CoreSwift mounts the router under /api): handshake, tool list by scope, and booking through tools.
 
 mod common;
 
@@ -64,7 +64,7 @@ async fn new_key(a: &Router, scopes: Value) -> String {
 }
 
 async fn call_tool(a: &Router, key: &str, name: &str, args: Value) -> Value {
-    let (s, v, _) = post(a, "/mcp", Some(key), json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } })).await;
+    let (s, v, _) = post(a, "/calendar-options/mcp", Some(key), json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } })).await;
     assert_eq!(s, StatusCode::OK);
     v["result"].clone()
 }
@@ -79,7 +79,7 @@ async fn handshake_and_tools_by_scope() {
 
     let (s, _, h) = post(
         &a,
-        "/mcp",
+        "/calendar-options/mcp",
         None,
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
     )
@@ -90,7 +90,7 @@ async fn handshake_and_tools_by_scope() {
     let full = new_key(&a, json!(["read", "book"])).await;
     let read = new_key(&a, json!(["read"])).await;
 
-    let (s, v, h) = post(&a, "/mcp", Some(&full), json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } })).await;
+    let (s, v, h) = post(&a, "/calendar-options/mcp", Some(&full), json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } })).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(v["result"]["serverInfo"]["name"], "coreswift-calendar");
@@ -98,7 +98,7 @@ async fn handshake_and_tools_by_scope() {
 
     let (s, _, _) = post(
         &a,
-        "/mcp",
+        "/calendar-options/mcp",
         Some(&full),
         json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
     )
@@ -107,7 +107,7 @@ async fn handshake_and_tools_by_scope() {
 
     let (_, v, _) = post(
         &a,
-        "/mcp",
+        "/calendar-options/mcp",
         Some(&full),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     )
@@ -115,7 +115,7 @@ async fn handshake_and_tools_by_scope() {
     assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 8);
     let (_, v, _) = post(
         &a,
-        "/mcp",
+        "/calendar-options/mcp",
         Some(&read),
         json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
     )
@@ -150,13 +150,13 @@ async fn handshake_and_tools_by_scope() {
 
     let (_, v, _) = post(
         &a,
-        "/mcp",
+        "/calendar-options/mcp",
         Some(&full),
         json!({ "jsonrpc": "2.0", "id": 3, "method": "nope" }),
     )
     .await;
     assert_eq!(v["error"]["code"], -32601);
-    let (_, v, _) = post(&a, "/mcp", Some(&full), json!([{ "jsonrpc": "2.0", "id": 4, "method": "ping" }, { "jsonrpc": "2.0", "method": "notifications/initialized" }])).await;
+    let (_, v, _) = post(&a, "/calendar-options/mcp", Some(&full), json!([{ "jsonrpc": "2.0", "id": 4, "method": "ping" }, { "jsonrpc": "2.0", "method": "notifications/initialized" }])).await;
     assert_eq!(
         v.as_array().unwrap().len(),
         1,
@@ -263,7 +263,7 @@ async fn mcp_switch_off() {
     let key = new_key(&a, json!(["read"])).await;
     let (s, _, _) = post(
         &a,
-        "/mcp",
+        "/calendar-options/mcp",
         Some(&key),
         json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }),
     )

@@ -63,12 +63,12 @@ async function loadTelnyxTab() {
     const sharedAcct = !!(TX.config && TX.config.mode === 'platform');
     numEl.innerHTML = card('📱 Numbers this account owns',
       '<p style="color:var(--text-secondary);margin:0">' + (sharedAcct
-        ? 'Texts from this workspace leave from a number on the shared fleet account that the operator attached to it. Ask support to add or move a number.'
+        ? 'Texts from this account leave from a number on the shared fleet that the operator attached to it. Ask support to add or move a number.'
         : 'An outbound SMS can only be sent FROM a number listed here — the API refuses any other sender.') + '</p>',
       sharedAcct ? '' : '<button class="btn btn-primary btn-sm" onclick="txOpenAddNumber()">+ Add number</button>') +
       dataTable(['Number', 'Name', 'Provider', 'State', ''], rows,
         sharedAcct
-          ? 'No number is attached to this workspace yet — ask support to attach a fleet number.'
+          ? 'No number is attached to this account yet — ask support to attach a fleet number.'
           : 'No numbers on this account yet — add one, or search Telnyx for an available number below.');
   }
   txRenderSend();
@@ -77,7 +77,7 @@ async function loadTelnyxTab() {
   txBind(document.getElementById('tabPanels'));
 }
 
-// Recent SMS activity: inbound replies and delivery receipts both land in this workspace's own
+// Recent SMS activity: inbound replies and delivery receipts both land in this account's own
 // event stream (`source=telnyx`), so a text received or a delivery confirmed is visible here.
 async function txRenderActivity() {
   const el = document.getElementById('txActivity');
@@ -95,7 +95,7 @@ async function txRenderActivity() {
     });
     el.innerHTML = card('🎬 Recent SMS activity',
       dataTable(['When', 'What', 'Detail'], rows,
-        'No texts or delivery receipts recorded for this workspace yet.'));
+        'No texts or delivery receipts recorded for this account yet.'));
   } catch (e) {
     el.innerHTML = card('🎬 Recent SMS activity',
       '<p style="color:var(--text-secondary);margin:0">Could not read the SMS activity: ' + escapeHtml(e.message) + '</p>');
@@ -243,7 +243,7 @@ function txOpenAddNumber() {
 async function txRelease(id) {
   const sharedAcct = !!(TX.config && TX.config.mode === 'platform');
   const ask = sharedAcct
-    ? 'Detach this number from this workspace? Texts to it will stop arriving here; the number stays on the fleet account.'
+    ? 'Detach this number from this account? Texts to it will stop arriving here; the number stays on the fleet account.'
     : 'Release this number from your account? Inbound SMS to it will stop arriving as leads.';
   if (!confirmThen(ask)) return;
   try {

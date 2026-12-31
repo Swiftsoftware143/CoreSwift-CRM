@@ -387,7 +387,13 @@ pub async fn on_text_reply(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, _from
 }
 
 /// An appointment was booked: stop sales follow-ups, then start the appointment reminders.
-pub async fn on_booking(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, starts_at: DateTime<Utc>) {
+pub async fn on_booking(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    starts_at: DateTime<Utc>,
+    calendar_id: Option<Uuid>,
+) {
     let _ = stop_sales_for_contact(
         db,
         tenant_id,
@@ -396,7 +402,36 @@ pub async fn on_booking(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, starts_a
         "booking",
     )
     .await;
-    crate::automation::engine::fire_appointment_booked(db, tenant_id, contact_id, starts_at).await;
+    crate::automation::engine::fire_appointment_booked(
+        db,
+        tenant_id,
+        contact_id,
+        starts_at,
+        calendar_id,
+    )
+    .await;
+}
+
+/// A booking event that is not "booked" (kanban t_1064fdee, Card 19): the booking calendar's
+/// rescheduled / cancelled / no-show / completed triggers, limited to one calendar when the rule
+/// names one. Best effort — a rule failure never undoes the booking change that emitted it.
+pub async fn on_booking_event(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    calendar_id: Uuid,
+    trigger_type: &str,
+    evidence: &str,
+) {
+    crate::automation::engine::fire_booking_trigger(
+        db,
+        tenant_id,
+        contact_id,
+        calendar_id,
+        trigger_type,
+        evidence,
+    )
+    .await;
 }
 
 /// The appointment moved: old reminders are cancelled and new ones are created for the new time.

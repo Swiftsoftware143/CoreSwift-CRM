@@ -14276,9 +14276,10 @@
         ]
       }
     },
-    "/api/lists/{id}/welcome": {
+    "/api/lists/welcome": {
       "get": {
-        "summary": "GET /api/lists/{id}/welcome",
+        "summary": "GET /api/lists/welcome",
+        "description": "The account's ONE welcome (not per list): whether it exists, is on, its channel (email or sms), the wait in seconds, the audience (everyone, or chosen list_ids) and the current channel's subject/body.",
         "tags": [
           "Contacts & companies"
         ],
@@ -14290,16 +14291,6 @@
             "description": "Missing or invalid API key"
           }
         },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "security": [
           {
             "bearerAuth": []
@@ -14307,7 +14298,8 @@
         ]
       },
       "put": {
-        "summary": "PUT /api/lists/{id}/welcome",
+        "summary": "PUT /api/lists/welcome",
+        "description": "Save the account's ONE welcome. Body: { on, channel: email|sms, delay_seconds, audience: everyone|lists, list_ids, name, subject, body }. Every field is optional; the first save creates the account's single welcome row (a draft is never sent).",
         "tags": [
           "Contacts & companies"
         ],
@@ -14319,24 +14311,50 @@
             "description": "Missing or invalid API key"
           }
         },
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Free-form JSON body \u2014 keys listed here are the ones the handler reads from it (read from source; no fixed struct declares this payload).",
-                "additionalProperties": true
+                "properties": {
+                  "on": {
+                    "type": "boolean"
+                  },
+                  "channel": {
+                    "type": "string",
+                    "enum": [
+                      "email",
+                      "sms"
+                    ]
+                  },
+                  "delay_seconds": {
+                    "type": "integer"
+                  },
+                  "audience": {
+                    "type": "string",
+                    "enum": [
+                      "everyone",
+                      "lists"
+                    ]
+                  },
+                  "list_ids": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }

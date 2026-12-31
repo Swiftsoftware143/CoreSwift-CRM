@@ -35,6 +35,13 @@ const RULE_TRIGGERS = [
   ['PurchaseMade', 'Purchase made'],
   // kanban t_7b2f3629: the "Mark job done" button on a deal or a booking starts it.
   ['JobDone', 'Job marked done'],
+  // kanban t_1064fdee (Card 19): the booking calendar's own events. Each can be limited to ONE
+  // calendar with the "Only this calendar" list beside it.
+  ['AppointmentBooked', 'Appointment booked'],
+  ['BookingRescheduled', 'Appointment rescheduled'],
+  ['BookingCanceled', 'Appointment cancelled'],
+  ['BookingNoShow', 'Appointment missed (no-show)'],
+  ['BookingCompleted', 'Appointment completed'],
   // kanban t_6adfc57b (Card 4 QUOTES): quote triggers — sent, viewed, accepted, declined,
   // expired, and "not accepted after the chosen number of days".
   ['QuoteSent', 'Quote sent'],
@@ -74,9 +81,11 @@ const RULE_ACTIONS = [
   ['CreateTask', 'Create a task for a person'],
   // kanban t_30de16b1: enter or stop another automation for the same contact (entered once).
   ['StartAutomation', 'Start another automation'],
-  ['StopAutomation', 'Stop an automation']
+  ['StopAutomation', 'Stop an automation'],
+  // kanban t_1064fdee (Card 19): send a booking link for the calendar picked by NAME below.
+  ['SendCalendarLink', 'Send a booking link']
 ];
-let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [], links: [], rules: [] };
+let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [], links: [], rules: [], calendars: [] };
 
 function rulePickerOpts(kind, selected) {
   const rows = RULE_PICKERS[kind] || [];
@@ -87,15 +96,18 @@ function rulePickerOpts(kind, selected) {
 async function loadRulePickers(force) {
   if (RULE_PICKERS.loaded && !force) return RULE_PICKERS;
   const grab = async (path, key) => { try { return famList(await API.get(path), key); } catch (e) { return []; } };
-  const [tags, lists, templates, signatures, links, rules] = await Promise.all([
+  const [tags, lists, templates, signatures, links, rules, calendars] = await Promise.all([
     grab('/tags', 'tags'), grab('/lists', 'lists'), grab('/comms/templates', 'templates'),
     // The signature LIBRARY (kanban t_f88afff0): each automation may carry its own signature, so it
     // is picked here and stored on the rule's action_config.
     grab('/signatures', 'signatures'),
     // Link-clicked trigger + start/stop automation targets (kanban t_30de16b1).
-    grab('/tracked-links', 'links'), grab('/automation/rules', 'rules')
+    grab('/tracked-links', 'links'), grab('/automation/rules', 'rules'),
+    // THE CALENDAR DROPDOWN (kanban t_1064fdee): this account's own calendars by NAME, active
+    // first. A calendar created a second ago is in it — nothing else to set up.
+    grab('/automation/calendar-options', 'calendars')
   ]);
-  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], links: links || [], rules: rules || [], loaded: true };
+  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], links: links || [], rules: rules || [], calendars: calendars || [], loaded: true };
   return RULE_PICKERS;
 }
 
@@ -119,6 +131,11 @@ function ruleConfigChanged() {
   show('ruleCfgWebhook', a === 'Webhook');
   show('ruleCfgLink', t === 'LinkClicked');
   show('ruleCfgAutomation', a === 'StartAutomation' || a === 'StopAutomation');
+  // kanban t_1064fdee: the booking calendar's own triggers and the Send-a-booking-link action.
+  show('ruleCfgCalendarTrigger', ['AppointmentBooked', 'BookingRescheduled', 'BookingCanceled', 'BookingNoShow', 'BookingCompleted'].indexOf(t) >= 0);
+  show('ruleCfgCalendarAction', a === 'SendCalendarLink');
+  show('ruleCfgTemplate', a === 'send_email' || a === 'send_sms' || a === 'SendCalendarLink');
+  show('ruleCfgSignature', a === 'send_email' || a === 'SendCalendarLink');
   const tpl = document.getElementById('ruleTplSubject');
   if (tpl) {
     const sel = document.getElementById('ruleTemplate');
@@ -193,16 +210,21 @@ function showAddRuleModal(){
     '<div class="form-group" id="ruleCfgLink" style="display:none"><label>Which link</label>' +
       '<select id="ruleLinkId"><option value="">Any tracked link</option></select>' +
       '<small style="color:var(--text-secondary)">Any = fires on every real click; pick one link to be specific. Bot and scanner clicks never fire it.</small></div>' +
+    // kanban t_1064fdee (Card 19): the booking calendar triggers, limited to one calendar if chosen.
+    '<div class="form-group" id="ruleCfgCalendarTrigger" style="display:none"><label>Only this calendar</label>' +
+      '<select id="ruleTriggerCalendar"><option value="">Any calendar</option>' +
+        (RULE_PICKERS.calendars || []).map(function (c) { return '<option value="' + escapeHtmlAttr(c.id) + '">' + escapeHtml(c.name) + (c.is_active ? '' : ' (switched off)') + '</option>'; }).join('') +
+      '</select><small style="color:var(--text-secondary)">Any calendar = every booking calendar on this account. Pick one to fire only on that calendar.</small></div>' +
     '<div class="form-group"><label>Then</label><select id="newRuleAction" onchange="ruleConfigChanged()">' +
       RULE_ACTIONS.map(a => '<option value="' + a[0] + '">' + a[1] + '</option>').join('') +
     '</select></div>' +
     '<div class="form-group" id="ruleCfgTemplate" style="display:none"><label>Email/SMS template</label>' +
       '<select id="ruleTemplate" onchange="ruleConfigChanged()">' + rulePickerOpts('templates') + '</select>' +
       '<small id="ruleTplSubject" style="color:var(--text-secondary)"></small></div>' +
-    // EACH AUTOMATION CAN CARRY ITS OWN SIGNATURE (David, 2026-12-08). Blank = the workspace default,
+    // EACH AUTOMATION CAN CARRY ITS OWN SIGNATURE (David, 2026-12-08). Blank = the account default,
     // which is what most rules want; a sales rule and a support rule can now end differently.
     '<div class="form-group" id="ruleCfgSignature" style="display:none"><label>Signature</label>' +
-      '<select id="ruleSignature"><option value="">Workspace default</option>' +
+      '<select id="ruleSignature"><option value="">Account default</option>' +
         (RULE_PICKERS.signatures || []).map(function (sg) { return '<option value="' + escapeHtmlAttr(sg.id) + '">' + escapeHtml(sg.name) + (sg.is_default ? ' (default)' : '') + '</option>'; }).join('') +
       '</select><small style="color:var(--text-secondary)">Only for email. Each automation may use a different signature.</small></div>' +
     '<div class="form-group" id="ruleCfgActionTag" style="display:none"><label>Tag to apply</label>' +
@@ -214,6 +236,16 @@ function showAddRuleModal(){
     '<div class="form-group" id="ruleCfgWebhook" style="display:none"><label>Webhook URL</label>' +
       '<input type="text" id="ruleWebhookUrl" placeholder="https://..."></div>' +
     // kanban t_30de16b1: Start/Stop another automation for this contact.
+    // kanban t_1064fdee (Card 19): the Send-a-booking-link action. Pick the calendar BY NAME; the
+    // rule saves its ID, so renaming the calendar keeps the link right and switching it off parks
+    // the automation instead of mailing a dead link.
+    '<div class="form-group" id="ruleCfgCalendarAction" style="display:none"><label>Which calendar</label>' +
+      '<select id="ruleCalendarId"><option value="">Choose a calendar…</option>' +
+        (RULE_PICKERS.calendars || []).map(function (c) { return '<option value="' + escapeHtmlAttr(c.id) + '">' + escapeHtml(c.name) + (c.is_active ? '' : ' (switched off)') + '</option>'; }).join('') +
+      '</select>' +
+      '<label style="margin-top:8px">Send as</label>' +
+      '<select id="ruleCalendarChannel"><option value="email">Email</option><option value="sms">Text message</option></select>' +
+      '<small style="color:var(--text-secondary)">The message links to this calendar&#39;s booking page. Renaming the calendar keeps the link right; switching the calendar off pauses this automation and sends nothing.</small></div>' +
     '<div class="form-group" id="ruleCfgAutomation" style="display:none"><label>Automation to start / stop</label>' +
       '<select id="ruleAutomationId">' + rulePickerOpts('rules') + '</select>' +
       '<small style="color:var(--text-secondary)">An automation is entered once per contact unless its own rule allows re-entry. Stopping cancels its waiting steps.</small></div>' +
@@ -240,7 +272,7 @@ function showAddRuleModal(){
     '<div class="form-group"><label>Priority when messages are waiting</label>' +
       '<select id="newRulePriority"><option value="high">High</option><option value="normal" selected>Normal</option><option value="low">Low</option></select>' +
       '<small style="color:var(--text-secondary)">When the message cap holds several messages for the same person: High goes first, then Normal, then Low, and the oldest first inside each.</small></div>' +
-    '<p style="color:var(--text-secondary);font-size:13px;margin:0">Draft rules never run. A rule only acts on what happens after you switch it on — nothing is sent for events from before that. An email step sends only when this workspace&#39;s own sending is set up; if it is not, the notice at the top of this page says what to fix.</p>',
+    '<p style="color:var(--text-secondary);font-size:13px;margin:0">Draft rules never run. A rule only acts on what happens after you switch it on — nothing is sent for events from before that. An email step sends only when this account&#39;s own sending is set up; if it is not, the notice at the top of this page says what to fix.</p>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>' +
     '<button class="btn btn-ghost" id="newRuleDraft" onclick="createAutomationRule(true)">Save as draft</button>' +
     '<button class="btn btn-primary" id="newRuleActivate" onclick="createAutomationRule(false)">Save &amp; activate</button>');
@@ -257,9 +289,18 @@ function showAddRuleModal(){
     if (linkSel) linkSel.innerHTML = '<option value="">Any tracked link</option>' + rulePickerOpts('links');
     const autoSel = document.getElementById('ruleAutomationId');
     if (autoSel) autoSel.innerHTML = rulePickerOpts('rules');
+    // The calendar dropdowns, filled from the same list (kanban t_1064fdee).
+    const calOpts = (RULE_PICKERS.calendars || []).map(function (c) { return '<option value="' + escapeHtmlAttr(c.id) + '">' + escapeHtml(c.name) + (c.is_active ? '' : ' (switched off)') + '</option>'; }).join('');
+    const calActSel = document.getElementById('ruleCalendarId');
+    if (calActSel) calActSel.innerHTML = '<option value="">Choose a calendar…</option>' + calOpts;
+    const calTrigSel = document.getElementById('ruleTriggerCalendar');
+    if (calTrigSel) calTrigSel.innerHTML = '<option value="">Any calendar</option>' + calOpts;
     if (preset && preset.trigger_type) {
       const trigSel = document.getElementById('newRuleTrigger');
       if (trigSel) trigSel.value = preset.trigger_type;
+      if (preset.trigger_config && preset.trigger_config.calendar_id && calTrigSel) calTrigSel.value = String(preset.trigger_config.calendar_id);
+      if (preset.action_type) { const asel = document.getElementById('newRuleAction'); if (asel) asel.value = preset.action_type; }
+      if (preset.calendar_id && calActSel) calActSel.value = String(preset.calendar_id);
       ruleConfigChanged();
       const tagId = preset.trigger_config && preset.trigger_config.tag_id;
       if (tagId) {
@@ -321,6 +362,10 @@ async function createAutomationRule(saveAsDraft){
     const lid = ((document.getElementById('ruleLinkId')||{}).value||'').trim();
     if (lid) trigger_config.link_id = lid;
   }
+  if (['AppointmentBooked', 'BookingRescheduled', 'BookingCanceled', 'BookingNoShow', 'BookingCompleted'].indexOf(trigger_type) >= 0) {
+    const tcid = ((document.getElementById('ruleTriggerCalendar')||{}).value||'').trim();
+    if (tcid) trigger_config.calendar_id = tcid;
+  }
 
   const dval = parseInt(((document.getElementById('ruleDelayValue')||{}).value||'0'), 10) || 0;
   const dunit = ((document.getElementById('ruleDelayUnit')||{}).value||'minutes');
@@ -365,6 +410,15 @@ async function createAutomationRule(saveAsDraft){
     action_config.priority = (document.getElementById('ruleTaskPriority')||{}).value || 'normal';
     const assignee = ((document.getElementById('ruleTaskAssignee')||{}).value||'').trim();
     if (assignee) action_config.assignee_id = assignee;
+  } else if (action_type === 'SendCalendarLink') {
+    const calId = ((document.getElementById('ruleCalendarId')||{}).value||'').trim();
+    if (!calId) { toast('Pick the calendar this automation sends a link to','error'); return; }
+    action_config.calendar_id = calId;
+    action_config.channel = ((document.getElementById('ruleCalendarChannel')||{}).value||'email');
+    const tplC = ((document.getElementById('ruleTemplate')||{}).value||'').trim();
+    if (tplC) action_config.template_id = tplC;
+    const sigC = ((document.getElementById('ruleSignature')||{}).value||'').trim();
+    if (sigC && action_config.channel === 'email') action_config.signature_id = sigC;
   } else if (action_type === 'StartAutomation' || action_type === 'StopAutomation') {
     const rid = ((document.getElementById('ruleAutomationId')||{}).value||'').trim();
     if (!rid) { toast('Pick the automation to ' + (action_type === 'StartAutomation' ? 'start' : 'stop'),'error'); return; }
@@ -476,6 +530,22 @@ async function loadRulesTab(){
     let rows=[];
     if(Array.isArray(rules)) rows=rules.map(r=>{
       const active = r.is_active !== false;
+      // THE ACCOUNT WELCOME (kanban t_13b56431): ONE per account, shown once here and edited in its
+      // own screen — it is not a sequence step, and no list has a welcome of its own any more.
+      const wc = r.trigger_config || {};
+      if (wc.account_welcome === true) {
+        const bits = [r.action_type === 'send_sms' ? 'text message' : 'email'];
+        bits.push('one welcome per person in this account');
+        bits.push(wc.audience === 'lists'
+          ? ('only people on ' + ((wc.list_ids || []).length) + ' chosen list' + (((wc.list_ids || []).length) === 1 ? '' : 's'))
+          : 'every new contact, any list or source');
+        if (Number(wc.delay_seconds || 0) > 0) bits.push('waits ' + ruleHumanDelay(Math.round(Number(wc.delay_seconds) / 60)));
+        return '<div class="config-item"><div class="config-info"><div class="config-label">'+escapeHtml(r.name||'Account welcome')+
+          ' <span style="font-size:11px;padding:1px 8px;border-radius:10px;background:var(--bg-secondary);color:var(--text-secondary);border:1px solid var(--border)">'+(active?'Active':'Draft')+'</span></div>'+
+          '<div class="config-desc">New contact \u2192 '+escapeHtml(bits.join(' \u00b7 '))+'</div></div>'+
+          '<div class="config-actions"><button class="btn btn-secondary btn-sm" onclick="lsWelcome()">Edit welcome</button> '+
+          '<button class="btn btn-ghost btn-sm" onclick="toggleAutomationRule(\''+escapeHtmlAttr(r.id)+'\','+(active?'true':'false')+')">'+(active?'Pause':'Resume')+'</button></div></div>';
+      }
       const tc = r.trigger_config || {};
       const bits = [];
       if (tc.tag_id) bits.push('tag: ' + ruleNameOf('tags', tc.tag_id));
@@ -489,6 +559,12 @@ async function loadRulesTab(){
       const ac = r.action_config || {};
       if (ac.template_id) bits.push('template: ' + ruleNameOf('templates', ac.template_id));
       if (ac.signature_id) bits.push('signature: ' + ruleNameOf('signatures', ac.signature_id));
+      // kanban t_1064fdee (Card 19): the calendar this rule listens to and the one it links to,
+      // by NAME — the ID is what is stored.
+      const calName = id => { const c = (RULE_PICKERS.calendars || []).find(x => x.id === id); return c ? (c.name + (c.is_active ? '' : ' (switched off)')) : 'this calendar'; };
+      if (tc.calendar_id) bits.push('calendar: ' + calName(tc.calendar_id));
+      if (ac.calendar_id) bits.push('sends the link for: ' + calName(ac.calendar_id));
+      if (r.paused_reason) bits.push('PAUSED \u2014 ' + r.paused_reason);
       // MESSAGE CAP PRIORITY (kanban t_3381e438): High / Normal / Low, editable on the row.
       const prio = ['high', 'normal', 'low'].includes(r.priority) ? r.priority : 'normal';
       const prioSel = '<select title="Priority when the message cap holds several messages for one person" onchange="setRulePriority(\'' + escapeHtmlAttr(r.id) + '\', this.value)" style="width:auto;padding:2px 6px;font-size:12px">' +
@@ -503,7 +579,7 @@ async function loadRulesTab(){
     el.innerHTML=rows.length?('<div class="config-list">'+rows.join('')+'</div>'):'<p style="color:var(--text-secondary)">No rules yet. Use &ldquo;+ New Rule&rdquo;.</p>';
   } catch(e){
     if (e && e.planGate) {
-      // THE BUILDER'S OWN GATE, STATED IN PLACE (measured 2026-12-06 on a Free workspace: the screen
+      // THE BUILDER'S OWN GATE, STATED IN PLACE (measured 2026-12-06 on a Free account: the screen
       // offered "+ New Rule" and the full How-It-Works explainer, and a rule authored there was
       // refused 402 ONLY at save — so the form looked usable and could never work). The cadence panel
       // ABOVE is not plan-gated and keeps running on every plan, so the two builder controls are
@@ -572,13 +648,13 @@ async function ruleLoadScheduled() {
 /* tab registry entry moved out of the base literal */
 // ── Your follow-up cadence: ON by default, rules not AI (David, 2026-12-04) ─────────────────────
 // The product point, in his words: "a CRM should not make a customer BUILD a workflow to get
-// ordinary sales behaviour." Every workspace arrives with these steps already running; the screen
+// ordinary sales behaviour." Every account arrives with these steps already running; the screen
 // exists so the customer can SEE that, retime it, pause it — and see which steps cost AI credits
 // (none of the defaults do) and why.
 //
 // Wired to the real backend: GET /api/cadence, PATCH /api/cadence/steps/:id,
 // POST /api/cadence/steps/restore (src/cadence/handlers.rs). That router is deliberately NOT behind
-// the automation plan gate, so a free workspace can read and edit its cadence even though building
+// the automation plan gate, so a free account can read and edit its cadence even though building
 // its own rules is a paid capability.
 let CADENCE_CACHE = null;
 
@@ -606,14 +682,14 @@ function cadencePanelHtml(c) {
   const steps = (c && c.steps) || [];
   const body = steps.length
     ? '<div class="config-list">' + steps.map(cadenceStepRow).join('') + '</div>'
-    : '<p style="color:var(--text-secondary)">No cadence steps on this workspace yet.</p>';
+    : '<p style="color:var(--text-secondary)">No cadence steps on this account yet.</p>';
   const missing = (c && c.missing_steps) || [];
   const restore = missing.length
     ? '<p style="margin-top:10px;color:var(--text-secondary)">' + missing.length + ' default step' + (missing.length === 1 ? ' is' : 's are') +
-      ' missing from this workspace. <button class="btn btn-secondary btn-sm" onclick="cadenceRestore()">Put the default steps back</button></p>'
+      ' missing from this account. <button class="btn btn-secondary btn-sm" onclick="cadenceRestore()">Put the default steps back</button></p>'
     : '';
   return card('Your follow-up cadence — already running',
-    '<p style="color:var(--text-secondary);margin:0 0 12px">CoreSwift starts every workspace with these steps switched on. Each one is a <strong>rule</strong>: it checks something that already happened (a new contact, ' +
+    '<p style="color:var(--text-secondary);margin:0 0 12px">CoreSwift starts every account with these steps switched on. Each one is a <strong>rule</strong>: it checks something that already happened (a new contact, ' +
     'three days passing, a reply that did not arrive, an email opened) and, when the answer is yes, puts a task in front of a person. Nothing here uses AI credits, and you never have to build anything — change a wait or pause a step if you want to.</p>' +
     body + restore, '');
 }
@@ -643,8 +719,8 @@ function cadenceCostHtml(c) {
 function cadenceByokHtml(c) {
   const ai = (c && c.ai) || {};
   const state = ai.own_key
-    ? 'This workspace already has its own AI key: AI steps run on your key and your provider bills you directly.'
-    : 'This workspace has no AI key of its own yet, so ' + escapeHtml(ai.no_key_sentence || 'AI features need an AI provider key on this account.');
+    ? 'This account already has its own AI key: AI steps run on your key and your provider bills you directly.'
+    : 'This account has no AI key of its own yet, so ' + escapeHtml(ai.no_key_sentence || 'AI features need an AI provider key on this account.');
   return card('Bring your own AI key — we do not mark up or resell credits',
     '<p style="color:var(--text-secondary);margin:0 0 10px">Add your own AI key under <strong>Settings &rarr; AI</strong>. We do not resell AI credits and we add no markup: ' +
     'when a step uses AI it runs on <strong>your</strong> key, at your provider&rsquo;s price, and you can see every call — its tokens and which key paid — on the <strong>AI usage</strong> panel of the AI Assistant screen. ' +
@@ -723,6 +799,7 @@ async function cadenceRestore() {
 TAB_RENDERERS['rules'] = () => {
     return pageHeader('Automation Rules', 'IF-THIS-THEN-THAT automation engine',
       '<button class="btn btn-secondary btn-sm" onclick="switchTab(\'templates\')">Message templates →</button> ' +
+      '<button class="btn btn-secondary btn-sm" onclick="autoImportToCanvas()" title="Move these rules onto the Automation canvas">Move to the canvas</button> ' +
       '<span id="newRuleWrap"><button class="btn btn-primary btn-sm" onclick="showAddRuleModal()">+ New Rule</button></span>') +
     '<div id="rulesContent">' +
       '<div id="cadencePanel"><div class="loading-wrap"><div class="spinner"></div> Loading your cadence...</div></div>' +
@@ -749,6 +826,32 @@ TAB_RENDERERS['rules'] = () => {
 
 /* tab registry entry moved out of the base literal */
 TAB_LOADERS['rules'] = async () => { await loadCadencePanel(); await loadRulesTab(); await ruleLoadScheduled(); };
+
+/* MOVE THE OLD RULES ONTO THE CANVAS (CARD 22, INSTALL.md step 6). The server moves every rule
+   it can build: a moved rule is switched off here as soon as the canvas copy is on, and its
+   answer is shown in plain words. A rule the canvas cannot build yet keeps running here and is
+   named, so nothing ever stops silently and nothing runs twice. */
+window.autoImportToCanvas = async function () {
+  const go = confirm('Move your existing rules onto the canvas? Rules the canvas can build are moved and switched off here. Anything it cannot build yet stays running as it is.');
+  if (!go) return;
+  try {
+    const r = await API.post('/automation/rules/import-to-canvas', {});
+    const rows = (r && r.results) || [];
+    const moved = rows.filter(x => x.state === 'published').length;
+    const kept = rows.filter(x => x.state !== 'published');
+    let msg = rows.length === 0 ? 'There are no rules on this account to move.'
+      : (moved ? moved + ' rule(s) moved to the canvas and switched off here.' : 'No rule was moved yet.');
+    if (kept.length) {
+      msg += '\n\nStill running here — rebuild these on the canvas:\n' +
+        kept.map(x => '• ' + ((x.issues && x.issues[0] && x.issues[0].message) || 'This rule needs a look on the canvas.')).join('\n');
+    }
+    alert(msg);
+    if (typeof loadRulesTab === 'function') await loadRulesTab();
+    if (typeof loadCadencePanel === 'function') await loadCadencePanel();
+  } catch (e) {
+    alert((e && e.message) || 'The rules could not be moved just now. Nothing was changed.');
+  }
+};
 
 
 // ── automation presets (kanban t_1f2acf89) ─────────────────────────────────────────────────────

@@ -11,6 +11,9 @@
  * frames the screens — it does not copy or cache any of their data.
  */
 const LIBRARY_TABS = [
+  // THE PLAYBOOK LIBRARY v5 (kanban t_0a9c4d69, Card 18): browse and install the shipped playbooks
+  // (80 playbooks, 9 categories, 16 packs) — the product, so it is the FIRST tab and the default.
+  { id: 'playbook-library', label: 'Playbook library' },
   { id: 'legal-library', label: 'Legal' },
   { id: 'media', label: 'Media' },
   { id: 'email-templates', label: 'Email templates' },
@@ -22,10 +25,10 @@ const LIBRARY_TABS = [
   { id: 'checklists', label: 'Checklists' }
 ];
 
-// The module opens on Legal. STATE.libraryTab remembers the open tab while the session lives; the
+// The module opens on the Playbook library. STATE.libraryTab remembers the open tab while the session lives; the
 // address bar carries it too (tab=library&library=<sub tab>) so a link comes back to the same tab.
 function libraryDefaultTab() {
-  return 'legal-library';
+  return 'playbook-library';
 }
 
 function libraryTabRow() {
@@ -46,7 +49,7 @@ TAB_RENDERERS['library'] = function libraryRenderer() {
     STATE.libraryTab = libraryDefaultTab();
   }
   return pageHeader('Library',
-      'The things this workspace writes once and reuses: the legal text every surface reads, the templates, the signatures and the reference screens. Pick a tab — each one is a real screen.',
+      'The things this account writes once and reuses: the legal text every surface reads, the templates, the signatures and the reference screens. Pick a tab — each one is a real screen.',
       '<button class="btn btn-secondary btn-sm" onclick="libraryOpenTab()">\u21bb Reload</button>') +
     '<div class="lib-tabs" role="tablist" aria-label="Library tabs" onkeydown="libraryTabKey(event)"' +
       ' style="display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--border);margin:0 0 16px">' +

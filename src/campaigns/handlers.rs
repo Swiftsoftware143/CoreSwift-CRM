@@ -351,9 +351,7 @@ pub async fn update(
             crate::signatures::load_one(&s.db, tid, id)
                 .await?
                 .ok_or_else(|| {
-                    AppError::Validation(
-                        "That signature is not in this workspace's library.".into(),
-                    )
+                    AppError::Validation("That signature is not in this account's library.".into())
                 })?;
             Some(id)
         }

@@ -173,7 +173,7 @@ fn check_confirmation(
     slug: &str,
     id: Uuid,
 ) -> Result<(), String> {
-    const REQUIRED: &str = "refusing to delete: the ?slug=<workspace slug> confirmation is required, so a stale id cannot destroy the wrong workspace";
+    const REQUIRED: &str = "refusing to delete: the ?slug=<account slug> confirmation is required, so a stale id cannot destroy the wrong account";
     match (door, confirmed) {
         (Door::Fleet, None) => Err(REQUIRED.to_string()),
         (Door::AdminConsole, None) => Ok(()),
@@ -183,7 +183,7 @@ fn check_confirmation(
                 Err(REQUIRED.to_string())
             } else if expected != slug {
                 Err(format!(
-                    "refusing to delete: workspace {id} has slug '{slug}', the caller confirmed '{expected}'"
+                    "refusing to delete: account {id} has slug '{slug}', the caller confirmed '{expected}'"
                 ))
             } else {
                 Ok(())
@@ -227,12 +227,12 @@ pub(crate) async fn guarded_workspace(db: &PgPool, id: Uuid) -> Result<(String, 
     .bind(id)
     .fetch_optional(db)
     .await?
-    .ok_or_else(|| AppError::NotFound(format!("Workspace {id} not found")))?;
+    .ok_or_else(|| AppError::NotFound(format!("Account {id} not found")))?;
 
     // ── 1. never a portfolio/owner account, on any door ────────────────────────────────────────
     if let Some(marker) = protected_marker(&name, &slug) {
         return Err(AppError::Conflict(format!(
-            "refusing to delete the workspace '{name}' ({slug}): it is a portfolio account ('{marker}') and is never removed"
+            "refusing to delete the account '{name}' ({slug}): it is a portfolio account ('{marker}') and is never removed"
         )));
     }
     // The registry the hub's portfolio sync writes is the AUTHORITY; the marker list above is a
@@ -241,12 +241,12 @@ pub(crate) async fn guarded_workspace(db: &PgPool, id: Uuid) -> Result<(String, 
     // was deletable from the console in one click).
     if let Some(company) = portfolio_registry_hit(db, id, &name, &slug).await? {
         return Err(AppError::Conflict(format!(
-            "refusing to delete the workspace '{name}' ({slug}): it is the portfolio company '{company}' in the registry and is never removed"
+            "refusing to delete the account '{name}' ({slug}): it is the portfolio company '{company}' in the registry and is never removed"
         )));
     }
     if is_portfolio.unwrap_or(false) {
         return Err(AppError::Conflict(format!(
-            "refusing to delete the workspace '{name}' ({slug}): it is flagged is_portfolio and is never removed"
+            "refusing to delete the account '{name}' ({slug}): it is flagged is_portfolio and is never removed"
         )));
     }
     Ok((name, slug))
@@ -283,7 +283,7 @@ pub async fn erase_tenant(
     // aborts before a single row is removed, and a failed purge can never be reported as "erased".
     let portal_objects_purged = crate::client_portal::purge_tenant_with_pool(db, id)
         .await
-        .map_err(|e| AppError::Internal(format!("workspace erasure stopped: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("account erasure stopped: {e}")))?;
 
     let mut tx = db.begin().await?;
     let users_removed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE tenant_id = $1")
@@ -343,12 +343,12 @@ pub async fn erase_tenant(
         .execute(&mut *tx)
         .await?;
     if done.rows_affected() != 1 {
-        return Err(AppError::NotFound(format!("Workspace {id} not found")));
+        return Err(AppError::NotFound(format!("Account {id} not found")));
     }
     tx.commit().await?;
 
     tracing::info!(
-        "[purge] workspace ERASED door=OwnerErase tenant={id} actor={actor_user_id} users={users_removed} contacts={contacts_removed} lists={lists_removed} billing_docs_kept={billing_documents_retained} portal_objects_purged={portal_objects_purged} audit={audit_id}"
+        "[purge] account ERASED door=OwnerErase tenant={id} actor={actor_user_id} users={users_removed} contacts={contacts_removed} lists={lists_removed} billing_docs_kept={billing_documents_retained} portal_objects_purged={portal_objects_purged} audit={audit_id}"
     );
 
     Ok(EraseReport {
@@ -389,12 +389,12 @@ pub async fn delete_tenant(
         let (machine, human) = split_by_address_class(&emails);
         if machine == 0 {
             return Err(AppError::Conflict(format!(
-                "refusing to delete the workspace '{name}' ({slug}): no fleet-harness user signs in to it, so it is not a machine-provisioned workspace"
+                "refusing to delete the account '{name}' ({slug}): no fleet-harness user signs in to it, so it is not a machine-provisioned account"
             )));
         }
         if human > 0 {
             return Err(AppError::Conflict(format!(
-                "refusing to delete the workspace '{name}' ({slug}): {human} real user(s) sign in to it and would lose their CRM — remove those users first, or delete the workspace from the CoreSwift account console"
+                "refusing to delete the account '{name}' ({slug}): {human} real user(s) sign in to it and would lose their CRM — remove those users first, or delete the account from the CoreSwift account console"
             )));
         }
     }
@@ -404,7 +404,7 @@ pub async fn delete_tenant(
     // them (kanban t_adec685a). A purge that fails aborts the delete and says why.
     let portal_objects_purged = crate::client_portal::purge_tenant_with_pool(db, id)
         .await
-        .map_err(|e| AppError::Internal(format!("workspace deletion stopped: {e}")))?;
+        .map_err(|e| AppError::Internal(format!("account deletion stopped: {e}")))?;
     let mut tx = db.begin().await?;
     // One const statement per table (never a built string: the pre-deploy gate refuses
     // concatenated SQL, and a literal is auditable at a glance).
@@ -426,12 +426,12 @@ pub async fn delete_tenant(
         .execute(&mut *tx)
         .await?;
     if done.rows_affected() != 1 {
-        return Err(AppError::NotFound(format!("Workspace {id} not found")));
+        return Err(AppError::NotFound(format!("Account {id} not found")));
     }
     tx.commit().await?;
 
     tracing::info!(
-        "[purge] workspace deleted door={door:?} tenant={id} slug={slug} users={users_removed} contacts={contacts_removed} lists={lists_removed} portal_objects_purged={portal_objects_purged}"
+        "[purge] account deleted door={door:?} tenant={id} slug={slug} users={users_removed} contacts={contacts_removed} lists={lists_removed} portal_objects_purged={portal_objects_purged}"
     );
 
     Ok(PurgeReport {

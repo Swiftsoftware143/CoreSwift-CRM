@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::mcp_door::{forward, forward_get};
 use crate::AppState;
 
-pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 18] = [
+pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 19] = [
     "coreswift_get_business_profile",
     "coreswift_set_business_profile",
     "coreswift_list_signatures",
@@ -32,6 +32,7 @@ pub const MAIL_IDENTITY_TOOL_NAMES: [&str; 18] = [
     "coreswift_update_link_category",
     "coreswift_create_link_category",
     "coreswift_list_automation_rules",
+    "coreswift_list_automation_calendar_options",
     "coreswift_create_automation_rule",
     "coreswift_update_automation_rule",
     // kanban t_1f2acf89: the automation preset library (12 types + the account's own presets)
@@ -177,6 +178,17 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         },
     );
 
+    // kanban t_1064fdee (Card 19): the calendar dropdown an agent picks from — the account's own
+    // calendars by NAME, each with the ID a rule saves.
+    let st = state.clone();
+    let reg = reg.with_fn(
+        list_automation_calendar_options_spec(),
+        move |ctx: Ctx, _args: Value| {
+            let st = st.clone();
+            Box::pin(async move { forward_get(&st, &ctx, "automation/calendar-options").await })
+        },
+    );
+
     let st = state.clone();
     let reg = reg.with_fn(
         create_automation_rule_spec(),
@@ -265,7 +277,7 @@ fn id_arg(args: &Value, name: &str) -> Result<String, ToolError> {
         .ok_or_else(|| ToolError::Invalid(format!("{name} is required")))?;
     uuid::Uuid::parse_str(raw).map_err(|_| {
         ToolError::Invalid(format!(
-            "{name} must be the uuid this workspace's list returns"
+            "{name} must be the uuid this account's list returns"
         ))
     })?;
     Ok(raw.to_string())
@@ -422,7 +434,7 @@ fn list_tracked_links_spec() -> ToolSpec {
 fn create_tracked_link_spec() -> ToolSpec {
     ToolSpec::write(
         "coreswift_create_tracked_link",
-        "WRITE. Create (or re-save) a tracked link. `category` is the link type from this workspace's own catalogue (survey | offer | booking | content | download | outgoing | preference | custom, plus any custom type the workspace added — see coreswift_list_link_catalog) and pre-fills its default click tag when no tags are named. `tag_ids` names existing tags; `tag_names` finds-or-creates each tag by name and merges it with `tag_ids` (deduped by tag id — no second near-duplicate spelling is minted). For a `preference` link, `topic` becomes the `interest-<topic>` tag instead of typing the prefix. Naming ANY of `tag_ids`/`tag_names`/`topic` skips the category's default click tag. `automation_rule_id` optionally starts an automation on a real click (entered once per contact). `completion_tag_id` / `completion_after_clicks` are the clicked-vs-completed rule. Bot/scanner clicks never tag or start automations. The same destination updates the same row; unsubscribe links are never tracked.",
+        "WRITE. Create (or re-save) a tracked link. `category` is the link type from this account's own catalogue (survey | offer | booking | content | download | outgoing | preference | custom, plus any custom type the account added — see coreswift_list_link_catalog) and pre-fills its default click tag when no tags are named. `tag_ids` names existing tags; `tag_names` finds-or-creates each tag by name and merges it with `tag_ids` (deduped by tag id — no second near-duplicate spelling is minted). For a `preference` link, `topic` becomes the `interest-<topic>` tag instead of typing the prefix. Naming ANY of `tag_ids`/`tag_names`/`topic` skips the category's default click tag. `automation_rule_id` optionally starts an automation on a real click (entered once per contact). `completion_tag_id` / `completion_after_clicks` are the clicked-vs-completed rule. Bot/scanner clicks never tag or start automations. The same destination updates the same row; unsubscribe links are never tracked.",
     )
     .schema(json!({
         "type": "object",
@@ -567,10 +579,23 @@ fn list_automation_rules_spec() -> ToolSpec {
     .min_role(Role::ReadOnly)
 }
 
+fn list_automation_calendar_options_spec() -> ToolSpec {
+    ToolSpec::read(
+        "coreswift_list_automation_calendar_options",
+        "READ. The calendar dropdown: every booking calendar on this workspace by NAME with the ID \
+         an automation saves (active first, switched-off ones marked). Pass the `id` as \
+         `action_config.calendar_id` (or `trigger_config.calendar_id` to fire on one calendar only) \
+         to coreswift_create_automation_rule / coreswift_update_automation_rule — never a web \
+         address, so a renamed calendar still sends the right link.",
+    )
+    .schema(no_args())
+    .min_role(Role::ReadOnly)
+}
+
 /// The trigger/action vocabulary, documented here because this is the one place an agent can see
 /// it before writing a rule — the handler's own validation is the enforcement (automation/handlers.rs).
-const TRIGGER_TYPES_DOC: &str = "TagAdded ({{tag_id}}), TagRemoved, StageChanged, ScoreChanged, ListAdded, ListRemoved, LinkClicked ({{link_id}} optional, or {{}} for any tracked link), ContactCreated, date.renewal, contact.inactive, email.opened, EmailReplied, TextReplied, AppointmentBooked, PurchaseMade, QuoteSent, QuoteViewed, QuoteAccepted, QuoteDeclined, QuoteExpired, QuoteNotAccepted (not accepted after {{days}} days), EsignSent, EsignSigned, EsignDeclined, EsignNotSigned (not signed after the number of days chosen on the document), InvoiceSent, InvoicePaid, InvoicePartlyPaid, InvoiceOverdue (overdue by {{days}} days past the due date), CouponApplied ({{code}} optional, or {{}} for any code), CouponRedeemed ({{code}} optional, or {{}} for any code), BumpAccepted ({{offer_id}} optional, or {{}} for any offer), UpsellAccepted ({{offer_id}} optional, or {{}} for any offer), UpsellDeclined ({{offer_id}} optional, or {{}} for any offer), JobDone";
-const ACTION_TYPES_DOC: &str = "AddTag ({{tag_id}}), RemoveTag ({{tag_id}}), MovePipeline, AddToList, RemoveFromList, Webhook, NotifyUser, CreateTask, StartAutomation ({{rule_id}}), StopAutomation ({{rule_id}})";
+const TRIGGER_TYPES_DOC: &str = "TagAdded ({{tag_id}}), TagRemoved, StageChanged, ScoreChanged, ListAdded, ListRemoved, LinkClicked ({{link_id}} optional, or {{}} for any tracked link), ContactCreated, date.renewal, contact.inactive, email.opened, EmailReplied, TextReplied, AppointmentBooked, PurchaseMade, QuoteSent, QuoteViewed, QuoteAccepted, QuoteDeclined, QuoteExpired, QuoteNotAccepted (not accepted after {{days}} days), EsignSent, EsignSigned, EsignDeclined, EsignNotSigned (not signed after the number of days chosen on the document), InvoiceSent, InvoicePaid, InvoicePartlyPaid, InvoiceOverdue (overdue by {{days}} days past the due date), CouponApplied ({{code}} optional, or {{}} for any code), CouponRedeemed ({{code}} optional, or {{}} for any code), BumpAccepted ({{offer_id}} optional, or {{}} for any offer), UpsellAccepted ({{offer_id}} optional, or {{}} for any offer), UpsellDeclined ({{offer_id}} optional, or {{}} for any offer), JobDone, BookingRescheduled ({{calendar_id}} optional), BookingCanceled ({{calendar_id}} optional), BookingNoShow ({{calendar_id}} optional), BookingCompleted ({{calendar_id}} optional) — AppointmentBooked and the four Booking* triggers accept trigger_config.calendar_id to fire on ONE calendar only";
+const ACTION_TYPES_DOC: &str = "AddTag ({{tag_id}}), RemoveTag ({{tag_id}}), MovePipeline, AddToList, RemoveFromList, Webhook, NotifyUser, CreateTask, StartAutomation ({{rule_id}}), StopAutomation ({{rule_id}}), SendCalendarLink ({{calendar_id}} from coreswift_list_automation_calendar_options, optional channel email|sms, optional template_id) — sends the booking link for that calendar, resolved at send time; a calendar that is switched off or deleted parks the rule instead of mailing a dead link";
 
 fn create_automation_rule_spec() -> ToolSpec {
     ToolSpec::write(

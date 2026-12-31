@@ -35,7 +35,7 @@ pub const CLIENT_ANALYTICS_ROLE: &str = "client_analytics";
 
 /// What a `client_analytics` credential is told when it reaches past its dashboard.
 pub const CLIENT_ANALYTICS_ONLY_SENTENCE: &str =
-    "This sign-in is the read-only analytics dashboard for your business. It can open that dashboard and sign out, and nothing else in the workspace.";
+    "This sign-in is the read-only analytics dashboard for your business. It can open that dashboard and sign out, and nothing else in the account.";
 
 const AGENCY_ONLY_SENTENCE: &str =
     "The Agency tab lives inside the SwiftImpact Solutions account only.";

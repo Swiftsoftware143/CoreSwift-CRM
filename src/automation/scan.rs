@@ -171,6 +171,9 @@ pub fn contact_created(db: PgPool, tenant_id: Uuid, contact_id: Uuid) {
         // One notice per active seat for a new lead (kanban t_645cef1c); probe contacts write
         // nothing. Runs on the same spawned task as the automation rules.
         crate::notifications::fanout::contact_created(db.clone(), tenant_id, contact_id);
+        // THE ACCOUNT WELCOME (kanban t_13b56431): every contact door that reports a creation
+        // reaches this one arrival point; the ledger decides whether the account's one welcome goes.
+        crate::lists::welcome::on_contact_arrived(&db, tenant_id, contact_id).await;
         for label in ["contact.created", "ContactCreated"] {
             crate::events::dispatcher::dispatch_rule_event(
                 &db,

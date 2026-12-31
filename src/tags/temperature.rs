@@ -1,17 +1,17 @@
 //! Lead-temperature vocabulary and rule (kanban t_6eb0d9fc, parent t_1ba76eeb).
 //!
-//! `hot` and `warm` are the DEFAULT tags in every workspace, and WARM IS THE DEFAULT: a contact
-//! that is not tagged `hot` counts as warm. There is no `cold` tag — David retired it on
-//! 2026-12-20 ("the software is for warm and hot leads; if it's not tagged for hot then it's
-//! automatically warm"), and migration 310 deleted the seeded `cold` rows and re-issued the
-//! hottest-wins trigger for the two-tag vocabulary. CoreSwift tags are per-tenant (`tags` has no
-//! `is_system` flag), so the default is one row set per account:
+//! `hot` is the ONE starter tag a brand-new account is minted with (David 2026-12-28, kanban
+//! t_e17a40cb): no tag vocabulary pre-populates — the owner creates the account's own tags. A
+//! contact that is not tagged `hot` counts as warm (the band, not a row): there is no `cold` tag —
+//! David retired it 2026-12-20 — and migration 310 re-issued the hottest-wins trigger for the
+//! hot/warm vocabulary. `warm` is created on demand the first time it is applied by name (see
+//! `tags::apply_or_create_by_name`), never seeded. CoreSwift tags are per-tenant, so:
 //!
-//!   * migration 308 backfilled every account that already existed;
-//!   * [`seed_for_tenant_tx`] runs INSIDE the signup transaction, so a brand-new account arrives
-//!     with the two default tags;
-//!   * [`ensure_all`] is the worker sweep for every other door that mints a tenant (the same
-//!     "property of the DATA, not of nine call sites" shape as `calendar_host::ensure_all`).
+//!   * [`seed_for_tenant_tx`] runs INSIDE the signup transaction and mints ONLY `hot`;
+//!   * there is NO worker sweep: nothing backfills a tag into an existing or portfolio account.
+//!
+//! `warm` remains a known temperature word (rank 2) so the hottest-wins rule still refuses to cool
+//! a hot contact when someone applies it.
 //!
 //! THE RULE — a record holds ONE temperature tag and Hot beats Warm: a warm tag can never cool a
 //! hot contact, and assigning hot drops warm in the same write. The database trigger
@@ -30,9 +30,10 @@ pub const CATEGORY_NAME: &str = "Lead Temperature";
 /// Colour used when this module has to mint the category.
 pub const CATEGORY_COLOR: &str = "#f97316";
 
-/// The default temperature tags (name, colour): Hot and Warm only. Warm is the default for a
-/// contact that is not tagged Hot; there is no Cold tag (David, 2026-12-20).
-pub const DEFAULT_TAGS: [(&str, &str); 2] = [("hot", "#dc2626"), ("warm", "#f59e0b")];
+/// The ONE starter tag a new account is minted with (name, colour): `hot`. Warm is the default
+/// BAND for a contact that is not tagged Hot, and the `warm` tag is created only when someone
+/// applies it (David 2026-12-28, kanban t_e17a40cb: no tag vocabulary pre-populates).
+pub const DEFAULT_TAGS: [(&str, &str); 1] = [("hot", "#dc2626")];
 
 /// Rank of a temperature tag name: hot (3) > warm (2). `None` = not a temperature tag (the retired
 /// word `cold` included).
@@ -96,9 +97,9 @@ pub async fn assigned_names(
     .await
 }
 
-/// Seed the two default temperature tags for one workspace, inside a caller's transaction.
+/// Seed the ONE starter temperature tag (`hot`) for one workspace, inside a caller's transaction.
 ///
-/// Returns how many tags were INSERTED (0 when the workspace already had both). Additive on
+/// Returns how many tags were INSERTED (0 when the workspace already had it). Additive on
 /// purpose: an existing tag keeps its id (so its assignments follow) and its owner's colour/name;
 /// only a temperature tag that arrived with NO category is attached to the exclusive group.
 pub async fn seed_for_tenant_tx(
@@ -213,42 +214,6 @@ pub async fn seed_for_tenant(db: &PgPool, tenant_id: Uuid) -> Result<usize, sqlx
     let n = seed_for_tenant_tx(&mut tx, tenant_id).await?;
     tx.commit().await?;
     Ok(n)
-}
-
-/// Worker sweep: seed the defaults in every active workspace missing either of the two tags.
-///
-/// Covers every door that mints a tenant without calling the signup hook — a push from a spoke, an
-/// operator-created workspace, a restored account — so "every account has the default tags" is a
-/// property of the data, not of remembering to call a function.
-pub async fn ensure_all(db: &PgPool) -> Result<usize, sqlx::Error> {
-    let missing: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT t.id
-           FROM tenants t
-          WHERE t.is_active
-            AND (SELECT count(*) FROM tags x
-                  WHERE x.tenant_id = t.id
-                    AND lower(btrim(x.name)) IN ('hot', 'warm')) < 2
-          ORDER BY t.created_at
-          LIMIT 500",
-    )
-    .fetch_all(db)
-    .await?;
-    let mut seeded = 0usize;
-    for id in missing {
-        let mut tx = db.begin().await?;
-        match seed_for_tenant_tx(&mut tx, id).await {
-            Ok(n) => {
-                tx.commit().await?;
-                seeded += n;
-            }
-            Err(e) => {
-                let _ = tx.rollback().await;
-                tracing::warn!(tenant = %id, error = %e,
-                    "default temperature tags could not be seeded for this workspace");
-            }
-        }
-    }
-    Ok(seeded)
 }
 
 /// FIRST PAID DEAL -> HOT (kanban t_6eb0d9fc, step 4 of the card).
