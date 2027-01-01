@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-/// The two ending reminders the card names: 30 days and 7 days before the end date.
-/// 30, 14 and 7 — 14 is new (asked for 2026-12-31); 30 and 7 behave exactly as before.
+/// The ending reminders: 30, 14 and 7 days before the end date. These are the defaults — a
+/// workspace can add a day through its "Sponsorship ending" automation rules (see
+/// `reminder_days_for`).
 pub const REMINDER_DAYS: [i32; 3] = [30, 14, 7];
 
 /// ONE lapsed list per workspace, with a city tag on each person (David, 2026-12-28).
@@ -252,7 +253,9 @@ async fn bookings_span(
 
 /// The reminder copy a workspace has loaded for each number of days, read from the two
 /// "Sponsorship ending" automation rules (their `days_before` and `template_id` ARE the timing and
-/// the copy). A workspace with no rule falls back to templates named "Sponsorship ending".
+/// the copy). Any day a rule does not name falls back to a template named "Sponsorship ending"
+/// that carries the day in its name — so a workspace that loaded the 14-day copy but never added
+/// the 14-day rule still gets it, instead of holding a reminder for "no copy loaded".
 pub async fn reminder_templates(db: &PgPool, tenant_id: Uuid) -> HashMap<i32, TemplateRef> {
     let mut out: HashMap<i32, TemplateRef> = HashMap::new();
     let rows: Vec<(i32, Uuid, String, String)> = sqlx::query_as(
@@ -271,28 +274,41 @@ pub async fn reminder_templates(db: &PgPool, tenant_id: Uuid) -> HashMap<i32, Te
     for (days, id, subject, body) in rows {
         out.insert(days, TemplateRef { id, subject, body });
     }
-    if out.is_empty() {
-        let fallback: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-            "SELECT id, name, COALESCE(subject, ''), COALESCE(body, '') \
-               FROM message_templates \
-              WHERE tenant_id = $1 AND lower(name) LIKE '%sponsorship ending%'",
-        )
-        .bind(tenant_id)
-        .fetch_all(db)
-        .await
-        .unwrap_or_default();
-        for (id, name, subject, body) in fallback {
-            let days = if name.contains("14 day") || name.contains("(14") {
-                14
-            } else if name.contains("7 day") || name.contains("(7") {
-                7
-            } else {
-                30
-            };
-            out.entry(days).or_insert(TemplateRef { id, subject, body });
-        }
+    let fallback: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT id, name, COALESCE(subject, ''), COALESCE(body, '') \
+           FROM message_templates \
+          WHERE tenant_id = $1 AND lower(name) LIKE '%sponsorship ending%'",
+    )
+    .bind(tenant_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for (id, name, subject, body) in fallback {
+        let days = if name.contains("14 day") || name.contains("(14") {
+            14
+        } else if name.contains("7 day") || name.contains("(7") {
+            7
+        } else {
+            30
+        };
+        out.entry(days).or_insert(TemplateRef { id, subject, body });
     }
     out
+}
+
+/// The reminder days a workspace schedules: the three defaults (30, 14 and 7) UNION every
+/// `days_before` its "Sponsorship ending" rules name — the rules are the per-workspace setting
+/// (asked for 2026-12-31), so setting up a 45-day rule schedules a 45-day reminder too. Days are
+/// clamped to 1..=365 and returned in a stable descending order.
+pub fn reminder_days_for(rule_days: &[i32]) -> Vec<i32> {
+    let mut days: Vec<i32> = REMINDER_DAYS.to_vec();
+    for d in rule_days {
+        if (1..=365).contains(d) && !days.contains(d) {
+            days.push(*d);
+        }
+    }
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    days
 }
 
 /// Record a once-only fact. `true` when this call was the first one (the caller fires the trigger).
@@ -442,7 +458,20 @@ pub async fn schedule_reminders(db: &PgPool, sp: &Sponsorship) -> Result<(), Str
     .await
     .map_err(|e| e.to_string())?;
     let templates = reminder_templates(db, sp.tenant_id).await;
-    for days in REMINDER_DAYS {
+    // The workspace's own rules may add a day (a rule whose trigger_config says days_before 45
+    // schedules a 45-day reminder on top of the 30/14/7 defaults).
+    let rule_days: Vec<i32> = sqlx::query_scalar(
+        "SELECT DISTINCT (trigger_config->>'days_before')::int \
+           FROM automation_rules \
+          WHERE tenant_id = $1 AND trigger_type = 'date.renewal' \
+            AND trigger_config->>'field' = 'sponsor_renewal_date' \
+            AND (trigger_config->>'days_before') IS NOT NULL",
+    )
+    .bind(sp.tenant_id)
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+    for days in reminder_days_for(&rule_days) {
         let Some(due) = end.checked_sub_signed(Duration::days(days as i64)) else {
             continue;
         };
@@ -1618,5 +1647,14 @@ mod tests {
         let d = NaiveDate::from_ymd_opt(2027, 2, 28).unwrap();
         assert_eq!(human_date(d), "February 28, 2027");
         assert_eq!(d.format("%Y").to_string(), "2027");
+    }
+
+    #[test]
+    fn the_three_default_reminder_days_and_any_rule_day_are_scheduled() {
+        assert_eq!(reminder_days_for(&[]), vec![30, 14, 7]);
+        assert_eq!(reminder_days_for(&[30, 7]), vec![30, 14, 7]);
+        assert_eq!(reminder_days_for(&[45]), vec![45, 30, 14, 7]);
+        // nonsense days never schedule a reminder
+        assert_eq!(reminder_days_for(&[0, -5, 9999]), vec![30, 14, 7]);
     }
 }

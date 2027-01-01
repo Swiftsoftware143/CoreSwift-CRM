@@ -28,8 +28,10 @@ pub async fn list(
 ) -> ApiResult<impl IntoResponse> {
     let tid = parse_tenant(&c)?;
     let status_filter = q.get("status").and_then(|v| v.as_str()).unwrap_or("");
-    let page = q.get("page").and_then(|v| v.as_i64()).unwrap_or(1);
-    let per_page = q.get("per_page").and_then(|v| v.as_i64()).unwrap_or(20);
+    let page = crate::errors::query_i64(&q, "page").unwrap_or(1).max(1);
+    let per_page = crate::errors::query_i64(&q, "per_page")
+        .unwrap_or(20)
+        .clamp(1, 100);
     let offset = (page - 1) * per_page;
 
     let (campaigns, total) = if status_filter.is_empty() {

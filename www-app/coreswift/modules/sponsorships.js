@@ -1,6 +1,6 @@
 /* CoreSwift console module: sponsorships
  * SPONSORSHIP RECORDS AND REBOOKING (kanban t_a3ccbad0, Card 16): the sponsorship book (sponsor,
- * city, placement, start date, end date, status), the two ending reminders (30 and 7 days before
+ * city, placement, start date, end date, status), the ending reminders (30, 14 and 7 days before
  * the end date — what was sent, what was held and why), the rebook link that opens the right
  * city's calendar on that placement, the ONE Lapsed Sponsors list with a city tag on each person,
  * and the "record a sponsorship" form (the end date is optional — no end date, no email, and a

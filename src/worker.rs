@@ -701,7 +701,7 @@ pub async fn start_worker(
     sched.add(job_subb).await?;
 
     // Job 13: EVERY MINUTE, at :45 — sponsorship ending reminders (kanban t_a3ccbad0, Card 16).
-    // Sends the 30 and 7 day reminders that are due, after re-checking the sponsorship record; a
+    // Sends the 30, 14 and 7 day reminders that are due, after re-checking the sponsorship record; a
     // message with a blank field is HELD (never sent) and a task is raised for David.
     let db_spn = db.clone();
     let job_spn = Job::new_async("45 * * * * *", move |_uuid, _lock| {

@@ -29,8 +29,8 @@ pub async fn list(
 ) -> ApiResult<impl IntoResponse> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let (page, per_page) = validate_pagination(
-        params.get("page").and_then(|v| v.as_i64()),
-        params.get("per_page").and_then(|v| v.as_i64()),
+        crate::errors::query_i64(&params, "page"),
+        crate::errors::query_i64(&params, "per_page"),
     );
     let offset = (page - 1) * per_page;
 

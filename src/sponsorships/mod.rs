@@ -6,9 +6,10 @@
 //! * **The record** — `sponsorships`: sponsor, city, placement, start date, end date (the LAST
 //!   booked slot), status Upcoming / Active / Ended / Rebooked. A sponsorship NEVER renews and
 //!   never charges: there is no charge code in this module at all.
-//! * **The reminders** — two ending reminders per sponsorship (30 and 7 days before the end date),
-//!   scheduled FROM the record. Adding a later slot moves the end date and the reminders move with
-//!   it; rebooking cancels the ones that are left.
+//! * **The reminders** — ending reminders per sponsorship at 30, 14 and 7 days before the end
+//!   date (a workspace can add a day through its "Sponsorship ending" automation rules), scheduled
+//!   FROM the record. Adding a later slot moves the end date and the reminders move with it;
+//!   rebooking cancels the ones that are left.
 //! * **The emails** carry real merge fields — sponsor city, placement, end date and a rebook link
 //!   that opens the right city's calendar on that placement. If any of those is blank the message
 //!   is HELD and a task is created for David: a blank or a raw `{{field}}` never leaves.

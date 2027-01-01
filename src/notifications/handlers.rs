@@ -77,8 +77,8 @@ pub async fn list(
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let uid = Uuid::parse_str(&c.sub).map_err(|_| AppError::Unauthorized)?;
     let (page, per_page) = validate_pagination(
-        p.get("page").and_then(|v| v.as_i64()),
-        p.get("per_page").and_then(|v| v.as_i64()),
+        crate::errors::query_i64(&p, "page"),
+        crate::errors::query_i64(&p, "per_page"),
     );
     let offset = (page - 1) * per_page;
 
@@ -322,8 +322,8 @@ pub async fn list_queue(
 ) -> ApiResult<impl IntoResponse> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let (page, per_page) = validate_pagination(
-        p.get("page").and_then(|v| v.as_i64()),
-        p.get("per_page").and_then(|v| v.as_i64()),
+        crate::errors::query_i64(&p, "page"),
+        crate::errors::query_i64(&p, "per_page"),
     );
     let offset = (page - 1) * per_page;
 

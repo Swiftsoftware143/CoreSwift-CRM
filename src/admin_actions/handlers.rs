@@ -1015,8 +1015,8 @@ pub async fn list_all_users(
     crate::auth::platform_admin::require_platform_admin(&s.db, &c.sub).await?;
 
     let (page, per_page) = validate_pagination(
-        p.get("page").and_then(|v| v.as_i64()),
-        p.get("per_page").and_then(|v| v.as_i64()),
+        crate::errors::query_i64(&p, "page"),
+        crate::errors::query_i64(&p, "per_page"),
     );
     let offset = (page - 1) * per_page;
 

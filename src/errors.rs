@@ -281,3 +281,37 @@ pub fn validate_pagination(page: Option<i64>, per_page: Option<i64>) -> (i64, i6
     let per_page = per_page.unwrap_or(50).clamp(1, 100);
     (page, per_page)
 }
+
+/// A numeric query parameter read from a `Query<serde_json::Value>` extractor.
+///
+/// A query string has no types: every value arrives as a JSON STRING, so `Value::as_i64()` is
+/// `None` on every real request and any pager built on it silently answers page one for ever
+/// (measured live 2027-01-01: `GET /api/comms/templates?per_page=5` returned 50 rows). Accept a
+/// real JSON number as well, so a hand-built Value still works.
+pub fn query_i64(p: &serde_json::Value, key: &str) -> Option<i64> {
+    match p.get(key)? {
+        serde_json::Value::Number(n) => n.as_i64(),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod pagination_query_tests {
+    use super::query_i64;
+    use serde_json::json;
+
+    #[test]
+    fn a_query_string_number_is_read_not_dropped() {
+        // Query<Value> hands every parameter over as a JSON string
+        let q = json!({"page": "2", "per_page": "5", "offset": "10", "limit": "25"});
+        assert_eq!(query_i64(&q, "page"), Some(2));
+        assert_eq!(query_i64(&q, "per_page"), Some(5));
+        assert_eq!(query_i64(&q, "offset"), Some(10));
+        assert_eq!(query_i64(&q, "limit"), Some(25));
+        // a real number still works, junk and absence are None
+        assert_eq!(query_i64(&json!({"page": 3}), "page"), Some(3));
+        assert_eq!(query_i64(&json!({"page": "abc"}), "page"), None);
+        assert_eq!(query_i64(&json!({}), "page"), None);
+    }
+}

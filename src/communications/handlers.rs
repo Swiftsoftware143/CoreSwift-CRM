@@ -88,8 +88,8 @@ pub async fn list_messages(
 ) -> ApiResult<impl IntoResponse> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
     let (page, per_page) = validate_pagination(
-        p.get("page").and_then(|v| v.as_i64()),
-        p.get("per_page").and_then(|v| v.as_i64()),
+        crate::errors::query_i64(&p, "page"),
+        crate::errors::query_i64(&p, "per_page"),
     );
     let offset = (page - 1) * per_page;
 
@@ -303,12 +303,10 @@ pub async fn list_templates(
     // OFFSET/LIMIT ARE ALIASES (asked for 2026-12-31): a caller paging with offset/limit used to get
     // page one for ever, because only page/per_page were read. Whichever pair arrives is honoured.
     let (page, per_page) = validate_pagination(
-        p.get("page").and_then(|v| v.as_i64()),
-        p.get("per_page")
-            .and_then(|v| v.as_i64())
-            .or_else(|| p.get("limit").and_then(|v| v.as_i64())),
+        crate::errors::query_i64(&p, "page"),
+        crate::errors::query_i64(&p, "per_page").or_else(|| crate::errors::query_i64(&p, "limit")),
     );
-    let offset = match p.get("offset").and_then(|v| v.as_i64()) {
+    let offset = match crate::errors::query_i64(&p, "offset") {
         Some(o) if o >= 0 => o,
         _ => (page - 1) * per_page,
     };

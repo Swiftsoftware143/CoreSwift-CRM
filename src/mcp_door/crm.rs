@@ -4618,7 +4618,7 @@ fn get_sponsorship_spec() -> ToolSpec {
     ToolSpec::read(
         "coreswift_get_sponsorship",
         "READ. One sponsorship in full: the record (city, placement, start and end date, \
-         status), its ending reminders (30 and 7 days before the end date — scheduled, sent, \
+         status), its ending reminders (30, 14 and 7 days before the end date — scheduled, sent, \
          held with the reason, or cancelled), the rebook link, and what happened to it.",
     )
     .schema(json!({
