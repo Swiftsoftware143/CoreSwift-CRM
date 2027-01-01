@@ -40,6 +40,16 @@ pub fn router(state: AppState) -> Router<AppState> {
             "/tickets",
             axum::routing::get(handlers::list_tickets).post(handlers::create_ticket),
         )
+        // WHAT THE BOT TRAPS HELD (David 2026-12-31) — declared BEFORE `/tickets/:id`, or the
+        // wildcard would swallow "spam-held" as a ticket id.
+        .route(
+            "/tickets/spam-held",
+            axum::routing::get(teamwork::spam_held_list),
+        )
+        .route(
+            "/tickets/:id/not-spam",
+            axum::routing::post(teamwork::spam_held_release),
+        )
         .route("/tickets/stats", axum::routing::get(handlers::ticket_stats))
         .route(
             "/tickets/:id",

@@ -904,3 +904,73 @@ pub async fn save_agent(
     }
     Ok(Json(json!({ "skills": skills })))
 }
+
+/// GET /api/tickets/spam-held — WHAT THE BOT TRAPS HELD (David 2026-12-31).
+///
+/// The traps store a suspicious submission and stay quiet, which is right for bots and wrong for a
+/// real lead nobody can see. This is the list behind the counter on Today and in the console, so a
+/// held message is visible to a person even though nothing was sent, routed or alerted.
+pub async fn spam_held_list(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+) -> ApiResult<Json<Value>> {
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+                'id', id, 'number', number, 'subject', subject,
+                'description', left(coalesce(description, ''), 500),
+                'contact_email', contact_email, 'source', source,
+                'spam_reason', spam_reason, 'created_at', created_at)
+           FROM tickets
+          WHERE tenant_id = $1 AND spam_held = true
+          ORDER BY created_at DESC
+          LIMIT 100",
+    )
+    .bind(tenant_of(&c)?)
+    .fetch_all(&s.db)
+    .await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tickets WHERE tenant_id = $1 AND spam_held = true",
+    )
+    .bind(tenant_of(&c)?)
+    .fetch_one(&s.db)
+    .await?;
+    Ok(Json(json!({ "count": count, "held": rows })))
+}
+
+/// POST /api/tickets/{id}/not-spam — "this is a real lead" (David 2026-12-31).
+///
+/// Clears the hold: the ticket becomes an ordinary one in the queue, and the routing pass runs on
+/// it exactly as it would have on arrival, so a lead the traps held too eagerly gets the same
+/// treatment it would have had. Nothing is sent to the customer by this — it only makes the ticket
+/// visible and routable.
+pub async fn spam_held_release(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let tenant = tenant_of(&c)?;
+    let released: Option<(i32, Option<String>)> = sqlx::query_as(
+        "UPDATE tickets
+            SET spam_held = false, spam_reason = NULL, updated_at = now()
+          WHERE id = $1 AND tenant_id = $2 AND spam_held = true
+         RETURNING number, subject",
+    )
+    .bind(id)
+    .bind(tenant)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some((number, subject)) = released else {
+        return Err(AppError::NotFound(
+            "That message is not being held — nothing to release.".into(),
+        ));
+    };
+    // Route it now, exactly as an arriving ticket would have been.
+    if let Err(e) = routing::route(&s.db, id, false).await {
+        tracing::warn!(ticket = %id, error = %e, "released from spam hold but routing failed");
+    }
+    Ok(Json(json!({
+        "released": true,
+        "number": number,
+        "subject": subject,
+    })))
+}
