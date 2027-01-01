@@ -226,6 +226,12 @@ pub async fn suppress(
         .execute(db)
         .await;
     }
+
+    // CONSENT-LAYER OPT-OUT FEED (kanban t_dd60a657): mirror this local suppression to the shared
+    // service when the account has a credential. Best effort, in the background — the local row is
+    // written and the local gate already honours it.
+    crate::consent_layer::mirror_suppression(tenant_id, address, reason, mail_class, source);
+
     Ok(())
 }
 
@@ -689,6 +695,20 @@ pub async fn gate(db: &PgPool, tenant_id: Uuid, address: &str, mail_class: &str)
                     blocked = Some("suppression list unavailable".to_string());
                 }
             }
+        }
+    }
+
+    // CONSENT-LAYER SHADOW SEAM (kanban t_dd60a657). Inert unless this account has a credential
+    // (CONSENT_LAYER_URL + CONSENT_LAYER_TOKEN + CONSENT_LAYER_TENANT_ID). This single hook covers
+    // both checks — before queueing and before sending — because both call this gate. Shadow:
+    // a suppression (must_block) stops the send; a missing record is logged and let through; an
+    // unreachable service stops the send (fail closed). The local suppression list above still
+    // runs first, so nothing here can loosen what the account already asked for.
+    if blocked.is_none() {
+        if let Some(reason) =
+            crate::consent_layer::shadow_gate_reason(tenant_id, &addr, mail_class).await
+        {
+            blocked = Some(reason);
         }
     }
 

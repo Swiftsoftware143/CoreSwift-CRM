@@ -57,6 +57,7 @@ pub mod client_portal;
 pub mod communications;
 pub mod companies;
 mod config;
+pub mod consent_layer;
 pub mod contacts;
 pub mod contacts_internal;
 pub mod csv_handler;
