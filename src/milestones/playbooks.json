@@ -1,0 +1,850 @@
+[
+ {
+  "code": "first-30-days",
+  "version": 1,
+  "name": "First 30 days after a purchase",
+  "category": "Lifecycle and retention",
+  "about": "Setup help spaced by days since purchase, so new customers get value early.",
+  "event": "purchase",
+  "preset": "new-customer-onboarding",
+  "group": "service",
+  "counts_toward_cap": false,
+  "stops": [
+   "setup_finished",
+   "refund"
+  ],
+  "starts_text": "Purchase made",
+  "stops_text": "Setup finished, or a refund. An open ticket pauses it.",
+  "report": "Customers who finish setup within 30 days",
+  "check": "Use this or \"New customer onboarding\" for a customer, not both.",
+  "settings": {},
+  "steps": [
+   {
+    "id": "first-30-days-1",
+    "on": "purchase",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "Right away",
+    "subject": "Your {service} checklist",
+    "body": "Hi [First name],\n\nThanks for choosing {business}. Three things will get you going:\n\n1. [Setup step 1]\n2. [Setup step 2]\n3. [Setup step 3]\n\nMost people start with the first one today. If you get stuck, reply here and I'll help.\n\n{sender}"
+   },
+   {
+    "id": "first-30-days-2",
+    "on": "purchase",
+    "anchor": "trigger",
+    "offset_minutes": 4320,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 3",
+    "subject": "One tip that saves time",
+    "body": "Hi [First name],\n\nHere's something our customers find useful early on: [Quick tip].\n\nHave a question about your own setup? Just reply.\n\n{sender}"
+   },
+   {
+    "id": "first-30-days-3",
+    "on": "purchase",
+    "anchor": "trigger",
+    "offset_minutes": 10080,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 7, if setup isn't finished",
+    "subject": "Can I help you finish setting up?",
+    "body": "Hi [First name],\n\nYour next step is [Next setup step]. If something is in the way, tell me what it is and we'll sort it out. If you'd rather talk it through, pick a time: {link}\n\n{sender}"
+   },
+   {
+    "id": "first-30-days-4",
+    "on": "purchase",
+    "anchor": "trigger",
+    "offset_minutes": 14400,
+    "channel": "task",
+    "to": "owner",
+    "when": "Day 10, if setup isn't finished",
+    "subject": "",
+    "body": "Call [First name] [Last name]. They bought 10 days ago and are still on: [Next setup step]."
+   },
+   {
+    "id": "first-30-days-5",
+    "on": "purchase",
+    "anchor": "trigger",
+    "offset_minutes": 43200,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 30",
+    "subject": "How has your first month been?",
+    "body": "Hi [First name],\n\nYou've had {service} for a month now. What's working well, and what isn't yet?\n\nI read every reply.\n\n{sender}"
+   }
+  ],
+  "pause_on_ticket": true,
+  "exclusive": [
+   "new-customer-onboarding"
+  ]
+ },
+ {
+  "code": "time-to-reorder",
+  "version": 1,
+  "name": "Time to reorder",
+  "category": "Lifecycle and retention",
+  "about": "Reminds customers just before they usually run out.",
+  "event": "reorder_due",
+  "preset": "reorder-reminder",
+  "group": "ongoing",
+  "counts_toward_cap": true,
+  "stops": [
+   "ordered",
+   "reply"
+  ],
+  "starts_text": "7 days before the customer's usual reorder date",
+  "stops_text": "They order, reply or opt out",
+  "report": "Reorders and revenue",
+  "check": "Needs order history. With 3 or more orders, use the customer's own average gap. With fewer, use the interval set on the product. With neither, don't send.",
+  "settings": {
+   "lead_days": 7,
+   "min_orders_for_average": 3
+  },
+  "steps": [
+   {
+    "id": "time-to-reorder-1",
+    "on": "reorder_due",
+    "anchor": "trigger",
+    "offset_minutes": -10080,
+    "channel": "email",
+    "to": "contact",
+    "when": "7 days before",
+    "subject": "Running low on [Product name]?",
+    "body": "Hi [First name],\n\nYou last ordered [Product name] on [Last order date], so you may be getting low.\n\nOrder the same again here: [Reorder link]\n\nStill have plenty? No need to do anything.\n\n{sender}"
+   },
+   {
+    "id": "time-to-reorder-2",
+    "on": "reorder_due",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "text",
+    "to": "contact",
+    "when": "On the day, if not ordered",
+    "subject": "",
+    "body": "{business}: it's about time to restock [Product name]. Reorder: [Reorder link] Reply STOP to opt out."
+   },
+   {
+    "id": "time-to-reorder-3",
+    "on": "reorder_due",
+    "anchor": "trigger",
+    "offset_minutes": 10080,
+    "channel": "email",
+    "to": "contact",
+    "when": "7 days after, if not ordered",
+    "subject": "Did the timing change?",
+    "body": "Hi [First name],\n\nWe expected you'd need more [Product name] by now. If you use it more slowly than we guessed, choose how often you'd like a reminder: [Preferences link]\n\nReady to order? [Reorder link]\n\n{sender}"
+   }
+  ]
+ },
+ {
+  "code": "contract-ending",
+  "version": 1,
+  "name": "Contract ending soon",
+  "category": "Lifecycle and retention",
+  "about": "Gives customers fair notice before a contract or plan ends.",
+  "event": "contract_ending",
+  "preset": "renewal-reminder",
+  "group": "service",
+  "counts_toward_cap": false,
+  "stops": [
+   "renewed",
+   "cancelled"
+  ],
+  "starts_text": "60 days before the end date",
+  "stops_text": "Renewed, or they decline",
+  "report": "Contracts renewed",
+  "check": "Fill in [Renewal terms] with exactly what happens on the end date, such as \"It won't renew automatically.\" Leave auto-renewing plans off until your lawyer approves the wording.",
+  "settings": {},
+  "steps": [
+   {
+    "id": "contract-ending-1",
+    "on": "contract_ending",
+    "anchor": "trigger",
+    "offset_minutes": -86400,
+    "channel": "task",
+    "to": "owner",
+    "when": "60 days before",
+    "subject": "",
+    "body": "Review the account of [First name] [Last name] before the contract ends on [End date]. Note what they use, any open problems and what to offer."
+   },
+   {
+    "id": "contract-ending-2",
+    "on": "contract_ending",
+    "anchor": "trigger",
+    "offset_minutes": -43200,
+    "channel": "email",
+    "to": "contact",
+    "when": "30 days before",
+    "subject": "Your {business} agreement ends [End date]",
+    "body": "Hi [First name],\n\nYour agreement for {service} ends on [End date]. [Renewal terms]\n\nTo keep going, choose your option here: [Renewal link]\n\nWant to change something first? Reply and we'll talk it through.\n\n{sender}"
+   },
+   {
+    "id": "contract-ending-3",
+    "on": "contract_ending",
+    "anchor": "trigger",
+    "offset_minutes": -10080,
+    "channel": "email",
+    "to": "contact",
+    "when": "7 days before, if no decision",
+    "subject": "One week left on your agreement",
+    "body": "Hi [First name],\n\nYour agreement for {service} ends on [End date].\n\nRenew here: [Renewal link]\n\nIf you've decided not to continue, a quick reply helps us close things out properly.\n\n{sender}"
+   },
+   {
+    "id": "contract-ending-4",
+    "on": "contract_ending",
+    "anchor": "trigger",
+    "offset_minutes": -7200,
+    "channel": "task",
+    "to": "owner",
+    "when": "5 days before, if no decision",
+    "subject": "",
+    "body": "Call [First name] [Last name]. Their contract ends on [End date] and they haven't decided."
+   }
+  ]
+ },
+ {
+  "code": "usage-drop",
+  "version": 1,
+  "name": "Usage has dropped",
+  "category": "Lifecycle and retention",
+  "about": "Catches customers who are slipping away while there's still time to help.",
+  "event": "usage_drop",
+  "preset": "usage-drop-check-in",
+  "group": "ongoing",
+  "counts_toward_cap": true,
+  "stops": [
+   "usage_recovered",
+   "reply",
+   "cancelled"
+  ],
+  "starts_text": "Usage or active seats fall 30% or more",
+  "stops_text": "Usage recovers, they reply or cancel",
+  "report": "Accounts that recover within 30 days",
+  "check": "Only for products that report usage or seats. Skip accounts under 60 days old and accounts with fewer than 3 users.",
+  "settings": {
+   "drop_percent": 30,
+   "compare_days": 30
+  },
+  "steps": [
+   {
+    "id": "usage-drop-1",
+    "on": "usage_drop",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "task",
+    "to": "owner",
+    "when": "Right away",
+    "subject": "",
+    "body": "[Company name] is using {service} less: [Usage change]. Check for open tickets and contact them today if you spot the cause."
+   },
+   {
+    "id": "usage-drop-2",
+    "on": "usage_drop",
+    "anchor": "trigger",
+    "offset_minutes": 1440,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 1",
+    "subject": "Is everything working for you?",
+    "body": "Hi [First name],\n\nI'm checking in to see how {service} is going for your team. Is anything not working the way you need, or has something changed on your side?\n\nA one-line reply is plenty.\n\n{sender}"
+   },
+   {
+    "id": "usage-drop-3",
+    "on": "usage_drop",
+    "anchor": "trigger",
+    "offset_minutes": 11520,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 8, if no change",
+    "subject": "Would 15 minutes help?",
+    "body": "Hi [First name],\n\nI'd be glad to spend 15 minutes making sure you're getting your money's worth from {service}. We can also talk about a smaller plan if that suits you better.\n\nPick a time: {link}\n\n{sender}"
+   }
+  ],
+  "cooldown_days": 60
+ },
+ {
+  "code": "quiet-account",
+  "version": 1,
+  "name": "Quiet account check-in",
+  "category": "Lifecycle and retention",
+  "about": "Checks in when someone stops logging in, ordering, clicking or replying.",
+  "event": "quiet",
+  "preset": "win-back",
+  "group": "sales",
+  "counts_toward_cap": true,
+  "stops": [
+   "active",
+   "reply"
+  ],
+  "starts_text": "No login, order, click or reply for 60 days",
+  "stops_text": "They log in, order, reply, book or opt out",
+  "report": "Accounts that come back",
+  "check": "Use this or \"Win back quiet customers\" for a contact, not both. Don't count email opens as activity, because some mail apps open messages automatically.",
+  "settings": {
+   "quiet_days": 60
+  },
+  "steps": [
+   {
+    "id": "quiet-account-1",
+    "on": "quiet",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 0",
+    "subject": "Still need {service}?",
+    "body": "Hi [First name],\n\nWe haven't heard from you in a while, so I wanted to ask: do you still need help with {service}?\n\nIf yes, reply with what you're working on. If not, that's fine too.\n\n{sender}"
+   },
+   {
+    "id": "quiet-account-2",
+    "on": "quiet",
+    "anchor": "trigger",
+    "offset_minutes": 7200,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 5",
+    "subject": "Here's what's new since [Last active month]",
+    "body": "Hi [First name],\n\nA few things have changed since you were last here:\n\n[What's new]\n\n[Comeback offer]\n\nTake a look: {link}\n\n{sender}"
+   },
+   {
+    "id": "quiet-account-3",
+    "on": "quiet",
+    "anchor": "trigger",
+    "offset_minutes": 17280,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 12",
+    "subject": "I'll leave it here",
+    "body": "Hi [First name],\n\nI won't keep writing if this isn't useful. If you'd like to hear from us now and then, choose what you get here: [Preferences link]\n\nWhenever you need {service}, we're here: {link}\n\n{sender}"
+   }
+  ],
+  "exclusive": [
+   "win-back"
+  ]
+ },
+ {
+  "code": "stalled-deal",
+  "version": 1,
+  "name": "Stalled deal alert",
+  "category": "Pipeline and revenue",
+  "about": "Tells the owner when a deal sits too long with nothing happening.",
+  "event": "deal_stalled",
+  "preset": "stalled-deal-alert",
+  "group": "service",
+  "counts_toward_cap": false,
+  "stops": [
+   "deal_moved"
+  ],
+  "starts_text": "Deal passes its stage limit with nothing logged",
+  "stops_text": "Activity logged, next step set, or stage changed",
+  "report": "Stalled deals restarted or closed",
+  "check": "The draft never sends by itself. The owner reviews it and presses Send.",
+  "settings": {
+   "default_stage_limit_days": 7,
+   "limit_editable_per_stage": true
+  },
+  "steps": [
+   {
+    "id": "stalled-deal-1",
+    "on": "deal_stalled",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "task",
+    "to": "owner",
+    "when": "Right away",
+    "subject": "",
+    "body": "[Deal name] ([Deal value]) has been in [Stage name] for [Days in stage] days with nothing logged. Do one: call them, set a next step, or close it."
+   },
+   {
+    "id": "stalled-deal-2",
+    "on": "deal_stalled",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "task",
+    "to": "owner",
+    "when": "Right away, ready for you to review",
+    "subject": "",
+    "body": "Draft you can send. Subject: \"Where did we land on this?\"\n\nHi [First name],\n\nWe last spoke about [Deal name] and I don't want to leave it hanging. Is it still something you want to do?\n\nIf the timing has changed, tell me when to check back.\n\n{sender}",
+    "draft": true
+   },
+   {
+    "id": "stalled-deal-3",
+    "on": "deal_stalled",
+    "anchor": "trigger",
+    "offset_minutes": 2880,
+    "channel": "task",
+    "to": "manager",
+    "when": "Day 2, if still nothing logged",
+    "subject": "",
+    "body": "[Owner name]'s deal [Deal name] ([Deal value]) is still stalled in [Stage name]. Help, reassign or close it."
+   }
+  ]
+ },
+ {
+  "code": "hot-lead",
+  "version": 1,
+  "name": "Hot lead routing",
+  "category": "Pipeline and revenue",
+  "about": "Scores strong buying signals and gets the lead to the right person fast.",
+  "event": "lead_hot",
+  "preset": "hot-lead-routing",
+  "group": "sales",
+  "counts_toward_cap": true,
+  "stops": [
+   "contacted",
+   "booked"
+  ],
+  "starts_text": "Lead score reaches 50",
+  "stops_text": "Owner contacts the lead, or the lead books",
+  "report": "Time to first contact, and hot leads booked",
+  "check": "Don't greet someone who already has an open deal or conversation. Give the task to their current owner instead.",
+  "settings": {
+   "threshold": 50,
+   "points": {
+    "Pricing page viewed": 10,
+    "Demo requested": 40,
+    "Replied to an email or text": 20,
+    "Booking page opened, not booked": 15,
+    "Quote opened twice or more": 20,
+    "No activity for 30 days": -20
+   },
+   "assign_order": [
+    "Existing owner",
+    "Territory",
+    "Company size",
+    "Round robin"
+   ]
+  },
+  "steps": [
+   {
+    "id": "hot-lead-1",
+    "on": "lead_hot",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "task",
+    "to": "owner",
+    "when": "Right away, after assigning",
+    "subject": "",
+    "body": "Hot lead: [First name] [Last name], score [Lead score]. Why: [Score reasons]. Contact them within the hour."
+   },
+   {
+    "id": "hot-lead-2",
+    "on": "lead_hot",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "Right away",
+    "subject": "I'm your contact at {business}",
+    "body": "Hi [First name],\n\nI'm [Owner name] and I'll be looking after you at {business}. What are you hoping to get done with {service}?\n\nReply here, or pick a time that suits you: {link}\n\n[Owner name]",
+    "only_if": "no_open_deal"
+   },
+   {
+    "id": "hot-lead-3",
+    "on": "lead_hot",
+    "anchor": "trigger",
+    "offset_minutes": 60,
+    "channel": "task",
+    "to": "owner",
+    "when": "1 hour later, if not contacted",
+    "subject": "",
+    "body": "[First name] [Last name] is still waiting. Call now or hand the lead to someone who can."
+   },
+   {
+    "id": "hot-lead-4",
+    "on": "lead_hot",
+    "anchor": "trigger",
+    "offset_minutes": 1440,
+    "channel": "task",
+    "to": "manager",
+    "when": "1 business day later, if not contacted",
+    "subject": "",
+    "body": "[Owner name] hasn't contacted hot lead [First name] [Last name]. Reassign it to the next available person.",
+    "business_days": true
+   }
+  ],
+  "cooldown_days": 30
+ },
+ {
+  "code": "quote-to-close",
+  "version": 1,
+  "name": "Quote follow-up with a clean finish",
+  "category": "Pipeline and revenue",
+  "about": "Short nudges after a quote, then it closes dead deals so your forecast stays honest.",
+  "event": "quote_sent",
+  "preset": "quote-follow-up",
+  "group": "sales",
+  "counts_toward_cap": true,
+  "stops": [
+   "quote_decided",
+   "reply"
+  ],
+  "starts_text": "Quote sent",
+  "stops_text": "Accepted, declined or they reply",
+  "report": "Quotes accepted, and dead deals closed",
+  "check": "Use this or \"Quote follow-up to signed\" for a deal, not both. Automatic closing has its own switch and starts OFF. It only applies to quotes sent after you turn it on.",
+  "settings": {
+   "auto_close": false,
+   "close_after_days": 21
+  },
+  "steps": [
+   {
+    "id": "quote-to-close-1",
+    "on": "quote_sent",
+    "anchor": "trigger",
+    "offset_minutes": 2880,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 2",
+    "subject": "Any questions on your quote?",
+    "body": "Hi [First name],\n\nYour quote for {service} is here: [Quote link]\n\nIs there anything you'd like explained or changed?\n\n{sender}"
+   },
+   {
+    "id": "quote-to-close-2",
+    "on": "quote_sent",
+    "anchor": "trigger",
+    "offset_minutes": 7200,
+    "channel": "text",
+    "to": "contact",
+    "when": "Day 5",
+    "subject": "",
+    "body": "Hi [First name], it's {sender} at {business}. Want any changes to your quote? [Quote link] Reply STOP to opt out."
+   },
+   {
+    "id": "quote-to-close-3",
+    "on": "quote_sent",
+    "anchor": "trigger",
+    "offset_minutes": 14400,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 10",
+    "subject": "Is it the price, the timing or something else?",
+    "body": "Hi [First name],\n\nIf the quote isn't quite right, tell me which part and I'll see what I can do.\n\n[Quote link]\n\n{sender}"
+   },
+   {
+    "id": "quote-to-close-4",
+    "on": "quote_sent",
+    "anchor": "trigger",
+    "offset_minutes": 24480,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 17",
+    "subject": "Should I close your quote?",
+    "body": "Hi [First name],\n\nI haven't heard back, so I'll close this quote on [Close date]. If you'd still like to go ahead, accept it here: [Quote link]\n\nNeed it later? Reply any time and I'll send a new one.\n\n{sender}"
+   },
+   {
+    "id": "quote-to-close-5",
+    "on": "quote_sent",
+    "anchor": "trigger",
+    "offset_minutes": 27360,
+    "channel": "task",
+    "to": "owner",
+    "when": "Day 19",
+    "subject": "",
+    "body": "[Deal name] ([Deal value]) closes in 2 days as \"Lost, no response\". Press Keep open if you're still talking to them."
+   },
+   {
+    "id": "quote-to-close-6",
+    "on": "quote_sent",
+    "anchor": "trigger",
+    "offset_minutes": 30240,
+    "channel": "close_deal",
+    "to": "contact",
+    "when": "Day 21, if not kept open",
+    "subject": "",
+    "body": "Close the deal as \"Lost, no response\". Keep the full history. If the contact replies later, reopen it and tell the owner."
+   }
+  ],
+  "exclusive": [
+   "quote-follow-up"
+  ]
+ },
+ {
+  "code": "ticket-rating",
+  "version": 1,
+  "name": "How did we do? After a ticket",
+  "category": "Service, feedback and advocacy",
+  "about": "Asks for a quick rating and gets a manager involved when it's low.",
+  "event": "ticket_closed",
+  "preset": "ticket-rating",
+  "group": "service",
+  "counts_toward_cap": true,
+  "stops": [
+   "rated",
+   "reopened"
+  ],
+  "starts_text": "Ticket closed",
+  "stops_text": "They rate it, or the ticket reopens",
+  "report": "Average rating, and low ratings resolved",
+  "check": "Send at most one rating request per contact every 14 days. Skip tickets closed as spam or merged. Turn on the low-rating email only if someone will really follow up in one business day.",
+  "settings": {
+   "low_rating_max": 2,
+   "cooldown_days": 14
+  },
+  "steps": [
+   {
+    "id": "ticket-rating-1",
+    "on": "ticket_closed",
+    "anchor": "trigger",
+    "offset_minutes": 60,
+    "channel": "email",
+    "to": "contact",
+    "when": "1 hour after closing",
+    "subject": "How did we do?",
+    "body": "Hi [First name],\n\nWe closed your request: [Ticket subject].\n\nHow was the help you got?\n\n[Rating buttons 1 to 5]\n\nIf it isn't fixed, just reply and we'll reopen it.\n\n{business}"
+   },
+   {
+    "id": "ticket-rating-2",
+    "on": "ticket_closed",
+    "anchor": "trigger",
+    "offset_minutes": 4320,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 3, if not rated",
+    "subject": "One click: how was our help?",
+    "body": "Hi [First name],\n\nIf you have a second, how did we do with [Ticket subject]?\n\n[Rating buttons 1 to 5]\n\n{business}"
+   },
+   {
+    "id": "ticket-rating-3",
+    "on": "rating_low",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "task",
+    "to": "manager",
+    "when": "Right after a rating of 1 or 2",
+    "subject": "",
+    "body": "[First name] [Last name] rated ticket [Ticket number] [Rating] out of 5. Comment: [Rating comment]. Contact them within 1 business day."
+   },
+   {
+    "id": "ticket-rating-4",
+    "on": "rating_low",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "Right after a rating of 1 or 2",
+    "subject": "Thank you for telling us",
+    "body": "Hi [First name],\n\nI'm sorry we didn't get this right. A manager is looking at your request now and will contact you within one business day.\n\nIf there's anything you want them to know first, reply here.\n\n{business}"
+   }
+  ],
+  "cooldown_days": 14
+ },
+ {
+  "code": "setup-finished",
+  "version": 1,
+  "name": "Milestone: setup finished",
+  "category": "Service, feedback and advocacy",
+  "about": "Asks for an honest review when a customer has just finished setup.",
+  "event": "setup_finished",
+  "preset": "customer-milestone",
+  "group": "ongoing",
+  "counts_toward_cap": true,
+  "stops": [
+   "review_clicked",
+   "reply",
+   "ticket_opened"
+  ],
+  "starts_text": "Setup or project marked finished",
+  "stops_text": "Review link clicked, they reply, or a ticket opens",
+  "report": "Review link clicks",
+  "check": "Ask every customer who reaches this point, whatever their ratings were. Never offer a reward for a review. Use this or \"Review request\", not both.",
+  "settings": {},
+  "steps": [
+   {
+    "id": "setup-finished-1",
+    "on": "setup_finished",
+    "anchor": "trigger",
+    "offset_minutes": 1440,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 1",
+    "subject": "You're all set up",
+    "body": "Hi [First name],\n\nYour {service} setup is finished. From here, [What happens next].\n\nWould you share an honest review of how it went? It takes about a minute: [Review link]\n\n{sender}"
+   },
+   {
+    "id": "setup-finished-2",
+    "on": "setup_finished",
+    "anchor": "trigger",
+    "offset_minutes": 11520,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 8, if not clicked",
+    "subject": "Your honest take",
+    "body": "Hi [First name],\n\nNow that you've had a week with it, how was working with us? Good or bad, your review helps other people decide: [Review link]\n\n{sender}"
+   }
+  ],
+  "exclusive": [
+   "review-request"
+  ]
+ },
+ {
+  "code": "usage-goal",
+  "version": 1,
+  "name": "Milestone: goal reached",
+  "category": "Service, feedback and advocacy",
+  "about": "Marks a real result, then asks for a referral.",
+  "event": "goal_reached",
+  "preset": "customer-milestone",
+  "group": "ongoing",
+  "counts_toward_cap": true,
+  "stops": [
+   "reply",
+   "ticket_opened"
+  ],
+  "starts_text": "Customer reaches the usage goal you set",
+  "stops_text": "Referral link shared, they reply, or a ticket opens",
+  "report": "Referrals received",
+  "check": "Set the goal per product, such as 100 bookings or 1,000 contacts. The reward is optional, comes from your IncentiveSwift list, and is for referrals only.",
+  "settings": {
+   "incentiveswift_campaign": null
+  },
+  "steps": [
+   {
+    "id": "usage-goal-1",
+    "on": "goal_reached",
+    "anchor": "trigger",
+    "offset_minutes": 1440,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 1",
+    "subject": "You've reached [Milestone name]",
+    "body": "Hi [First name],\n\nYou've just reached [Milestone name] with {service}. That's your work paying off.\n\nWant to see what to aim for next? [Next goal tip]\n\n{sender}"
+   },
+   {
+    "id": "usage-goal-2",
+    "on": "goal_reached",
+    "anchor": "trigger",
+    "offset_minutes": 11520,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 8",
+    "subject": "Know someone who'd want the same?",
+    "body": "Hi [First name],\n\nIf you know another business that could use {service}, here's your personal link to share: [Referral link]\n\n[Referral reward details]\n\n{sender}"
+   }
+  ]
+ },
+ {
+  "code": "one-year",
+  "version": 1,
+  "name": "Milestone: one year together",
+  "category": "Service, feedback and advocacy",
+  "about": "Thanks customers after a year, then invites them to share their story.",
+  "event": "one_year",
+  "preset": "customer-milestone",
+  "group": "ongoing",
+  "counts_toward_cap": true,
+  "stops": [
+   "reply",
+   "ticket_opened"
+  ],
+  "starts_text": "One year since the first purchase, if still active",
+  "stops_text": "They reply, or a ticket opens",
+  "report": "Replies and stories agreed",
+  "check": "The gift is optional and has no strings attached. If you leave it blank, that line disappears. Skip customers with an open ticket or an overdue invoice.",
+  "settings": {
+   "incentiveswift_campaign": null
+  },
+  "steps": [
+   {
+    "id": "one-year-1",
+    "on": "one_year",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 0",
+    "subject": "One year with {business}",
+    "body": "Hi [First name],\n\nYou've been a customer for a year now. Thank you for trusting us with {service}.\n\n[Thank-you gift]\n\nIs there one thing we could do better in year two?\n\n{sender}"
+   },
+   {
+    "id": "one-year-2",
+    "on": "one_year",
+    "anchor": "trigger",
+    "offset_minutes": 14400,
+    "channel": "email",
+    "to": "contact",
+    "when": "Day 10",
+    "subject": "Could we tell your story?",
+    "body": "Hi [First name],\n\nI'd like to write a short piece about how you use {service}. It takes one 20-minute call, and nothing gets published until you approve it.\n\nInterested? Pick a time: {link}\n\nIf it's not for you, no problem at all.\n\n{sender}"
+   }
+  ]
+ },
+ {
+  "code": "message-preferences",
+  "version": 1,
+  "name": "Let people choose what they get",
+  "category": "Service, feedback and advocacy",
+  "about": "Records which channels and topics each person wants, and stops writing to people who've tuned out.",
+  "event": "joined",
+  "preset": "message-preferences",
+  "group": "ongoing",
+  "counts_toward_cap": true,
+  "stops": [
+   "chose"
+  ],
+  "starts_text": "Joins a list, changes preferences, or is quiet for 180 days",
+  "stops_text": "They choose, or opt out",
+  "report": "Contacts with preferences set, and opt-outs",
+  "check": "Opting out must work without signing in and take effect right away.",
+  "settings": {},
+  "steps": [
+   {
+    "id": "message-preferences-1",
+    "on": "joined",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "Right away, when they join",
+    "subject": "What would you like to hear about?",
+    "body": "Hi [First name],\n\nThanks for joining {business}. Choose the topics you care about, and whether you prefer email or text: [Preferences link]\n\nWe'll only write when it fits what you picked.\n\n{sender}"
+   },
+   {
+    "id": "message-preferences-2",
+    "on": "preferences_changed",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "Right away, when they change something",
+    "subject": "Your preferences are saved",
+    "body": "Hi [First name],\n\nHere's what you'll get from {business}: [Chosen topics], by [Chosen channels].\n\nChange it any time: [Preferences link]\n\n{business}"
+   },
+   {
+    "id": "message-preferences-3",
+    "on": "quiet_180",
+    "anchor": "trigger",
+    "offset_minutes": 0,
+    "channel": "email",
+    "to": "contact",
+    "when": "When quiet for 180 days",
+    "subject": "Do you still want these emails?",
+    "body": "Hi [First name],\n\nYou haven't clicked or replied in about six months, so I'd like to check before writing again.\n\nKeep getting emails: [Keep me link]\nChange what you get: [Preferences link]\n\nIf we don't hear from you, we'll stop sending marketing emails.\n\n{sender}"
+   },
+   {
+    "id": "message-preferences-4",
+    "on": "quiet_180",
+    "anchor": "trigger",
+    "offset_minutes": 20160,
+    "channel": "email",
+    "to": "contact",
+    "when": "14 days later, if no answer",
+    "subject": "Last email unless you'd like more",
+    "body": "Hi [First name],\n\nThis is our last marketing email unless you choose to stay: [Keep me link]\n\nYou'll still get messages about your orders and appointments.\n\n{business}"
+   },
+   {
+    "id": "message-preferences-5",
+    "on": "quiet_180",
+    "anchor": "trigger",
+    "offset_minutes": 30240,
+    "channel": "stop_marketing",
+    "to": "contact",
+    "when": "21 days after the first ask, if no answer",
+    "subject": "",
+    "body": "Stop marketing email to this contact and record the reason as \"No answer to stay-in-touch email\". Service messages continue."
+   }
+  ]
+ }
+]
