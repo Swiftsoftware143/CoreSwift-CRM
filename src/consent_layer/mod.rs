@@ -537,15 +537,21 @@ pub async fn client_for_account(
     slot: CredentialSlot,
 ) -> Option<Client> {
     let base = base_url()?;
-    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT operator_token_sealed, admin_token_sealed FROM consent_layer_credentials \
-          WHERE tenant_id = $1",
-    )
-    .bind(tenant_id)
-    .fetch_optional(db)
-    .await
-    .ok()
-    .flatten();
+    // This is the app's own credential registry, looked up BY tenant id: it runs in the service
+    // scope so the table's tenant_isolation policy never hides the row of the account the caller
+    // has already been scoped to.
+    let row: Option<(Option<String>, Option<String>)> = crate::tenant_context::service(async {
+        sqlx::query_as(
+            "SELECT operator_bearer_sealed, admin_bearer_sealed FROM consent_layer_credentials \
+              WHERE tenant_id = $1",
+        )
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+    })
+    .await;
     if let Some((op, admin)) = row {
         let sealed = match slot {
             CredentialSlot::Operator => op,

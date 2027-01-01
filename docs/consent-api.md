@@ -14,8 +14,8 @@ The service's own reference (shared by every product) is in the ConsentLayer rep
   (`Authorization: Bearer csk_...`). The account comes from the credential — a body that names
   `tenant_id`, `account_id`, `workspace_id` or similar is refused `400 invalid_request`.
 - **Which service credential is used.** One sealed pair per account in
-  `consent_layer_credentials`: `operator_token_sealed` (service role `operator`, subject
-  `coreswift:<account>:operator`) for viewer/operator calls and `admin_token_sealed` (role
+  `consent_layer_credentials`: `operator_bearer_sealed` (service role `operator`, subject
+  `coreswift:<account>:operator`) for viewer/operator calls and `admin_bearer_sealed` (role
   `admin`, subject `coreswift:<account>:admin`) for administrator calls. No row → `503
   consent_not_enabled`. Provisioning: `POST /api/internal/consent-credential` with
   `x-internal-key` (operator only) after the service mints the pair.

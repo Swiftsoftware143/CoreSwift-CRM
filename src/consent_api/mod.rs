@@ -848,12 +848,15 @@ pub async fn store_credential(
             "tenant_id (a uuid) is required".into(),
         ));
     };
-    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM tenants WHERE id = $1")
-        .bind(tenant_id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
+    let exists: Option<Uuid> = crate::tenant_context::service(async {
+        sqlx::query_scalar("SELECT id FROM tenants WHERE id = $1")
+            .bind(tenant_id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+    })
+    .await;
     if exists.is_none() {
         return error_response(CallError::BadRequest(
             "that account does not exist here".into(),
@@ -898,21 +901,24 @@ pub async fn store_credential(
         ));
     }
     let label = body.get("label").and_then(Value::as_str);
-    let saved = sqlx::query(
-        "INSERT INTO consent_layer_credentials
-             (tenant_id, operator_token_sealed, admin_token_sealed, credential_label)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (tenant_id) DO UPDATE SET
-             operator_token_sealed = COALESCE(EXCLUDED.operator_token_sealed, consent_layer_credentials.operator_token_sealed),
-             admin_token_sealed    = COALESCE(EXCLUDED.admin_token_sealed, consent_layer_credentials.admin_token_sealed),
-             credential_label      = COALESCE(EXCLUDED.credential_label, consent_layer_credentials.credential_label),
-             updated_at            = now()",
-    )
-    .bind(tenant_id)
-    .bind(op_sealed)
-    .bind(admin_sealed)
-    .bind(label)
-    .execute(&state.db)
+    let saved = crate::tenant_context::service(async {
+        sqlx::query(
+            "INSERT INTO consent_layer_credentials
+                 (tenant_id, operator_bearer_sealed, admin_bearer_sealed, label)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (tenant_id) DO UPDATE SET
+                 operator_bearer_sealed = COALESCE(EXCLUDED.operator_bearer_sealed, consent_layer_credentials.operator_bearer_sealed),
+                 admin_bearer_sealed    = COALESCE(EXCLUDED.admin_bearer_sealed, consent_layer_credentials.admin_bearer_sealed),
+                 label                  = COALESCE(EXCLUDED.label, consent_layer_credentials.label),
+                 updated_at             = now()",
+        )
+        .bind(tenant_id)
+        .bind(op_sealed)
+        .bind(admin_sealed)
+        .bind(label)
+        .execute(&state.db)
+        .await
+    })
     .await;
     match saved {
         Ok(_) => (
