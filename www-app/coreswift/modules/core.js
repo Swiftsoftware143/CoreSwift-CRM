@@ -935,7 +935,12 @@ const SETTINGS_MENU = [
   // migration 181 and no console screen called any of it. It sits with the account's OWN
   // settings because the suppression list is PER ACCOUNT (one customer's opt-out must never
   // silence another customer's mail to the same human).
-  { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' }
+  { id:'mail-compliance', icon:'🛡️', label:'Mail compliance' },
+  // Consents (kanban t_fae4f6a9): the screen for the shared consent/suppression/identity
+  // layer — find a person, read their permission grid and history, test one contact, record an
+  // opt-out and (administrators) lift a suppression. It sits with the account's OWN settings
+  // because every permission and suppression on it belongs to THIS account.
+  { id:'consents', icon:'📋', label:'Consents' }
   // THE LIBRARY module is a top-level entry in MENU above (Legal is its first tab).
 ];
 

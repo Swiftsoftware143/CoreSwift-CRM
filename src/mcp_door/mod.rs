@@ -60,6 +60,7 @@ use crate::custom_objects::ObjCtx;
 use crate::errors::AppError;
 use crate::AppState;
 
+pub mod consent;
 pub mod crm;
 pub mod library;
 pub mod mail_identity;
@@ -211,6 +212,9 @@ fn build(state: &AppState, allow_delete: bool) -> DoorSlot {
     // The TEMPLATE LIBRARY as named tools (Muse 9625): browse, read one, install as a draft, clone,
     // and add any missing seeded pack. Every call forwards to the console's own handler.
     let registry = crate::templates::mcp::register(registry, state);
+    // CONSENT, SUPPRESSION AND IDENTITY as 25 named tools (kanban t_fae4f6a9). Same role gates
+    // as the /api/consent routes; the admin-only six need the door's Admin (operator) role.
+    let registry = consent::register(registry, state);
     let resolver = Arc::new(Resolver {
         state: state.clone(),
     });

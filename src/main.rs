@@ -57,6 +57,7 @@ pub mod client_portal;
 pub mod communications;
 pub mod companies;
 mod config;
+pub mod consent_api;
 pub mod consent_layer;
 pub mod contacts;
 pub mod contacts_internal;
@@ -996,7 +997,19 @@ async fn mint_key_mode() {
             std::process::exit(1);
         }
     };
-    let minted = match crate::personal_api_keys::mint_on(&mut tx, tenant_id, None, name).await {
+    // Optional 4th argument: the key's role (`workspace` default, `read_only`,
+    // `read_write_no_delete`) — the same roles the console's API Keys screen lets a person pick
+    // (kanban t_fae4f6a9; used to mint the synthetic read-only credential in the proof).
+    let role = args
+        .get(4)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::personal_api_keys::ROLE_WORKSPACE);
+    let minted = match crate::personal_api_keys::mint_with_role(
+        &mut tx, tenant_id, None, name, role,
+    )
+    .await
+    {
         Ok(m) => m,
         Err(e) => {
             eprintln!("mint-key: mint failed: {e:?}");
@@ -1531,6 +1544,18 @@ pub fn build_router(state: AppState) -> Router {
                 ),
             ),
         )
+        // CONSENT CREDENTIAL PROVISIONING (kanban t_fae4f6a9): an operator places an account's two
+        // sealed consent-service credentials after minting them there. Internal-only — the shared
+        // x-internal-key, named in route_policy::INTERNAL_ROUTES so the boundary demands it first.
+        .route(
+            "/api/internal/consent-credential",
+            axum::routing::post(consent_api::store_credential).layer(
+                axum::middleware::from_fn_with_state(
+                    body_read_deadline,
+                    body_deadline::body_read_deadline_middleware,
+                ),
+            ),
+        )
         // IS THIS CALLER ALREADY OURS (David 2026-12-31): Spam Shield in Missed Call Respondr asks this
         // while a phone is ringing, before it screens a call from an unknown number. Internal-only
         // — the shared x-internal-key, named in route_policy::INTERNAL_ROUTES so the credential
@@ -1664,6 +1689,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/mail-compliance",
             mail_compliance::router(state.clone()),
         )
+        .nest("/api/consent", consent_api::router(state.clone()))
         .nest(
             "/api/internal/tenants",
             tenants_internal::router().layer(axum::middleware::from_fn_with_state(

@@ -193,7 +193,7 @@ impl Client {
             Err(e) => {
                 return Verdict::Unavailable {
                     why: format!("request failed: {e}"),
-                }
+                };
             }
         };
         let status = reply.status();
@@ -202,7 +202,7 @@ impl Client {
             Err(e) => {
                 return Verdict::Unavailable {
                     why: format!("reply unreadable: {e}"),
-                }
+                };
             }
         };
         if !status.is_success() {
@@ -270,6 +270,50 @@ impl Client {
             .and_then(|v| v.get("replayed").and_then(|b| b.as_bool()))
             .unwrap_or(false);
         Ok(!replayed)
+    }
+    /// One raw call to the consent service, as this account (`t_fae4f6a9`).
+    ///
+    /// Returns the service's HTTP status and its parsed JSON body. `Err` means the service could not
+    /// be reached or answered something unreadable — every caller treats that as a NO (fail closed).
+    /// The bearer token is never logged or echoed in an error.
+    pub async fn call_api(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<(u16, serde_json::Value), String> {
+        let url = format!("{}{}", self.base, path_and_query);
+        let verb = reqwest::Method::from_bytes(method.to_ascii_uppercase().as_bytes())
+            .map_err(|_| format!("unsupported method {method}"))?;
+        let mut req = self.http.request(verb, &url).bearer_auth(&self.token);
+        if let Some(b) = body {
+            if !b.is_null() {
+                req = req.json(b);
+            }
+        }
+        let reply = req
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
+        let status = reply.status().as_u16();
+        let text = reply
+            .text()
+            .await
+            .map_err(|e| format!("reply unreadable: {e}"))?;
+        let json = if text.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or_else(|_| {
+                serde_json::json!({
+                    "error": {
+                        "code": "unreadable_reply",
+                        "message": "The consent service answered a body this app could not read, so the request was refused.",
+                        "retryable": true
+                    }
+                })
+            })
+        };
+        Ok((status, json))
     }
 }
 
@@ -440,6 +484,88 @@ static CLIENT: std::sync::OnceLock<Option<Client>> = std::sync::OnceLock::new();
 
 fn cached_client() -> Option<&'static Client> {
     CLIENT.get_or_init(Client::from_env).as_ref()
+}
+
+/// The consent service's base URL from the environment, when the seam is enabled at all.
+pub fn base_url() -> Option<String> {
+    std::env::var(ENV_URL)
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn timeout_from_env() -> Duration {
+    let ms = std::env::var(ENV_TIMEOUT_MS)
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_TIMEOUT_MS);
+    Duration::from_millis(ms)
+}
+
+/// Build a client from a STORED (sealed) credential. `None` when the seal cannot be opened here
+/// (missing encryption key, a value sealed for another account): fail closed, never guess a token.
+pub fn from_sealed(base: &str, sealed: &str, tenant_id: Uuid, timeout: Duration) -> Option<Client> {
+    let token = crate::secret_box::open(tenant_id, sealed);
+    let token = token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    Client::new(base, token, tenant_id, timeout).ok()
+}
+
+/// Which of an account's two consent credentials a call speaks with.
+///
+/// `Operator` is the service credential with role `operator` (subject `coreswift:<account>:operator`)
+/// — used for viewer and operator callers. `Admin` is role `admin` (subject
+/// `coreswift:<account>:admin`) — used for administrator callers only. Keeping them apart is what
+/// lets the service refuse "the same person requested and approved the erasure".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialSlot {
+    Operator,
+    Admin,
+}
+
+/// The credential this account's consent calls speak with (`t_fae4f6a9`).
+///
+/// Order: the per-account sealed credential for THIS slot in `consent_layer_credentials`, then
+/// the single env canary credential when it names THIS account (the canary answers every slot;
+/// its role at the service decides what it may do). `None` = no credential for this account and
+/// slot, so every door that needs one answers a fail-closed "not switched on for this account yet".
+pub async fn client_for_account(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    slot: CredentialSlot,
+) -> Option<Client> {
+    let base = base_url()?;
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT operator_token_sealed, admin_token_sealed FROM consent_layer_credentials \
+          WHERE tenant_id = $1",
+    )
+    .bind(tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    if let Some((op, admin)) = row {
+        let sealed = match slot {
+            CredentialSlot::Operator => op,
+            CredentialSlot::Admin => admin,
+        };
+        let Some(sealed) = sealed else {
+            return None;
+        };
+        let client = from_sealed(&base, &sealed, tenant_id, timeout_from_env());
+        if client.is_none() {
+            tracing::warn!(
+                tenant = %tenant_id,
+                "consent layer: the stored credential could not be opened — answering as not configured"
+            );
+        }
+        return client;
+    }
+    cached_client()
+        .filter(|c| c.tenant_id == tenant_id)
+        .cloned()
 }
 
 #[cfg(test)]

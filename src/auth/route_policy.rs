@@ -880,6 +880,7 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // call (503) while `AFFILIATE_HMAC_SECRET` is unset, so naming it here grants no access by
     // itself. Declared so the door is measurable rather than an accident of the path.
     "/api/internal/provision",
+    "/api/internal/consent-credential",
     // CARD 21 — THE CALENDAR ADD-ON's public booking widget (coreswift-calendar-options): a visitor
     // with no account opens a PUBLISHED calendar and books. The calendar id is in the path and the
     // crate's own host gate refuses an unpublished/unknown one before any handler reads a row; the
@@ -1379,6 +1380,34 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/v1/bookings/:id/reschedule",
     "/api/v1/bookings/:id/cancel",
     "/api/calendar-options/mcp",
+    // CONSENT, SUPPRESSION AND IDENTITY (kanban t_fae4f6a9): the 25 named routes under
+    // /api/consent forward to this account's own credential in the shared consent service. Every
+    // handler takes a console session OR an issued key, scopes by the account the credential
+    // names, and refuses a body that names a tenant.
+    "/api/consent/identities/resolve",
+    "/api/consent/identities/search",
+    "/api/consent/identities/merge",
+    "/api/consent/identities/:id/split",
+    "/api/consent/identities/:id/identifiers",
+    "/api/consent/identities/:id/identifiers/:identifier_id/unlink",
+    "/api/consent/identities/:id/permissions",
+    "/api/consent/identities/:id/events",
+    "/api/consent/identities/:id/warm-eligibility",
+    "/api/consent/identities/:id/export",
+    "/api/consent/identities/:id/legal-holds",
+    "/api/consent/identities/:id/erasure-requests",
+    "/api/consent/legal-holds/:id/release",
+    "/api/consent/erasure-requests/:id/approve",
+    "/api/consent/events/consent",
+    "/api/consent/events/suppression",
+    "/api/consent/events/engagement",
+    "/api/consent/checks",
+    "/api/consent/checks/batch",
+    "/api/consent/checks/:id",
+    "/api/consent/match-reviews",
+    "/api/consent/match-reviews/:id/dismiss",
+    "/api/consent/imports",
+    "/api/consent/imports/:id",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1514,6 +1543,13 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/playbooks/:id"),
     ("GET", "/api/v1/sequence-events"),
     ("GET", "/api/v1/sequence-events/doors"),
+    // CONSENT, SUPPRESSION AND IDENTITY (kanban t_fae4f6a9): a read_only key may look up a
+    // decision, read permission summary / timeline, and SEARCH (a POST that writes nothing).
+    // Every other consent arm — resolve, events, checks, merge/split, export, legal hold, erasure,
+    // imports — is refused to a read_only key at the boundary.
+    ("GET", "/api/consent/identities/:id/permissions"),
+    ("GET", "/api/consent/identities/:id/events"),
+    ("GET", "/api/consent/checks/:id"),
 ];
 
 /// May a `read_only` issued key use this (method, path)?
@@ -2654,6 +2690,11 @@ mod tests {
         Nest {
             prefix: "/api/v1/admin/training",
             src: include_str!("../training/admin.rs"),
+            func: "router",
+        },
+        Nest {
+            prefix: "/api/consent",
+            src: include_str!("../consent_api/mod.rs"),
             func: "router",
         },
         Nest {
@@ -3867,11 +3908,11 @@ mod tests {
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1331,
+            1356,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1292,
+            api, 1317,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus
