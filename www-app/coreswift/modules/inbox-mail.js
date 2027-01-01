@@ -1680,6 +1680,18 @@
         + '<input type="checkbox" id="peSig" checked style="width:auto;margin-top:2px">'
         + '<span>Add my signature <span style="opacity:.7">(your logo and details, set per address in the mail client)</span></span></label>'
         + '<button class="btn btn-primary" id="peSend">Send reply</button> <span id="peMsg" style="margin-left:8px"></span>'
+        // FORWARD (kanban t_a3c28856): the reply route already accepts mode:'forward' — the console
+        // simply never offered it, so an email could be read but not passed on. The box above becomes
+        // the forwarded text (pre-filled with the original), and only "Send forward" sends.
+        + '<div style="margin-top:10px;padding-top:10px;border-top:1px dashed rgba(128,128,128,.35)">'
+        + '<button class="btn btn-secondary btn-sm" id="peFwdToggle" onclick="peFwdToggle()">↪ Forward…</button>'
+        + '<div id="peFwdBox" style="display:none;margin-top:8px">'
+        + '<label style="display:block;font-size:12px;opacity:.75;margin-bottom:4px">Forward to</label>'
+        + '<input id="peFwdTo" type="email" placeholder="name@example.com" style="width:100%;max-width:360px;margin-bottom:6px">'
+        + '<div style="font-size:12px;opacity:.7;margin-bottom:6px">Edit the text in the box above, then press Send forward.</div>'
+        + '<button class="btn btn-primary btn-sm" id="peFwdSend" onclick="peForward()">Send forward</button>'
+        + '<span id="peFwdNote" style="margin-left:8px;font-size:13px;opacity:.8"></span>'
+        + '</div></div>'
         + '</div>';
       document.getElementById('peSend').onclick = function () { window.peReply(m.id); };
       // Who else has this conversation open (audit gap 2.11). A mail client page without the
@@ -1771,6 +1783,54 @@
       var go = typeof csSendAnyway === 'function' ? csSendAnyway(e) : null;
       if (go) { window.peReply(id, true); return; }
       if (m) m.textContent = go === false ? 'Not sent.' : fail(e);
+    }
+  };
+
+  // ── Forward (kanban t_a3c28856) ────────────────────────────────────────────────────────────────
+  // Opens the "Forward to" row and pre-fills the reply box with the original so the forwarded copy
+  // carries what was received. Nothing is sent here — only peForward sends, and only to an address
+  // with an @ in it, through the same reply route with mode:'forward'.
+  window.peFwdToggle = function () {
+    var box = document.getElementById('peFwdBox');
+    if (!box) return;
+    box.style.display = 'block';
+    var t = document.getElementById('peText');
+    if (t && !t.value.trim() && S.sel) {
+      var m = S.sel;
+      t.value = '---------- Forwarded message ----------\n'
+        + 'From: ' + (m.from_name ? m.from_name + ' <' + (m.from_address || '') + '>' : (m.from_address || '')) + '\n'
+        + 'Subject: ' + (m.subject || '') + '\n\n'
+        + (m.body_plain || m.snippet || '');
+    }
+    var to = document.getElementById('peFwdTo');
+    if (to) to.focus();
+  };
+
+  window.peForward = async function () {
+    var m = S.sel || {};
+    var from = (document.getElementById('peFrom') || {}).value || '';
+    var toEl = document.getElementById('peFwdTo');
+    var to = toEl ? String(toEl.value || '').trim() : '';
+    var body = ((document.getElementById('peText') || {}).value || '').trim();
+    var note = document.getElementById('peFwdNote');
+    if (!from) { if (note) note.textContent = 'Create an inbox first.'; return; }
+    if (!to || to.indexOf('@') < 1) { if (note) note.textContent = 'Enter the address to forward to.'; return; }
+    if (!body) { if (note) note.textContent = 'Nothing to forward — write the text first.'; return; }
+    if (!m.id) { if (note) note.textContent = 'Open a message first.'; return; }
+    if (note) note.textContent = 'Forwarding…';
+    try {
+      await api().post('/private-email/messages/' + m.id + '/reply', {
+        from_address: from,
+        to: to,
+        mode: 'forward',
+        body: body,
+        include_signature: false
+      });
+      if (note) note.textContent = 'Forwarded to ' + to;
+      var t = document.getElementById('peText'); if (t) t.value = '';
+      load();
+    } catch (e) {
+      if (note) note.textContent = fail(e);
     }
   };
 
