@@ -140,7 +140,13 @@ button:disabled{opacity:.6;cursor:default}
     var tk='';
     try{ tk=(window.turnstile&&window.turnstile.getResponse&&window.turnstile.getResponse())||''; }catch(e){}
     if(!tk){ var tf=document.querySelector('[name="cf-turnstile-response"]'); if(tf&&tf.value) tk=tf.value; }
-    if(window.turnstile && !tk){ say('Please complete the human check above the button, then press Send message again.',false); return; }
+    // Only hold the visitor when the widget really rendered on the page: if it did and they have
+    // not finished the check, say so. If it never rendered (script blocked, no network to the
+    // challenge host), the form must still work — the door keeps its own per-address limit, and a
+    // token cannot be asked of a control the visitor was never shown.
+    var tsShown=false, tsel=document.querySelector('.cf-turnstile');
+    if(window.turnstile && tsel && tsel.querySelector('iframe')) tsShown=true;
+    if(tsShown && !tk){ say('Please complete the human check above the button, then press Send message again.',false); return; }
     b.disabled=true;
     fetch('/api/public/support-request',{
       method:'POST',
