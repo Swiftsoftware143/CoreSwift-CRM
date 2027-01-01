@@ -9,6 +9,7 @@
 //! - DELETE /api/tickets/:id      — delete ticket
 //! - POST   /api/tickets/:id/messages — add message to ticket
 
+pub mod form_guard;
 pub mod handlers;
 pub mod models;
 pub mod portal;

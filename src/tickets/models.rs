@@ -194,6 +194,17 @@ pub struct ContactFormRequest {
     pub name: Option<String>,
     pub email: Option<String>,
     pub priority: Option<String>,
+    /// Bot traps (kanban t_471d05c8): the hidden field a human never fills. Non-empty -> the door
+    /// answers the ordinary success shape and writes NOTHING.
+    #[serde(default)]
+    pub website: Option<String>,
+    /// When the form was rendered, in ms since the Unix epoch. Present and too fast (<3 s) or too
+    /// old (>2 h) -> silent success; absent -> a legacy embed, allowed through.
+    #[serde(default, deserialize_with = "crate::tickets::form_guard::de_opt_i64")]
+    pub form_ts: Option<i64>,
+    /// Optional Cloudflare Turnstile token; verified server-side when present.
+    #[serde(default)]
+    pub turnstile_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -203,4 +214,14 @@ pub struct PublicTicketRequest {
     pub name: Option<String>,
     pub email: Option<String>,
     pub priority: Option<String>,
+    /// Bot traps (kanban t_471d05c8) — the same three optional fields as the contact form.
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default, deserialize_with = "crate::tickets::form_guard::de_opt_i64")]
+    pub form_ts: Option<i64>,
+    /// Optional Cloudflare Turnstile token; verified server-side when present. Customer-site
+    /// widgets do not render the Turnstile widget (their host is not on its domain list), so they
+    /// rely on the honeypot, the timer and the per-IP limit instead.
+    #[serde(default)]
+    pub turnstile_token: Option<String>,
 }

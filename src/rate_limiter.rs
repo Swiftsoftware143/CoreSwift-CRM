@@ -47,6 +47,13 @@ pub struct RateLimiterState {
     /// and tags cannot be sprayed from one address.
     pub newsletter_limiter:
         Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
+    /// The public contact form door (kanban t_471d05c8): 5 submissions/hour per IP. One bucket per
+    /// door, so a flood on the contact form cannot spend the ticket widget's allowance.
+    pub contact_form_limiter:
+        Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
+    /// The per-tenant ticket widget door (kanban t_471d05c8): 5 submissions/hour per IP.
+    pub ticket_form_limiter:
+        Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
 }
 
 impl RateLimiterState {
@@ -63,12 +70,16 @@ impl RateLimiterState {
         let api_quota = Quota::per_minute(api_burst);
         let console_quota = Quota::per_minute(console_burst);
         let newsletter_quota = Quota::per_minute(nonzero!(10u32));
+        // Public form doors (kanban t_471d05c8): 5 submissions/hour/IP, one bucket per door.
+        let form_quota = Quota::per_hour(nonzero!(5u32));
 
         Self {
             auth_limiter: Arc::new(GovernorRateLimiter::keyed(auth_quota)),
             api_limiter: Arc::new(GovernorRateLimiter::keyed(api_quota)),
             console_limiter: Arc::new(GovernorRateLimiter::keyed(console_quota)),
             newsletter_limiter: Arc::new(GovernorRateLimiter::keyed(newsletter_quota)),
+            contact_form_limiter: Arc::new(GovernorRateLimiter::keyed(form_quota)),
+            ticket_form_limiter: Arc::new(GovernorRateLimiter::keyed(form_quota)),
         }
     }
 }
@@ -108,6 +119,62 @@ pub async fn newsletter_rate_limit_middleware(
             rate_limit_response()
         }
     }
+}
+
+/// Public contact form door (`POST /api/public/contact`) — 5 submissions/hour/client IP
+/// (kanban t_471d05c8). Same trusted-IP key and loopback skip as every other limiter.
+pub async fn contact_form_rate_limit_middleware(
+    State(state): State<RateLimiterState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    form_door_limit(&state.contact_form_limiter, "contact-form", req, next).await
+}
+
+/// Public ticket widget door (`POST /api/s/:tenant_id/ticket`) — 5 submissions/hour/client IP
+/// (kanban t_471d05c8). Its own bucket, independent of the contact form.
+pub async fn ticket_form_rate_limit_middleware(
+    State(state): State<RateLimiterState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    form_door_limit(&state.ticket_form_limiter, "ticket-widget", req, next).await
+}
+
+/// One shared body for the two form-door limiters: loopback skipped, keyed on the trusted client
+/// IP, refusal is 429 with a sentence a person can act on.
+async fn form_door_limit(
+    limiter: &Arc<GovernorRateLimiter<IpAddr, DefaultKeyedStateStore<IpAddr>, DefaultClock>>,
+    door: &'static str,
+    req: Request,
+    next: Next,
+) -> Response {
+    let ip = extract_client_ip(&req);
+    if is_internal(ip) {
+        return next.run(req).await;
+    }
+    match limiter.check_key(&ip) {
+        Ok(_) => next.run(req).await,
+        Err(_) => {
+            tracing::warn!(%ip, door, "public form door rate limit hit (5/hour)");
+            form_limit_response()
+        }
+    }
+}
+
+/// The 429 a throttled form submitter sees. A friendly sentence, the same JSON shape as every other
+/// refusal in the app, and the bucket that produced it named in the header for operators.
+fn form_limit_response() -> Response {
+    let body = Json(json!({
+        "error": true,
+        "message": "We have already received several messages from this connection. Please try again in an hour, or email us directly and we will answer.",
+        "code": 429
+    }));
+
+    let mut resp = (StatusCode::TOO_MANY_REQUESTS, body).into_response();
+    resp.headers_mut()
+        .insert("Retry-After", axum::http::HeaderValue::from_static("3600"));
+    resp
 }
 
 /// General API rate limiting middleware — MOUNTED on the API surface (kanban t_3130f105).

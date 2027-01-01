@@ -1457,8 +1457,51 @@ pub async fn public_support_answer(
 /// POST /api/public/contact — creates a ticket without auth
 pub async fn public_contact_form(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<super::models::ContactFormRequest>,
 ) -> ApiResult<impl IntoResponse> {
+    // ── BOT TRAPS, BEFORE VALIDATION (kanban t_471d05c8) ──────────────────────────────────────
+    // A filled honeypot (`website`) or a submit timer (`form_ts`) outside the 3 s .. 2 h window is
+    // a machine. It gets the ORDINARY 201 ticket shape and NOTHING is written: a bot learns nothing
+    // from the answer, and a refused field would only tell it which trap fired. Timer absent = a
+    // legacy embed and passes through.
+    if super::form_guard::trap_triggered(
+        body.website.as_deref(),
+        body.form_ts,
+        super::form_guard::now_ms(),
+    ) {
+        let now = chrono::Utc::now();
+        let phantom = super::models::Ticket {
+            id: uuid::Uuid::new_v4(),
+            tenant_id: Some(body.tenant_id),
+            subject: crate::security::free_text::strip_nul(&body.subject),
+            description: crate::security::free_text::strip_nul(&body.message),
+            status: "open".to_string(),
+            priority: body
+                .priority
+                .clone()
+                .unwrap_or_else(|| "medium".to_string()),
+            assigned_to: None,
+            contact_id: None,
+            source: "form".to_string(),
+            contact_email: body.email.clone(),
+            contact_name: body.name.clone(),
+            number: None,
+            ai_state: "none".to_string(),
+            first_response_due: None,
+            resolution_due: None,
+            first_responded_at: None,
+            solved_at: None,
+            created_at: now,
+            updated_at: now,
+        };
+        tracing::info!("public contact form: bot trap fired - answered success, nothing written");
+        return Ok((StatusCode::CREATED, Json(json!(phantom))));
+    }
+    // Optional Turnstile: verified when the caller sends a token (a first-party page can render the
+    // widget; a caller that sends none is still governed by trap + timer + the 5/hour IP limit).
+    super::form_guard::verify_turnstile(body.turnstile_token.as_deref(), &headers).await?;
+
     let priority = body.priority.unwrap_or_else(|| "medium".to_string());
     let name = body.name.unwrap_or_else(|| "Website Visitor".to_string());
     let email = body.email.unwrap_or_default();
@@ -1481,9 +1524,20 @@ pub async fn public_contact_form(
     let message = crate::security::free_text::strip_nul(&body.message);
     let name = crate::security::free_text::strip_nul(&name);
 
+    // ── SPAM HOLD (kanban t_471d05c8) ─────────────────────────────────────────────────────────
+    // Scored, never dropped: a message that looks like spam is STORED with `spam_held` + the
+    // reasons, so a real lead is never lost. The contact form notifies nobody today; the flag is
+    // what keeps a future notification or automation pass from treating it as a live request.
+    let spam = super::form_guard::spam_reasons(&subject, &message, &email);
+    let held = !spam.is_empty();
+    let spam_reason = held.then(|| spam.join(","));
+    if held {
+        tracing::info!(reasons = %spam.join(","), "public contact form: spam-scored submission held");
+    }
+
     let ticket = sqlx::query_as::<_, super::models::Ticket>(
-        r#"INSERT INTO tickets (tenant_id, subject, description, status, priority, source, contact_email, contact_name)
-           VALUES ($1, $2, $3, 'open', $4, 'form', $5, $6)
+        r#"INSERT INTO tickets (tenant_id, subject, description, status, priority, source, contact_email, contact_name, spam_held, spam_reason)
+           VALUES ($1, $2, $3, 'open', $4, 'form', $5, $6, $7, $8)
            RETURNING *"#
     )
     .bind(body.tenant_id)
@@ -1492,6 +1546,8 @@ pub async fn public_contact_form(
     .bind(&priority)
     .bind(&email)
     .bind(&name)
+    .bind(held)
+    .bind(&spam_reason)
     .fetch_one(&s.db)
     .await?;
 
@@ -1504,8 +1560,32 @@ pub async fn public_contact_form(
 pub async fn public_submit_ticket(
     State(s): State<AppState>,
     Path(tenant_id): Path<uuid::Uuid>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<super::models::PublicTicketRequest>,
 ) -> ApiResult<impl IntoResponse> {
+    // ── BOT TRAPS, BEFORE VALIDATION (kanban t_471d05c8) ──────────────────────────────────────
+    // Same rule as the contact form: a filled honeypot or a submit timer outside 3 s .. 2 h gets the
+    // ORDINARY 201 "received" shape with a throwaway id and writes NOTHING. The widget on a
+    // customer's site cannot render Turnstile (that host is not on the widget's domain list), so
+    // these traps plus the 5/hour IP limit are that door's defence.
+    if super::form_guard::trap_triggered(
+        body.website.as_deref(),
+        body.form_ts,
+        super::form_guard::now_ms(),
+    ) {
+        tracing::info!("ticket widget: bot trap fired - answered success, nothing written");
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({
+                "status": "received",
+                "ticket_id": uuid::Uuid::new_v4(),
+                "number": null,
+            })),
+        ));
+    }
+    // Optional Turnstile: verified when the caller sends a token.
+    super::form_guard::verify_turnstile(body.turnstile_token.as_deref(), &headers).await?;
+
     let priority = body.priority.unwrap_or_else(|| "medium".to_string());
     let name = body.name.unwrap_or_else(|| "Website Visitor".to_string());
     let email = body.email.unwrap_or_default();
@@ -1526,10 +1606,23 @@ pub async fn public_submit_ticket(
     let message = crate::security::free_text::strip_nul(&body.message);
     let name = crate::security::free_text::strip_nul(&name);
 
+    // ── SPAM HOLD (kanban t_471d05c8) ─────────────────────────────────────────────────────────
+    // Scored content (>=2 links, throwaway domain, repeated text). A held ticket is STORED with
+    // `spam_held` + the reasons so a real lead is never lost, but it is NOT notified and NOT routed:
+    // `routed_at` is stamped on insert so the routing worker's `routed_at IS NULL` work list never
+    // picks it up (which is also what would fire routing-based automation), and the account notice
+    // below is skipped.
+    let spam = super::form_guard::spam_reasons(&subject, &message, &email);
+    let held = !spam.is_empty();
+    let spam_reason = held.then(|| spam.join(","));
+    if held {
+        tracing::info!(reasons = %spam.join(","), "ticket widget: spam-scored submission held (not notified, not routed)");
+    }
+
     let mut tx = s.db.begin().await?;
     let ticket = sqlx::query_as::<_, super::models::Ticket>(
-        r#"INSERT INTO tickets (tenant_id, subject, description, status, priority, source, contact_email, contact_name)
-           VALUES ($1, $2, $3, 'open', $4, 'form', $5, $6)
+        r#"INSERT INTO tickets (tenant_id, subject, description, status, priority, source, contact_email, contact_name, spam_held, spam_reason, routed_at)
+           VALUES ($1, $2, $3, 'open', $4, 'form', $5, $6, $7, $8, CASE WHEN $7 THEN now() ELSE NULL END)
            RETURNING *"#
     )
     .bind(tenant_id)
@@ -1538,6 +1631,8 @@ pub async fn public_submit_ticket(
     .bind(&priority)
     .bind(&email)
     .bind(&name)
+    .bind(held)
+    .bind(&spam_reason)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -1545,30 +1640,32 @@ pub async fn public_submit_ticket(
     // 2026-12-30's fan-out covered inbound MAIL only, so every request filed at this public door —
     // the conversational widget on the customer's own site — landed silently). Same transaction as
     // the ticket: the row and its notice commit together, and a notice failure is logged rather
-    // than losing the visitor's message.
+    // than losing the visitor's message. A HELD ticket skips the notice entirely (t_471d05c8).
     let notice_from = if email.trim().is_empty() {
         &name
     } else {
         &email
     };
-    if let Err(e) = crate::helpdesk::notify::notify_ticket_activity(
-        &mut *tx,
-        tenant_id,
-        ticket.id,
-        crate::helpdesk::notify::TicketNotice::Opened {
-            number: ticket.number.unwrap_or_default(),
-            subject: &subject,
-            from: notice_from,
-            door: crate::helpdesk::notify::TicketDoor::WebsiteForm,
-        },
-    )
-    .await
-    {
-        tracing::warn!(
-            ticket = %ticket.id,
-            error = %e,
-            "website request filed, but the account notice was not written"
-        );
+    if !held {
+        if let Err(e) = crate::helpdesk::notify::notify_ticket_activity(
+            &mut *tx,
+            tenant_id,
+            ticket.id,
+            crate::helpdesk::notify::TicketNotice::Opened {
+                number: ticket.number.unwrap_or_default(),
+                subject: &subject,
+                from: notice_from,
+                door: crate::helpdesk::notify::TicketDoor::WebsiteForm,
+            },
+        )
+        .await
+        {
+            tracing::warn!(
+                ticket = %ticket.id,
+                error = %e,
+                "website request filed, but the account notice was not written"
+            );
+        }
     }
     tx.commit().await?;
 
@@ -1601,7 +1698,7 @@ pub async fn support_embed_script(
   var me=d.currentScript;
   var BASE=(me&&me.src?me.src:'').replace(/\/s\/[^\/]+\/widget\.js.*$/,'')||'https://coreswiftcrm.com';
 
-  var S={{said:[], first:'', stage:'chat', answered:false}};
+  var S={{said:[], first:'', stage:'chat', answered:false, form_ts:0}};
 
   var s=d.createElement('style');
   s.textContent='.csb-fab{{position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;align-items:center;gap:8px;background:#0ea5e9;color:#fff;border:none;border-radius:50px;padding:14px 22px;font:600 15px -apple-system,system-ui,sans-serif;cursor:pointer;box-shadow:0 4px 20px rgba(14,165,233,.35)}}' +
@@ -1717,8 +1814,16 @@ pub async fn support_embed_script(
   function offerHuman(prefix){{
     if(S.stage==='human')return;
     S.stage='human';
+    // Bot traps (kanban t_471d05c8): the clock starts when the form APPEARS, and a hidden field a
+    // human never sees rides along. The widget on a customer's site cannot render Turnstile (that
+    // host is not on the widget's domain list), so this door relies on trap + timer + the 5/hour IP
+    // limit on the server.
+    S.form_ts=Date.now();
     if(prefix){{ bubble('us', prefix + ' Leave your name and email and a person will reply by email.'); }}
     else {{ bubble('us','Leave your name and email and a person will reply by email.'); }}
+    var trap=d.createElement('input'); trap.type='text'; trap.id='csb-website'; trap.name='website';
+    trap.tabIndex=-1; trap.setAttribute('autocomplete','off'); trap.setAttribute('aria-hidden','true');
+    trap.style.cssText='position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none';
     var name=d.createElement('input'); name.id='csb-name'; name.placeholder='Your name';
     name.setAttribute('aria-label','Your name');
     var mail=d.createElement('input'); mail.id='csb-email'; mail.type='email';
@@ -1726,7 +1831,7 @@ pub async fn support_embed_script(
     var go=d.createElement('button'); go.type='button'; go.className='csb-go'; go.textContent='Send to a person';
     go.onclick=function(){{ submit(name.value, mail.value, go) }};
     formSlot.innerHTML='';
-    formSlot.appendChild(name); formSlot.appendChild(mail); formSlot.appendChild(go);
+    formSlot.appendChild(trap); formSlot.appendChild(name); formSlot.appendChild(mail); formSlot.appendChild(go);
     name.focus();
   }}
 
@@ -1746,10 +1851,12 @@ pub async fn support_embed_script(
         message:transcript(),
         name:name||'Website Visitor',
         email:email,
-        priority:'medium'
+        priority:'medium',
+        website:((d.getElementById('csb-website')||{{}}).value||''),
+        form_ts:S.form_ts
       }})
     }})
-      .then(function(r){{return r.json()}})
+      .then(function(r){{return r.json().then(function(j){{if(!r.ok){{throw new Error((j&&j.message)||'Please try again in a moment.')}}return j}})}})
       .then(function(res){{
         formSlot.innerHTML='';
         S.stage='done';

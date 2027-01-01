@@ -2375,12 +2375,16 @@ pub fn build_router(state: AppState) -> Router {
         // Tickets public endpoints (root level)
         .route(
             "/s/:tenant_id/ticket",
-            axum::routing::post(tickets::handlers::public_submit_ticket).layer(
-                axum::middleware::from_fn_with_state(
+            axum::routing::post(tickets::handlers::public_submit_ticket)
+                .layer(axum::middleware::from_fn_with_state(
                     body_read_deadline,
                     body_deadline::body_read_deadline_middleware,
-                ),
-            ),
+                ))
+                // 5 submissions/hour/client IP per door (kanban t_471d05c8).
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::ticket_form_rate_limit_middleware,
+                )),
         )
         // THE SERIES: the served contact page's own filing arm (2026-11-06). Every support address this
         // app printed lived on a domain publishing MX = 0, with nothing on this host listening on :25,
@@ -2501,12 +2505,16 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route(
             "/api/public/contact",
-            axum::routing::post(tickets::handlers::public_contact_form).layer(
-                axum::middleware::from_fn_with_state(
+            axum::routing::post(tickets::handlers::public_contact_form)
+                .layer(axum::middleware::from_fn_with_state(
                     body_read_deadline,
                     body_deadline::body_read_deadline_middleware,
-                ),
-            ),
+                ))
+                // 5 submissions/hour/client IP per door (kanban t_471d05c8).
+                .layer(axum::middleware::from_fn_with_state(
+                    state.rate_limiter.clone(),
+                    crate::rate_limiter::contact_form_rate_limit_middleware,
+                )),
         )
         // Support widgets' PUBLIC surface (kanban t_f6bb2958): `GET /s/:tenant_slug/widgets/
         // :widget_slug/embed.js` + `POST …/submit`. This is the `/s/...` URL `POST /api/widgets`
