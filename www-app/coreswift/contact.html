@@ -79,6 +79,11 @@ button:disabled{opacity:.6;cursor:default}
     color:#e8eaed;font:600 12px system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 2px 10px rgba(0,0,0,.25)}
   html[data-theme="dark"] #csThemeBtn{background:rgba(246,247,251,.92);color:#16181d;border-color:rgba(20,24,40,.25)}
 </style>
+<!-- Cloudflare Turnstile — the human check on this support form. The site key is PUBLIC by design
+     and must equal TURNSTILE_SITE_KEY in /etc/swift/env/coreswift.env; the widget's hostname list
+     is coreswiftcrm.com, which covers this host (app.coreswiftcrm.com). The secret never leaves
+     the server: POST /api/public/support-request verifies each token with Cloudflare. -->
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
 </head>
 <body>
 <div class="wrap">
@@ -94,6 +99,7 @@ button:disabled{opacity:.6;cursor:default}
       <input id="sb" type="text" required maxlength="200">
       <label for="bd">Message</label>
       <textarea id="bd" required maxlength="4000"></textarea>
+      <div class="cf-turnstile" data-sitekey="0x4AAAAAAHMsWozVowH_tr77" data-theme="auto" data-action="support" style="margin-top:14px"></div>
       <button id="send" type="submit">Send message</button>
       <div id="m" class="msg" role="status" aria-live="polite"></div>
     </form>
@@ -119,6 +125,7 @@ button:disabled{opacity:.6;cursor:default}
 (function(){
   var f=document.getElementById('f'), m=document.getElementById('m'), b=document.getElementById('send');
   function say(t,ok){ m.textContent=t; m.className='msg '+(ok?'ok':'err'); }
+  function tsReset(){ try{ if(window.turnstile) window.turnstile.reset(); }catch(e){} }
   function val(id){ return (document.getElementById(id).value||'').trim(); }
   f.addEventListener('submit', function(e){
     e.preventDefault();
@@ -126,11 +133,19 @@ button:disabled{opacity:.6;cursor:default}
     if(!email){ say('Enter the email address we should reply to.',false); return; }
     if(subject.length<2){ say('Give your message a short subject.',false); return; }
     if(body.length<2){ say('Write your message so we know what you need.',false); return; }
+    // Turnstile: the widget's token rides with the message and is verified by the server against
+    // Cloudflare before any row is written. If the widget never loaded (blocked script), the door
+    // still has its own per-address limit; if it loaded and the visitor has not finished the check,
+    // ask them to instead of filing.
+    var tk='';
+    try{ tk=(window.turnstile&&window.turnstile.getResponse&&window.turnstile.getResponse())||''; }catch(e){}
+    if(!tk){ var tf=document.querySelector('[name="cf-turnstile-response"]'); if(tf&&tf.value) tk=tf.value; }
+    if(window.turnstile && !tk){ say('Please complete the human check above the button, then press Send message again.',false); return; }
     b.disabled=true;
     fetch('/api/public/support-request',{
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({name:val('nm'),email:email,subject:subject,body:body})
+      body:JSON.stringify({name:val('nm'),email:email,subject:subject,body:body,turnstile_token:tk||undefined})
     }).then(function(r){ return r.json().catch(function(){return {};}).then(function(j){ return {ok:r.ok,status:r.status,body:j}; }); })
       .then(function(res){
         if(res.ok){
@@ -143,13 +158,15 @@ button:disabled{opacity:.6;cursor:default}
           b.disabled=true; b.textContent='Sent';
         } else if(res.status===429){
           say('You have sent us several messages in the last hour. Please wait a little, or reply to the email we already have from you.',false);
+          tsReset();
           b.disabled=false;
         } else {
           say((res.body&&(res.body.error||res.body.message))||'That did not go through. Try again in a moment.',false);
+          tsReset();
           b.disabled=false;
         }
       })
-      .catch(function(){ say('That did not go through. Check your connection and try again.',false); b.disabled=false; });
+      .catch(function(){ say('That did not go through. Check your connection and try again.',false); tsReset(); b.disabled=false; });
   });
 
   // ── Read the team's answer ────────────────────────────────────────────────

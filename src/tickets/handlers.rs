@@ -845,8 +845,14 @@ fn cap_chars(raw: &str, max: usize) -> String {
 /// ticket with the same address and subject.
 pub async fn public_support_request(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<super::models::PublicSupportRequest>,
 ) -> ApiResult<impl IntoResponse> {
+    // Optional Turnstile: verified when the caller sends a token. The first-party contact page
+    // renders the widget (its hostname, coreswiftcrm.com, covers the app subdomain); a caller that
+    // sends no token keeps the door's existing defences (3/hour per address + idempotence), and a
+    // token that IS present must verify — fail closed, before any row is written.
+    super::form_guard::verify_turnstile(body.turnstile_token.as_deref(), &headers).await?;
     let email = crate::lead_capture::email("Email", &body.email)?;
     // A message pasted out of an email, a spreadsheet or another desk can carry an INVISIBLE NUL
     // byte, which Postgres cannot store in a text column: THIS public door answered

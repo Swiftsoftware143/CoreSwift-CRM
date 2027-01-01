@@ -150,6 +150,11 @@ pub struct PublicSupportRequest {
     pub body: Option<String>,
     #[serde(default)]
     pub message: Option<String>,
+    /// Optional Cloudflare Turnstile token: the first-party contact page renders the widget
+    /// (hostname coreswiftcrm.com) and posts its token here. Verified server-side when present;
+    /// a caller that sends none is still governed by the 3/hour per-address limit and idempotence.
+    #[serde(default)]
+    pub turnstile_token: Option<String>,
 }
 
 /// What the served Inbox page posts (`POST /api/public/plan-request`, 2026-11-30).
