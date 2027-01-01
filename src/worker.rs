@@ -461,6 +461,29 @@ pub async fn start_worker(
     })?;
     sched.add(job4).await?;
 
+    // Job 4b: Every 5 minutes — abandoned checkout capture (kanban t_6e961bcf). A checkout started
+    // and never paid is already a row (a pending invoice_payments row on a payment-link invoice, or
+    // a pending plan_checkout_sessions row); this writes ONE cart.abandoned event per such checkout
+    // once it has sat unpaid for 30 minutes, through the ONE sequence event writer. Nothing is sent
+    // here — the workspace's own active sequences do the sending, and a workspace without one gets
+    // the event recorded and no mail.
+    let db4b = db.clone();
+    let job4b = Job::new_async("30 */5 * * * *", move |_uuid, _lock| {
+        let db = db4b.clone();
+        svc(async move {
+            let report = crate::checkout_abandon::run_once(&db).await;
+            if report.total() > 0 || report.failed > 0 {
+                tracing::info!(
+                    link = report.link_fired,
+                    plan = report.plan_fired,
+                    failed = report.failed,
+                    "abandoned checkout scan: cart.abandoned recorded"
+                );
+            }
+        })
+    })?;
+    sched.add(job4b).await?;
+
     // Job 5: Every 30 seconds — process queued outbound messages (welcome emails etc.)
     let db5 = db.clone();
     let _job5 = Job::new_async("0/30 * * * * *", move |_uuid, _lock| {

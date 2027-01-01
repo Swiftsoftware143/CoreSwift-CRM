@@ -52,6 +52,7 @@ pub mod call_list;
 pub mod campaigns;
 pub mod canvas_host;
 pub mod checklists;
+pub mod checkout_abandon;
 pub mod client_portal;
 pub mod communications;
 pub mod companies;
