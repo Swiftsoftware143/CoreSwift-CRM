@@ -300,11 +300,18 @@ pub async fn list_templates(
     Query(p): Query<Value>,
 ) -> ApiResult<impl IntoResponse> {
     let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    // OFFSET/LIMIT ARE ALIASES (asked for 2026-12-31): a caller paging with offset/limit used to get
+    // page one for ever, because only page/per_page were read. Whichever pair arrives is honoured.
     let (page, per_page) = validate_pagination(
         p.get("page").and_then(|v| v.as_i64()),
-        p.get("per_page").and_then(|v| v.as_i64()),
+        p.get("per_page")
+            .and_then(|v| v.as_i64())
+            .or_else(|| p.get("limit").and_then(|v| v.as_i64())),
     );
-    let offset = (page - 1) * per_page;
+    let offset = match p.get("offset").and_then(|v| v.as_i64()) {
+        Some(o) if o >= 0 => o,
+        _ => (page - 1) * per_page,
+    };
 
     let templates = sqlx::query_as::<_, MessageTemplate>(
         "SELECT * FROM message_templates WHERE tenant_id = $1 ORDER BY name ASC LIMIT $2 OFFSET $3",
@@ -967,4 +974,25 @@ pub async fn retry_message(
         "id": id,
         "status": "queued",
     })))
+}
+
+/// GET /api/comms/templates/{id} — one template by id (asked for 2026-12-31).
+///
+/// The route carried PATCH and DELETE only, so a single template could not be read at all (405) —
+/// which made anything past the first page unreachable. Tenant-scoped like every other read.
+pub async fn get_template(
+    State(s): State<AppState>,
+    Extension(c): Extension<Claims>,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let tid = Uuid::parse_str(&c.aid).map_err(|_| AppError::Unauthorized)?;
+    let row = sqlx::query_as::<_, MessageTemplate>(
+        "SELECT * FROM message_templates WHERE id = $1 AND tenant_id = $2",
+    )
+    .bind(id)
+    .bind(tid)
+    .fetch_optional(&s.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("That template does not exist in this account.".into()))?;
+    Ok(Json(serde_json::json!({ "template": row })))
 }

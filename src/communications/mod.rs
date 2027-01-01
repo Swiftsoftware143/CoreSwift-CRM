@@ -23,6 +23,7 @@ pub fn router(state: AppState) -> Router<AppState> {
         )
         .route("/templates", axum::routing::get(handlers::list_templates))
         .route("/templates", axum::routing::post(handlers::create_template))
+        .route("/templates/:id", axum::routing::get(handlers::get_template))
         .route(
             "/templates/:id",
             axum::routing::patch(handlers::update_template),

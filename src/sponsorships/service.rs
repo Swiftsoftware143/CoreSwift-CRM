@@ -15,7 +15,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 /// The two ending reminders the card names: 30 days and 7 days before the end date.
-pub const REMINDER_DAYS: [i32; 2] = [30, 7];
+/// 30, 14 and 7 — 14 is new (asked for 2026-12-31); 30 and 7 behave exactly as before.
+pub const REMINDER_DAYS: [i32; 3] = [30, 14, 7];
 
 /// ONE lapsed list per workspace, with a city tag on each person (David, 2026-12-28).
 pub const LAPSED_LIST_NAME: &str = "Lapsed Sponsors";
@@ -281,7 +282,9 @@ pub async fn reminder_templates(db: &PgPool, tenant_id: Uuid) -> HashMap<i32, Te
         .await
         .unwrap_or_default();
         for (id, name, subject, body) in fallback {
-            let days = if name.contains("7 day") || name.contains("(7") {
+            let days = if name.contains("14 day") || name.contains("(14") {
+                14
+            } else if name.contains("7 day") || name.contains("(7") {
                 7
             } else {
                 30
