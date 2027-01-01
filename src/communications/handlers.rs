@@ -240,6 +240,14 @@ pub async fn send(
                 ));
             }
         }
+        // THE SMS CONSENT GATE AT QUEUE TIME (kanban t_d9573c38): the local do-not-text list a
+        // STOP wrote, then the shared consent layer's shadow answer. Asked again inside the
+        // provider call (`communications::providers::deliver`) — a send is checked twice.
+        let purpose =
+            crate::consent_layer::purpose_for_sms_class(crate::mail_compliance::CLASS_BULK);
+        if let Some(reason) = crate::sms_compliance::gate(&s.db, tid, &r.to, purpose).await {
+            return Err(AppError::Validation(reason));
+        }
     }
 
     let msg = sqlx::query_as::<_, OutboundMessage>(

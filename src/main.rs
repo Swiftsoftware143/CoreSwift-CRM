@@ -113,6 +113,7 @@ pub mod mcp_door;
 pub mod media_library;
 /// The ONE merge-token vocabulary (kanban t_f88afff0). See `src/merge_tokens.rs`.
 pub mod merge_tokens;
+pub mod sms_compliance;
 /// THE TRASH (David 2026-12-31): deleted contacts and deals stay restorable for 30 days.
 pub mod trash;
 // MESSAGE CAP (kanban t_3381e438): the per-contact count across channels, the waiting list and

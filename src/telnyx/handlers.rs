@@ -97,6 +97,11 @@ pub struct SendSmsRequest {
     pub from: String,
     pub to: String,
     pub body: String,
+    /// What this text is for, in the shared consent layer's vocabulary: `service` (a reply or a
+    /// notice) or `marketing` (anything promotional). Absent reads as `marketing` — the stricter
+    /// question — so an API caller that does not say gets the promotional check (kanban t_d9573c38).
+    #[serde(default)]
+    pub purpose: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -610,6 +615,56 @@ pub async fn send_sms(
         ));
     }
 
+    // ── THE SMS CONSENT / DO-NOT-TEXT GATE (kanban t_d9573c38) ─────────────────────────────────
+    // Before the credential is resolved and before Telnyx is asked: the local do-not-text list a
+    // STOP text writes, then the shared consent layer's shadow answer for the phone (must_block
+    // stops; a missing record is logged and let through; an unreachable service stops the send).
+    // A refused text is recorded `suppressed` with the gate's sentence — never a silent 200 that
+    // reads as sent, and never a provider call.
+    let sms_purpose = match req
+        .purpose
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("marketing")
+    {
+        "service" => "service",
+        "marketing" => "marketing",
+        other => {
+            return Err(AppError::Validation(format!(
+                "purpose must be 'service' or 'marketing' (got '{other}')"
+            )));
+        }
+    };
+    if let Some(reason) =
+        crate::sms_compliance::gate(&state.db, tenant_id, &req.to, sms_purpose).await
+    {
+        let message_id = Uuid::new_v4();
+        let detail = format!("consent_blocked:{reason}");
+        sqlx::query(
+            "INSERT INTO outbound_messages (id, tenant_id, channel, to_address, body, status, error_message)
+             VALUES ($1, $2, 'sms', $3, $4, 'suppressed', $5)",
+        )
+        .bind(message_id)
+        .bind(tenant_id)
+        .bind(&req.to)
+        .bind(&req.body)
+        .bind(&detail)
+        .execute(&state.db)
+        .await?;
+        tracing::info!(to = %req.to, "text withheld by the SMS consent gate: {reason}");
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "message_id": message_id,
+                "status": "suppressed",
+                "detail": detail,
+                "from": from,
+                "to": req.to,
+            })),
+        ));
+    }
+
     // Resolve API key and send. ONE resolution answers both questions — which credential signs this
     // send, and whether this workspace pays the platform for it — so the messaging profile and the
     // key can never come from different sides (kanban t_62712bc7).
@@ -1111,6 +1166,37 @@ async fn record_inbound_sms(state: &AppState, body: &Value) -> ApiResult<Value> 
             .bind("sms.received from telnyx")
             .execute(&state.db)
             .await?;
+
+            // ── STOP / STOPALL / UNSUBSCRIBE / START / HELP (kanban t_d9573c38) ────────────────
+            // A carrier keyword is applied BEFORE anything else reads the text: the local
+            // do-not-text row is written (or lifted on START) and the same event is reported to
+            // the shared consent service. A failed report is logged inside and never turns the
+            // person's opt-out into a 500 for Telnyx (the local list already stopped their texts).
+            let received_at = body
+                .pointer("/data/payload/received_at")
+                .or_else(|| body.pointer("/data/occurred_at"))
+                .and_then(|v| v.as_str())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|t| t.with_timezone(&chrono::Utc))
+                .unwrap_or_else(chrono::Utc::now);
+            if let Some(action) = crate::sms_compliance::handle_inbound_keyword(
+                &state.db,
+                tenant_id,
+                &normalized_from,
+                &text,
+                telnyx_msg_id.as_deref().unwrap_or(""),
+                received_at,
+            )
+            .await
+            {
+                tracing::info!(
+                    tenant = %tenant_id,
+                    keyword = action.keyword,
+                    local = action.local,
+                    service = %action.service,
+                    "inbound SMS keyword handled"
+                );
+            }
 
             tracing::info!(
                 "Inbound SMS recorded for tenant {}: from={}",

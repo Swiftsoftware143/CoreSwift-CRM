@@ -246,12 +246,21 @@ async fn execute_action(
                 action_config.get("to").and_then(|v| v.as_str()),
                 action_config.get("body").and_then(|v| v.as_str()),
             ) {
-                let _ = sqlx::query(
-                    r#"INSERT INTO outbound_messages (id, tenant_id, channel, to_address, body, status)
-                       VALUES ($1, $2, 'sms', $3, $4, 'queued')"#
-                )
-                .bind(Uuid::new_v4()).bind(tenant_id).bind(to).bind(body)
-                .execute(db).await;
+                // THE SMS CONSENT GATE AT QUEUE TIME (kanban t_d9573c38): the local do-not-text
+                // list and the shared consent layer's shadow answer, asked before the row exists.
+                // The worker's delivery asks again right before the provider is called.
+                if let Some(reason) =
+                    crate::sms_compliance::gate(db, tenant_id, to, "marketing").await
+                {
+                    tracing::info!(tenant = %tenant_id, "event send_sms not queued: {reason}");
+                } else {
+                    let _ = sqlx::query(
+                        r#"INSERT INTO outbound_messages (id, tenant_id, channel, to_address, body, status)
+                           VALUES ($1, $2, 'sms', $3, $4, 'queued')"#
+                    )
+                    .bind(Uuid::new_v4()).bind(tenant_id).bind(to).bind(body)
+                    .execute(db).await;
+                }
             }
         }
         "webhook" => {

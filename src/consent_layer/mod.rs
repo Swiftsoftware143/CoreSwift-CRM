@@ -46,6 +46,18 @@ pub fn purpose_for_class(mail_class: &str) -> &'static str {
     }
 }
 
+/// The purpose the consent layer is asked about for a TEXT the sender classified only by its mail
+/// class (kanban t_d9573c38). Anything promotional is `marketing`; a notification or a transactional
+/// text (a booking notice, a receipt) is `service`. The purpose narrows nothing in shadow — it is
+/// what the service's own rule table keys on once anything is enforced.
+pub fn purpose_for_sms_class(mail_class: &str) -> &'static str {
+    match mail_class {
+        "notification" | "transactional" => "service",
+        // Anything else — including an empty or unrecognised class — asks the stricter question.
+        _ => "marketing",
+    }
+}
+
 /// One answer from the service, in the caller's terms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -61,6 +73,9 @@ pub enum Verdict {
         reason: String,
         /// The service says a sender has to stop now, even in shadow.
         must_block: bool,
+        /// The suppression events behind the refusal, when the service named them. A START text
+        /// lifts exactly these (kanban t_d9573c38).
+        suppression_event_ids: Vec<String>,
     },
     /// The check could not be made (unreachable, timed out, non-2xx, unreadable reply).
     /// Always a NO for the sender.
@@ -221,30 +236,35 @@ impl Client {
     /// Report an opt-out, bounce or complaint to the service (the outbound feed). Returns
     /// `Ok(true)` when the service accepted it, `Ok(false)` if it repeated one it already holds,
     /// `Err` when it was not accepted — the local suppression already happened either way.
+    #[allow(clippy::too_many_arguments)]
     pub async fn record_suppression(
         &self,
-        address: &str,
-        channel: &str,
+        identifier_kind: &str,
+        identifier: &str,
+        channel: Option<&str>,
         reason: &str,
         purpose: Option<&str>,
+        actor: (&str, &str),
         source_record_id: &str,
         captured_at: &str,
         idempotency_key: &str,
     ) -> Result<bool, String> {
         let mut event = serde_json::json!({
             "action": "revoked",
-            "channel": channel,
             "reason": reason,
             "source": {"system": "coreswift", "record_id": source_record_id},
             "captured_at": captured_at,
-            "actor": {"kind": "system", "reference": "coreswift-mail-compliance"},
+            "actor": {"kind": actor.0, "reference": actor.1},
             "idempotency_key": idempotency_key,
         });
+        if let Some(ch) = channel {
+            event["channel"] = serde_json::json!(ch);
+        }
         if let Some(p) = purpose {
             event["purpose"] = serde_json::json!(p);
         }
         let body = serde_json::json!({
-            "subject": {"identifier": {"kind": "email", "value": address}},
+            "subject": {"identifier": {"kind": identifier_kind, "value": identifier}},
             "event": event,
         });
         let url = format!("{}/v1/suppression-events", self.base);
@@ -270,6 +290,71 @@ impl Client {
             .and_then(|v| v.get("replayed").and_then(|b| b.as_bool()))
             .unwrap_or(false);
         Ok(!replayed)
+    }
+
+    /// Lift ONE suppression the service already holds, naming the event it supersedes
+    /// (kanban t_d9573c38). The service allows a lift only for its `admin` credential and requires
+    /// the proof it was given (the inbound text's provider message id). Returns the new event id.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_lift(
+        &self,
+        identifier_kind: &str,
+        identifier: &str,
+        channel: Option<&str>,
+        supersedes: &str,
+        lift: &str,
+        actor: (&str, &str),
+        evidence_reference: &str,
+        note: &str,
+        source_record_id: &str,
+        captured_at: &str,
+        idempotency_key: &str,
+    ) -> Result<String, String> {
+        let mut event = serde_json::json!({
+            "action": "unsuppressed",
+            "supersedes": supersedes,
+            "lift": lift,
+            "note": note,
+            "evidence": {"reference": evidence_reference},
+            "source": {"system": "coreswift", "record_id": source_record_id},
+            "captured_at": captured_at,
+            "actor": {"kind": actor.0, "reference": actor.1},
+            "idempotency_key": idempotency_key,
+        });
+        if let Some(ch) = channel {
+            event["channel"] = serde_json::json!(ch);
+        }
+        let body = serde_json::json!({
+            "subject": {"identifier": {"kind": identifier_kind, "value": identifier}},
+            "event": event,
+        });
+        let url = format!("{}/v1/suppression-events", self.base);
+        let reply = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("consent layer unreachable: {e}"))?;
+        let status = reply.status();
+        let text = reply.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(format!(
+                "consent layer refused the lift (HTTP {}): {}",
+                status.as_u16(),
+                first_words(&text)
+            ));
+        }
+        let event_id = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v.get("event_id")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        Ok(event_id)
     }
     /// One raw call to the consent service, as this account (`t_fae4f6a9`).
     ///
@@ -329,6 +414,8 @@ struct CheckReply {
     must_block: bool,
     #[serde(default)]
     valid_until: Option<String>,
+    #[serde(default)]
+    suppression_event_ids: Vec<String>,
 }
 
 impl CheckReply {
@@ -346,6 +433,7 @@ impl CheckReply {
                 code: self.code,
                 reason: self.reason.unwrap_or_default(),
                 must_block: self.must_block,
+                suppression_event_ids: self.suppression_event_ids,
             }
         }
     }
@@ -374,6 +462,30 @@ pub async fn shadow_gate_reason(
 pub async fn gate_reason(client: &Client, address: &str, mail_class: &str) -> Option<String> {
     let purpose = purpose_for_class(mail_class);
     let verdict = client.check_email(address, purpose, None, None).await;
+    decide(verdict)
+}
+
+/// The shadow check for one TEXT to a phone number, with the account's credential resolved from
+/// the store (then the env canary) — kanban t_d9573c38. `None` = the seam is off, or this account
+/// has no credential → the caller behaves exactly as before. `Some(reason)` = stop this send.
+pub async fn shadow_sms_gate_reason(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    phone: &str,
+    purpose: &str,
+) -> Option<String> {
+    let client = client_for_account(db, tenant_id, CredentialSlot::Operator).await?;
+    sms_gate_reason(&client, phone, purpose).await
+}
+
+/// The same phone check with an explicit client (tests, and the inbound handler's admin lift).
+pub async fn sms_gate_reason(client: &Client, phone: &str, purpose: &str) -> Option<String> {
+    let verdict = client.check_phone(phone, purpose).await;
+    decide(verdict)
+}
+
+/// Log the answer in the caller's terms and return the sentence a gate blocks with, if any.
+fn decide(verdict: Verdict) -> Option<String> {
     match &verdict {
         Verdict::Allowed {
             decision_id,
@@ -465,10 +577,12 @@ pub fn mirror_suppression(
         let captured_at = chrono::Utc::now().to_rfc3339();
         if let Err(e) = client
             .record_suppression(
-                &address,
                 "email",
+                &address,
+                Some("email"),
                 reason,
                 purpose,
+                ("system", "coreswift-mail-compliance"),
                 &source,
                 &captured_at,
                 &idempotency_key,
@@ -733,10 +847,12 @@ mod tests {
         let c = client(&format!("http://{addr}"), 2000);
         let fresh = c
             .record_suppression(
-                "a@example.com",
                 "email",
+                "a@example.com",
+                Some("email"),
                 "opt_out",
                 Some("marketing"),
+                ("system", "coreswift-mail-compliance"),
                 "unsub-1",
                 "2026-12-20T09:30:00Z",
                 "coreswift:unsub-1",
@@ -744,6 +860,87 @@ mod tests {
             .await
             .unwrap();
         assert!(fresh);
+    }
+
+    #[tokio::test]
+    async fn a_phone_suppression_posts_the_phone_shape() {
+        let app = Router::new().route(
+            "/v1/suppression-events",
+            post(|Json(b): Json<serde_json::Value>| async move {
+                assert_eq!(b["event"]["action"], "revoked");
+                assert_eq!(b["event"]["channel"], "sms");
+                assert_eq!(b["event"]["reason"], "opt_out");
+                assert_eq!(b["event"]["actor"]["kind"], "person");
+                assert_eq!(b["event"]["actor"]["reference"], "inbound_text");
+                assert_eq!(b["subject"]["identifier"]["kind"], "phone");
+                assert_eq!(b["subject"]["identifier"]["value"], "+13055551234");
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({"event_id":"e2","replayed":false})),
+                )
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let c = client(&format!("http://{addr}"), 2000);
+        let fresh = c
+            .record_suppression(
+                "phone",
+                "+13055551234",
+                Some("sms"),
+                "opt_out",
+                None,
+                ("person", "inbound_text"),
+                "msg-stop-1",
+                "2027-01-01T18:00:00Z",
+                "coreswift:sms:stop:1",
+            )
+            .await
+            .unwrap();
+        assert!(fresh);
+    }
+
+    #[tokio::test]
+    async fn the_sms_gate_blocks_a_suppressed_number_and_lets_a_shadow_denial_through() {
+        let blocked = stub(
+            StatusCode::OK,
+            r#"{"decision_id":"d9","allowed":false,"code":"suppressed","reason":"The person opted out of all text message contact.","must_block":true,"suppression_event_ids":["e-77"]}"#,
+        )
+        .await;
+        let c = client(&blocked, 2000);
+        let why = sms_gate_reason(&c, "+13055551234", "marketing")
+            .await
+            .expect("must_block stops the text");
+        assert!(why.contains("opted out"), "{why}");
+
+        let missing = stub(
+            StatusCode::OK,
+            r#"{"decision_id":"d10","allowed":false,"code":"permission_not_established","reason":"no record on file","must_block":false}"#,
+        )
+        .await;
+        let c2 = client(&missing, 2000);
+        assert_eq!(
+            sms_gate_reason(&c2, "+13055551234", "marketing").await,
+            None
+        );
+
+        let down = client("http://127.0.0.1:1", 300);
+        let why = sms_gate_reason(&down, "+13055551234", "marketing")
+            .await
+            .expect("an unreachable service stops the text");
+        assert!(why.contains("unavailable"), "{why}");
+    }
+
+    #[test]
+    fn sms_mail_classes_map_to_marketing_or_service() {
+        assert_eq!(purpose_for_sms_class("bulk"), "marketing");
+        assert_eq!(purpose_for_sms_class("notification"), "service");
+        assert_eq!(purpose_for_sms_class("transactional"), "service");
+        assert_eq!(purpose_for_sms_class(""), "marketing");
+        assert_eq!(purpose_for_sms_class("bulk_typo"), "marketing");
     }
 
     /// Real-service smoke: only runs when the proof server is named in the environment

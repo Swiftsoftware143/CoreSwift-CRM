@@ -287,6 +287,21 @@ impl DeliveryOutcome {
         }
     }
 
+    /// Withheld before any provider traffic because the SMS consent gate said no — the number is
+    /// on the local do-not-text list, or the shared consent layer returned `must_block` / was
+    /// unreachable (kanban t_d9573c38). Stored as `suppressed` with the gate's own sentence.
+    pub fn consent_blocked(reason: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: Some(format!("consent_blocked: {}", reason.into())),
+            permanent: true,
+            provider: None,
+            provider_message_id: None,
+            suppressed: true,
+            paused: false,
+        }
+    }
+
     /// Withheld because this deployment's mailer is STOPPED, not because anything is wrong.
     ///
     /// Unlike a permanent failure, nothing is lost: [`record_attempt`] leaves the row `queued` and
@@ -750,6 +765,19 @@ pub async fn deliver(db: &sqlx::PgPool, cfg: &DeliveryConfig, mail_class: &str) 
     if cfg.channel.as_str() != "email" {
         return match cfg.channel.as_str() {
             "sms" => {
+                // THE SMS CONSENT GATE, AT THE PROVIDER POINT (kanban t_d9573c38). Every text that
+                // reaches Telnyx through this app passes here (the worker drain, automation,
+                // campaigns, the manual send), so this is where the local do-not-text list and the
+                // shared consent layer's shadow answer are asked a second time — the first check
+                // is at the door that queued the row. Same rules as the email gate: `must_block`
+                // stops, a missing record is logged and let through, an unreachable service stops.
+                let sms_purpose = crate::consent_layer::purpose_for_sms_class(mail_class);
+                if let Some(why) =
+                    crate::sms_compliance::gate(db, cfg.tenant_id, &cfg.to, sms_purpose).await
+                {
+                    tracing::info!(msg = %cfg.msg_id, to = %cfg.to, "text withheld by the SMS consent gate");
+                    return DeliveryOutcome::consent_blocked(why);
+                }
                 // THE SMS LEGAL LINE SURFACE (fleet legal library plumbing, 2026-12-15): every text
                 // carries the resolved line at send time — surface -> item override -> account
                 // default -> sample — never a hard-coded copy in a template.

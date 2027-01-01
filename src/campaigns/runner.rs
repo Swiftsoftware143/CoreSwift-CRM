@@ -770,6 +770,23 @@ pub async fn run_due(db: &PgPool) -> TickReport {
             }
         };
 
+        // THE SMS CONSENT GATE AT QUEUE TIME (kanban t_d9573c38): a campaign text is checked
+        // against the local do-not-text list and the shared consent layer BEFORE the row is
+        // queued, and again inside `providers::deliver` right before the provider is asked. A
+        // refused number waits for the next tick; it is never queued.
+        if is_sms {
+            if let Some(reason) =
+                crate::sms_compliance::gate(db, d.tenant_id, &to_address, "marketing").await
+            {
+                tracing::info!(
+                    campaign = %d.campaign_name,
+                    enrolment = %d.enrolment_id,
+                    "campaign text not queued: {reason}"
+                );
+                continue;
+            }
+        }
+
         let msg_id = Uuid::new_v4();
         let _ = sqlx::query(
             "INSERT INTO outbound_messages

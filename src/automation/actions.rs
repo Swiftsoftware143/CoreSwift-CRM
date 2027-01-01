@@ -1050,6 +1050,13 @@ async fn exec_send_sms(
         ));
     }
 
+    // THE SMS CONSENT GATE AT QUEUE TIME (kanban t_d9573c38): the local do-not-text list a STOP
+    // wrote, then the shared consent layer's shadow answer for the phone. An automation text is
+    // promotional unless a later purpose says otherwise, so it asks the `marketing` question.
+    if let Some(reason) = crate::sms_compliance::gate(db, tenant_id, &to, "marketing").await {
+        return Err(AppError::Validation(reason));
+    }
+
     // THE MONTHLY CEILING: a text costs money per send; stop at the cap with a visible reason.
     let (price_cents, cap_cents) = crate::lists::welcome::sms_settings(db, tenant_id).await?;
     let sent_this_month = crate::lists::welcome::sms_sent_this_month(db, tenant_id).await?;
