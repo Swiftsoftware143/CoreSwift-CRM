@@ -1228,7 +1228,12 @@ async function icSyncRun(slug, direction, btn) {
   }
   if (btn) btn.disabled = true;
   try {
-    const r = await API.post('/native/apps/' + encodeURIComponent(slug) + '/sync/' + direction, payload);
+    // Pull and push are spelled as two path-shaped literals (not one runtime-built suffix) so the
+    // ui-coverage watch reads both sync doors as console call sites.
+    const syncUrl = direction === 'pull'
+      ? `/native/apps/${encodeURIComponent(slug)}/sync/pull`
+      : `/native/apps/${encodeURIComponent(slug)}/sync/push`;
+    const r = await API.post(syncUrl, payload);
     closeModal();
     toast(direction + ' ok — ' + ((r && r.records) || 0) + ' record(s)', 'success');
     const wrap = document.getElementById('icSyncWrap');

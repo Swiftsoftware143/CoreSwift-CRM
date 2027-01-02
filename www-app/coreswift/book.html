@@ -589,6 +589,9 @@
     form: [], cal: null, avail: [], picked: {}, quote: null, filter: 'all', busy: false, limits: null,
     // the last availability read's verdict on the owner's connected calendar (see paintNote)
     sync: null,
+    // The calendar's price calculator (GET/POST /api/public/booking/c/:slug/calculator): questions,
+    // the last server-computed price, any refusal, and whether the first availability render ran.
+    calc: null, calcPrice: null, calcErr: '', calcBusy: false, loaded: false, calcAnswers: {},
     // HOW MANY DAYS OF POSITIONS ARE PAINTED AT ONCE (measured live 2026-12-08: a 60-day window
     // published 1,395 positions and the page painted every one — 221,810 px tall on a phone before
     // the visitor had picked a date). Three days is ~78 tiles, the first screenful of times; the
@@ -1082,6 +1085,11 @@
           hero.insertBefore(by, el('calName'));
         }
       }
+      // THE CALENDAR'S PRICE CALCULATOR (kanban t_e5e36ed6): the owner sets a pricing mode on a booking
+      // calendar (fixed bands / computed / packages) and this page asks the questions and shows the
+      // price the SERVER computed. A calendar with no calculator answers 404, so the section stays
+      // hidden and the page is unchanged for every other calendar.
+      loadCalculator();
       document.title = (cal.name || 'Book') + (bname ? ' — ' + bname : ' — booking');
       return loadAvailability();
     }).catch(function (e) {
@@ -1106,6 +1114,7 @@
         Object.keys(STATE.picked).forEach(function (k) {
           if (!STATE.avail.some(function (a) { return keyOf(a) === k && a.remaining > 0; })) delete STATE.picked[k];
         });
+        STATE.loaded = true;
         render();
         reportHeight();
         return refreshQuote();
@@ -1142,6 +1151,69 @@
         'help \u2014 if you followed a link in an email, reply to that email.</div>';
     }
     return '<div class="empty">Nothing is open in these dates. Try a wider range.</div>';
+  }
+
+  // THE CALENDAR'S PRICE CALCULATOR (kanban t_e5e36ed6). The URL is a path-shaped literal so the
+  // ui-coverage watch reads this public page as the caller of BOTH arms (GET questions, POST price).
+  function calcUrl() {
+    return `/c/${encodeURIComponent(SLUG)}/calculator` + (WSQ ? '?' + WSQ : '');
+  }
+  function loadCalculator() {
+    STATE.calc = null; STATE.calcPrice = null; STATE.calcErr = '';
+    if (!SLUG) return;
+    api(calcUrl()).then(function (d) {
+      if (!d || !d.questions) return;
+      STATE.calc = d;
+      if (STATE.loaded) render();
+    }).catch(function () { /* 404 = no calculator on this calendar: the section stays hidden */ });
+  }
+  function calcHtml() {
+    var c = STATE.calc;
+    if (!c) return '';
+    var q = c.questions || {};
+    var steps = q.steps || [];
+    var ans = STATE.calcAnswers || {};
+    var fields = '';
+    steps.forEach(function (st) {
+      if (st.type === 'number') {
+        var qtyVal = (ans[st.key || 'quantity'] != null) ? ans[st.key || 'quantity'] : (st.min || 1);
+        fields += '<label class="field">' + esc(st.question || 'How big is the job?') +
+          '<input id="bkCalc_' + esc(st.key || 'quantity') + '" class="bkCalcNum" data-calc-key="' + esc(st.key || 'quantity') + '" type="number" inputmode="numeric" min="' + (st.min || 1) + '"' +
+          (st.max ? ' max="' + st.max + '"' : '') + ' value="' + esc(String(qtyVal)) + '">' +
+          (st.unit ? '<span style="font-size:11.5px;opacity:.75;font-weight:400">' + esc(st.unit) + '</span>' : '') +
+          '</label>';
+      } else if (st.type === 'multi') {
+        fields += '<div class="field">' + esc(st.question || 'Anything extra?') + '<div>' +
+          (st.options || []).map(function (o) {
+            var on = (ans.addons || []).indexOf(o.key) >= 0;
+            return '<label style="display:flex;gap:8px;align-items:center;font-weight:400">' +
+              '<input type="checkbox" class="bkCalcAddon" value="' + esc(o.key) + '" style="width:auto"' + (on ? ' checked' : '') + '>' +
+              esc(o.label) + ' <span style="opacity:.7">+' + moneyOrFree(o.price_cents) + '</span></label>';
+          }).join('') + '</div></div>';
+      } else if (st.type === 'choose') {
+        fields += '<label class="field">' + esc(st.question || 'Choose a package') +
+          '<select id="bkCalc_' + esc(st.key || 'bundle') + '" class="bkCalcChoose" data-calc-key="' + esc(st.key || 'bundle') + '">' + (st.options || []).map(function (o) {
+            return '<option value="' + esc(o.key) + '"' + (ans[st.key || 'bundle'] === o.key ? ' selected' : '') + '>' +
+              esc(o.label) + ' — ' + moneyOrFree(o.price_cents) + '</option>';
+          }).join('') + '</select></label>';
+      }
+    });
+    var out = '';
+    if (STATE.calcPrice) {
+      var cp = STATE.calcPrice;
+      out = '<div style="margin-top:10px"><div style="font-size:22px;font-weight:700">' + moneyOrFree(cp.price_cents) + '</div>' +
+        (cp.label ? '<div class="hint" style="margin:2px 0 0">' + esc(cp.label) + '</div>' : '') +
+        ((cp.breakdown || []).length ? '<div style="margin-top:6px;font-size:12.5px;color:#64748b">' +
+          cp.breakdown.map(function (b) { return '<div>' + esc(b.label) + ' — ' + money(b.cents) + '</div>'; }).join('') + '</div>' : '') + '</div>';
+    } else if (STATE.calcErr) {
+      out = '<div class="note bad" style="margin-top:8px">' + esc(STATE.calcErr) + '</div>';
+    }
+    return '<div class="card" id="bkCalc" style="margin-bottom:14px;padding:14px;border:1px solid var(--line);border-radius:12px">' +
+      '<h3 style="margin:0 0 4px;font-size:16px">Instant price</h3>' +
+      '<p class="hint" style="margin:0 0 8px">Answer these and see the price before you pick a time.</p>' +
+      fields +
+      '<button class="cta" type="button" id="bkCalcBtn" onclick="BKUI.calcQuote()"' + (STATE.calcBusy ? ' disabled' : '') + '>' +
+        (STATE.calcBusy ? 'Working…' : 'Show my price') + '</button>' + out + '</div>';
   }
 
   function render() {
@@ -1286,7 +1358,7 @@
         '</div>';
     }
 
-    el('body').innerHTML = '<div class="cols"><div><div id="bookNote"></div>' + moreBar + '<div class="grid">' + tiles +
+    el('body').innerHTML = '<div class="cols"><div><div id="bookNote"></div>' + calcHtml() + moreBar + '<div class="grid">' + tiles +
       '</div>' + moreBar + waitForm + '</div>' + summary + '</div>' +
       '<div class="mbar"><span><span class="m-total">' + (picked.length ? moneyOrFree(q.total_cents) : '') + '</span>' +
       '<div class="m-count">' + picked.length + ' selected</div></span>' +
@@ -1373,6 +1445,32 @@
     filter: function (id) { STATE.filter = id; STATE.daysShown = 3; render(); refreshQuote().then(render); },
     moreDays: function () { STATE.daysShown = (STATE.daysShown || 3) + 3; render(); },
     reload: function () { STATE.daysShown = 3; loadAvailability(); },
+    // The price calculator's "Show my price": send the visitor's answers to the server (the page does
+    // no arithmetic of its own) and paint what it answers, or the refusal sentence it gives.
+    calcQuote: function () {
+      if (!STATE.calc || STATE.calcBusy) return;
+      var answers = {};
+      var nums = document.querySelectorAll ? document.querySelectorAll('.bkCalcNum') : [];
+      Array.prototype.forEach.call(nums, function (c) {
+        var v = String(c.value || '').trim();
+        if (v !== '') answers[c.getAttribute('data-calc-key') || 'quantity'] = parseInt(v, 10) || 0;
+      });
+      var addons = [];
+      var boxes = document.querySelectorAll ? document.querySelectorAll('.bkCalcAddon') : [];
+      Array.prototype.forEach.call(boxes, function (c) { if (c.checked) addons.push(c.value); });
+      if (addons.length) answers.addons = addons;
+      var chooses = document.querySelectorAll ? document.querySelectorAll('.bkCalcChoose') : [];
+      Array.prototype.forEach.call(chooses, function (b) {
+        if (b.value) answers[b.getAttribute('data-calc-key') || 'bundle'] = b.value;
+      });
+      STATE.calcBusy = true; STATE.calcErr = ''; STATE.calcAnswers = answers; render();
+      api(calcUrl(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(answers) })
+        .then(function (d) { STATE.calcPrice = d || null; STATE.calcBusy = false; render(); })
+        .catch(function (e) {
+          STATE.calcErr = (e && e.message) ? e.message : 'That price could not be worked out.';
+          STATE.calcPrice = null; STATE.calcBusy = false; render();
+        });
+    },
     openPayFor: function () {
       if (STATE.paySteps && STATE.paySteps.length) { openPay(STATE.payOrder || {}, STATE.paySteps); }
     },

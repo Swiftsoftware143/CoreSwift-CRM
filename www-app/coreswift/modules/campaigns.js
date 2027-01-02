@@ -155,7 +155,12 @@ async function cmCreateCampaign() {
   } catch (e) { toast('Create failed: ' + e.message, 'error'); }
 }
 function cmToggle(id, action) {
-  API.post('/campaigns/' + id + '/' + action, {})
+  // The path is spelled out per action (a template literal, not a concatenated suffix) so the
+  // ui-coverage watch reads each door as a real call site instead of a runtime-built URL.
+  const url = action === 'activate'
+    ? `/campaigns/${id}/activate`
+    : `/campaigns/${id}/pause`;
+  API.post(url, {})
     .then(function () { toast('Campaign ' + (action === 'activate' ? 'activated' : 'paused'), 'success'); loadCampaignsTab(); })
     .catch(function (e) { toast('Action failed: ' + e.message, 'error'); });
 }

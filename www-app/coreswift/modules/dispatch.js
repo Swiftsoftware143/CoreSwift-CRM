@@ -301,7 +301,12 @@ async function diStep(id, step) {
       body = { subcontractor_id: sel ? sel.value : '' };
     }
     if (step === 'start') body = { gps: null };
-    const res = body ? await API.post('/dispatch/jobs/' + id + '/' + step, body) : await API.post('/dispatch/jobs/' + id + '/' + step, {});
+    // "On the way" gets its own path-shaped literal (the rest keep the step variable) so the
+    // ui-coverage watch reads POST /api/dispatch/jobs/:id/en-route as a real console call site.
+    const stepUrl = step === 'en-route'
+      ? `/dispatch/jobs/${encodeURIComponent(id)}/en-route`
+      : `/dispatch/jobs/${encodeURIComponent(id)}/${step}`;
+    const res = body ? await API.post(stepUrl, body) : await API.post(stepUrl, {});
     const st = ((res.job || {}).status) || '';
     DI_MSG = 'Job moved to ' + st + (st === 'done' ? ' — remember, done is not paid yet.' : '.');
     await dispatchLoad();

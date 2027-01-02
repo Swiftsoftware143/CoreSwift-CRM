@@ -240,7 +240,12 @@ async function agentSaveLimits() {
 
 async function agentDecide(id, what) {
   try {
-    await API.post('/agent/actions/' + id + '/' + what, {});
+    // Each decision is its own path-shaped literal so the ui-coverage watch reads both doors
+    // (approve / refuse) as call sites — the URL used to be built from a variable suffix.
+    const url = what === 'approve'
+      ? `/agent/actions/${encodeURIComponent(id)}/approve`
+      : `/agent/actions/${encodeURIComponent(id)}/refuse`;
+    await API.post(url, {});
     toast(what === 'approve' ? 'Approved and carried out' : 'Refused');
     agentLoad();
   } catch (e) { toast('Could not ' + what + ': ' + e.message, 'error'); }

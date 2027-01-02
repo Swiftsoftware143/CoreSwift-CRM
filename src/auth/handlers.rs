@@ -1450,69 +1450,6 @@ pub async fn reset_password(
     ))
 }
 
-/// `POST /api/auth/initial-password` — the customer sets the first password they will ever know.
-///
-/// Signup mints a password and MAILS it, and that mail is the only way in. When the send does not go
-/// out (the provider refuses, or the address is one the sender withholds) the account is left with a
-/// password nobody has seen, and the signup page used to still promise the mail (kanban t_d841df4f).
-/// `users.password_undelivered` marks exactly that state and nothing else; this door is the way out.
-///
-/// Deliberately ONE-SHOT: the UPDATE writes the chosen password and clears the latch in the SAME
-/// statement, and the latch is also a WHERE condition, so a replay finds no row and is refused. The
-/// latch — not the JWT — is what makes it one-shot: `password_changed_at` is compared in whole
-/// seconds, so a replay inside the same second would otherwise pass the session boundary check and
-/// REPLACE the password the first call had just set.
-///
-/// No current password is asked for: the state this door exists for is precisely "the customer has
-/// never seen a password". What authenticates the caller is the token the signup response already
-/// carried for that minted account.
-#[derive(serde::Deserialize)]
-pub struct SetInitialPasswordRequest {
-    pub password: String,
-}
-
-pub async fn set_initial_password(
-    State(state): State<AppState>,
-    Extension(claims): Extension<Claims>,
-    Json(req): Json<SetInitialPasswordRequest>,
-) -> ApiResult<impl IntoResponse> {
-    if req.password.chars().count() < 8 {
-        return Err(AppError::Validation(
-            "Password must be at least 8 characters".to_string(),
-        ));
-    }
-
-    let user_id = Uuid::parse_str(&claims.sub).map_err(|_| AppError::Unauthorized)?;
-    let new_hash = hash_password(&req.password)?;
-
-    // One statement, one shot: the latch is a WHERE condition AND is cleared by the same write, so
-    // two racing calls cannot both succeed and a replay after the first finds no row. Stamping
-    // `password_changed_at` retires every session minted before this instant, exactly as the
-    // change-password and reset writers do (this app's revocation boundary).
-    let updated: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE users \
-            SET password_hash = $1, password_undelivered = false, \
-                password_set_at = NOW(), \
-                password_changed_at = NOW(), updated_at = NOW() \
-          WHERE id = $2 AND password_undelivered = true \
-        RETURNING id",
-    )
-    .bind(&new_hash)
-    .bind(user_id)
-    .fetch_optional(&state.db)
-    .await?;
-
-    match updated {
-        Some(_) => Ok(Json(json!({ "status": "password_set" }))),
-        // NOT a validation error: the request is well-formed and the caller owns the account —
-        // there is simply nothing left to set, because a password they can already use is on the row.
-        None => Err(AppError::UnauthorizedReason(
-            "This account already has a password you can use. Sign in with it, or use \"Forgot password?\" to reset it."
-                .to_string(),
-        )),
-    }
-}
-
 // ─────────────────────────── Sign-in address change (kanban t_bd31809e) ───────────────────────────
 // THE SAME TWO-ARM CONTRACT the rest of the fleet ships — a port, not a new design:
 //

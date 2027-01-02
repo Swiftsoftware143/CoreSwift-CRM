@@ -2350,45 +2350,6 @@
         "security": []
       }
     },
-    "/api/auth/initial-password": {
-      "post": {
-        "summary": "POST /api/auth/initial-password",
-        "tags": [
-          "Team & keys"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "password": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "password"
-                ]
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
-      }
-    },
     "/api/auth/invite": {
       "post": {
         "summary": "POST /api/auth/invite",
@@ -26799,45 +26760,6 @@
           }
         },
         "security": []
-      }
-    },
-    "/api/v1/auth/initial-password": {
-      "post": {
-        "summary": "POST /api/v1/auth/initial-password",
-        "tags": [
-          "Team & keys"
-        ],
-        "responses": {
-          "200": {
-            "description": "Success"
-          },
-          "401": {
-            "description": "Missing or invalid API key"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "password": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "password"
-                ]
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ]
       }
     },
     "/api/v1/auth/invite": {

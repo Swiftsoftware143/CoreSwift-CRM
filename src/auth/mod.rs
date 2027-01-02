@@ -63,15 +63,6 @@ pub fn router(state: AppState) -> Router<AppState> {
             axum::routing::get(handlers::session_check),
         )
         .route("/me/usage", axum::routing::get(handlers::get_usage))
-        // The way back in when signup MINTED a password and the mail carrying it did not go out
-        // (kanban t_d841df4f). Authenticated like every other act on the caller's own account: the
-        // token the signup response already carried IS the credential, and the one-shot
-        // `users.password_undelivered` latch bounds the offer. Deliberately NOT public — it is on
-        // this guarded group, so the boundary refuses an anonymous caller before the handler runs.
-        .route(
-            "/initial-password",
-            axum::routing::post(handlers::set_initial_password),
-        )
         // Ask to move the caller's OWN sign-in address (kanban t_bd31809e). Authenticated like every
         // other act on the caller's own account — the handler reads the user id from the SESSION, so
         // there is no path id to spoof — and the address only moves when the link mailed to it is

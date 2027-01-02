@@ -233,7 +233,12 @@ function tkrSettings() {
 }
 function tkrAddQueue() {
   showModal('Add a queue', '<div class="form-group"><label for="tkrQName">Name</label><input type="text" id="tkrQName" placeholder="Billing"></div>',
-    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="tkrTry(function(){return API.post(\'/ticket-routing/queues\',{name:document.getElementById(\'tkrQName\').value})},\'Queue added\')">Add queue</button>');
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="tkrSaveQueue()">Add queue</button>');
+}
+// Its own function so the path is a plain quoted literal (the old escaped-quote inline handler hid
+// the call site from the ui-coverage watch).
+function tkrSaveQueue() {
+  tkrTry(function () { return API.post('/ticket-routing/queues', { name: document.getElementById('tkrQName').value }); }, 'Queue added');
 }
 function tkrList(id) { return (document.getElementById(id).value || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean); }
 function tkrPerson(id) {
