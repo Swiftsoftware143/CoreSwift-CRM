@@ -46,6 +46,54 @@ async function seatPlanFromTicket(id) {
 // GET /api/billing/plans (active tiers) — both already used by other panels of this console.
 let TP_TENANTS = [], TP_PLANS = [];
 
+// HELD MESSAGES (David 2026-01-01) — same panel and same "Not spam" as the workspace console.
+function heldReasonText(r) {
+  const parts = String(r || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  const map = { many_links: 'too many links', throwaway_email: 'throwaway email address', repeated_text: 'repeated text' };
+  return parts.length ? parts.map(function (p) { return map[p] || p.replace(/_/g, ' '); }).join(', ') : 'looks like spam';
+}
+function renderHeldPanel(d) {
+  const box = document.getElementById('tkHeld');
+  if (!box) return;
+  const rows = (d && Array.isArray(d.held)) ? d.held : [];
+  const n = (d && typeof d.count === 'number') ? d.count : rows.length;
+  if (!n) {
+    box.innerHTML = '<div style="font-size:12.5px;color:var(--text-secondary)">Held as possible spam: 0. Nothing is waiting for review.</div>';
+    return;
+  }
+  let html = '<div class="card" style="border-color:#f59e0b"><div class="card-body">' +
+    '<div style="font-weight:700;margin-bottom:4px">⚠ ' + n + ' held as possible spam</div>' +
+    '<div style="font-size:12.5px;color:var(--text-secondary);margin-bottom:8px">' +
+      'These came through a public form and looked like spam, so nothing was sent or routed. Read each one — if it is a real lead, press Not spam and it joins the queue like any other.' +
+    '</div>';
+  rows.forEach(function (t) {
+    const when = t.created_at ? new Date(t.created_at).toLocaleString() : '';
+    const who = t.contact_email || '';
+    html += '<div style="display:flex;gap:8px;align-items:flex-start;padding:6px 0;border-top:1px solid var(--border)">' +
+      '<div style="flex:1;min-width:0">' +
+        '<div style="font-size:13px;font-weight:600">' + escapeHtml(t.subject || '(no subject)') + '</div>' +
+        '<div style="font-size:12px;color:var(--text-secondary)">' + escapeHtml(who) + (who && (when || t.source) ? ' · ' : '') +
+          escapeHtml(t.source || '') + (t.source && when ? ' · ' : '') + escapeHtml(when) +
+          ' · held because: ' + escapeHtml(heldReasonText(t.spam_reason)) + '</div>' +
+        (t.description ? '<div style="font-size:12px;color:var(--text-secondary);white-space:pre-wrap;max-height:60px;overflow:hidden">' + escapeHtml(t.description) + '</div>' : '') +
+      '</div>' +
+      '<button class="btn btn-primary btn-xs" onclick="releaseHeldTicket(\'' + escapeHtmlAttr(String(t.id)) + '\')" title="This is a real lead — put it back in the queue">Not spam</button>' +
+      '<button class="btn btn-ghost btn-xs" onclick="openTicket(\'' + escapeHtmlAttr(String(t.id)) + '\')">View</button>' +
+    '</div>';
+  });
+  html += '</div></div>';
+  box.innerHTML = html;
+}
+async function releaseHeldTicket(id) {
+  try {
+    const r = await API.post('/tickets/' + encodeURIComponent(id) + '/not-spam', {});
+    toast('Ticket #' + ((r && r.number) ? r.number : '') + ' is back in the queue as a normal ticket.', 'success');
+    renderTab('tickets');
+  } catch (e) {
+    toast('Could not release that message: ' + ((e && e.message) ? e.message : e), 'error');
+  }
+}
+
 /* The promise stamped on a ticket, in plain language.
    Migration 163 put `first_response_due` / `resolution_due` on every ticket and the helpdesk SLA
    tick records approaching/breached events on the ticket's own timeline, but the list never showed
@@ -322,6 +370,7 @@ TAB_RENDERERS['tickets'] = () => {
     return pageHeader('Support Tickets', 'Manage customer support tickets',
       '<button class="btn btn-secondary btn-sm" onclick="showCannedAnswers()">\uD83D\uDCAC Saved answers</button> ' +
       '<button class="btn btn-primary btn-sm" onclick="showAddTicketModal()">+ New Ticket</button>') +
+    '<div id="tkHeld" style="margin-bottom:10px"></div>' +
     '<div id="ticketsTable"><div class="loading-wrap"><div class="spinner"></div> Loading tickets...</div></div>';
   };
 
@@ -332,6 +381,10 @@ TAB_LOADERS['tickets'] = async () => {
       // CS-22: the API answers {tickets, count} — `Array.isArray` on that is false, which is why
       // this tab always said "No support tickets" no matter what the customer had raised.
       const resp = await API.get('/tickets');
+      // WHAT THE BOT TRAPS HELD (David 2026-01-01): count + list + "Not spam" on this console too.
+      let held = { count: 0, held: [] };
+      try { held = await API.get('/tickets/spam-held'); } catch (e) {}
+      renderHeldPanel(held);
       if (resp && resp.portal_url) STATE.portalUrl = resp.portal_url;   // CS-22
       const tickets = Array.isArray(resp) ? resp : ((resp && resp.tickets) || []);
       let rows = [];

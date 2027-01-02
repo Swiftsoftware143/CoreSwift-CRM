@@ -16,6 +16,7 @@ pub mod messages_handler;
 pub mod models;
 pub mod providers;
 pub mod purge;
+pub mod sanitize;
 pub mod send_handler;
 pub mod signature;
 /// Account-level anti-spam rules (kanban t_c38041bf): the ONE verdict for "what does this account

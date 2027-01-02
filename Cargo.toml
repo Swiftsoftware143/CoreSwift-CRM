@@ -125,6 +125,21 @@ tokio-native-tls = "0.3"
 native-tls = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 
+# ── HTML sanitiser for the private inbox's reading pane (kanban item 1, 2027-01-01) ───────────────
+# A received message's HTML part is attacker-controlled markup rendered for a human to read. Before
+# this, the detail route returned it unsanitised (`body_html` straight from storage) and the phone
+# client fell back to `body_plain` alone, so an HTML email whose content IS a link (a "click to
+# continue" verification mail) arrived with no clickable link at all. A regex/string-replace
+# sanitiser is the well-known wrong tool for this: malformed or obfuscated markup
+# (`<scr<script>ipt>`, mismatched quotes, mutation-XSS shapes) routinely survives naive find/replace
+# passes. `ammonia` wraps `html5ever` — the same HTML5 parsing algorithm real browsers use — and is
+# the standard Rust crate for exactly this job: strip `<script>`/`<style>`/`<iframe>`/`<object>`/
+# `<embed>`/`<form>`/`<meta>`, drop every `on*` handler attribute, and restrict URL-bearing
+# attributes to an explicit scheme allowlist (no `javascript:`, no `data:`). `src/private_email/
+# sanitize.rs` layers the app-specific rules (blocking remote images until allowed, safe link
+# targets, plain-text linkification) on top of ammonia's already-clean, well-formed output.
+ammonia = "4.2.9"
+
 [dev-dependencies]
 # Tests only: `ServiceExt::oneshot` drives a real Router through the middleware stack so the
 # body-read deadline is proven to fire (kanban t_59745689). The production graph does not enable

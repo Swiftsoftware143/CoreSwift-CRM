@@ -940,6 +940,7 @@ pub(crate) async fn ingest_inbound(
                 .filter(|m| !m.trim().is_empty()),
             is_spam,
             has_attachments,
+            automated_reason: inbound.automated_reason,
             attachment_bytes: kept_attachment_bytes,
             files: &files,
             skipped: &skipped,
@@ -1005,36 +1006,18 @@ pub(crate) async fn ingest_inbound(
     let contact_id: Option<Uuid> = if machine_mail {
         None
     } else {
-        match sqlx::query_as::<_, (Uuid,)>(
-            "SELECT id FROM contacts WHERE tenant_id = $1 AND email = $2 LIMIT 1",
-        )
-        .bind(tenant_id)
-        .bind(&inbound.from)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(AppError::Database)?
-        {
-            Some((id,)) => Some(id),
-            None => {
-                // WARM-ELIGIBILITY (kanban t_651d821d, G4): a first-time sender is a contact
-                // created from an outside source. In shadow the answer is logged; in enforce a NO
-                // skips the contact row — the message itself is STILL stored, because the mail is
-                // not the contact.
-                if let Some(sentence) = crate::consent_layer::warm_gate(
-                    &state.db,
-                    tenant_id,
-                    Some(&inbound.from),
-                    None,
-                    "inbound-email",
-                )
-                .await
-                {
-                    tracing::info!(
-                        tenant = %tenant_id,
-                        "inbound email sender was not added as a contact: {sentence}"
-                    );
-                    None
-                } else {
+        Some(
+            match sqlx::query_as::<_, (Uuid,)>(
+                "SELECT id FROM contacts WHERE tenant_id = $1 AND email = $2 LIMIT 1",
+            )
+            .bind(tenant_id)
+            .bind(&inbound.from)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(AppError::Database)?
+            {
+                Some((id,)) => id,
+                None => {
                     // Auto-create contact from inbound email.
                     //
                     // Two defects lived here and both made EVERY inbound email from an unknown sender a 500
@@ -1071,10 +1054,9 @@ pub(crate) async fn ingest_inbound(
             .fetch_one(&state.db)
             .await
             .map_err(AppError::Database)?
-                    .into()
                 }
-            }
-        }
+            },
+        )
     };
 
     // WHO WROTE TO US (kanban t_7da77ddf): a first-time sender becomes a contact with the one

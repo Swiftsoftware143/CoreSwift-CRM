@@ -39,6 +39,13 @@
     // How the list is ordered. 'date' is the server's own newest-first order; 'alpha' sorts the
     // rows this screen already has by subject/sender. Sort is a per-view choice, not stored state.
     sort: 'date',
+    // People vs Automated (kanban item 2, 2027-01-01): a CLIENT-side view over the labelled rows
+    // the server returned. The server decides the label once at arrival and stores it; this only
+    // picks which labelled rows to show. '' shows both.
+    people: '',
+    // Which messages the reader has chosen to load images for. The server blocks remote images
+    // in a received body (`data-blocked-src`); a message id lands here only after a click.
+    showImages: {},
     // The FREE mailbox's trial state (kanban t_2ef67217): read from the server, which computes it
     // from the same registry rows the send path enforces — so a countdown here can never promise
     // sending the send path would refuse.
@@ -402,6 +409,21 @@
     return '<select aria-label="Mailbox address filter" onchange="peSetAddress(this.value)" style="margin-right:8px">' + opts.join('') + '</select>';
   }
 
+  // People vs Automated (kanban item 2, 2027-01-01): which of the server's labelled rows to show.
+  function peopleFilterHtml() {
+    var cur = S.people || '';
+    var opts = [['', 'People and automated'], ['people', 'People only'], ['automated', 'Automated only']];
+    return '<select aria-label="People or automated filter" onchange="peSetPeople(this.value)" style="margin-right:8px">'
+      + opts.map(function (o) {
+        return '<option value="' + o[0] + '"' + (cur === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+      }).join('') + '</select>';
+  }
+
+  window.peSetPeople = function (v) {
+    S.people = (v === 'people' || v === 'automated') ? v : '';
+    load();
+  };
+
   // ─────────────────────────────────────────────────────────────────────────────────────────────
   // The FREE mailbox: trial countdown, and the receive-only state with BOTH upgrade doors.
   //
@@ -531,6 +553,19 @@
         return ka < kb ? -1 : ka > kb ? 1 : 0;
       });
     }
+    // People vs Automated (kanban item 2, 2027-01-01): filter the rows the server already
+    // labelled at arrival. Nothing is decided here — this only hides rows the server marked.
+    if (S.people === 'people') m = m.filter(function (x) { return !x.is_automated; });
+    else if (S.people === 'automated') m = m.filter(function (x) { return !!x.is_automated; });
+    if (!m.length && S.people) {
+      return '<div class="empty-state" style="padding:20px"><h4 style="margin:0 0 6px">'
+        + (S.people === 'automated' ? 'No automated messages' : 'No messages from people')
+        + '</h4><p style="margin:0">'
+        + (S.people === 'automated'
+          ? 'Nothing in this view was labelled automated from the provider\'s own headers.'
+          : 'Nothing in this view was written by a person — switch back to see everything.')
+        + '</p></div>';
+    }
     if (!m.length) {
       // A view-picker that always says "No mail" teaches nothing: an empty Spam is GOOD news and an
       // empty Trash means a delete really happened, so the sentence names the view it is about.
@@ -556,6 +591,11 @@
         + '<td style="padding:8px">' + esc(x.from_name || x.from_address || 'Unknown sender') + '</td>'
         + '<td style="padding:8px">' + esc(x.subject || '(no subject)')
         + (x.is_ticket ? ' <span style="background:#dcfce7;color:#166534;padding:1px 6px;border-radius:8px;font-size:11px">TICKET</span>' : '')
+        // Label applied once at arrival from the provider's own headers (kanban item 2, 2027-01-01).
+        + (x.is_automated
+          ? ' <span title="' + esc('Labelled automated: ' + (x.automated_reason || 'machine-written')) + '"'
+            + ' style="background:#e5e7eb;color:#374151;padding:1px 6px;border-radius:8px;font-size:11px">AUTOMATED</span>'
+          : '')
         // Who is working this thread — the same assignment the ticket queue shows (kanban t_5f314e9a).
         + (x.assigned_user_id
           ? ' <span style="background:#e0e7ff;color:#3730a3;padding:1px 6px;border-radius:8px;font-size:11px">'
@@ -730,6 +770,7 @@
       + '<h4 style="margin:0" data-view-label="' + esc(viewLabel()) + '">' + esc(viewLabel())
       + ' <span style="font-size:12px;opacity:.6;font-weight:400">' + (S.sort === 'alpha' ? 'A–Z' : 'newest first') + '</span></h4>'
       + '<div>' + (S.label ? '<button class="btn btn-ghost btn-xs" onclick="peSetLabel(\'\')">Clear label</button> ' : '')
+      + peopleFilterHtml()
       + addressFilterHtml()
       + '<button class="btn btn-ghost btn-xs" onclick="peLoad()">Refresh</button></div></div>'
       + '<div style="font-size:12px;opacity:.7;margin-bottom:8px">Mail stays here and is never deleted to make room for new mail. A plan sets how much storage you have; the free trial ending never deletes a message — it only stops sending. The time-based backstop, if any applies to this account, is stated with the meter above.</div>'
@@ -1505,20 +1546,48 @@
   // The body: HTML in a SANDBOXED frame (no scripts, no same-origin access, no top navigation), so a
   // sender's markup can never touch this console. Its inline images are already `data:` URIs, which
   // is what makes a branded logo render instead of showing a broken image.
+  //
+  // The server sanitises the HTML and renames every remote image `src` to `data-blocked-src`, so
+  // nothing loads from a sender's server on open (kanban item 1, 2027-01-01). "Show images" swaps
+  // that attribute back for THIS open message only — the HTML itself is never changed in storage.
   function peBodyBlock(m) {
     var html = (m.body_html || '').trim();
     if (!html) {
       return '<div style="white-space:pre-wrap;margin:12px 0;max-height:420px;overflow:auto">'
         + esc(m.body_plain || '(no text)') + '</div>';
     }
-    return '<iframe sandbox="" referrerpolicy="no-referrer" title="Message body"'
-      + ' srcdoc="' + esc(html) + '"'
-      + ' style="width:100%;height:420px;border:1px solid rgba(128,128,128,.3);border-radius:8px;background:#fff;margin:12px 0"></iframe>'
+    return '<div id="peBodyWrap">' + peBodyInnerHtml(m) + '</div>'
       + (m.body_plain && m.body_plain.trim()
         ? '<details style="margin:0 0 10px"><summary style="font-size:12px;opacity:.7;cursor:pointer">Plain-text version</summary>'
           + '<div style="white-space:pre-wrap;font-size:13px">' + esc(m.body_plain) + '</div></details>'
         : '');
   }
+
+  function peBodyInnerHtml(m) {
+    var html = (m.body_html || '').trim();
+    var allow = !!(S.showImages && S.showImages[m.id]);
+    var blocked = html.indexOf('data-blocked-src=') !== -1;
+    var shown = allow ? html.replace(/data-blocked-src=/g, 'src=') : html;
+    return (blocked
+      ? (allow
+        ? '<div style="font-size:12px;opacity:.75;margin:10px 0 0">Images in this message are shown.</div>'
+        : '<div style="font-size:12px;color:#374151;margin:10px 0 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap">'
+          + '<span>Images in this message are blocked so the sender cannot tell when you opened it.</span>'
+          + '<button type="button" class="btn btn-ghost btn-xs" data-ops="message-show-images"'
+          + ' onclick="peShowImages(\'' + esc(m.id) + '\')">Show images</button></div>')
+      : '')
+      + '<iframe sandbox="" referrerpolicy="no-referrer" title="Message body"'
+      + ' srcdoc="' + esc(shown) + '"'
+      + ' style="width:100%;height:420px;border:1px solid rgba(128,128,128,.3);border-radius:8px;background:#fff;margin:12px 0"></iframe>';
+  }
+
+  window.peShowImages = function (id) {
+    if (!S.sel || S.sel.id !== id) return;
+    S.showImages = S.showImages || {};
+    S.showImages[id] = true;
+    var wrap = document.getElementById('peBodyWrap');
+    if (wrap) wrap.innerHTML = peBodyInnerHtml(S.sel);
+  };
 
   // Download through the SESSION (never a URL carrying a token): fetch with the same bearer header,
   // save the blob under the sender's filename. A refusal is the server's sentence.
@@ -1623,7 +1692,14 @@
         + '<div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start">'
         + '<div><h4 style="margin:0 0 4px">' + esc(m.subject || '(no subject)') + '</h4>'
         + '<div style="opacity:.75;font-size:13px">From ' + esc(m.from_name || m.from_address)
-        + ' · to ' + esc(m.address || '') + ' · ' + esc(fmt(m.received_at)) + '</div></div>'
+        + ' · to ' + esc(m.address || '') + ' · ' + esc(fmt(m.received_at)) + '</div>'
+        // People vs Automated (kanban item 2, 2027-01-01): the reason is what the server found
+        // in the provider's headers at arrival. Display only — it changes nothing about the message.
+        + (m.is_automated
+          ? '<div style="font-size:12px;color:#374151;margin-top:4px" data-ops="message-automated-label">'
+            + 'Labelled automated — ' + esc(m.automated_reason || 'machine-written') + '</div>'
+          : '')
+        + '</div>'
         + '<div style="white-space:nowrap">'
         + '<button class="btn btn-ghost btn-xs" onclick="peStar(\'' + esc(m.id) + '\',' + (!m.is_starred) + ')">' + (m.is_starred ? '★ Starred' : '☆ Star') + '</button> '
         + (m.folder !== 'inbox' ? '<button class="btn btn-ghost btn-xs" onclick="peMove(\'' + esc(m.id) + '\',\'inbox\')">To Inbox</button> ' : '')

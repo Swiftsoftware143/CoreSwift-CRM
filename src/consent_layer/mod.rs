@@ -882,10 +882,10 @@ pub async fn client_for_account(
     // This is the app's own credential registry, looked up BY tenant id: it runs in the service
     // scope so the table's tenant_isolation policy never hides the row of the account the caller
     // has already been scoped to.
-    let row: Option<(Option<String>, Option<String>)> = crate::tenant_context::service(async {
+    let row: Option<(Option<String>, Option<String>, String)> = crate::tenant_context::service(async {
         sqlx::query_as(
-            "SELECT operator_bearer_sealed, admin_bearer_sealed FROM consent_layer_credentials \
-              WHERE tenant_id = $1",
+            "SELECT operator_bearer_sealed, admin_bearer_sealed, status \
+               FROM consent_layer_credentials WHERE tenant_id = $1",
         )
         .bind(tenant_id)
         .fetch_optional(db)
@@ -894,7 +894,12 @@ pub async fn client_for_account(
         .flatten()
     })
     .await;
-    if let Some((op, admin)) = row {
+    if let Some((op, admin, status)) = row {
+        // A disconnected account (status 'revoked') answers nothing — fail closed, and NEVER
+        // fall through to the env canary for it (that credential is not this account's).
+        if !status.eq_ignore_ascii_case("active") {
+            return None;
+        }
         let sealed = match slot {
             CredentialSlot::Operator => op,
             CredentialSlot::Admin => admin,
@@ -914,6 +919,330 @@ pub async fn client_for_account(
     cached_client()
         .filter(|c| c.tenant_id == tenant_id)
         .cloned()
+}
+
+/// Does the single env canary credential name THIS account? (kanban t_1cddfe59.) The env fallback
+/// in [`client_for_account`] answers for one account only; the owner screen says so plainly
+/// rather than pretending the account has its own credential.
+pub fn env_canary_for(tenant_id: Uuid) -> bool {
+    cached_client()
+        .map(|c| c.tenant_id == tenant_id)
+        .unwrap_or(false)
+}
+
+/// One account's consent-credential state as `consent_layer_credentials` holds it. NEVER carries
+/// a token — only whether each slot is present, the lifecycle stamps and the service-side ids.
+#[derive(Debug, Clone)]
+pub struct CredentialState {
+    pub status: String,
+    pub label: Option<String>,
+    pub has_operator: bool,
+    pub has_admin: bool,
+    pub service_tenant_id: Option<Uuid>,
+    pub operator_credential_id: Option<Uuid>,
+    pub admin_credential_id: Option<Uuid>,
+    pub created_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub rotated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Read this account's credential state (service scope, by tenant id like `client_for_account`).
+pub async fn credential_state(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<CredentialState> {
+    use sqlx::Row;
+    crate::tenant_context::service(async {
+        let row = sqlx::query(
+            "SELECT status, label,
+                    operator_bearer_sealed IS NOT NULL AS has_op,
+                    admin_bearer_sealed IS NOT NULL AS has_admin,
+                    service_tenant_id, operator_credential_id, admin_credential_id,
+                    created_at, rotated_at, updated_at
+               FROM consent_layer_credentials WHERE tenant_id = $1",
+        )
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()?;
+        Some(CredentialState {
+            status: row.try_get("status").unwrap_or_default(),
+            label: row.try_get("label").ok().flatten(),
+            has_operator: row.try_get("has_op").unwrap_or(false),
+            has_admin: row.try_get("has_admin").unwrap_or(false),
+            service_tenant_id: row.try_get("service_tenant_id").ok().flatten(),
+            operator_credential_id: row.try_get("operator_credential_id").ok().flatten(),
+            admin_credential_id: row.try_get("admin_credential_id").ok().flatten(),
+            created_at: row.try_get("created_at").ok(),
+            rotated_at: row.try_get("rotated_at").ok(),
+            updated_at: row.try_get("updated_at").ok(),
+        })
+    })
+    .await
+}
+
+/// Open this account's stored ADMIN credential (the one the owner pasted) for a rotation or a
+/// disconnect. `None` unless the row is active, has an admin credential, and the seal opens here.
+pub async fn open_admin_token(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<String> {
+    let row: Option<(Option<String>, String)> = crate::tenant_context::service(async {
+        sqlx::query_as(
+            "SELECT admin_bearer_sealed, status FROM consent_layer_credentials WHERE tenant_id = $1",
+        )
+        .bind(tenant_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+    })
+    .await;
+    let (sealed, status) = row?;
+    if !status.eq_ignore_ascii_case("active") {
+        return None;
+    }
+    let sealed = sealed?;
+    let token = crate::secret_box::open(tenant_id, &sealed);
+    let token = token.trim().to_string();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+/// Store (or replace) this account's connected credential pair, sealed. The operator token is the
+/// one CoreSwift minted for the account; the admin token is the one the owner pasted (the caller
+/// validated it against the service's `whoami` first). Fail closed when the server secret cannot
+/// seal: nothing is written.
+#[allow(clippy::too_many_arguments)]
+pub async fn store_connection(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    admin_token: &str,
+    operator_token: &str,
+    operator_credential_id: Uuid,
+    service_tenant_id: Option<Uuid>,
+    label: Option<&str>,
+) -> Result<(), String> {
+    let admin_sealed = crate::secret_box::seal(tenant_id, admin_token)
+        .map_err(|_| "the server's encryption key is not configured".to_string())?;
+    let op_sealed = crate::secret_box::seal(tenant_id, operator_token)
+        .map_err(|_| "the server's encryption key is not configured".to_string())?;
+    let saved = crate::tenant_context::service(async {
+        sqlx::query(
+            "INSERT INTO consent_layer_credentials
+                 (tenant_id, operator_bearer_sealed, admin_bearer_sealed, label,
+                  status, rotated_at, operator_credential_id, service_tenant_id)
+             VALUES ($1, $2, $3, $4, 'active', now(), $5, $6)
+             ON CONFLICT (tenant_id) DO UPDATE SET
+                 operator_bearer_sealed = EXCLUDED.operator_bearer_sealed,
+                 admin_bearer_sealed    = EXCLUDED.admin_bearer_sealed,
+                 label                  = COALESCE(EXCLUDED.label, consent_layer_credentials.label),
+                 status                 = 'active',
+                 rotated_at             = now(),
+                 operator_credential_id = EXCLUDED.operator_credential_id,
+                 service_tenant_id      = COALESCE(EXCLUDED.service_tenant_id, consent_layer_credentials.service_tenant_id),
+                 updated_at             = now()",
+        )
+        .bind(tenant_id)
+        .bind(&op_sealed)
+        .bind(&admin_sealed)
+        .bind(label)
+        .bind(operator_credential_id)
+        .bind(service_tenant_id)
+        .execute(db)
+        .await
+        .map(|_| ())
+    })
+    .await;
+    saved.map_err(|e| format!("the credential could not be stored ({e})"))
+}
+
+/// Replace ONLY the working (operator) credential after a rotation, keeping the admin credential,
+/// the label and the service tenant. `Err` when the account is not connected (nothing to update).
+pub async fn replace_operator_credential(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    operator_token: &str,
+    operator_credential_id: Uuid,
+) -> Result<(), String> {
+    let op_sealed = crate::secret_box::seal(tenant_id, operator_token)
+        .map_err(|_| "the server's encryption key is not configured".to_string())?;
+    let done = crate::tenant_context::service(async {
+        sqlx::query(
+            "UPDATE consent_layer_credentials
+                SET operator_bearer_sealed = $2,
+                    operator_credential_id = $3,
+                    rotated_at             = now(),
+                    updated_at             = now()
+              WHERE tenant_id = $1 AND status = 'active'",
+        )
+        .bind(tenant_id)
+        .bind(&op_sealed)
+        .bind(operator_credential_id)
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
+    })
+    .await;
+    match done {
+        Ok(0) => Err("this account is not connected to the consent layer".to_string()),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("the rotated credential could not be stored ({e})")),
+    }
+}
+
+/// Disconnect: the row stays (for the record) as `revoked` with both sealed values cleared, so the
+/// account answers the fail-closed "not switched on" until an owner connects it again.
+pub async fn mark_disconnected(db: &sqlx::PgPool, tenant_id: Uuid) -> Result<(), String> {
+    let done = crate::tenant_context::service(async {
+        sqlx::query(
+            "UPDATE consent_layer_credentials
+                SET status                 = 'revoked',
+                    operator_bearer_sealed = NULL,
+                    admin_bearer_sealed    = NULL,
+                    operator_credential_id = NULL,
+                    admin_credential_id    = NULL,
+                    updated_at             = now()
+              WHERE tenant_id = $1",
+        )
+        .bind(tenant_id)
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
+    })
+    .await;
+    match done {
+        Ok(0) => Err("this account has no consent credential to disconnect".to_string()),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("the credential could not be disconnected ({e})")),
+    }
+}
+
+/// Who a consent-layer credential belongs to, as the service answers `GET /v1/admin/whoami`.
+#[derive(Debug, Clone)]
+pub struct ServiceIdentity {
+    pub subject: String,
+    pub role: String,
+    pub tenant_id: Option<Uuid>,
+}
+
+/// One credential minted by the service (`POST /v1/admin/credentials`): its id and the one-time
+/// bearer token. The token is sealed by the caller at once and never shown again.
+#[derive(Debug, Clone)]
+pub struct MintedCredential {
+    pub id: Uuid,
+    pub token: String,
+}
+
+/// `"refused"` is the helper-level marker for a 401/403 answer from the service (the credential
+/// itself was refused); anything else is a transport or protocol failure.
+const REFUSED: &str = "refused";
+
+async fn admin_call(
+    method: &str,
+    base: &str,
+    bearer: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> Result<(u16, serde_json::Value), String> {
+    let http = reqwest::Client::builder()
+        .timeout(timeout_from_env())
+        .build()
+        .map_err(|e| format!("could not build the consent-layer HTTP client: {e}"))?;
+    let url = format!("{}{}", base.trim().trim_end_matches('/'), path);
+    let verb = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|_| format!("unsupported method {method}"))?;
+    let mut req = http.request(verb, &url).bearer_auth(bearer.trim());
+    if let Some(b) = body {
+        req = req.json(&b);
+    }
+    let reply = req
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {e}"))?;
+    let status = reply.status().as_u16();
+    let text = reply
+        .text()
+        .await
+        .map_err(|e| format!("reply unreadable: {e}"))?;
+    let json = if text.trim().is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::Null)
+    };
+    Ok((status, json))
+}
+
+/// Ask the service who a pasted credential belongs to (`GET /v1/admin/whoami`). `Err("refused")`
+/// when the service rejects the credential itself.
+pub async fn whoami(base: &str, bearer: &str) -> Result<ServiceIdentity, String> {
+    let (status, body) = admin_call("GET", base, bearer, "/v1/admin/whoami", None).await?;
+    if status == 401 || status == 403 {
+        return Err(REFUSED.to_string());
+    }
+    if status != 200 {
+        return Err(format!("the consent service answered {status}"));
+    }
+    let role = body
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if role.is_empty() {
+        return Err("the consent service answered an unreadable whoami".to_string());
+    }
+    Ok(ServiceIdentity {
+        subject: body
+            .get("subject")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        role,
+        tenant_id: body
+            .get("tenant_id")
+            .and_then(|v| v.as_str())
+            .and_then(|s| Uuid::parse_str(s).ok()),
+    })
+}
+
+/// Mint one credential for this account at the service using the account's OWN admin credential
+/// (`POST /v1/admin/credentials`). The service scopes the new credential to the tenant the admin
+/// credential names — CoreSwift never sends a tenant id.
+pub async fn mint_credential(
+    base: &str,
+    admin_bearer: &str,
+    subject: &str,
+    role: &str,
+    label: &str,
+) -> Result<MintedCredential, String> {
+    let body = serde_json::json!({ "subject": subject, "role": role, "label": label });
+    let (status, reply) =
+        admin_call("POST", base, admin_bearer, "/v1/admin/credentials", Some(body)).await?;
+    if status == 401 || status == 403 {
+        return Err(REFUSED.to_string());
+    }
+    if status != 201 {
+        return Err(format!("the consent service answered {status}"));
+    }
+    let id = reply
+        .get("id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| "the consent service did not return a credential id".to_string())?;
+    let token = reply
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "the consent service did not return a token".to_string())?;
+    Ok(MintedCredential { id, token })
+}
+
+/// Retire one credential at the service (`POST /v1/admin/credentials/{id}/revoke`). `Ok(false)`
+/// means the service refused or could not be reached — the caller logs it; the local row is still
+/// the account's truth.
+pub async fn revoke_credential(base: &str, admin_bearer: &str, id: Uuid) -> Result<bool, String> {
+    let path = format!("/v1/admin/credentials/{id}/revoke");
+    let (status, _) = admin_call("POST", base, admin_bearer, &path, None).await?;
+    Ok(status == 200)
 }
 
 #[cfg(test)]

@@ -155,7 +155,8 @@ pub async fn list_messages(
         SELECT m.id, m.mailbox_id, m.address, m.folder, m.direction,
                m.from_address, m.from_name, m.to_address, m.subject, m.snippet,
                m.is_read, m.is_starred, m.ticket_id, m.is_ticket, m.assigned_user_id,
-               m.has_attachments, m.size_bytes, m.received_at, m.message_id, m.cc_address
+               m.has_attachments, m.size_bytes, m.received_at, m.message_id, m.cc_address,
+               m.is_automated, m.automated_reason
           FROM private_email_messages m
          WHERE m.tenant_id = $1
            AND CASE $2
@@ -460,7 +461,8 @@ pub async fn get_message(
         SELECT id, mailbox_id, address, folder, direction, from_address, from_name,
                to_address, cc_address, subject, body_plain, body_html, snippet,
                message_id, in_reply_to, provider, is_read, is_starred, size_bytes,
-               has_attachments, ticket_id, is_ticket, assigned_user_id, received_at
+               has_attachments, ticket_id, is_ticket, assigned_user_id, received_at,
+               is_automated, automated_reason
           FROM private_email_messages
          WHERE id = $1 AND tenant_id = $2
         "#,
@@ -478,17 +480,40 @@ pub async fn get_message(
     let files = attachments::list_for_message(&state.db, tenant_id, message_id).await?;
     let inline_parts =
         attachments::inline_parts_for_message(&state.db, tenant_id, message_id).await?;
+    let body_plain: String = row.try_get::<String, _>("body_plain").unwrap_or_default();
+
+    // THE REAL EMAIL, SAFE TO RENDER (kanban item 1, 2027-01-01). `sanitize::sanitize_html` runs
+    // FIRST, on the sender's raw markup — it is the only thing here that parses untrusted HTML,
+    // so it is the only thing that may see it unsanitised. `rewrite_inline_images` runs second,
+    // against the now-sanitised string, turning a surviving `cid:` reference into this account's
+    // OWN trusted `data:` URI (never anything the sender's markup pointed at).
+    //
+    // A message with no HTML part at all used to leave the reader with plain text it could not
+    // click through — exactly the same defect a raw HTML body had, just for the other format. The
+    // plain text is linkified instead of being left bare, wrapped so its line breaks still read
+    // as paragraphs once this travels through the same renderer an HTML body does.
     let body_html: Option<String> = row
         .try_get::<Option<String>, _>("body_html")
         .unwrap_or(None)
-        .map(|html| attachments::rewrite_inline_images(&html, &inline_parts));
+        .map(|html| {
+            let sanitized = super::sanitize::sanitize_html(&html);
+            attachments::rewrite_inline_images(&sanitized, &inline_parts)
+        })
+        .or_else(|| {
+            let trimmed = body_plain.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    r#"<div style="white-space:pre-wrap">{}</div>"#,
+                    super::sanitize::linkify_plain(trimmed)
+                ))
+            }
+        });
 
     let mut body = message_json(&row);
     if let Some(obj) = body.as_object_mut() {
-        obj.insert(
-            "body_plain".into(),
-            json!(row.try_get::<String, _>("body_plain").unwrap_or_default()),
-        );
+        obj.insert("body_plain".into(), json!(body_plain));
         obj.insert("body_html".into(), json!(body_html));
         obj.insert("attachments".into(), json!(files));
         obj.insert(
@@ -614,7 +639,8 @@ pub async fn update_message(
          WHERE id = $1 AND tenant_id = $2
         RETURNING id, mailbox_id, address, folder, direction, from_address, from_name,
                   to_address, subject, snippet, is_read, is_starred, ticket_id, is_ticket,
-                  assigned_user_id, has_attachments, size_bytes, received_at, message_id, cc_address
+                  assigned_user_id, has_attachments, size_bytes, received_at, message_id, cc_address,
+                  is_automated, automated_reason
         "#,
     )
     .bind(message_id)
@@ -1655,6 +1681,11 @@ fn message_json(row: &sqlx::postgres::PgRow) -> Value {
         "is_ticket": row.try_get::<bool, _>("is_ticket").unwrap_or(false),
         "ticket_id": row.try_get::<Option<Uuid>, _>("ticket_id").unwrap_or(None),
         "assigned_user_id": row.try_get::<Option<Uuid>, _>("assigned_user_id").unwrap_or(None),
+        // People vs Automated (kanban item 2, 2027-01-01): decided once at arrival, from the
+        // provider's own headers — never on the client, and never a reason to send, route or
+        // notify anything differently.
+        "is_automated": row.try_get::<bool, _>("is_automated").unwrap_or(false),
+        "automated_reason": row.try_get::<Option<String>, _>("automated_reason").unwrap_or(None),
         "has_attachments": row.try_get::<bool, _>("has_attachments").unwrap_or(false),
         "size_bytes": row.try_get::<i32, _>("size_bytes").unwrap_or(0),
         "received_at": row.try_get::<DateTime<Utc>, _>("received_at").ok(),
@@ -1713,6 +1744,10 @@ pub struct InboundMessage<'a> {
     pub provider_message_id: Option<&'a str>,
     pub is_spam: bool,
     pub has_attachments: bool,
+    /// People vs Automated (kanban item 2, 2027-01-01): which named signal, if any, said this
+    /// delivery is automated. `None` stores `is_automated = false`; the label never changes what
+    /// gets sent, routed or notified.
+    pub automated_reason: Option<&'a str>,
     /// Bytes carried by the delivery's file parts, added to `size_bytes` so an account's storage
     /// figure includes what an attached message costs (kanban t_237e3005).
     pub attachment_bytes: usize,
@@ -1745,8 +1780,9 @@ pub async fn store_inbound(
             tenant_id, mailbox_id, address, folder, direction,
             from_address, from_name, to_address, cc_address, subject,
             body_plain, body_html, snippet, message_id, in_reply_to,
-            provider, provider_message_id, size_bytes, has_attachments, received_at
-        ) VALUES ($1,$2,$3,$4,'inbound',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW())
+            provider, provider_message_id, size_bytes, has_attachments, received_at,
+            is_automated, automated_reason
+        ) VALUES ($1,$2,$3,$4,'inbound',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,NOW(),$19,$20)
         ON CONFLICT (tenant_id, message_id) WHERE message_id IS NOT NULL AND message_id <> ''
         DO NOTHING
         RETURNING id
@@ -1770,6 +1806,8 @@ pub async fn store_inbound(
     .bind(msg.provider_message_id)
     .bind(size)
     .bind(msg.has_attachments)
+    .bind(msg.automated_reason.is_some())
+    .bind(msg.automated_reason)
     .fetch_optional(db)
     .await
     .map_err(AppError::Database)?;

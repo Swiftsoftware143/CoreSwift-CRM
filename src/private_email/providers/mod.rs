@@ -55,6 +55,11 @@ pub struct InboundEmail {
     /// auto-reply engine must never answer one of these: two auto-responders pointing at each
     /// other is a mail loop, and a reply to a bounce report goes to a null sender.
     pub is_auto_generated: bool,
+    /// People vs Automated (kanban item 2, 2027-01-01): which named signal, if any, says this
+    /// delivery is automated rather than a person writing in. `None` for an ordinary human
+    /// message. Stored verbatim on the message row and returned in the list/detail payloads —
+    /// it is a DISPLAY label only and never changes what `is_auto_generated` above decides.
+    pub automated_reason: Option<&'static str>,
 }
 
 /// Headers that say "a machine wrote this, not a person" (`RFC 3834` and the older de-facto set).
@@ -78,8 +83,10 @@ pub(crate) fn machine_generated_from_pairs(pairs: &[(String, String)]) -> bool {
     })
 }
 
-/// The same verdict from a raw header block (SendGrid posts the whole block as one form field).
-pub(crate) fn machine_generated_from_block(block: &str) -> bool {
+/// A raw header block (SendGrid posts the whole thing as one form field) into `(name, value)`
+/// pairs, honouring RFC 5322 folded continuation lines (a header value wrapped onto the next line
+/// with leading whitespace).
+fn parse_header_block(block: &str) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for line in block.lines() {
         if line.starts_with(' ') || line.starts_with('\t') {
@@ -93,7 +100,12 @@ pub(crate) fn machine_generated_from_block(block: &str) -> bool {
             pairs.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    machine_generated_from_pairs(&pairs)
+    pairs
+}
+
+/// The same verdict from a raw header block (SendGrid posts the whole block as one form field).
+pub(crate) fn machine_generated_from_block(block: &str) -> bool {
+    machine_generated_from_pairs(&parse_header_block(block))
 }
 
 /// Mailgun forwards the header block as `message-headers`, a JSON array of [name, value] pairs.
@@ -101,6 +113,76 @@ pub(crate) fn machine_generated_from_json(raw: &str) -> bool {
     match serde_json::from_str::<Vec<(String, String)>>(raw) {
         Ok(pairs) => machine_generated_from_pairs(&pairs),
         Err(_) => false,
+    }
+}
+
+/// People vs Automated (kanban item 2, 2027-01-01) — a DISPLAY verdict only, read once at inbound
+/// storage time and never consulted by the auto-reply brake above or by anything that sends,
+/// routes or notifies. Deliberately a SMALLER, named set than `machine_generated_from_pairs`
+/// (which errs broad because every entry there silences the auto-reply engine): a mis-fire here
+/// only mislabels a row in a filter, so it sticks to the handful of signals a mail provider
+/// genuinely uses to say "this is bulk/automatic mail" rather than every conservative heuristic
+/// that brake uses.
+///
+/// Returns the short, stable reason slug that fired, or `None` for an ordinary human message.
+pub(crate) fn automated_classification(
+    pairs: &[(String, String)],
+    from_address: &str,
+) -> Option<&'static str> {
+    for (k, v) in pairs {
+        let k = k.trim().to_ascii_lowercase();
+        let v = v.trim();
+        match k.as_str() {
+            "list-unsubscribe" | "list-unsubscribe-post" => return Some("list-unsubscribe"),
+            "precedence" if matches!(v.to_ascii_lowercase().as_str(), "bulk" | "list" | "junk") => {
+                return Some("precedence")
+            }
+            // RFC 3834: any value other than "no" means an automatic responder wrote this.
+            "auto-submitted" if !v.is_empty() && !v.eq_ignore_ascii_case("no") => {
+                return Some("auto-submitted")
+            }
+            "x-auto-response-suppress" if !v.is_empty() => return Some("auto-response-suppress"),
+            _ => {}
+        }
+    }
+    let local = from_address
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if matches!(
+        local.as_str(),
+        "noreply"
+            | "no-reply"
+            | "donotreply"
+            | "do-not-reply"
+            | "postmaster"
+            | "mailer-daemon"
+            | "bounce"
+            | "bounces"
+    ) {
+        return Some("no-reply-address");
+    }
+    None
+}
+
+/// The same verdict from a raw header block (SendGrid posts the whole block as one form field).
+pub(crate) fn automated_classification_from_block(
+    block: &str,
+    from_address: &str,
+) -> Option<&'static str> {
+    automated_classification(&parse_header_block(block), from_address)
+}
+
+/// Mailgun forwards the header block as `message-headers`, a JSON array of [name, value] pairs.
+pub(crate) fn automated_classification_from_json(
+    raw: &str,
+    from_address: &str,
+) -> Option<&'static str> {
+    match serde_json::from_str::<Vec<(String, String)>>(raw) {
+        Ok(pairs) => automated_classification(&pairs, from_address),
+        Err(_) => None,
     }
 }
 
@@ -226,4 +308,118 @@ pub fn inbound_provider_for(_config: &ProviderConfig) -> Box<dyn EmailProvider> 
     // (`receiver()` must answer "mailgun"), and a SendGrid domain is refused with a sentence that
     // names its own door. So the parser is Mailgun's, whatever the domain uses to SEND.
     Box::new(mailgun::MailgunProvider)
+}
+
+#[cfg(test)]
+mod automated_classification_tests {
+    use super::automated_classification;
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn an_ordinary_human_message_is_not_automated() {
+        assert_eq!(
+            automated_classification(&pairs(&[("Subject", "Hi")]), "person@example.com"),
+            None
+        );
+    }
+
+    #[test]
+    fn list_unsubscribe_is_automated() {
+        assert_eq!(
+            automated_classification(
+                &pairs(&[("List-Unsubscribe", "<mailto:off@example.com>")]),
+                "newsletter@example.com"
+            ),
+            Some("list-unsubscribe")
+        );
+    }
+
+    #[test]
+    fn list_unsubscribe_post_is_automated() {
+        assert_eq!(
+            automated_classification(
+                &pairs(&[("List-Unsubscribe-Post", "List-Unsubscribe=One-Click")]),
+                "newsletter@example.com"
+            ),
+            Some("list-unsubscribe")
+        );
+    }
+
+    #[test]
+    fn bulk_precedence_is_automated_but_first_class_mail_is_not() {
+        assert_eq!(
+            automated_classification(&pairs(&[("Precedence", "bulk")]), "a@example.com"),
+            Some("precedence")
+        );
+        assert_eq!(
+            automated_classification(&pairs(&[("Precedence", "list")]), "a@example.com"),
+            Some("precedence")
+        );
+        assert_eq!(
+            automated_classification(&pairs(&[("Precedence", "junk")]), "a@example.com"),
+            Some("precedence")
+        );
+        assert_eq!(
+            automated_classification(&pairs(&[("Precedence", "first-class")]), "a@example.com"),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_submitted_anything_but_no_is_automated() {
+        assert_eq!(
+            automated_classification(&pairs(&[("Auto-Submitted", "auto-replied")]), "a@x.com"),
+            Some("auto-submitted")
+        );
+        assert_eq!(
+            automated_classification(&pairs(&[("Auto-Submitted", "no")]), "a@x.com"),
+            None
+        );
+    }
+
+    #[test]
+    fn x_auto_response_suppress_is_automated() {
+        assert_eq!(
+            automated_classification(
+                &pairs(&[("X-Auto-Response-Suppress", "All")]),
+                "a@example.com"
+            ),
+            Some("auto-response-suppress")
+        );
+    }
+
+    #[test]
+    fn a_no_reply_local_part_is_automated_even_with_no_headers_at_all() {
+        for local in [
+            "noreply",
+            "no-reply",
+            "donotreply",
+            "do-not-reply",
+            "postmaster",
+            "mailer-daemon",
+            "bounce",
+            "bounces",
+        ] {
+            assert_eq!(
+                automated_classification(&[], &format!("{local}@example.com")),
+                Some("no-reply-address"),
+                "local part {local} should be classified automated"
+            );
+        }
+    }
+
+    #[test]
+    fn headers_win_over_an_ordinary_local_part() {
+        // The reason reported is whichever signal fired first; both are true here, and the
+        // header is checked first by construction.
+        assert_eq!(
+            automated_classification(&pairs(&[("Precedence", "bulk")]), "person@example.com"),
+            Some("precedence")
+        );
+    }
 }

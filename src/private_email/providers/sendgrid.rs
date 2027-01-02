@@ -128,8 +128,9 @@ impl SendGridInbound {
             .header("In-Reply-To")
             .or_else(|| self.get("in-reply-to").map(str::to_string));
 
+        let header_block = self.get("headers").unwrap_or_default();
         Some(InboundEmail {
-            from,
+            from: from.clone(),
             to,
             subject: self.get("subject").unwrap_or_default().to_string(),
             body_plain,
@@ -139,9 +140,9 @@ impl SendGridInbound {
             in_reply_to,
             // The brake on the auto-reply engine: a machine-written message (an out-of-office, a
             // bounce report, a mailing list) is never answered by one of ours.
-            is_auto_generated: super::machine_generated_from_block(
-                self.get("headers").unwrap_or_default(),
-            ),
+            is_auto_generated: super::machine_generated_from_block(header_block),
+            // People vs Automated (kanban item 2, 2027-01-01): a separate, named, display-only verdict.
+            automated_reason: super::automated_classification_from_block(header_block, &from),
         })
     }
 

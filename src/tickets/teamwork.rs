@@ -974,3 +974,74 @@ pub async fn spam_held_release(
         "subject": subject,
     })))
 }
+
+/// THE DAILY HELD-MESSAGE SUMMARY (David 2026-01-01).
+///
+/// The traps keep a suspicious public-form submission out of the bell, which is right — but a held
+/// message is called "held" and not "dropped", so the workspace owner must be told it is there.
+/// ONE in-app notice per workspace per day, only when something is held, addressed to the workspace
+/// owner (the same owner rule the stop rules use). Idempotent: a second pass on the same day sees
+/// the notice it wrote and skips. Returns how many notices were written.
+pub async fn held_daily_summary(db: &PgPool) -> Result<usize, sqlx::Error> {
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT tenant_id, count(*)::bigint
+           FROM tickets
+          WHERE spam_held = true
+          GROUP BY tenant_id",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut sent = 0usize;
+    for (tenant, count) in rows {
+        let owner: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM users
+              WHERE tenant_id = $1 AND COALESCE(is_active, true)
+              ORDER BY (role = 'owner') DESC, created_at ASC
+              LIMIT 1",
+        )
+        .bind(tenant)
+        .fetch_optional(db)
+        .await?;
+        let Some(user) = owner else { continue };
+        let already: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM notifications
+              WHERE tenant_id = $1 AND notification_type = 'spam_held_daily'
+                AND created_at >= date_trunc('day', now())
+              LIMIT 1",
+        )
+        .bind(tenant)
+        .fetch_optional(db)
+        .await?;
+        if already.is_some() {
+            continue;
+        }
+        let title = if count == 1 {
+            "1 message held for review".to_string()
+        } else {
+            format!("{count} messages held for review")
+        };
+        let message = if count == 1 {
+            "1 message sent through a public form looked like spam and is being held. Open Tickets to read it, and press “Not spam” if it is a real lead."
+                .to_string()
+        } else {
+            format!(
+                "{count} messages sent through public forms looked like spam and are being held. Open Tickets to read them, and press “Not spam” on any real lead."
+            )
+        };
+        let done = sqlx::query(
+            "INSERT INTO notifications
+                   (tenant_id, user_id, title, message, body, notification_type, read, is_read, metadata)
+             VALUES ($1, $2, $3, $4, $4, 'spam_held_daily', false, false,
+                     jsonb_build_object('held_count', $5::bigint))",
+        )
+        .bind(tenant)
+        .bind(user)
+        .bind(&title)
+        .bind(&message)
+        .bind(count)
+        .execute(db)
+        .await?;
+        sent += done.rows_affected() as usize;
+    }
+    Ok(sent)
+}

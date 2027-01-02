@@ -388,8 +388,9 @@ fn parse_fields(get: &dyn Fn(&str) -> Option<String>) -> Option<InboundEmail> {
         return None;
     }
 
+    let header_block = get("message-headers").unwrap_or_default();
     Some(InboundEmail {
-        from,
+        from: from.clone(),
         to,
         subject,
         body_plain,
@@ -399,9 +400,9 @@ fn parse_fields(get: &dyn Fn(&str) -> Option<String>) -> Option<InboundEmail> {
         provider_message_id: get("Message-Id"),
         // The brake on the auto-reply engine: a machine-written message (an out-of-office, a
         // bounce report, a mailing list) is never answered by one of ours.
-        is_auto_generated: super::machine_generated_from_json(
-            &get("message-headers").unwrap_or_default(),
-        ),
+        is_auto_generated: super::machine_generated_from_json(&header_block),
+        // People vs Automated (kanban item 2, 2027-01-01): a separate, named, display-only verdict.
+        automated_reason: super::automated_classification_from_json(&header_block, &from),
     })
 }
 

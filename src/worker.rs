@@ -746,6 +746,22 @@ pub async fn start_worker(
     })?;
     sched.add(job_spr).await?;
 
+    // Job 15: DAILY at 07:10 — the held-message summary (David 2026-01-01). ONE in-app notice to the
+    // workspace owner per day when any public-form message is being held as possible spam, so a held
+    // real lead is never invisible even though no bell was rung on arrival. Idempotent per day.
+    let db_hd = db.clone();
+    let job_hd = Job::new_async("0 10 7 * * *", move |_uuid, _lock| {
+        let db = db_hd.clone();
+        svc(async move {
+            match crate::tickets::teamwork::held_daily_summary(&db).await {
+                Ok(n) if n > 0 => tracing::info!(notices = n, "held-message daily summary written"),
+                Ok(_) => {}
+                Err(e) => tracing::error!(error = %e, "held-message daily summary failed"),
+            }
+        })
+    })?;
+    sched.add(job_hd).await?;
+
     sched.start().await?;
     tracing::info!("Flawless Follow-up background worker started (10 cron jobs)");
 

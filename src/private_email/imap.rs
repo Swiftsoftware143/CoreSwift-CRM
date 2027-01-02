@@ -205,6 +205,7 @@ struct ParsedMail {
     message_id: Option<String>,
     in_reply_to: Option<String>,
     auto_generated: bool,
+    automated_reason: Option<&'static str>,
     provider_spam: bool,
     files: Vec<InboundFile>,
     attachment_bytes: usize,
@@ -325,6 +326,9 @@ fn parse_mail(raw: &[u8]) -> Result<ParsedMail, String> {
     } else {
         from_addr
     };
+    // People vs Automated (kanban item 2, 2027-01-01): the same named, display-only verdict the
+    // two webhook receivers compute, read off the same header pairs this path already parsed.
+    let automated_reason = super::providers::automated_classification(&pairs, &from);
 
     Ok(ParsedMail {
         from,
@@ -339,6 +343,7 @@ fn parse_mail(raw: &[u8]) -> Result<ParsedMail, String> {
             v.filter(|s| !s.trim().is_empty())
         },
         auto_generated,
+        automated_reason,
         provider_spam,
         files,
         attachment_bytes,
@@ -457,6 +462,7 @@ async fn ingest_new(
                 in_reply_to: parsed.in_reply_to,
                 provider_message_id: Some(uid.to_string()),
                 is_auto_generated: parsed.auto_generated,
+                automated_reason: parsed.automated_reason,
             },
             is_spam: parsed.provider_spam,
             has_attachments: !parsed.files.is_empty(),
@@ -664,6 +670,13 @@ The engine computes Bernoulli numbers.\r\n";
             parsed.auto_generated,
             "Auto-Submitted other than `no` means a machine wrote it"
         );
+        assert_eq!(parsed.automated_reason, Some("auto-submitted"));
+    }
+
+    #[test]
+    fn an_ordinary_sender_carries_no_automated_reason() {
+        let parsed = parse_mail(SIMPLE.as_bytes()).expect("a plain RFC822 message must parse");
+        assert_eq!(parsed.automated_reason, None);
     }
 
     #[test]
