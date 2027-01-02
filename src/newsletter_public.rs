@@ -146,27 +146,32 @@ pub async fn list_opt_out_addresses(
     .collect()
 }
 
-/// Record a per-list opt-out. Idempotent: pressing the button twice is one row.
+/// Record a per-list opt-out. Idempotent: pressing the button twice is one row. Reads back the row
+/// id and created_at for the sender-side consent push (kanban t_d06431a6), spawned in the
+/// background AFTER the local row is written.
 async fn record_list_opt_out(
     db: &PgPool,
     tenant_id: Uuid,
     list_id: Uuid,
     email: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let address = crate::mail_compliance::normalise(email);
+    let (row_id, created_at): (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         "INSERT INTO newsletter_list_opt_outs (tenant_id, list_id, address, reason, source)
          VALUES ($1, $2, $3, 'unsubscribed', 'newsletter_public_page')
          ON CONFLICT (tenant_id, list_id, address)
-         DO UPDATE SET reason = EXCLUDED.reason, source = EXCLUDED.source, updated_at = now()",
+         DO UPDATE SET reason = EXCLUDED.reason, source = EXCLUDED.source, updated_at = now()
+         RETURNING id, created_at",
     )
     .bind(tenant_id)
     .bind(list_id)
-    .bind(crate::mail_compliance::normalise(email))
-    .execute(db)
+    .bind(&address)
+    .fetch_one(db)
     .await?;
     // UNSUBSCRIBE (kanban t_1f2acf89): every automation on this channel stops for the contact —
     // except notices the law requires. A newsletter (Ongoing group) stops here, not on a reply.
     crate::automation::stop_rules::on_unsubscribe(db, tenant_id, email).await;
+    crate::consent_layer::mirror_newsletter_opt_out(db, tenant_id, &address, row_id, created_at);
     Ok(())
 }
 

@@ -12,13 +12,13 @@
 //!   opts back in; HELP / INFO asks for help. A longer sentence that merely contains the word
 //!   "stop" ("Can you stop by tomorrow?") is a conversation, not an opt-out.
 //! * `suppress_local` writes the `sms_suppressions` row AND mirrors `contacts.sms_opt_in = false`,
-//!   so the doors that already read that column agree with the list. `lift_local` is START.
-//! * `handle_inbound_keyword` applies the keyword locally, then reports it to the shared consent
-//!   service — the suppression for STOP / STOPALL, and a lift of the service's active suppression
-//!   for START (the service allows a lift only for an account's `admin` credential; a `granted`
-//!   event is refused for an operator/admin credential by design, and a grant does not lift a
-//!   suppression anyway). A failed report is logged, never thrown at the person opting out: the
-//!   local list already stops their texts.
+//!   so the doors that already read that column agree with the list. It also spawns the sender-side
+//!   opt-out push to the shared consent service (kanban t_d06431a6), using THIS account's stored
+//!   credential; the lift is never pushed from the local list. `lift_local` is START.
+//! * `handle_inbound_keyword` applies the keyword locally; STOP / STOPALL reach the shared consent
+//!   service through `suppress_local`'s background push (never in the request path, a failed push
+//!   never fails the person's opt-out), and START lifts the service's active suppression with the
+//!   account's `admin` credential (the service allows a lift only for an admin with evidence).
 //! * `gate` is the one check every text sender calls — before queueing AND again right before the
 //!   provider is asked. Local list first (always active), then the shared consent layer's shadow
 //!   answer: `must_block` stops the send, a missing record is logged and let through, an
@@ -174,6 +174,11 @@ pub async fn suppression(db: &PgPool, tenant_id: Uuid, phone: &str) -> Option<St
 
 /// Write the local do-not-text row for one number and mirror `contacts.sms_opt_in = false`.
 /// `scope` is `sms` (STOP) or `all` (STOPALL). Returns the row id.
+///
+/// A repeat STOP while the suppression is active keeps `created_at` (so the consent-service push
+/// replays the SAME event), while a real re-opt-out after a lift resets it (a NEW event that is
+/// not replayed). The push itself is spawned after the local rows are written — never in the
+/// request path, never allowed to fail the person's opt-out.
 pub async fn suppress_local(
     db: &PgPool,
     tenant_id: Uuid,
@@ -183,15 +188,16 @@ pub async fn suppress_local(
     source: Option<&str>,
 ) -> Result<Uuid, sqlx::Error> {
     let key = phone_key(phone);
-    let id: Uuid = sqlx::query_scalar(
+    let (id, created_at): (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         "INSERT INTO sms_suppressions (tenant_id, phone, scope, reason, source)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (tenant_id, phone, scope) DO UPDATE
             SET reason = EXCLUDED.reason,
                 source = EXCLUDED.source,
-                lifted_at = NULL,
-                created_at = now()
-         RETURNING id",
+                created_at = CASE WHEN sms_suppressions.lifted_at IS NOT NULL
+                                  THEN now() ELSE sms_suppressions.created_at END,
+                lifted_at = NULL
+         RETURNING id, created_at",
     )
     .bind(tenant_id)
     .bind(&key)
@@ -214,6 +220,9 @@ pub async fn suppress_local(
     .bind(scope)
     .execute(db)
     .await;
+    crate::consent_layer::mirror_sms_suppression(
+        db, tenant_id, phone, scope, reason, id, created_at,
+    );
     Ok(id)
 }
 
@@ -307,8 +316,7 @@ pub async fn handle_inbound_keyword(
                     "error"
                 }
             };
-            let service =
-                report_suppression(db, tenant_id, phone, &key, &msg_id, &captured_at, all).await;
+            let service = "opt-out push queued in the background".to_string();
             tracing::info!(
                 tenant = %tenant_id,
                 keyword = keyword.as_str(),
@@ -343,49 +351,6 @@ pub async fn handle_inbound_keyword(
                 local,
                 service,
             })
-        }
-    }
-}
-
-async fn report_suppression(
-    db: &PgPool,
-    tenant_id: Uuid,
-    phone: &str,
-    key: &str,
-    msg_id: &str,
-    captured_at: &str,
-    stop_all: bool,
-) -> String {
-    let Some(client) =
-        consent_layer::client_for_account(db, tenant_id, CredentialSlot::Operator).await
-    else {
-        return "not configured for this account".to_string();
-    };
-    let (channel, reason) = if stop_all {
-        (None, "do_not_contact")
-    } else {
-        (Some("sms"), "opt_out")
-    };
-    let idempotency_key = format!("coreswift:sms:stop:{tenant_id}:{key}:{msg_id}");
-    match client
-        .record_suppression(
-            "phone",
-            phone,
-            channel,
-            reason,
-            None,
-            ("person", "inbound_text"),
-            msg_id,
-            captured_at,
-            &idempotency_key,
-        )
-        .await
-    {
-        Ok(true) => "recorded".to_string(),
-        Ok(false) => "already recorded".to_string(),
-        Err(e) => {
-            tracing::warn!(tenant = %tenant_id, "consent layer SMS opt-out report failed: {e}");
-            format!("failed: {e}")
         }
     }
 }

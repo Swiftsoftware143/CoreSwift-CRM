@@ -187,6 +187,8 @@ pub async fn record_consent(
 }
 
 /// Record an opt-out / bad address. Idempotent: pressing the button twice is one suppression.
+/// Returns nothing; the row id and created_at are read back so the consent mirror's idempotency
+/// key names THIS opt-out row (a repeat replays; a lift + fresh opt-out is a new event).
 pub async fn suppress(
     db: &PgPool,
     tenant_id: Uuid,
@@ -195,18 +197,19 @@ pub async fn suppress(
     mail_class: &str,
     source: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let (row_id, created_at): (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
         "INSERT INTO email_suppressions (tenant_id, address, mail_class, reason, source)
          VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (tenant_id, address, mail_class)
-         DO UPDATE SET reason = EXCLUDED.reason, source = EXCLUDED.source, updated_at = now()",
+         DO UPDATE SET reason = EXCLUDED.reason, source = EXCLUDED.source, updated_at = now()
+         RETURNING id, created_at",
     )
     .bind(tenant_id)
     .bind(normalise(address))
     .bind(mail_class)
     .bind(reason)
     .bind(source)
-    .execute(db)
+    .fetch_one(db)
     .await?;
 
     // Only a human's own choice is consent history; a bounce is not an opinion.
@@ -230,7 +233,9 @@ pub async fn suppress(
     // CONSENT-LAYER OPT-OUT FEED (kanban t_dd60a657): mirror this local suppression to the shared
     // service when the account has a credential. Best effort, in the background — the local row is
     // written and the local gate already honours it.
-    crate::consent_layer::mirror_suppression(tenant_id, address, reason, mail_class, source);
+    crate::consent_layer::mirror_suppression(
+        db, tenant_id, address, reason, mail_class, source, row_id, created_at,
+    );
 
     Ok(())
 }

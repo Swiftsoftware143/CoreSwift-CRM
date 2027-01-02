@@ -138,3 +138,25 @@ Decision codes come from the service (`allowed_by_consent`, `suppressed`,
   and additive: new operations add rows, an existing route's method/path/role never changes
   without a deprecation note here and a successor route. No route is removed without a carded
   client migration.
+
+## Sender-side opt-out pushes (kanban t_d06431a6)
+
+CoreSwift mirrors its own opt-outs to `POST /v1/suppression-events` with the account's own stored
+**operator** credential from `consent_layer_credentials` (never logged), in the background AFTER
+the local row is committed (never in the request path):
+
+| Local row / door | Event | Key includes |
+|---|---|---|
+| `email_suppressions` (one-click, public page, bounce, complaint, manual) | `email` · purpose per `purpose_for_suppression` (bulk→marketing, notification→service, transactional→transactional, all→all) · `revoked` · `opt_out`/`bounce`/`complaint` | local row id + `created_at` |
+| `sms_suppressions` (STOP / STOPALL keyword) | `sms` · `marketing` for `scope: sms`; one event per purpose (`marketing` + `service`) for `scope: all` · `suppressed` · `opt_out` (or service reason for bounce/complaint) · actor `person/sms_stop` | local row id + `created_at` |
+| `newsletter_list_opt_outs` | `email` · `newsletter` · `revoked` · `opt_out` | local row id + `created_at` |
+| `contacts.sms_opt_in = false` edit outside `sms_suppressions` (console/API) | `sms` · one event per purpose (`marketing` + `service`) · `suppressed` · `opt_out` · actor `person/contact_opt_out` | contact id + edit time |
+
+Rules: a bounded POST (client timeout, default 1.5 s); at most 2 retries with backoff, only on
+5xx or a reply carrying `retryable: true` (a 4xx is logged as a bug and never retried); no
+credential for the account → skipped with a log; a failed push is logged and never fails the
+person's opt-out. The idempotency key changes on a real re-opt-out: an SMS START lift followed by
+a second STOP resets the row's `created_at`; an email suppression lift deletes the row (a new
+insert gets a new id); a newsletter resubscribe deletes the row. The same local row replayed
+returns `replayed: true`. **Lifts are never pushed from the local rows** — ConsentLayer lifts are
+admin-only with evidence (the SMS START reply uses the account's admin credential).

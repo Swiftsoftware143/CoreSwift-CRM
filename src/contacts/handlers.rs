@@ -749,6 +749,18 @@ pub async fn update(
                 consent_source.as_deref().unwrap_or("manual"),
             )
             .await;
+            // SENDER-SIDE OPT-OUT PUSH (kanban t_d06431a6): this console/API edit door flips the
+            // contact flag without writing an `sms_suppressions` row; the shared consent service
+            // must hear the opt-out too. Background, best effort — the flag is already saved.
+            if !opt_in {
+                crate::consent_layer::mirror_contact_sms_opt_out(
+                    &state.db,
+                    account_id,
+                    contact.id,
+                    phone,
+                    contact.updated_at,
+                );
+            }
         }
     }
 

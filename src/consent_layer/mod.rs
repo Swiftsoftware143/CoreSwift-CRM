@@ -236,21 +236,26 @@ impl Client {
     /// Report an opt-out, bounce or complaint to the service (the outbound feed). Returns
     /// `Ok(true)` when the service accepted it, `Ok(false)` if it repeated one it already holds,
     /// `Err` when it was not accepted — the local suppression already happened either way.
+    ///
+    /// Retries at most twice with backoff, and only on a 5xx or a reply saying `retryable: true`.
+    /// A 4xx is a bug in the caller (wrong field, wrong source system) — logged, never retried.
     #[allow(clippy::too_many_arguments)]
     pub async fn record_suppression(
         &self,
         identifier_kind: &str,
         identifier: &str,
         channel: Option<&str>,
+        action: &str,
         reason: &str,
         purpose: Option<&str>,
         actor: (&str, &str),
         source_record_id: &str,
         captured_at: &str,
         idempotency_key: &str,
+        note: Option<&str>,
     ) -> Result<bool, String> {
         let mut event = serde_json::json!({
-            "action": "revoked",
+            "action": action,
             "reason": reason,
             "source": {"system": "coreswift", "record_id": source_record_id},
             "captured_at": captured_at,
@@ -263,33 +268,55 @@ impl Client {
         if let Some(p) = purpose {
             event["purpose"] = serde_json::json!(p);
         }
+        if let Some(n) = note {
+            event["note"] = serde_json::json!(n);
+        }
         let body = serde_json::json!({
             "subject": {"identifier": {"kind": identifier_kind, "value": identifier}},
             "event": event,
         });
         let url = format!("{}/v1/suppression-events", self.base);
-        let reply = self
-            .http
-            .post(&url)
-            .bearer_auth(&self.token)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("consent layer unreachable: {e}"))?;
-        let status = reply.status();
-        let text = reply.text().await.unwrap_or_default();
-        if !status.is_success() {
-            return Err(format!(
-                "consent layer refused the opt-out (HTTP {}): {}",
-                status.as_u16(),
-                first_words(&text)
-            ));
+        let mut retries = 0u32;
+        loop {
+            let reply = self
+                .http
+                .post(&url)
+                .bearer_auth(&self.token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|e| format!("consent layer unreachable: {e}"))?;
+            let status = reply.status();
+            let text = reply.text().await.unwrap_or_default();
+            if status.is_success() {
+                let replayed = serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("replayed").and_then(|b| b.as_bool()))
+                    .unwrap_or(false);
+                return Ok(!replayed);
+            }
+            let retryable = status.is_server_error()
+                || serde_json::from_str::<serde_json::Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("retryable").and_then(|b| b.as_bool()))
+                    .unwrap_or(false);
+            if status.is_client_error() {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    "consent layer refused the opt-out push (4xx is a bug — not retried): {}",
+                    first_words(&text)
+                );
+            }
+            if !retryable || retries >= 2 {
+                return Err(format!(
+                    "consent layer refused the opt-out (HTTP {}): {}",
+                    status.as_u16(),
+                    first_words(&text)
+                ));
+            }
+            retries += 1;
+            tokio::time::sleep(Duration::from_millis(250 * (1 << (retries - 1)))).await;
         }
-        let replayed = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| v.get("replayed").and_then(|b| b.as_bool()))
-            .unwrap_or(false);
-        Ok(!replayed)
     }
 
     /// Lift ONE suppression the service already holds, naming the event it supersedes
@@ -780,46 +807,236 @@ pub fn purpose_for_suppression(mail_class: &str) -> Option<&'static str> {
     }
 }
 
-/// Mirror a local opt-out / bounce / complaint to the consent service — best effort, in the
+/// One phone number rendered for the consent service: E.164 when it looks like a NANP number.
+fn e164(phone: &str) -> String {
+    let trimmed = phone.trim();
+    if trimmed.starts_with('+') && trimmed[1..].chars().all(|c| c.is_ascii_digit()) {
+        return trimmed.to_string();
+    }
+    let d: String = trimmed.chars().filter(char::is_ascii_digit).collect();
+    if d.len() == 10 {
+        format!("+1{d}")
+    } else if d.len() == 11 && d.starts_with('1') {
+        format!("+{d}")
+    } else if d.is_empty() {
+        trimmed.to_string()
+    } else {
+        format!("+{d}")
+    }
+}
+
+/// One background push: never in the request path, bounded by the client's own timeout, retried
+/// at most twice inside `record_suppression`. The account's OWN stored credential (operator slot)
+/// speaks; no credential = skip with a log and the person's opt-out still stands.
+#[allow(clippy::too_many_arguments)]
+fn spawn_suppression_push(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    what: &'static str,
+    identifier_kind: &'static str,
+    identifier: String,
+    channel: &'static str,
+    action: &'static str,
+    reason: &'static str,
+    purpose: Option<&'static str>,
+    actor: (&'static str, &'static str),
+    source_record_id: String,
+    captured_at: String,
+    idempotency_key: String,
+    note: Option<&'static str>,
+) {
+    let db = db.clone();
+    tokio::spawn(async move {
+        let Some(client) = client_for_account(&db, tenant_id, CredentialSlot::Operator).await
+        else {
+            tracing::info!(
+                tenant = %tenant_id,
+                what,
+                "consent layer: no credential for this account — opt-out not pushed"
+            );
+            return;
+        };
+        match client
+            .record_suppression(
+                identifier_kind,
+                &identifier,
+                Some(channel),
+                action,
+                reason,
+                purpose,
+                actor,
+                &source_record_id,
+                &captured_at,
+                &idempotency_key,
+                note,
+            )
+            .await
+        {
+            Ok(true) => tracing::info!(tenant = %tenant_id, what, "consent layer: opt-out pushed"),
+            Ok(false) => tracing::info!(
+                tenant = %tenant_id,
+                what,
+                "consent layer: opt-out already held (replayed)"
+            ),
+            Err(e) => tracing::warn!(
+                tenant = %tenant_id,
+                what,
+                "consent layer: opt-out push failed: {e}"
+            ),
+        }
+    });
+}
+
+/// Mirror a local email opt-out / bounce / complaint to the consent service — best effort, in the
 /// background. The local row is already written and the local gate already honours it; a failed
 /// mirror is logged for the daily reconciliation, never thrown back at the person opting out.
+/// The idempotency key carries the local row id + its created_at, so a repeat of the same row
+/// replays the same event while a lift (row deleted) followed by a fresh opt-out is a NEW event.
+#[allow(clippy::too_many_arguments)]
 pub fn mirror_suppression(
+    db: &sqlx::PgPool,
     tenant_id: Uuid,
     address: &str,
     local_reason: &str,
     mail_class: &str,
-    source: &str,
+    _source: &str,
+    row_id: Uuid,
+    created_at: chrono::DateTime<chrono::Utc>,
 ) {
-    let Some(client) = cached_client()
-        .and_then(|c| c.for_tenant(tenant_id))
-        .cloned()
-    else {
-        return;
-    };
     let address = address.trim().to_lowercase();
     let reason = service_reason(local_reason);
     let purpose = purpose_for_suppression(mail_class);
-    let source = source.to_string();
-    let idempotency_key = format!("coreswift:suppression:{tenant_id}:{address}:{mail_class}");
-    tokio::spawn(async move {
-        let captured_at = chrono::Utc::now().to_rfc3339();
-        if let Err(e) = client
-            .record_suppression(
-                "email",
-                &address,
-                Some("email"),
-                reason,
-                purpose,
-                ("system", "coreswift-mail-compliance"),
-                &source,
-                &captured_at,
-                &idempotency_key,
-            )
-            .await
-        {
-            tracing::warn!(tenant = %tenant_id, "consent layer opt-out mirror failed: {e}");
-        }
-    });
+    let idempotency_key = format!(
+        "coreswift:suppression:{tenant_id}:{address}:{mail_class}:{row_id}:{}",
+        created_at.timestamp_micros()
+    );
+    spawn_suppression_push(
+        db,
+        tenant_id,
+        "email_suppression",
+        "email",
+        address,
+        "email",
+        "revoked",
+        reason,
+        purpose,
+        ("system", "coreswift-mail-compliance"),
+        row_id.to_string(),
+        created_at.to_rfc3339(),
+        idempotency_key,
+        Some("CoreSwift email opt-out"),
+    );
+}
+
+/// Mirror a local SMS opt-out (`sms_suppressions` row) to the consent service. `scope` is `sms`
+/// (STOP: marketing) or `all` (STOPALL: every text purpose CoreSwift sends — marketing + service,
+/// one event each rather than a purpose-less blanket). The lift is NEVER pushed from here.
+pub fn mirror_sms_suppression(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    phone: &str,
+    scope: &str,
+    local_reason: &str,
+    row_id: Uuid,
+    created_at: chrono::DateTime<chrono::Utc>,
+) {
+    let value = e164(phone);
+    let reason = service_reason(local_reason);
+    let purposes: &[&str] = if scope == "all" {
+        &["marketing", "service"]
+    } else {
+        &["marketing"]
+    };
+    for purpose in purposes {
+        let idempotency_key = format!(
+            "coreswift:sms-suppression:{tenant_id}:{value}:{scope}:{purpose}:{row_id}:{}",
+            created_at.timestamp_micros()
+        );
+        spawn_suppression_push(
+            db,
+            tenant_id,
+            "sms_suppression",
+            "phone",
+            value.clone(),
+            "sms",
+            "suppressed",
+            reason,
+            Some(purpose),
+            ("person", "sms_stop"),
+            row_id.to_string(),
+            created_at.to_rfc3339(),
+            idempotency_key,
+            Some("CoreSwift SMS opt-out"),
+        );
+    }
+}
+
+/// Mirror a per-list newsletter opt-out (`newsletter_list_opt_outs` row): email / newsletter,
+/// revoked, opt_out. Key carries the row id + created_at: a resubscribe deletes the row, so a
+/// later opt-out gets a new id and a new key (real re-opt-out is not replayed).
+pub fn mirror_newsletter_opt_out(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    address: &str,
+    row_id: Uuid,
+    created_at: chrono::DateTime<chrono::Utc>,
+) {
+    let address = address.trim().to_lowercase();
+    let idempotency_key = format!(
+        "coreswift:newsletter-opt-out:{tenant_id}:{address}:{row_id}:{}",
+        created_at.timestamp_micros()
+    );
+    spawn_suppression_push(
+        db,
+        tenant_id,
+        "newsletter_list_opt_out",
+        "email",
+        address,
+        "email",
+        "revoked",
+        "opt_out",
+        Some("newsletter"),
+        ("person", "newsletter_unsubscribe"),
+        row_id.to_string(),
+        created_at.to_rfc3339(),
+        idempotency_key,
+        Some("CoreSwift newsletter opt-out"),
+    );
+}
+
+/// Mirror an SMS opt-out recorded only as the contact flag (`contacts.sms_opt_in = false`) — the
+/// console / API edit door that never writes an `sms_suppressions` row. The flag stops every text
+/// to the number, so it pushes one event per SMS purpose (marketing + service).
+pub fn mirror_contact_sms_opt_out(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    phone: &str,
+    changed_at: chrono::DateTime<chrono::Utc>,
+) {
+    let value = e164(phone);
+    for purpose in ["marketing", "service"] {
+        let idempotency_key = format!(
+            "coreswift:contact-sms-opt-out:{tenant_id}:{contact_id}:{purpose}:{}",
+            changed_at.timestamp_micros()
+        );
+        spawn_suppression_push(
+            db,
+            tenant_id,
+            "contact_sms_opt_out",
+            "phone",
+            value.clone(),
+            "sms",
+            "suppressed",
+            "opt_out",
+            Some(purpose),
+            ("person", "contact_opt_out"),
+            contact_id.to_string(),
+            changed_at.to_rfc3339(),
+            idempotency_key,
+            Some("CoreSwift contact SMS opt-out"),
+        );
+    }
 }
 
 static CLIENT: std::sync::OnceLock<Option<Client>> = std::sync::OnceLock::new();
@@ -1480,12 +1697,14 @@ mod tests {
                 "email",
                 "a@example.com",
                 Some("email"),
+                "revoked",
                 "opt_out",
                 Some("marketing"),
                 ("system", "coreswift-mail-compliance"),
                 "unsub-1",
                 "2026-12-20T09:30:00Z",
                 "coreswift:unsub-1",
+                None,
             )
             .await
             .unwrap();
@@ -1521,12 +1740,14 @@ mod tests {
                 "phone",
                 "+13055551234",
                 Some("sms"),
+                "revoked",
                 "opt_out",
                 None,
                 ("person", "inbound_text"),
                 "msg-stop-1",
                 "2027-01-01T18:00:00Z",
                 "coreswift:sms:stop:1",
+                None,
             )
             .await
             .unwrap();
