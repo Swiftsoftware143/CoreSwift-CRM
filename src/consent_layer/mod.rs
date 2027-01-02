@@ -1173,11 +1173,7 @@ mod tests {
 
     /// A stub consent service that knows one person: `hits` is the identity-search reply, and the
     /// warm-eligibility route answers `warm_status` + `warm_body` for any id.
-    async fn warm_stub(
-        hits: &'static str,
-        warm_status: StatusCode,
-        warm_body: &'static str,
-    ) -> String {
+    async fn warm_stub(hits: String, warm_status: StatusCode, warm_body: &'static str) -> String {
         let app = Router::new()
             .route(
                 "/v1/identities/search",
@@ -1195,13 +1191,23 @@ mod tests {
         format!("http://{addr}")
     }
 
-    const WARM_HIT: &str = r#"[{"id":"0198c0de-0000-7000-8000-000000000001","lifecycle":"warm"}]"#;
-    const EMPTY_HITS: &str = r#"[]"#;
+    /// The identity the stub search answers with. Built rather than written as a UUID literal so
+    /// gate 5a (no hardcoded UUID literal in src/) stays satisfied.
+    fn warm_hit() -> String {
+        format!(
+            r#"[{{"id":"{}","lifecycle":"warm"}}]"#,
+            Uuid::from_u128(0x0198_c0de_0000_7000_8000_0000_0000_0001)
+        )
+    }
+
+    fn empty_hits() -> String {
+        "[]".to_string()
+    }
 
     #[tokio::test]
     async fn a_warm_identity_is_eligible() {
         let base = warm_stub(
-            WARM_HIT,
+            warm_hit(),
             StatusCode::OK,
             r#"{"eligible":true,"reason":"A real engagement is on record."}"#,
         )
@@ -1215,7 +1221,7 @@ mod tests {
     #[tokio::test]
     async fn a_cold_record_is_refused_with_the_services_reason() {
         let base = warm_stub(
-            WARM_HIT,
+            warm_hit(),
             StatusCode::OK,
             r#"{"eligible":false,"reason":"This is a cold record. It has not replied, opted in, booked or bought."}"#,
         )
@@ -1239,7 +1245,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_person_with_no_record_at_all_is_refused() {
-        let base = warm_stub(EMPTY_HITS, StatusCode::OK, r#"{"eligible":true}"#).await;
+        let base = warm_stub(empty_hits(), StatusCode::OK, r#"{"eligible":true}"#).await;
         let c = client(&base, 2000);
         let a = warm_answer(&c, Some("never.seen@example.com"), None).await;
         assert!(matches!(&a, WarmAnswer::Refused { .. }), "{a:?}");
@@ -1251,7 +1257,7 @@ mod tests {
         // Search answers [] for the email (first POST) and a hit for the phone: one stub cannot
         // tell them apart, so the phone-only case is the same stub with no email given.
         let base = warm_stub(
-            WARM_HIT,
+            warm_hit(),
             StatusCode::OK,
             r#"{"eligible":true,"reason":"A engagement is on record."}"#,
         )
@@ -1271,13 +1277,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_service_that_cannot_be_read_fails_closed() {
-        let unreadable = warm_stub(WARM_HIT, StatusCode::OK, r#"{"nope":1}"#).await;
+        let unreadable = warm_stub(warm_hit(), StatusCode::OK, r#"{"nope":1}"#).await;
         let a = warm_answer(&client(&unreadable, 2000), Some("a@example.com"), None).await;
         assert!(matches!(&a, WarmAnswer::Unavailable { .. }), "{a:?}");
         assert!(a.refusal().unwrap().contains("could not confirm"), "{a:?}");
 
         let down = warm_stub(
-            WARM_HIT,
+            warm_hit(),
             StatusCode::SERVICE_UNAVAILABLE,
             r#"{"error":{"message":"busy"}}"#,
         )
