@@ -205,6 +205,7 @@ nothing.</p>
 <li><strong>A contact goes quiet</strong> — no activity for the number of days you set; that is how win-back and re-engagement rules begin.</li>
 <li><strong>An email is opened</strong> — the open your mail provider reports, so a follow-up can go out while the interest is fresh.</li>
 <li><strong>A renewal date arrives</strong> — a renewal date kept on the contact, fired the number of days before it that you set.</li>
+<li><strong>A purchase is made — and one product only.</strong> A <code>PurchaseMade</code> rule fires on a paid invoice or a won deal. It can be limited to ONE product: <code>trigger_config.service</code> (or <code>product_slug</code>) is matched, normalised to lowercase-and-dashes, against the bought product's name, slug and SKU and the invoice's first non-offer line item (and <code>product_id</code> against the catalogue id). A rule naming no product fires on every purchase; a rule naming one product does NOT fire on a purchase that carries no product at all (a won deal) or on a different product. That is what keeps a per-service onboarding follow-up from landing on another service's buyer.</li>
 <li><strong>By hand</strong> — a person selects contacts and adds them, or an import does it in bulk.</li>
 </ul>
 <h3>What "attached to a tag" means in practice</h3>

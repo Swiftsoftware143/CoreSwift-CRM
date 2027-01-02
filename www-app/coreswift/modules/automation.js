@@ -87,7 +87,7 @@ const RULE_ACTIONS = [
   // kanban t_1064fdee (Card 19): send a booking link for the calendar picked by NAME below.
   ['SendCalendarLink', 'Send a booking link']
 ];
-let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [], links: [], rules: [], calendars: [] };
+let RULE_PICKERS = { tags: [], lists: [], templates: [], signatures: [], links: [], rules: [], calendars: [], products: [] };
 
 function rulePickerOpts(kind, selected) {
   const rows = RULE_PICKERS[kind] || [];
@@ -98,7 +98,7 @@ function rulePickerOpts(kind, selected) {
 async function loadRulePickers(force) {
   if (RULE_PICKERS.loaded && !force) return RULE_PICKERS;
   const grab = async (path, key) => { try { return famList(await API.get(path), key); } catch (e) { return []; } };
-  const [tags, lists, templates, signatures, links, rules, calendars] = await Promise.all([
+  const [tags, lists, templates, signatures, links, rules, calendars, products] = await Promise.all([
     grab('/tags', 'tags'), grab('/lists', 'lists'), grab('/comms/templates', 'templates'),
     // The signature LIBRARY (kanban t_f88afff0): each automation may carry its own signature, so it
     // is picked here and stored on the rule's action_config.
@@ -107,10 +107,27 @@ async function loadRulePickers(force) {
     grab('/tracked-links', 'links'), grab('/automation/rules', 'rules'),
     // THE CALENDAR DROPDOWN (kanban t_1064fdee): this account's own calendars by NAME, active
     // first. A calendar created a second ago is in it — nothing else to set up.
-    grab('/automation/calendar-options', 'calendars')
+    grab('/automation/calendar-options', 'calendars'),
+    // THE PRODUCT PICKER for "Purchase made" (kanban t_aa197a08): this account's own products by
+    // NAME, so a rule can be limited to one product without typing an id or a slug.
+    grab('/products', 'products')
   ]);
-  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], links: links || [], rules: rules || [], calendars: calendars || [], loaded: true };
+  RULE_PICKERS = { tags: tags || [], lists: lists || [], templates: templates || [], signatures: signatures || [], links: links || [], rules: rules || [], calendars: calendars || [], products: products || [], loaded: true };
   return RULE_PICKERS;
+}
+
+// The product a purchase rule is limited to, by NAME: the value may be the product's id, its
+// web-address name (slug), its SKU, or its name written the way the rule matcher normalises it.
+function ruleProductName(val) {
+  const want = String(val || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const row = (RULE_PICKERS.products || []).find(function (p) {
+    if (!p) return false;
+    if (p.id === val || p.slug === val) return true;
+    return [p.name, p.slug, p.sku].some(function (v) {
+      return v && String(v).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') === want;
+    });
+  });
+  return row ? (row.name || val) : val;
 }
 
 // Show only the config rows that matter for the chosen trigger/action.
@@ -124,6 +141,8 @@ function ruleConfigChanged() {
   show('ruleCfgRenewal', t === 'date.renewal');
   show('ruleCfgInactive', t === 'contact.inactive');
   show('ruleCfgQuoteDays', t === 'QuoteNotAccepted');
+  // kanban t_aa197a08: "Purchase made" can be limited to one product (any product by default).
+  show('ruleCfgProduct', t === 'PurchaseMade');
   show('ruleCfgTemplate', a === 'send_email' || a === 'send_sms');
   show('ruleCfgSignature', a === 'send_email');
   show('ruleCfgActionTag', a === 'AddTag' || a === 'RemoveTag');
@@ -209,6 +228,11 @@ function showAddRuleModal(){
       '<input type="number" id="ruleQuoteDays" value="3" min="1">' +
       '<small style="color:var(--text-secondary)">The rule starts when a quote is still not accepted this many days after it was sent. 3 days is the default for Quote follow-up.</small></div>' +
     // kanban t_30de16b1: Link clicked trigger — any tracked link, or one specific link.
+    // kanban t_aa197a08: a "Purchase made" rule can be limited to ONE product. Any product = every
+    // purchase fires it; picking one fires it only when that product is bought.
+    '<div class="form-group" id="ruleCfgProduct" style="display:none"><label>Only this product</label>' +
+      '<select id="ruleProductId"><option value="">Any product</option></select>' +
+      '<small style="color:var(--text-secondary)">Any product = every purchase fires this rule. Pick one to fire it only when that product is bought &mdash; the purchase is matched on the product&rsquo;s name, web address or SKU, and a paid invoice on its first line item.</small></div>' +
     '<div class="form-group" id="ruleCfgLink" style="display:none"><label>Which link</label>' +
       '<select id="ruleLinkId"><option value="">Any tracked link</option></select>' +
       '<small style="color:var(--text-secondary)">Any = fires on every real click; pick one link to be specific. Bot and scanner clicks never fire it.</small></div>' +
@@ -297,6 +321,10 @@ function showAddRuleModal(){
     if (calActSel) calActSel.innerHTML = '<option value="">Choose a calendar…</option>' + calOpts;
     const calTrigSel = document.getElementById('ruleTriggerCalendar');
     if (calTrigSel) calTrigSel.innerHTML = '<option value="">Any calendar</option>' + calOpts;
+    const prodSel = document.getElementById('ruleProductId');
+    if (prodSel) prodSel.innerHTML = '<option value="">Any product</option>' + (RULE_PICKERS.products || []).map(function (p) {
+      return '<option value="' + escapeHtmlAttr(p.id) + '">' + escapeHtml(p.name || p.slug || p.id) + '</option>';
+    }).join('');
     if (preset && preset.trigger_type) {
       const trigSel = document.getElementById('newRuleTrigger');
       if (trigSel) trigSel.value = preset.trigger_type;
@@ -363,6 +391,15 @@ async function createAutomationRule(saveAsDraft){
   } else if (trigger_type === 'LinkClicked') {
     const lid = ((document.getElementById('ruleLinkId')||{}).value||'').trim();
     if (lid) trigger_config.link_id = lid;
+  } else if (trigger_type === 'PurchaseMade') {
+    // kanban t_aa197a08: one product limits the rule; left on "Any product" the rule fires on
+    // every purchase. The product's web-address name (slug) when it has one, else its id.
+    const pid = ((document.getElementById('ruleProductId')||{}).value||'').trim();
+    if (pid) {
+      const row = (RULE_PICKERS.products || []).find(x => x.id === pid);
+      if (row && row.slug) trigger_config.product_slug = row.slug;
+      else trigger_config.product_id = pid;
+    }
   }
   if (['AppointmentBooked', 'BookingRescheduled', 'BookingCanceled', 'BookingNoShow', 'BookingCompleted'].indexOf(trigger_type) >= 0) {
     const tcid = ((document.getElementById('ruleTriggerCalendar')||{}).value||'').trim();
@@ -553,6 +590,10 @@ async function loadRulesTab(){
       if (tc.tag_id) bits.push('tag: ' + ruleNameOf('tags', tc.tag_id));
       if (Array.isArray(tc.tag_ids) && tc.tag_ids.length) bits.push('tags: ' + tc.tag_ids.map(id=>ruleNameOf('tags', id)).join(', '));
       if (tc.list_id) bits.push('list: ' + ruleNameOf('lists', tc.list_id));
+      // kanban t_aa197a08: which product a Purchase made rule is limited to, by name.
+      if (tc.service) bits.push('product: ' + ruleProductName(tc.service));
+      if (tc.product_slug) bits.push('product: ' + ruleProductName(tc.product_slug));
+      if (tc.product_id) bits.push('product: ' + ruleProductName(tc.product_id));
       if (tc.days_before !== undefined) bits.push('field ' + (tc.field || 'renewal_date') + ', ' + tc.days_before + ' days before');
       if (tc.days !== undefined) bits.push(tc.days + ' days quiet');
       if (tc.min_score !== undefined) bits.push('score \u2265 ' + tc.min_score);

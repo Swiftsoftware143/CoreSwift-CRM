@@ -1585,6 +1585,15 @@
       <em>only if they have NOT replied</em>. Pick <em>then</em> (send a template, add/remove a tag, add/remove from a list,
       notify a user, call a webhook). Every picker lists your own tags, lists and templates; there is nothing to type and no
       free-text id.</p>
+    <p><strong>One product only &mdash; the Purchase made filter.</strong> When a rule&rsquo;s <em>When</em> is
+      <strong>Purchase made</strong>, a <strong>Only this product</strong> list appears beside it. Leave it on
+      <em>Any product</em> and the rule fires on every purchase; pick a product and it fires only when that product is
+      bought. The match uses the product&rsquo;s name, its web address name or its SKU, so &ldquo;Missed Call
+      Respondr&rdquo; and &ldquo;missed-call-respondr&rdquo; are the same product; a paid invoice is matched on its
+      first line item. A rule set to one product never fires on a purchase that names no product (a deal marked won,
+      for example), so an onboarding follow-up for one service cannot land on another service&rsquo;s buyer. Rules
+      written with the service in their setting (<code>service</code> = the product&rsquo;s web-address name) are
+      read the same way &mdash; the same list shows that product by name.</p>
     <p><strong>Save as draft</strong> keeps the rule in the list marked <em>Draft</em>: you can read it, edit it, pause it or delete it, but it never fires and never enrols anyone. <strong>Save &amp; activate</strong> is the only control on the screen that arms a rule.</p>
     <p><strong>What a wait really does.</strong> When a delay is set, the match is written to the delayed-action queue with a
       due time and the engine does <em>not</em> run the action. A background pass picks it up once the time has passed, which

@@ -477,17 +477,24 @@ pub async fn on_booking_cancelled(db: &PgPool, tenant_id: Uuid, contact_id: Uuid
 }
 
 /// "Purchase means a deal is won or an invoice is paid": stop sales follow-ups, then start the
-/// after-sale flows.
-pub async fn on_purchase(db: &PgPool, tenant_id: Uuid, contact_id: Uuid, detail: &str) {
+/// after-sale flows. `product` is what the money bought, when the door knows it (an invoice's
+/// first line item) — a rule limited to one product in `trigger_config` matches only its own.
+pub async fn on_purchase(
+    db: &PgPool,
+    tenant_id: Uuid,
+    contact_id: Uuid,
+    detail: &str,
+    product: Option<&crate::events::dispatcher::PurchaseSubject>,
+) {
     let _ = stop_sales_for_contact(db, tenant_id, contact_id, "they bought", "purchase").await;
     let _ = detail;
     crate::milestones::service::on_purchase(db, tenant_id, contact_id).await;
-    crate::events::dispatcher::dispatch_rule_event(
+    crate::events::dispatcher::dispatch_purchase_event(
         db,
         tenant_id,
-        "PurchaseMade",
         Some("contact"),
         Some(contact_id),
+        product,
     )
     .await;
 }

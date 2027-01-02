@@ -11,6 +11,115 @@ use serde_json::json;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+/// What a `PurchaseMade` event was FOR (kanban t_aa197a08) — the product identifiers a rule's
+/// `trigger_config` can be limited to. Built by the door that saw the money (an invoice's first
+/// non-offer line item); a purchase that names no product (a won deal) carries none.
+#[derive(Debug, Clone, Default)]
+pub struct PurchaseSubject {
+    /// The catalogue product on the purchase, when the line item names one.
+    pub product_id: Option<Uuid>,
+    /// Every name the bought thing goes by: product slug, SKU, product name, the line's own name.
+    pub labels: Vec<String>,
+}
+
+impl PurchaseSubject {
+    pub fn from_parts(product_id: Option<Uuid>, labels: &[&str]) -> Self {
+        Self {
+            product_id,
+            labels: labels
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+        }
+    }
+
+    fn tokens(&self) -> Vec<String> {
+        self.labels
+            .iter()
+            .map(|l| product_token(l))
+            .filter(|t| !t.is_empty())
+            .collect()
+    }
+}
+
+/// One comparison token for a product name, slug or SKU: lowercase, every run of anything that is
+/// not a letter or digit collapsed to `-`, edges trimmed. "Missed Call Respondr" and
+/// "missed-call-respondr" both become `missed-call-respondr`, so a rule written as
+/// `{"service":"missed-call-respondr"}` matches the product the account named normally.
+pub fn product_token(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut dash = false;
+    for ch in s.trim().chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Does a rule's purchase filter accept this purchase?
+///
+///   * `trigger_config.product_id` — the catalogue product's id (a non-UUID value is compared to
+///     the purchase's names instead, so a SKU pasted there still matches);
+///   * `trigger_config.service` and/or `trigger_config.product_slug` — compared to every name the
+///     purchase goes by (product slug, SKU, product name, the invoice line's own name), normalised
+///     with [`product_token`];
+///   * a rule that names none of them fires on EVERY purchase (unchanged behaviour);
+///   * a rule that names a product does NOT fire on a purchase that carries no product at all —
+///     a product-specific follow-up must never land on an unidentified sale.
+pub fn purchase_filter_matches(cfg: &serde_json::Value, subject: Option<&PurchaseSubject>) -> bool {
+    let Some(obj) = cfg.as_object() else {
+        return true;
+    };
+    let id_want = obj
+        .get("product_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let name_wants: Vec<String> = ["service", "product_slug"]
+        .iter()
+        .filter_map(|k| obj.get(*k).and_then(|v| v.as_str()))
+        .map(product_token)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if id_want.is_none() && name_wants.is_empty() {
+        return true;
+    }
+    let Some(subject) = subject else {
+        return false;
+    };
+    let tokens = subject.tokens();
+    if let Some(want) = id_want {
+        match Uuid::parse_str(want) {
+            Ok(id) => {
+                if subject.product_id != Some(id) {
+                    return false;
+                }
+            }
+            Err(_) => {
+                let t = product_token(want);
+                if !tokens.iter().any(|x| x == &t) {
+                    return false;
+                }
+            }
+        }
+    }
+    for w in &name_wants {
+        if !tokens.iter().any(|t| t == w) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Fire the tenant's ACTIVE rules for one event label — the rules half of `dispatch_automation`,
 /// split out so a door that emits a NEW event can run automations without also starting onboarding
 /// checklists and health signals the event was never about (kanban t_990c386e: `contact.created`
@@ -26,6 +135,39 @@ pub async fn dispatch_rule_event(
     event_type: &str,
     entity_type: Option<&str>,
     entity_id: Option<Uuid>,
+) {
+    dispatch_rule_event_scoped(db, tenant_id, event_type, entity_type, entity_id, None).await;
+}
+
+/// A `PurchaseMade` event WITH what was bought (kanban t_aa197a08). The product travels with the
+/// event so a rule limited to one product (`trigger_config.service` / `product_slug` /
+/// `product_id`) fires only for its own product, while a rule with no product filter fires on
+/// every purchase, exactly as before.
+pub async fn dispatch_purchase_event(
+    db: &PgPool,
+    tenant_id: Uuid,
+    entity_type: Option<&str>,
+    entity_id: Option<Uuid>,
+    purchase: Option<&PurchaseSubject>,
+) {
+    dispatch_rule_event_scoped(
+        db,
+        tenant_id,
+        "PurchaseMade",
+        entity_type,
+        entity_id,
+        purchase,
+    )
+    .await;
+}
+
+async fn dispatch_rule_event_scoped(
+    db: &PgPool,
+    tenant_id: Uuid,
+    event_type: &str,
+    entity_type: Option<&str>,
+    entity_id: Option<Uuid>,
+    purchase: Option<&PurchaseSubject>,
 ) {
     // A REPLY EVENT IS A REPLY (kanban t_1f2acf89): stop every running SALES follow-up for this
     // contact, and give the owner a Reply-needed task, BEFORE the reply's own triggers are read —
@@ -69,6 +211,11 @@ pub async fn dispatch_rule_event(
 
     for rule in rules {
         if !crate::automation::engine::rule_allowed(automations, &rule) {
+            continue;
+        }
+        // A purchase rule limited to one product fires only for that product (kanban t_aa197a08).
+        if event_type == "PurchaseMade" && !purchase_filter_matches(&rule.trigger_config, purchase)
+        {
             continue;
         }
         // Optional entity-type filter, unchanged from the original loop.
@@ -711,4 +858,80 @@ pub async fn evaluate_delayed_action(db: &PgPool, action_id: Uuid) {
     }))
     .execute(db)
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn product_token_collapses_names_the_same_way() {
+        assert_eq!(
+            product_token("Missed Call Respondr"),
+            "missed-call-respondr"
+        );
+        assert_eq!(
+            product_token("  missed-call-respondr  "),
+            "missed-call-respondr"
+        );
+        assert_eq!(product_token("AI Communities"), "ai-communities");
+        assert_eq!(product_token("Blog to Audio!"), "blog-to-audio");
+        assert_eq!(product_token("---"), "");
+    }
+
+    #[test]
+    fn purchase_filter_matches_service_slug_and_any_product() {
+        let ada = PurchaseSubject::from_parts(
+            None,
+            &["Missed Call Respondr", "missed-call-respondr", "MCR-1"],
+        );
+        // A rule with no product filter fires on every purchase (also with no product known).
+        assert!(purchase_filter_matches(&json!({}), Some(&ada)));
+        assert!(purchase_filter_matches(&json!({}), None));
+        // "service" written as a slug matches the product's name / slug / SKU.
+        assert!(purchase_filter_matches(
+            &json!({"service": "missed-call-respondr"}),
+            Some(&ada)
+        ));
+        assert!(purchase_filter_matches(
+            &json!({"service": "Missed Call Respondr"}),
+            Some(&ada)
+        ));
+        assert!(purchase_filter_matches(
+            &json!({"product_slug": "mcr-1"}),
+            Some(&ada)
+        ));
+        // Another service does not match, and a product rule never fires on an unknown product.
+        assert!(!purchase_filter_matches(
+            &json!({"service": "brandix"}),
+            Some(&ada)
+        ));
+        assert!(!purchase_filter_matches(
+            &json!({"service": "missed-call-respondr"}),
+            None
+        ));
+    }
+
+    #[test]
+    fn purchase_filter_matches_product_id() {
+        let id = Uuid::new_v4();
+        let subject = PurchaseSubject::from_parts(Some(id), &["Brandix"]);
+        assert!(purchase_filter_matches(
+            &json!({"product_id": id.to_string()}),
+            Some(&subject)
+        ));
+        assert!(!purchase_filter_matches(
+            &json!({"product_id": Uuid::new_v4().to_string()}),
+            Some(&subject)
+        ));
+        // A non-UUID value written as product_id is compared to the names instead.
+        assert!(purchase_filter_matches(
+            &json!({"product_id": "brandix"}),
+            Some(&subject)
+        ));
+        assert!(!purchase_filter_matches(
+            &json!({"product_id": "ada"}),
+            Some(&subject)
+        ));
+    }
 }

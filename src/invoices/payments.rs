@@ -1042,6 +1042,49 @@ pub(crate) async fn write_purchase_row(
     Ok(())
 }
 
+/// What an invoice paid FOR (kanban t_aa197a08): its first non-offer line item, plus the catalogue
+/// product's own names (name, slug, SKU) when the line names one. That is the same item
+/// `write_purchase_row` files the purchase under, and it is what a PurchaseMade rule limited to
+/// one product (`trigger_config.service` / `product_slug` / `product_id`) is matched against.
+/// `None` only when the invoice carries no line item at all.
+pub(crate) async fn purchase_subject_of_invoice(
+    db: &PgPool,
+    inv: &InvoiceRow,
+) -> Option<crate::events::dispatcher::PurchaseSubject> {
+    let row: Option<(
+        Option<Uuid>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT ii.product_id, ii.name, p.name, p.slug, p.sku
+           FROM invoice_items ii
+           LEFT JOIN products p ON p.id = ii.product_id AND p.tenant_id = ii.tenant_id
+          WHERE ii.invoice_id = $1 AND ii.tenant_id = $2 AND ii.checkout_offer_id IS NULL
+          ORDER BY ii.position ASC, ii.id ASC LIMIT 1",
+    )
+    .bind(inv.id)
+    .bind(inv.tenant_id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let (product_id, line_name, pname, slug, sku) = row?;
+    let labels: Vec<&str> = [
+        Some(line_name.as_str()),
+        pname.as_deref(),
+        slug.as_deref(),
+        sku.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Some(crate::events::dispatcher::PurchaseSubject::from_parts(
+        product_id, &labels,
+    ))
+}
+
 /// After the money transaction committed: triggers, timeline, stock-ups (a payment link's use
 /// count / attribution / product tag), the receipt email.
 pub(crate) async fn after_payment_committed(
@@ -1080,12 +1123,15 @@ pub(crate) async fn after_payment_committed(
                 }
             }
             // Purchase means a deal is won or an invoice is paid: stop the sales follow-ups and start
-            // the after-sale flows (fires PurchaseMade).
+            // the after-sale flows (fires PurchaseMade). WHAT WAS BOUGHT travels with it (kanban
+            // t_aa197a08) so a rule limited to one product fires only for its own product.
+            let product = purchase_subject_of_invoice(db, inv).await;
             crate::automation::stop_rules::on_purchase(
                 db,
                 tenant,
                 inv.contact_id,
                 &format!("invoice {} paid", inv.invoice_number),
+                product.as_ref(),
             )
             .await;
             // An overdue reminder waiting on this contact is closed now that the invoice is paid.

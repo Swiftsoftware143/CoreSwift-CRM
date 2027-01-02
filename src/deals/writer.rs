@@ -975,7 +975,8 @@ async fn fire_stage_hooks(
         .ok()
         .flatten();
         if let Some(cid) = won_contact {
-            crate::automation::stop_rules::on_purchase(&state.db, tenant_id, cid, "deal won").await;
+            crate::automation::stop_rules::on_purchase(&state.db, tenant_id, cid, "deal won", None)
+                .await;
         }
         crate::campaigns::enrol::fire_deal_won(&state.db, tenant_id, deal_id).await;
     }
@@ -1960,8 +1961,10 @@ pub async fn set_status(
         // after-sale flows this event starts. Only on the not-won → won transition.
         if !deal.is_won {
             if let Some(cid) = updated.contact_id {
-                crate::automation::stop_rules::on_purchase(&state.db, tenant_id, cid, "deal won")
-                    .await;
+                crate::automation::stop_rules::on_purchase(
+                    &state.db, tenant_id, cid, "deal won", None,
+                )
+                .await;
             }
         }
         crate::products::record_deal_purchase_logged(&state.db, tenant_id, deal_id).await;
