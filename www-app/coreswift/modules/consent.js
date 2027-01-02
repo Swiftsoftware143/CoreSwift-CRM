@@ -74,7 +74,7 @@ function conInit() {
     /* ---- Person detail -------------------------------------------------------------- */
     '<div class="card" id="conPersonCard" style="margin-bottom:16px;display:none"><div class="card-body">' +
       '<h3 style="margin:0 0 4px">Permission and history</h3>' +
-      '<p class="form-hint">Guide: this is what the service will answer for this person on every channel and purpose. A red line is a refusal with its reason; a green line is permission on record.</p>' +
+      '<p class="form-hint">Guide: this is what the service answers for this person right now — a permission grid for every address, channel and purpose (Allowed or Denied in words, with the wording version and the date from the record), the active suppressions above it, each naming the event behind it, and the history below with its source. Events are never edited: a correction is recorded as a new event.</p>' +
       '<div id="conPerson"></div>' +
     '</div></div>' +
 
@@ -85,7 +85,7 @@ function conInit() {
       '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
         '<input id="conCheckValue" class="form-input" style="flex:1 1 220px" placeholder="Email address or phone number" />' +
         '<select id="conCheckChannel" class="form-input" style="max-width:130px"><option value="email">Email</option><option value="sms">Text message</option></select>' +
-        '<select id="conCheckPurpose" class="form-input" style="max-width:170px"><option value="marketing">Marketing</option><option value="service">Service update</option><option value="transactional">Transactional</option></select>' +
+        '<select id="conCheckPurpose" class="form-input" style="max-width:170px"><option value="marketing">Marketing</option><option value="newsletter">Newsletter</option><option value="prospecting">Prospecting</option><option value="service">Service update</option><option value="transactional">Transactional</option><option value="booking">Booking</option><option value="support">Support</option><option value="contest_loyalty">Contest or loyalty</option></select>' +
         '<button class="btn btn-primary" id="conCheckBtn" onclick="conCheck()">Check permission</button>' +
       '</div>' +
       '<p class="form-hint" style="margin:8px 0 0">Guide: an allowed answer is only good for a short while — check again before a later send. A denied answer is final for that channel and purpose.</p>' +
@@ -508,7 +508,7 @@ async function conSearch() {
       return;
     }
     out.innerHTML = rows.map(function (r) {
-      var ids = (r.identifiers || []).map(function (i) { return conEsc(i.kind + ': ' + i.value); }).join(' · ');
+      var ids = (r.identifiers || []).map(function (i) { return conEsc(conMaskIdent(i)); }).join(' · ');
       return '<div class="card" style="margin-bottom:8px"><div class="card-body" style="padding:10px 12px">' +
         '<div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap">' +
           '<div><strong>' + conEsc(r.display_name || r.business_name || 'Unnamed person') + '</strong>' +
@@ -517,6 +517,63 @@ async function conSearch() {
         '</div></div></div>';
     }).join('');
   } catch (e) { out.innerHTML = conErr(e); }
+}
+
+/* ---- Masking: the screen never prints a full address ------------------------- */
+function conMask(kind, value) {
+  var v = value == null ? '' : String(value);
+  if (!v) return '';
+  if (v.indexOf('***') >= 0) return v;              // already masked by the service
+  var at = v.indexOf('@');
+  if (at > 0) return v.charAt(0) + '***' + v.slice(at);
+  if (v.length > 4) return '***' + v.slice(-4);
+  return '***';
+}
+function conMaskIdent(i) {
+  if (!i) return 'address';
+  return i.kind + ': ' + conMask(i.kind, i.value);
+}
+
+/* ---- Wording: the service's own vocabulary, in plain English ------------------ */
+var CON_REASON_WORDS = {
+  opt_out: 'Asked us to stop', revocation: 'Withdrew permission', do_not_contact: 'Do not contact',
+  bounce: 'Address bounced', complaint: 'Marked as spam', invalid_identifier: 'Address is invalid',
+  legal_hold: 'Legal hold', manual: 'Recorded by an operator', erasure: 'Erased'
+};
+function conReasonWord(r) {
+  if (!r) return 'No reason given';
+  return CON_REASON_WORDS[r] || String(r).replace(/_/g, ' ');
+}
+var CON_ACTION_WORDS = {
+  granted: 'Granted', denied: 'Denied', revoked: 'Revoked', expired: 'Expired', bounced: 'Bounced',
+  complained: 'Complained', suppressed: 'Suppressed (opt-out)', unsuppressed: 'Suppression lifted', unknown: 'Recorded'
+};
+function conWhen(ts) { return ts ? String(ts).replace('T', ' ').slice(0, 16) + ' UTC' : ''; }
+function conDay(ts) { return ts ? String(ts).slice(0, 10) : ''; }
+function conTimelineWord(t) {
+  var d = (t && t.detail) || {};
+  if (t.item === 'permission') return CON_ACTION_WORDS[d.action] || 'Permission ' + String(d.action || 'recorded').replace(/_/g, ' ');
+  if (t.item === 'engagement') return 'Engaged (' + String(d.kind || 'engagement').replace(/_/g, ' ') + ')';
+  if (t.item === 'capture') return 'Address added';
+  if (t.item === 'decision') return d.allowed ? 'Contact checked — Allowed' : 'Contact checked — Denied';
+  if (t.item === 'identity_change') return 'Person records changed';
+  return 'Recorded';
+}
+function conTimelineSource(t) {
+  var d = (t && t.detail) || {};
+  var sys = d.source_system || d.caller_system || d.system || '';
+  var rec = d.source_record_id || d.correlation_key || '';
+  if (sys && rec) return sys + ' / ' + rec;
+  return sys || rec || '';
+}
+function conExplain(el) {
+  var box = document.getElementById('conGridWhy');
+  if (!box) return;
+  var allowed = el.getAttribute('data-allowed') === 'true';
+  var expl = el.getAttribute('data-expl') || '';
+  box.innerHTML = '<strong>' + (allowed ? 'Allowed' : 'Denied') + ':</strong> ' +
+    conEsc(expl || 'The consent service gave no explanation.') +
+    '<div class="form-hint" style="margin:2px 0 0">This is the consent service\'s own sentence — nothing is sent by reading it.</div>';
 }
 
 async function conOpenPerson(id) {
@@ -528,41 +585,151 @@ async function conOpenPerson(id) {
   try {
     var sum = await API.get('/consent/identities/' + encodeURIComponent(id) + '/permissions');
     var tl = [];
-    try { tl = await API.get('/consent/identities/' + encodeURIComponent(id) + '/events'); } catch (_) { tl = []; }
+    try { tl = await API.get('/consent/identities/' + encodeURIComponent(id) + '/events?limit=200'); } catch (_) { tl = []; }
     var w = null;
     try { w = await API.get('/consent/identities/' + encodeURIComponent(id) + '/warm-eligibility'); } catch (_) {}
-    var html = '';
+    var ident = (sum && sum.identity) || {};
+    var idents = ident.identifiers || [];
+    var byId = {};
+    idents.forEach(function (x) { byId[x.id] = x; });
+    var items = Array.isArray(tl) ? tl : [];
+
+    /* Permission events carry the wording version/date and the event behind a suppression. */
+    var permById = {};
+    var grantByCell = {};
+    items.forEach(function (t) {
+      if (t && t.item === 'permission' && t.detail) {
+        permById[t.id] = t.detail;
+        if (t.detail.action === 'granted' && t.detail.identifier_id) {
+          var k = t.detail.identifier_id + '|' + (t.detail.channel || '') + '|' + (t.detail.purpose || '');
+          var prev = grantByCell[k];
+          if (!prev || String(t.occurred_at) > String(prev.occurred_at)) grantByCell[k] = { occurred_at: t.occurred_at, d: t.detail };
+        }
+      }
+    });
+
+    var html = '<div data-con-person="' + conEsc(ident.id || id) + '">';
+
+    /* Header: name, business, the lifecycle label exactly as the service returned it. */
+    html += '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+      '<h4 style="margin:0">' + conEsc(ident.display_name || ident.business_name || 'Unnamed person') + '</h4>' +
+      '<span data-lifecycle-label="' + conEsc(ident.lifecycle || '') + '" style="background:#e2e8f0;color:#334155;padding:2px 8px;border-radius:10px;font-size:12px">' +
+      conEsc(ident.lifecycle_label || '') + '</span></div>';
+    if (ident.business_name && ident.display_name) {
+      html += '<div class="form-hint" style="margin:2px 0 0">' + conEsc(ident.business_name) + '</div>';
+    }
+    var conflicts = idents.filter(function (x) { return x.in_conflict; });
+    if (conflicts.length) {
+      html += '<div class="alert alert-warning" role="status" data-con-conflict="true" style="margin:8px 0"><strong>Address in conflict.</strong> ' +
+        conEsc(conflicts.map(conMaskIdent).join(', ')) + ' is also on another record. Review the match before contacting this person.</div>';
+    }
+    if (idents.length) {
+      html += '<div class="form-hint" style="margin:6px 0 0" data-con-addresses="masked">Addresses on record (masked): ' +
+        conEsc(idents.map(conMaskIdent).join(' · ')) + '</div>';
+    }
     if (w && typeof w.eligible === 'boolean') {
-      html += '<p class="form-hint" style="margin:0 0 8px"><strong>' + (w.eligible ? 'Warm record: CoreSwift may hold this contact.' : 'Not a warm record: CoreSwift may not add this person from outside.') + '</strong> ' + conEsc(w.reason || '') + '</p>';
+      html += '<p class="form-hint" style="margin:8px 0 0"><strong>' +
+        (w.eligible ? 'Warm record: CoreSwift may hold this contact.' : 'Not a warm record: CoreSwift may not add this person from outside.') +
+        '</strong> ' + conEsc(w.reason || '') + '</p>';
     }
-    var lines = (sum.lines || []);
-    if (lines.length) {
-      html += '<table class="table" style="width:100%;border-collapse:collapse"><thead><tr>' +
-        '<th style="text-align:left">Channel</th><th style="text-align:left">Purpose</th><th style="text-align:left">Answer</th><th style="text-align:left">Why</th></tr></thead><tbody>' +
-        lines.map(function (l) {
-          return '<tr><td>' + conEsc(l.channel) + '</td><td>' + conEsc(l.purpose) + '</td>' +
-            '<td>' + (l.allowed ? '<strong style="color:var(--success,#137333)">Allowed</strong>' : '<strong>Denied</strong>') + '</td>' +
-            '<td class="form-hint">' + conEsc(l.explanation || l.code || '') + '</td></tr>';
-        }).join('') + '</tbody></table>';
+
+    /* Active suppressions ABOVE the grid, each with the event behind it. */
+    var sups = ((sum && sum.suppressions) || []).filter(function (x) { return x.active; });
+    html += '<h4 style="margin:14px 0 4px">Active suppressions (' + sups.length + ')</h4>';
+    if (!sups.length) {
+      html += '<p class="form-hint" data-con-empty="suppressions">No active suppressions. Nothing is blocking contact for this person.</p>';
     } else {
-      html += '<p class="form-hint">No permission line on file yet for this person.</p>';
+      html += '<div style="overflow-x:auto"><table class="table" style="width:100%;border-collapse:collapse" data-con-table="suppressions"><thead><tr>' +
+        '<th style="text-align:left">Address</th><th style="text-align:left">Channel</th><th style="text-align:left">Purpose</th>' +
+        '<th style="text-align:left">Reason</th><th style="text-align:left">Date</th><th style="text-align:left">Event</th></tr></thead><tbody>' +
+        sups.map(function (x) {
+          var ev = permById[x.event_id] || null;
+          var addr = 'This person';
+          if (x.target === 'identity') addr = 'This person';
+          else if (ev && ev.identifier_id && byId[ev.identifier_id]) addr = conMaskIdent(byId[ev.identifier_id]);
+          else addr = 'Address on this record';
+          return '<tr data-suppression-event="' + conEsc(x.event_id) + '" data-suppression-reason="' + conEsc(x.reason || '') + '">' +
+            '<td>' + conEsc(addr) + '</td>' +
+            '<td>' + conEsc(x.channel || 'every channel') + '</td>' +
+            '<td>' + conEsc(x.purpose || 'every purpose') + '</td>' +
+            '<td>' + conEsc(conReasonWord(x.reason)) + '</td>' +
+            '<td>' + conEsc(conDay(x.effective_from)) + '</td>' +
+            '<td><code style="font-size:11px">' + conEsc(x.event_id) + '</code></td></tr>';
+        }).join('') + '</tbody></table></div>';
     }
-    var sup = (sum.suppressions || []).filter(function (s) { return s.active; });
-    if (sup.length) {
-      html += '<h4 style="margin:14px 0 4px">Active suppressions</h4><ul style="margin:0;padding-left:18px">' +
-        sup.map(function (s) {
-          return '<li class="form-hint">' + conEsc(s.reason) + (s.channel ? ' on ' + conEsc(s.channel) : ' on every channel') +
-            (s.purpose ? ' for ' + conEsc(s.purpose) : ' for every purpose') +
-            ' — since ' + conEsc(String(s.effective_from || '').slice(0, 10)) + '</li>';
+
+    /* Permission grid: one row per address and channel, a column per purpose. */
+    var lines = (sum && sum.lines) || [];
+    html += '<h4 style="margin:14px 0 4px">Permission now</h4>' +
+      '<p class="form-hint" style="margin:0 0 6px">Every address on this person, every channel, every purpose — answered by the consent service just now. Each cell says Allowed or Denied in words, shows the wording version and the date on record, and opens the service\'s own explanation when selected.</p>';
+    if (!lines.length) {
+      html += '<p class="form-hint" data-con-empty="permissions">No permission is on file for this person yet. Nothing on file is not permission — a contact check answers Denied with the reason.</p>';
+    } else {
+      var PURPOSES = ['marketing', 'newsletter', 'prospecting', 'transactional', 'service', 'booking', 'support', 'contest_loyalty', 'other'];
+      var byIdent = {};
+      lines.forEach(function (l) { (byIdent[l.identifier_id] = byIdent[l.identifier_id] || []).push(l); });
+      var order = idents.map(function (x) { return x.id; }).filter(function (x) { return byIdent[x]; });
+      Object.keys(byIdent).forEach(function (x) { if (order.indexOf(x) < 0) order.push(x); });
+      order.forEach(function (iid) {
+        var ls = byIdent[iid];
+        var identObj = byId[iid] || { kind: 'address', value: '' };
+        var chans = [];
+        ls.forEach(function (l) { if (chans.indexOf(l.channel) < 0) chans.push(l.channel); });
+        var purposes = PURPOSES.filter(function (p) { return ls.some(function (l) { return l.purpose === p; }); });
+        ls.forEach(function (l) { if (purposes.indexOf(l.purpose) < 0) purposes.push(l.purpose); });
+        html += '<div style="margin:0 0 12px" data-con-address="' + conEsc(iid) + '">' +
+          '<div style="font-weight:600;margin:6px 0 2px">' + conEsc(conMaskIdent(identObj)) + '</div>' +
+          '<div style="overflow-x:auto"><table class="table" style="width:100%;border-collapse:collapse" data-con-grid="true"><thead><tr>' +
+          '<th style="text-align:left">Channel</th>' +
+          purposes.map(function (p) { return '<th style="text-align:left">' + conEsc(p) + '</th>'; }).join('') +
+          '</tr></thead><tbody>' +
+          chans.map(function (ch) {
+            return '<tr data-channel="' + conEsc(ch) + '"><td>' + conEsc(ch) + '</td>' + purposes.map(function (p) {
+              var l = ls.filter(function (x) { return x.channel === ch && x.purpose === p; })[0];
+              if (!l) return '<td class="form-hint">Not offered on this channel</td>';
+              var g = grantByCell[iid + '|' + ch + '|' + p];
+              var wv = (g && g.d && g.d.wording_version)
+                ? 'wording ' + conEsc(g.d.wording_version) + ' · ' + conEsc(conDay(g.occurred_at))
+                : 'no wording on file';
+              return '<td><button type="button" class="con-cell" data-cell-purpose="' + conEsc(p) + '" data-allowed="' + (l.allowed ? 'true' : 'false') + '" data-expl="' + conEsc(l.explanation || '') + '" onclick="conExplain(this)" style="border:0;background:none;padding:0;text-align:left;cursor:pointer">' +
+                '<strong style="color:' + (l.allowed ? 'var(--success,#137333)' : 'var(--danger,#b3261e)') + '">' + (l.allowed ? 'Allowed' : 'Denied') + '</strong>' +
+                '<div class="form-hint" style="margin:2px 0 0">' + wv + '</div></button></td>';
+            }).join('') + '</tr>';
+          }).join('') +
+          '</tbody></table></div></div>';
+      });
+      html += '<div id="conGridWhy" role="status" style="background:#f1f5f9;padding:8px 10px;border-radius:6px;margin:6px 0 0"><span class="form-hint">Select a cell to read the consent service\'s own explanation.</span></div>';
+    }
+
+    /* Timeline: granted / revoked / bounced / complained / engaged, each with its source. */
+    html += '<h4 style="margin:14px 0 4px">Timeline (' + items.length + ')</h4>';
+    if (!items.length) {
+      html += '<p class="form-hint" data-con-empty="timeline">No history yet for this person. Events appear here as soon as anything is recorded.</p>';
+    } else {
+      html += '<ul style="margin:0;padding-left:18px" data-con-list="timeline">' +
+        items.map(function (t) {
+          var d = (t && t.detail) || {};
+          var src = conTimelineSource(t);
+          var line = '<li style="margin:6px 0;font-size:13px" data-timeline-item="' + conEsc(t.item || '') + '" data-timeline-action="' + conEsc(d.action || d.kind || '') + '">' +
+            '<strong>' + conEsc(conTimelineWord(t)) + '</strong>' +
+            (d.channel ? ' · ' + conEsc(d.channel) : '') + (d.purpose ? ' · ' + conEsc(d.purpose) : '') +
+            ' — ' + conEsc(conWhen(t.occurred_at)) +
+            (src ? ' — source: <span data-timeline-source="true">' + conEsc(src) + '</span>' : ' — source: not recorded');
+          if (t.item === 'permission') {
+            line += '<details style="margin:2px 0 4px"><summary class="form-hint" style="cursor:pointer">Wording, version and who recorded it</summary>' +
+              '<div class="form-hint" style="padding:4px 0 0">' +
+              '<div>Wording' + (d.wording_version ? ' ' + conEsc(d.wording_version) : '') + ': ' + conEsc(d.wording_text || 'No wording was recorded for this event.') + '</div>' +
+              '<div>Basis: ' + conEsc(String(d.basis || 'not stated').replace(/_/g, ' ')) + (d.reason ? ' · Reason: ' + conEsc(conReasonWord(d.reason)) : '') + '</div>' +
+              '<div>Recorded by: ' + conEsc(d.recorded_by || d.actor_reference || 'not recorded') + (d.note ? ' · Note: ' + conEsc(d.note) : '') + '</div>' +
+              '<div>Event: <code style="font-size:11px">' + conEsc(t.id) + '</code></div>' +
+              '</div></details>';
+          }
+          return line + '</li>';
         }).join('') + '</ul>';
     }
-    if (Array.isArray(tl) && tl.length) {
-      html += '<h4 style="margin:14px 0 4px">History</h4><ul style="margin:0;padding-left:18px">' +
-        tl.slice(0, 20).map(function (t) {
-          return '<li class="form-hint">' + conEsc(String(t.occurred_at || '').slice(0, 16).replace('T', ' ')) + ' — ' + conEsc(t.item || '') + '</li>';
-        }).join('') + '</ul>';
-    }
-    html += '<p class="form-hint" style="margin:12px 0 0">Guide: to merge or split two records, or export or erase one, an account administrator uses the same request through the API; this screen shows the record and its history.</p>';
+    html += '<p class="form-hint" style="margin:10px 0 0">Events are never edited — a correction is recorded as a new event and appears at the top of this list.</p>';
+    html += '<p class="form-hint" style="margin:6px 0 0">Guide: to merge or split two records, or export or erase one, an account administrator uses the same request through the API; this screen shows the record and its history.</p>';
+    html += '</div>';
     box.innerHTML = html;
   } catch (e) { box.innerHTML = conErr(e); }
 }
@@ -581,11 +748,12 @@ async function conCheck() {
     });
     CON.lastCheck = d;
     var verdict = d.allowed
-      ? '<div class="alert" style="background:#e6f4ea;padding:10px;border-radius:6px"><strong>Allowed</strong> — ' + conEsc(d.reason || d.code) + '</div>'
-      : '<div class="alert alert-error" role="alert"><strong>Denied (' + conEsc(d.code || 'refused') + ')</strong> — ' + conEsc(d.reason || 'no permission on record') + '</div>';
+      ? '<div class="alert" style="background:#e6f4ea;padding:10px;border-radius:6px" data-check-verdict="allowed"><strong>Allowed</strong> — ' + conEsc(d.reason || 'Permission is on record for this channel and purpose.') + '</div>'
+      : '<div class="alert alert-error" role="alert" data-check-verdict="denied"><strong>Denied</strong> — ' + conEsc(d.reason || 'No permission is on record for this channel and purpose.') + '</div>';
     out.innerHTML = verdict +
-      '<p class="form-hint" style="margin:6px 0 0">' + (d.allowed && d.valid_until ? 'This answer is good until ' + conEsc(String(d.valid_until).replace('T', ' ').slice(0, 16)) + ' (UTC). ' : '') +
-      'Decision ' + conEsc(d.decision_id || '') + ' is on record; nothing was sent.</p>';
+      (d.next_action ? '<p class="form-hint" style="margin:6px 0 0" data-check-next="true">Next step: ' + conEsc(d.next_action) + '</p>' : '') +
+      '<p class="form-hint" style="margin:6px 0 0">' + (d.allowed && d.valid_until ? 'This answer is good until ' + conEsc(conWhen(d.valid_until)) + '. ' : '') +
+      'Decision <span data-decision-id="' + conEsc(d.decision_id || '') + '">' + conEsc(d.decision_id || '') + '</span> is on record; nothing was sent — this check is logged.</p>';
   } catch (e) { out.innerHTML = conErr(e); }
 }
 
