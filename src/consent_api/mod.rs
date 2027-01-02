@@ -995,7 +995,7 @@ pub async fn run_connection(
                 .map_err(pasted_refusal)?;
             if who.role != "admin" {
                 return Err(CallError::BadRequest(format!(
-                    "That is a {} credential. Connecting an account needs the account's admin credential from the consent layer.",
+                    "That credential has the {} role. Connecting an account needs the account's admin credential from the consent layer.",
                     who.role
                 )));
             }

@@ -36,6 +36,25 @@ function conInit() {
   var wrap = document.getElementById('conWrap');
   if (!wrap) return;
   wrap.innerHTML =
+    /* ---- Consent-layer connection (this account's own credential) ------------------- */
+    '<div class="card" style="margin-bottom:16px"><div class="card-body">' +
+      '<h3 style="margin:0 0 4px">Consent-layer connection</h3>' +
+      '<p class="form-hint">Guide: your account has its own key to the consent service. Connect it once with the account\'s admin credential from the consent service (it starts with cl_) — CoreSwift checks it, seals it and issues your account\'s working key; neither key is ever shown again. See the guide: Consents → Connecting your account.</p>' +
+      '<div id="conConnState"><div class="form-hint">Loading the connection state…</div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">' +
+        '<input id="conConnAdmin" type="password" class="form-input" style="flex:1 1 260px" placeholder="Account consent-layer admin credential (cl_...)" autocomplete="off" />' +
+        '<input id="conConnLabel" class="form-input" style="flex:0 1 200px" placeholder="Label (optional)" />' +
+        '<button class="btn btn-primary" id="conConnSetBtn" onclick="conConnSet()">Connect</button>' +
+      '</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">' +
+        '<button class="btn btn-secondary btn-sm" id="conConnRotateBtn" onclick="conConnRotate()">Rotate working credential</button>' +
+        '<button class="btn btn-secondary btn-sm" id="conConnDiscBtn" onclick="conConnDisconnect()">Disconnect</button>' +
+      '</div>' +
+      '<p class="form-hint" style="margin:8px 0 0">Guide: Rotate replaces the working credential and retires the old one at the service; Disconnect retires it and clears the stored keys, so nothing is checked or changed for this account until it is connected again.</p>' +
+      '<div id="conConnOut" style="margin-top:12px"></div>' +
+    '</div></div>' +
+
+    /* ---- Find a person -------------------------------------------------------------- */
     /* ---- Find a person -------------------------------------------------------------- */
     '<div class="card" style="margin-bottom:16px"><div class="card-body">' +
       '<h3 style="margin:0 0 4px">Find a person</h3>' +
@@ -199,6 +218,83 @@ function conInit() {
         '<div id="conMoreOut3"></div>' +
       '</details>' +
     '</div></div>';
+  conConnLoad();
+}
+
+async function conConnLoad() {
+  var box = document.getElementById('conConnState');
+  if (!box) return;
+  try {
+    var st = await API.get('/consent/connection');
+    box.innerHTML = conConnHtml(st);
+  } catch (e) {
+    box.innerHTML = conErr(e);
+  }
+}
+
+function conConnHtml(st) {
+  st = st || {};
+  var state;
+  if (st.connected) {
+    state = '<div class="alert alert-success" role="status"><strong>Connected.</strong> This account has its own consent-layer credential' +
+      (st.label ? ' (' + conEsc(st.label) + ')' : '') +
+      (st.rotated_at ? ' — last issued or rotated ' + conEsc(String(st.rotated_at).slice(0, 10)) : '') + '.</div>';
+  } else if (st.server_canary) {
+    state = '<div class="alert alert-warning" role="status"><strong>Not connected individually.</strong> This account is using the server\'s shared canary credential for now. Connect it above so it has its own.</div>';
+  } else if (st.status === 'revoked') {
+    state = '<div class="alert alert-warning" role="status"><strong>Disconnected.</strong> Nothing is checked or changed for this account on the consent layer until it is connected again.</div>';
+  } else {
+    state = '<div class="alert alert-warning" role="status"><strong>Not connected.</strong> The consent layer is not switched on for this account yet — every consent check answers that plainly and changes nothing.</div>';
+  }
+  if (st.service_configured === false) {
+    state += '<div class="form-hint" style="margin-top:4px">The consent service address is not set on this server, so a credential cannot be connected here yet — an operator sets it.</div>';
+  }
+  return state;
+}
+
+async function conConnSet() {
+  var out = document.getElementById('conConnOut');
+  var tokenEl = document.getElementById('conConnAdmin');
+  var labelEl = document.getElementById('conConnLabel');
+  if (!out || !tokenEl) return;
+  var tok = (tokenEl.value || '').trim();
+  if (!tok) { out.innerHTML = conErr(new Error('Paste the account\'s consent-layer admin credential first.')); return; }
+  var body = { admin_credential: tok };
+  var lab = ((labelEl && labelEl.value) || '').trim();
+  if (lab) body.label = lab;
+  out.innerHTML = '<div class="form-hint">Checking the credential with the consent layer and issuing this account\'s working credential…</div>';
+  try {
+    var st = await API.put('/consent/connection', body);
+    tokenEl.value = '';
+    out.innerHTML = '<div class="alert alert-success" role="status">The credential was accepted and sealed. This account is connected.</div>';
+    var box = document.getElementById('conConnState');
+    if (box) box.innerHTML = conConnHtml(st);
+  } catch (e) { out.innerHTML = conErr(e); }
+}
+
+async function conConnRotate() {
+  var out = document.getElementById('conConnOut');
+  if (!out) return;
+  out.innerHTML = '<div class="form-hint">Issuing a new working credential and retiring the old one…</div>';
+  try {
+    var st = await API.post('/consent/connection/rotate', {});
+    out.innerHTML = '<div class="alert alert-success" role="status">The working credential was rotated. The old one no longer works.</div>';
+    var box = document.getElementById('conConnState');
+    if (box) box.innerHTML = conConnHtml(st);
+  } catch (e) { out.innerHTML = conErr(e); }
+}
+
+async function conConnDisconnect() {
+  var out = document.getElementById('conConnOut');
+  if (!out) return;
+  if (!confirm('Disconnect this account from the consent layer? Nothing is checked or changed for this account until it is connected again.')) return;
+  out.innerHTML = '<div class="form-hint">Disconnecting…</div>';
+  try {
+    var st = await API.del('/consent/connection');
+    out.innerHTML = '<div class="alert alert-success" role="status">This account is disconnected. Connect it again with its admin credential when you are ready.</div>';
+    var box = document.getElementById('conConnState');
+    if (box) box.innerHTML = conConnHtml(st);
+  } catch (e) { out.innerHTML = conErr(e); }
 }
 
 function conOut(id, html) {
