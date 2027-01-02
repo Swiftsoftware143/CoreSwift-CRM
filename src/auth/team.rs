@@ -620,6 +620,7 @@ mod tests {
             aud: None,
             iss: None,
             wsid: None,
+            scope: None,
         }
     }
 

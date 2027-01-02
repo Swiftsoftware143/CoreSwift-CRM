@@ -185,6 +185,20 @@
   .note.good{background:#ecfdf5;border-color:#a7f3d0;color:#065f46}
   .note.bad{background:#fffbeb;border-color:#fde68a;color:#92400e}
   .tile.off{cursor:pointer}
+  /* ---- CoreSwift account box (kanban t_dc73741d): sign in / create a free account here ------ */
+  .acct{margin:0 0 12px;padding:10px 10px 8px;border:1px solid var(--line);border-radius:11px;background:#fbfcff}
+  .acct-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12.5px;font-weight:600;color:var(--ink-2)}
+  .acct-head span{margin-right:auto}
+  .acct-line{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.45}
+  .acct .pill{border:1px solid var(--line);background:#fff;border-radius:999px;padding:5px 10px;font:inherit;font-size:12px;font-weight:600;color:inherit;cursor:pointer}
+  .acct .pill.on{border-color:var(--brand);background:var(--accent-soft);color:var(--accent)}
+  .acct .pill.acct-go{display:block;width:100%;margin-top:10px;padding:9px 12px;border-radius:9px;background:var(--brand);color:var(--on-brand);border:none}
+  .acct .linkbtn{border:none;background:none;padding:0;font:inherit;color:var(--accent);text-decoration:underline;cursor:pointer}
+  .acct-msg{font-size:12px;color:var(--ok);margin-top:6px}
+  .acct-msg.bad{color:var(--bad)}
+  .acct-who{display:flex;flex-direction:column;gap:1px;font-size:12.5px}
+  .acct-who span{color:var(--muted);font-size:12px}
+  .acct .acct-out{margin-top:8px}
 </style>
 <script id="cs-theme-boot">/* day/night, applied before first paint (shared: cs-theme-shared)
    THE CHOICE HAS TO CROSS SUBDOMAINS (CEO correction, 2026-11-21): localStorage is per-ORIGIN, so a
@@ -596,7 +610,12 @@
     // published 1,395 positions and the page painted every one — 221,810 px tall on a phone before
     // the visitor had picked a date). Three days is ~78 tiles, the first screenful of times; the
     // "show the next days" bar extends it, so nothing is unreachable, only deferred.
-    daysShown: 3 };
+    daysShown: 3,
+    // THE CORE-SWIFT ACCOUNT ON THE BOOKING PAGE (kanban t_dc73741d): the visitor's signed-in or
+    // freshly-created account (booking-scoped credential + name/email), the open tab
+    // ('signin' | 'signup' | ''), the typed-but-not-submitted fields (kept across renders) and the
+    // message/refusal line. `acct: null` is a guest — the unchanged path.
+    acct: null, acctTab: '', acctDraft: {}, acctBusy: false, acctErr: '', acctMsg: '' };
   var EMBEDDED = /[?&]embed=1/.test(location.search);
   // WHERE THIS VISITOR CAME FROM (2026-11-25). A tracking link lands here with ?t= or ?tracking=, and
   // that value rides on the order so the sponsor's issue can be traced back to the source that sold it.
@@ -646,6 +665,103 @@
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
     });
+  }
+
+  // ── THE CORE-SWIFT ACCOUNT ON THIS PAGE (kanban t_dc73741d) ────────────────────────────────
+  // A visitor can sign in with their CoreSwift account, or create a free one right here, and go on
+  // to pick a time and book. The server answers a booking-scoped credential and the account's own
+  // name and email, which go on the order (the visitor is never asked to retype them) and link the
+  // booking to that account. Signed out, the page is a guest booking exactly as before.
+  var ACCT_KEY = 'coreswift_booking_account_v1';
+  function acctSave() {
+    try {
+      if (STATE.acct) sessionStorage.setItem(ACCT_KEY, JSON.stringify(STATE.acct));
+      else sessionStorage.removeItem(ACCT_KEY);
+    } catch (e) { /* private mode: the in-memory account still works */ }
+  }
+  function acctSet(data) {
+    STATE.acct = {
+      token: data.booking_token || '',
+      name: data.name || '',
+      email: data.email || '',
+      account: (data.account && data.account.name) || ''
+    };
+    acctSave();
+    STATE.acctTab = ''; STATE.acctBusy = false; STATE.acctErr = ''; STATE.acctDraft = {};
+  }
+  // A still-valid sign-in survives a reload: the page asks the server who the stored credential
+  // names (the server re-checks the row, so a closed account loses it at once).
+  function acctRestore() {
+    try {
+      var raw = sessionStorage.getItem(ACCT_KEY);
+      var saved = raw ? JSON.parse(raw) : null;
+      if (!saved || !saved.token) return;
+      STATE.acct = saved;
+      fetch('/api/public/booking/account/session', {
+        headers: { 'Authorization': 'Bearer ' + saved.token, 'Accept': 'application/json' }
+      }).then(function (r) {
+        if (!r.ok) { STATE.acct = null; STATE.acctMsg = ''; acctSave(); if (STATE.cal) render(); return; }
+        return r.json().then(function (d) {
+          STATE.acct.name = d.name || saved.name;
+          STATE.acct.email = d.email || saved.email;
+          STATE.acct.account = (d.account && d.account.name) || saved.account || '';
+          acctSave();
+          if (STATE.cal) render();
+        });
+      }).catch(function () { /* keep the local copy — the order call re-checks the credential */ });
+    } catch (e) { /* the page works without the stored account */ }
+  }
+  function acctFetch(path, body) {
+    return fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) {
+          var msg = (j && (j.error || j.message)) || ('Request failed (' + r.status + ')');
+          throw new Error(msg);
+        }
+        return j;
+      });
+    });
+  }
+  function acctHtml() {
+    var a = STATE.acct;
+    if (a) {
+      return '<div class="acct signed" id="acctBox">' +
+        '<div class="acct-who"><b>' + esc(a.name || a.email) + '</b>' +
+        '<span>' + esc(a.email) + '</span>' +
+        (a.account ? '<span>' + esc(a.account) + '</span>' : '') + '</div>' +
+        '<div class="acct-line">Booking with your CoreSwift account — your name and email go on this booking.</div>' +
+        (STATE.acctMsg ? '<div class="acct-msg">' + esc(STATE.acctMsg) + '</div>' : '') +
+        '<button type="button" class="pill acct-out" onclick="BKUI.acctSignOut()">Not you? Sign out</button>' +
+        '</div>';
+    }
+    var d = STATE.acctDraft || {};
+    var tab = STATE.acctTab;
+    var head = '<div class="acct" id="acctBox">' +
+      '<div class="acct-head">' +
+      '<span>Have a CoreSwift account?</span>' +
+      '<button type="button" class="pill' + (tab === 'signin' ? ' on' : '') + '" onclick="BKUI.acctTabOpen(\'signin\')">Sign in</button>' +
+      '<button type="button" class="pill' + (tab === 'signup' ? ' on' : '') + '" onclick="BKUI.acctTabOpen(\'signup\')">Create free account</button>' +
+      '</div>';
+    if (!tab) return head + '<div class="acct-line">Or continue below as a guest — no account needed.</div></div>';
+    var err = STATE.acctErr ? '<div class="acct-msg bad">' + esc(STATE.acctErr) + '</div>' : '';
+    var busy = STATE.acctBusy;
+    if (tab === 'signin') {
+      return head + err +
+        '<label class="field">Account email<input id="acctSiEmail" type="email" autocomplete="email" value="' + esc(d.siEmail || '') + '" oninput="BKUI.acctDraftSet(\'siEmail\', this.value)"></label>' +
+        '<label class="field">Password<input id="acctSiPass" type="password" autocomplete="current-password" value="' + esc(d.siPass || '') + '" oninput="BKUI.acctDraftSet(\'siPass\', this.value)" onkeydown="if(event.key===\'Enter\')BKUI.acctSignIn()"></label>' +
+        '<button type="button" class="pill acct-go" onclick="BKUI.acctSignIn()"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Signing in…' : 'Sign in & continue') + '</button>' +
+        '<div class="acct-line">No account yet? <button type="button" class="linkbtn" onclick="BKUI.acctTabOpen(\'signup\')">Create a free one</button> — or just book below as a guest.</div>' +
+        '</div>';
+    }
+    return head + err +
+      '<label class="field">Your name<input id="acctSuName" autocomplete="name" placeholder="Alex Morgan" value="' + esc(d.suName || '') + '" oninput="BKUI.acctDraftSet(\'suName\', this.value)"></label>' +
+      '<label class="field">Email<input id="acctSuEmail" type="email" autocomplete="email" placeholder="you@company.com" value="' + esc(d.suEmail || '') + '" oninput="BKUI.acctDraftSet(\'suEmail\', this.value)"></label>' +
+      '<label class="field">Workspace name<input id="acctSuWs" placeholder="Your company or team" value="' + esc(d.suWs || '') + '" oninput="BKUI.acctDraftSet(\'suWs\', this.value)" onkeydown="if(event.key===\'Enter\')BKUI.acctSignUp()"></label>' +
+      '<button type="button" class="pill acct-go" onclick="BKUI.acctSignUp()"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Creating your account…' : 'Create free account & continue') + '</button>' +
+      '<div class="acct-line">Free, no card needed. We email you a link to set your password — you can finish booking right now.</div>' +
+      '</div>';
   }
   function dayLabel(iso) {
     if (!iso) return '';
@@ -1090,6 +1206,8 @@
       // price the SERVER computed. A calendar with no calculator answers 404, so the section stays
       // hidden and the page is unchanged for every other calendar.
       loadCalculator();
+      // A CoreSwift sign-in kept in this tab survives a reload (re-checked against the server).
+      acctRestore();
       document.title = (cal.name || 'Book') + (bname ? ' — ' + bname : ' — booking');
       return loadAvailability();
     }).catch(function (e) {
@@ -1299,8 +1417,13 @@
         '<div class="row big"><span>Total</span><span>' + moneyOrFree(q.total_cents) + '</span></div>' +
         (q.bundle_name ? '<span class="badge-rule">✓ ' + esc(q.bundle_name) + ' applied</span>' : '') +
       '</div>' : '') +
-      '<label class="field">Your name<input id="buyerName" placeholder="Alex Morgan" autocomplete="name"></label>' +
-      '<label class="field">Email<input id="buyerEmail" type="email" placeholder="you@company.com" autocomplete="email"></label>' +
+      acctHtml() +
+      (STATE.acct
+        // Signed in (or a fresh account made right here): the account already carries the name and
+        // email, so the visitor is not asked to retype them (kanban t_dc73741d).
+        ? ''
+        : '<label class="field">Your name<input id="buyerName" placeholder="Alex Morgan" autocomplete="name"></label>' +
+          '<label class="field">Email<input id="buyerEmail" type="email" placeholder="you@company.com" autocomplete="email"></label>') +
       // PHONE IS OPTIONAL AND THE CONSENT IS EXPLICIT (David, 2026-11-21): a number with no tick is
       // not permission, so the checkbox is unticked by default and the text says what it is for. The
       // phone field exists so the opt-in has somewhere to live; the booking never requires it.
@@ -1490,10 +1613,66 @@
         render();
       }).catch(function (e) { alert(e.message); });
     },
+    // ── THE CORE-SWIFT ACCOUNT (kanban t_dc73741d): open a tab, keep what is typed across the
+    // re-render that picking a time triggers, sign in, create a free account, or sign out. ──
+    acctTabOpen: function (tab) {
+      STATE.acctTab = (STATE.acctTab === tab) ? '' : tab;
+      STATE.acctErr = '';
+      render();
+    },
+    acctDraftSet: function (k, v) { STATE.acctDraft[k] = v; },
+    acctSignOut: function () {
+      STATE.acct = null; STATE.acctMsg = ''; STATE.acctTab = ''; STATE.acctErr = '';
+      acctSave();
+      render();
+    },
+    acctSignIn: function () {
+      if (STATE.acctBusy) return;
+      var d = STATE.acctDraft || {};
+      var email = String(d.siEmail || '').trim();
+      var pass = String(d.siPass || '');
+      if (!email || !pass) { STATE.acctErr = 'Enter your account email and password.'; render(); return; }
+      STATE.acctBusy = true; STATE.acctErr = '';
+      render();
+      acctFetch('/api/public/booking/account/signin', { email: email, password: pass })
+        .then(function (data) {
+          acctSet(data);
+          STATE.acctMsg = 'Signed in — your name and email come from your account.';
+          render();
+        })
+        .catch(function (e) {
+          STATE.acctBusy = false; STATE.acctErr = e.message; render();
+        });
+    },
+    acctSignUp: function () {
+      if (STATE.acctBusy) return;
+      var d = STATE.acctDraft || {};
+      var name = String(d.suName || '').trim();
+      var email = String(d.suEmail || '').trim();
+      var ws = String(d.suWs || '').trim();
+      if (!name) { STATE.acctErr = 'Your name is needed for the account.'; render(); return; }
+      if (!email) { STATE.acctErr = 'Your email is needed for the account.'; render(); return; }
+      if (!ws) { STATE.acctErr = 'Name your workspace (your company or team).'; render(); return; }
+      STATE.acctBusy = true; STATE.acctErr = '';
+      render();
+      acctFetch('/api/public/booking/account/signup', { name: name, email: email, account_name: ws })
+        .then(function (data) {
+          acctSet(data);
+          STATE.acctMsg = data.message || 'Account created.';
+          render();
+        })
+        .catch(function (e) {
+          STATE.acctBusy = false; STATE.acctErr = e.message; render();
+        });
+    },
     reserve: function () {
       if (STATE.busy) return;
-      var name = (el('buyerName') || {}).value || '';
-      var email = (el('buyerEmail') || {}).value || '';
+      // Signed in (or a new account made right here): the order carries the ACCOUNT's own name and
+      // email and its booking-scoped credential, so the booking is linked to that account and the
+      // visitor is not asked to retype either field (kanban t_dc73741d).
+      var acct = STATE.acct;
+      var name = acct ? (acct.name || '') : ((el('buyerName') || {}).value || '');
+      var email = acct ? (acct.email || '') : ((el('buyerEmail') || {}).value || '');
       var phone = (el('buyerPhone') || {}).value || '';
       var smsOk = !!(el('buyerSmsOk') || {}).checked;
       if (!name.trim() || !email.trim()) { alert('Your name and email are needed so we can send the confirmation.'); return; }
@@ -1522,8 +1701,10 @@
       STATE.busy = true;
       var btns = [el('payBtn'), el('payBtnM')].filter(Boolean);
       btns.forEach(function (b) { b.disabled = true; b.textContent = 'Reserving…'; });
+      var orderHdrs = { 'Content-Type': 'application/json' };
+      if (acct && acct.token) orderHdrs['Authorization'] = 'Bearer ' + acct.token;
       api('/c/' + encodeURIComponent(SLUG) + '/orders' + (WSQ ? '?' + WSQ : ''), {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: orderHdrs,
         body: JSON.stringify({
           customer_name: name.trim(), customer_email: email.trim(),
           // Shown only on a pickup calendar; harmless (null) everywhere else.

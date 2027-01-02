@@ -61,11 +61,25 @@ pub(crate) fn harness_marker(headers: &HeaderMap) -> Option<String> {
 /// Admins and tenants are both full account holders — no distinction.
 /// Provide account_name/slug to customize, or one is auto-generated from email.
 /// Provide invite_token to join an existing tenant as a team member.
-pub async fn register(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(mut req): Json<RegisterRequest>,
-) -> ApiResult<impl IntoResponse> {
+/// Everything one self-serve signup produced, for the doors that share the path.
+pub(crate) struct SelfServeSignup {
+    pub account: crate::auth::signup::CreatedAccount,
+    pub email: String,
+    pub name: String,
+    pub industry_pack_code: Option<String>,
+}
+
+/// The ONE self-serve signup path: the gates, the account mint, the starter Deals board and the
+/// single-use credentials link (kanban t_dc73741d). Called by the console door
+/// (`POST /api/auth/register`) and by the public booking page's "create a free CoreSwift account"
+/// (`POST /api/public/booking/account/signup`). Sharing it means the operator's signup switch, the
+/// named-workspace requirement, one-email-one-account, "sign-up never takes a password" and the
+/// credentials mail can never be enforced on one door and forgotten on the other.
+pub(crate) async fn self_serve_signup(
+    state: &AppState,
+    headers: &HeaderMap,
+    mut req: RegisterRequest,
+) -> Result<SelfServeSignup, AppError> {
     // ── Address boundary (kanban t_9252c512) ────────────────────────────────────────────────
     // FIRST, before any SELECT and long before any INSERT. `users.email` is both the login identity
     // and the only address the welcome/credentials mail can ever reach; this handler used to check
@@ -230,6 +244,85 @@ pub async fn register(
     )
     .await?;
 
+    let tenant_id = account.tenant_id;
+
+    // The workspace, its entry plan and the owner user are one unit: nothing above this line
+    // survives a failure here.
+    tx.commit().await.map_err(AppError::Database)?;
+
+    // The workspace opens on a usable Deals board. `deals::writer::ensure_pipeline` is the SAME
+    // funnel the API-push and first-deal paths use: it creates the starter pipeline (and its six
+    // canonical stages) only when the workspace has none, and leaves a shaped one alone. Best
+    // effort by design — the account is already committed above, so a failure here is logged and
+    // the signup still answers (an empty board is a worse first run, never a failed signup).
+    if let Err(e) = crate::deals::writer::ensure_pipeline(state, tenant_id, None, None).await {
+        tracing::warn!(error = %e, tenant = %tenant_id, "self_serve_signup: could not seed the starter pipeline");
+    }
+
+    // The single-use "set your password" link is mailed by the door that called us, through
+    // `issue_credentials_mail`: the console door loads the trade's industry pack FIRST and mails
+    // after (so a customer who clicks at once lands in a workspace that already has its kit — the
+    // original order), and the booking-page door has no pack to load and mails straight away.
+    Ok(SelfServeSignup {
+        email: req.email,
+        name: req.name,
+        account,
+        industry_pack_code,
+    })
+}
+
+/// Email the single-use "set your password" link for a freshly created account and latch the
+/// undelivered state the roster reads. Returns whether the mail actually left.
+pub(crate) async fn issue_credentials_mail(
+    state: &AppState,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    email: &str,
+    name: &str,
+) -> bool {
+    // The ONE-MAIL-OUTSIDE: the single-use "set your password" link (account_claim::issue). AWAITED
+    // and its outcome reported: false means the account exists with no usable password AND no
+    // delivered link — the page says so and points at "Forgot password?".
+    let credentials_emailed =
+        crate::auth::account_claim::issue(&state.db, tenant_id, user_id, email, name).await;
+
+    // Latch the state the roster reads: the link mail did not go out, so this person has no way in
+    // until someone sends a new link. The account is already minted; refusing the signup here
+    // would be worse than the state it describes.
+    if !credentials_emailed {
+        if let Err(e) = sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
+            .bind(user_id)
+            .execute(&state.db)
+            .await
+        {
+            tracing::warn!(
+                error = %e,
+                user = %user_id,
+                "self_serve_signup: could not mark the undelivered password link"
+            );
+        }
+    }
+    credentials_emailed
+}
+
+/// POST /api/auth/register — Create a new account (name, email and workspace; the server emails a
+/// single-use link to set the password — no password is taken and no session is handed back).
+pub async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterRequest>,
+) -> ApiResult<impl IntoResponse> {
+    // Carried beside the shared path's call: the tier the visitor picked on the price list (see the
+    // plan-request block below) and the interval they picked with it.
+    let plan_slug = req.plan_slug.clone();
+    let billing_cycle = req.billing_cycle.clone();
+    let SelfServeSignup {
+        account,
+        email,
+        name,
+        industry_pack_code,
+    } = self_serve_signup(&state, &headers, req).await?;
+
     let user = account.user;
     let tenant_id = account.tenant_id;
     let tenant_name = account.tenant_name;
@@ -256,19 +349,6 @@ pub async fn register(
     // platform-wide. The app shell gates its ADMIN nav on this value, so it ships in the payload.
     let platform_admin =
         crate::auth::platform_admin::is_platform_admin(&state.db, &user.id.to_string()).await?;
-
-    // The workspace, its entry plan and the owner user are one unit: nothing above this line
-    // survives a failure here.
-    tx.commit().await.map_err(AppError::Database)?;
-
-    // The workspace opens on a usable Deals board. `deals::writer::ensure_pipeline` is the SAME
-    // funnel the API-push and first-deal paths use: it creates the starter pipeline (and its six
-    // canonical stages) only when the workspace has none, and leaves a shaped one alone. Best
-    // effort by design — the account is already committed above, so a failure here is logged and
-    // the signup still answers (an empty board is a worse first run, never a failed signup).
-    if let Err(e) = crate::deals::writer::ensure_pipeline(&state, tenant_id, None, None).await {
-        tracing::warn!(error = %e, tenant = %tenant_id, "register: could not seed the starter pipeline");
-    }
 
     // ── The business type picked at signup (kanban t_57952d51) ─────────────────────────────────
     // "What kind of business is this?" loads that trade's pack (ONE pipeline, tags, a service list
@@ -308,34 +388,15 @@ pub async fn register(
         None => serde_json::Value::Null,
     };
 
+    // The single-use "set your password" link goes out after the industry pack has loaded, in the
+    // order this door has always used.
+    let credentials_emailed =
+        issue_credentials_mail(&state, tenant_id, user.id, &email, &name).await;
+
     // NO AUTO-LOGIN (David, 2026-12-14; bus seq 5597): the account has no password anyone knows,
     // so there is no session to hand back. The customer gets in only by spending the single-use
     // link below. The response keeps the token fields for older callers, always empty.
     let (access_token, refresh_token, expires_in) = (String::new(), String::new(), 0i64);
-
-    // The ONE-MAIL-OUTSIDE: the single-use "set your password" link (account_claim::issue). AWAITED
-    // and its outcome reported: `credentials_emailed` false means the account exists with no
-    // usable password AND no delivered link — the page says so and points at "Forgot password?".
-    let credentials_emailed =
-        crate::auth::account_claim::issue(&state.db, tenant_id, user.id, &req.email, &req.name)
-            .await;
-
-    // Latch the state the roster reads: the link mail did not go out, so this person has no way in
-    // until someone sends a new link. The account is already minted; refusing the signup here
-    // would be worse than the state it describes.
-    if !credentials_emailed {
-        if let Err(e) = sqlx::query("UPDATE users SET password_undelivered = true WHERE id = $1")
-            .bind(user.id)
-            .execute(&state.db)
-            .await
-        {
-            tracing::warn!(
-                error = %e,
-                user = %user.id,
-                "register: could not mark the undelivered password link"
-            );
-        }
-    }
     // ── The tier the visitor picked on the price list (kanban t_71a3a39f) ───────────────────────
     // The price page's "Get started" buttons carry the tier as ?plan=<slug> through every sign-up
     // door (nginx map), the signup pane reads it and posts it HERE, and until this block existed the
@@ -351,20 +412,20 @@ pub async fn register(
     // Best effort by design: the account, its credentials mail and its API key are already real, so a
     // failure here is logged and the signup still answers 201 with `plan_request: null` — the page
     // then says nothing about the plan rather than promising a request nobody filed.
-    let plan_request = match req.plan_slug.as_deref() {
+    let plan_request = match plan_slug.as_deref() {
         Some(slug) => crate::tickets::handlers::file_signup_plan_request(
             &state.db,
             tenant_id,
-            &req.email,
-            &req.name,
+            &email,
+            &name,
             slug,
-            req.billing_cycle.as_deref(),
+            billing_cycle.as_deref(),
         )
         .await
         .unwrap_or_else(|e| {
             tracing::error!(
                 error = %e,
-                address = %req.email,
+                address = %email,
                 "register: account created but its plan request could not be filed"
             );
             None
@@ -424,22 +485,28 @@ pub async fn register(
 /// is even looked up, so the answer for a locked address is byte-identical whether or not that
 /// address exists. It counts FAILED attempts only (a success clears the account key), and a request
 /// it refuses is never counted — a locked-out caller cannot extend its own lock.
-pub async fn login(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<LoginRequest>,
-) -> ApiResult<impl IntoResponse> {
+/// The credential check every password sign-in door shares (kanban t_dc73741d): the console
+/// sign-in (`POST /api/auth/login`) and the public booking page's "sign in with your CoreSwift
+/// account" (`POST /api/public/booking/account/signin`). It owns the attempt guard, the
+/// password-set gate, the closed-account refusal, `last_login_at` and clearing the failure counter,
+/// so a second door can never be a quieter place to guess a password.
+pub(crate) async fn verify_signin(
+    state: &AppState,
+    headers: &HeaderMap,
+    email: &str,
+    password: &str,
+) -> Result<TeamMember, AppError> {
     let guard = attempt_guard::Guard::new(
         attempt_guard::SCOPE_LOGIN,
-        Some(req.email.as_str()),
-        crate::rate_limiter::client_ip_from_headers(&headers),
+        Some(email),
+        crate::rate_limiter::client_ip_from_headers(headers),
     );
 
     if let Some(lock) = guard.locked_for(&state.db).await? {
         tracing::warn!(
             event = "auth_signin_refused_locked",
             key_kind = %lock.key_kind,
-            account = %attempt_guard::mask_email(&req.email),
+            account = %attempt_guard::mask_email(email),
             ip = %guard.ip_text(),
             minutes_remaining = lock.minutes(),
             "sign-in refused: the attempt guard is locked"
@@ -461,7 +528,7 @@ pub async fn login(
     let user = sqlx::query_as::<_, TeamMember>(
         "SELECT * FROM users WHERE lower(email) = $1 AND is_active = true",
     )
-    .bind(email_addr::lookup_key(&req.email))
+    .bind(email_addr::lookup_key(email))
     .fetch_optional(&state.db)
     .await?;
 
@@ -489,18 +556,18 @@ pub async fn login(
 
     let user = match user {
         Some(user) => {
-            if verify_password(&req.password, &user.password_hash)? {
+            if verify_password(password, &user.password_hash)? {
                 user
             } else {
                 // One failure, counted against the ACCOUNT and the ADDRESS. When it is the attempt
                 // that trips the limit, one audit line per key is written before the 401 goes back.
-                record_signin_failure(&state, &guard, Some((user.tenant_id, user.id)), &req.email)
+                record_signin_failure(&state, &guard, Some((user.tenant_id, user.id)), email)
                     .await?;
                 return Err(AppError::InvalidCredentials);
             }
         }
         None => {
-            record_signin_failure(&state, &guard, None, &req.email).await?;
+            record_signin_failure(&state, &guard, None, email).await?;
             return Err(AppError::InvalidCredentials);
         }
     };
@@ -530,6 +597,17 @@ pub async fn login(
     // otherwise one working credential would wipe the address's offence history for everyone behind
     // it. A closed account above never reaches here, so it never clears anything.
     guard.clear_account(&state.db).await?;
+
+    Ok(user)
+}
+
+/// POST /api/auth/login — Authenticate and get tokens.
+pub async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let user = verify_signin(&state, &headers, &req.email, &req.password).await?;
 
     let platform_admin =
         crate::auth::platform_admin::is_platform_admin(&state.db, &user.id.to_string()).await?;
@@ -1114,6 +1192,7 @@ fn generate_tokens_at(
         aud: Some("coreswift-api".to_string()),
         iss: Some("coreswift".to_string()),
         wsid: None,
+        scope: None,
     };
     let access_token = middleware::create_access_token(&access_claims, &state.config.jwt_secret)?;
 
@@ -1126,6 +1205,7 @@ fn generate_tokens_at(
         aud: Some("coreswift-api".to_string()),
         iss: Some("coreswift".to_string()),
         wsid: None,
+        scope: None,
     };
     let refresh_token = middleware::create_access_token(&refresh_claims, &state.config.jwt_secret)?;
 

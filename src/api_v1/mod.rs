@@ -165,6 +165,7 @@ async fn key_or_session(
             iat: now,
             aud: Some("coreswift-api".into()),
             iss: Some("coreswift".into()),
+            scope: None,
         }
     } else {
         crate::tenant_context::service(crate::auth::middleware::authenticate_bearer(&state, &token))

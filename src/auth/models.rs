@@ -21,6 +21,14 @@ pub struct Claims {
     /// the workspace while the SETTINGS stay at the account (`aid`).
     #[serde(default)]
     pub wsid: Option<String>,
+    /// A NARROW PURPOSE a token was minted for, when it is not a console session (kanban
+    /// t_dc73741d). Today the only value is `"booking"`: the credential the public booking page holds
+    /// after a visitor signs in or creates a free account there — it proves who they are for THAT
+    /// page's own doors and nothing else. A token carrying a scope is REFUSED by `verify_token`
+    /// (every console route, refresh, MCP and agent door), so it can never be replayed as a session.
+    /// Absent on every session token, so nothing else changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// Expiration timestamp (UTC epoch seconds)
     pub exp: usize,
     /// Issued at timestamp (UTC epoch seconds)

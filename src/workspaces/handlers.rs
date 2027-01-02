@@ -458,6 +458,7 @@ pub async fn switch_workspace(
         aud: Some("coreswift-api".to_string()),
         iss: Some("coreswift".to_string()),
         wsid: Some(id.to_string()),
+        scope: None,
     };
     let refresh_claims = Claims {
         sub: claims.sub.clone(),
@@ -468,6 +469,7 @@ pub async fn switch_workspace(
         aud: Some("coreswift-api".to_string()),
         iss: Some("coreswift".to_string()),
         wsid: Some(id.to_string()),
+        scope: None,
     };
     let access_token =
         crate::auth::middleware::create_access_token(&access_claims, &state.config.jwt_secret)?;

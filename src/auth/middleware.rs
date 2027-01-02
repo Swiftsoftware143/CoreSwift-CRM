@@ -366,8 +366,24 @@ pub async fn user_is_live(db: &sqlx::PgPool, sub: &str) -> Result<bool, AppError
     Ok(active == Some(true))
 }
 
-/// Verify a JWT token and return the claims.
+/// Verify a SESSION JWT and return the claims.
+///
+/// A token minted for a narrow public purpose (`scope` set — the booking page's continuation
+/// credential, kanban t_dc73741d) is REFUSED here: it proves who someone is for that one page and
+/// must never open a console route, a refresh, an MCP door or an agent call. Callers that accept a
+/// scoped credential use [`decode_token`] and check the scope themselves.
 pub fn verify_token(token: &str, secret: &str) -> Result<Claims, AppError> {
+    let claims = decode_token(token, secret)?;
+    if claims.scope.is_some() {
+        return Err(AppError::Unauthorized);
+    }
+    Ok(claims)
+}
+
+/// Decode ANY validly-signed token, including purpose-scoped ones (`scope`), WITHOUT deciding
+/// whether it may act as a session — that decision belongs to the caller (`verify_token` for the
+/// session paths; the booking public doors check `scope == "booking"` and look the person up).
+pub fn decode_token(token: &str, secret: &str) -> Result<Claims, AppError> {
     use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 
     let decoding_key = DecodingKey::from_secret(secret.as_bytes());

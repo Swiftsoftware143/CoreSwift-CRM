@@ -414,6 +414,14 @@ pub struct QuoteRequest {
     pub items: Vec<OrderItemInput>,
 }
 
+/// The CoreSwift account a booking is linked to when the visitor was signed in (or created a free
+/// account) on the public booking page (kanban t_dc73741d, migration 398). `None` on the guest path.
+#[derive(Debug, Clone, Copy)]
+pub struct Booker {
+    pub user_id: Uuid,
+    pub tenant_id: Uuid,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct NewOrder {
     pub customer_name: String,

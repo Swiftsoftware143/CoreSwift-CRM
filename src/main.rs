@@ -1875,6 +1875,15 @@ pub fn build_router(state: AppState) -> Router {
                     crate::auth::middleware::auth_middleware,
                 )),
         )
+        // THE BOOKING PAGE'S CORE-SWIFT ACCOUNT DOORS (kanban t_dc73741d): a visitor signs in with
+        // their account or creates a free one right on the public booking page, then books linked
+        // to that account. Its own nest (not inside public_router) because these handlers need the
+        // full AppState — the shared guarded sign-in check, the one signup writer and the JWT key.
+        // The booking host proxies `/api/public/booking/` so this path is reachable there.
+        .nest(
+            "/api/public/booking/account",
+            booking::account::router(state.clone()),
+        )
         // The buyer-facing pages sit INSIDE /api so a single proxy rule carries them, and each of
         // their six paths is named in `auth::route_policy::PUBLIC_ROUTES` — anonymity here is
         // declared and measured, not a side effect of the path not starting with /api.

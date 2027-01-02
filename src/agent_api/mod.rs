@@ -91,6 +91,7 @@ async fn authenticate(state: &crate::AppState, headers: &HeaderMap) -> Result<Ag
                 iat: 0,
                 aud: None,
                 iss: None,
+                scope: None,
             },
             tenant,
             label: format!("agent key {key_id}"),

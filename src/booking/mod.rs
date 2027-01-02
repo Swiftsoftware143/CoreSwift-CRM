@@ -9,6 +9,7 @@
 //!     .nest("/public/booking", booking::public_router(pool.clone()));
 //! ```
 
+pub mod account;
 pub mod ad_flow;
 pub mod ad_mail;
 pub mod availability;

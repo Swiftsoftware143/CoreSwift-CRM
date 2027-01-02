@@ -790,6 +790,7 @@ pub async fn impersonate(
         aud: None,
         iss: None,
         wsid: None,
+        scope: None,
     };
 
     let token = middleware::create_access_token(&imp_claims, &s.config.jwt_secret)?;

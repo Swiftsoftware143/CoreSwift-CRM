@@ -673,6 +673,16 @@ pub const PUBLIC_ROUTES: &[&str] = &[
     // published pricing — it writes nothing and reaches no customer's row.
     "/api/public/booking/c/:slug/calculator",
     "/api/public/booking/c/:slug/orders",
+    // THE BOOKING PAGE'S CORE-SWIFT ACCOUNT DOORS (kanban t_dc73741d): sign in with an existing
+    // account, create a free one right there, and read back who the page's own booking-scoped
+    // credential names. Anonymous by necessity — the visitor has no console session yet — and each
+    // door is guarded exactly like its console twin: the shared attempt-guard sign-in check / the
+    // ONE signup writer (operator signup switch, named workspace, one-email-one-account, no
+    // password, emailed set-password link), the auth rate-limit bucket and the body deadline. What
+    // they answer is a `scope = "booking"` credential that no console route accepts.
+    "/api/public/booking/account/signin",
+    "/api/public/booking/account/signup",
+    "/api/public/booking/account/session",
     // A PAYMENT PROVIDER REPORTS A COMPLETED SALE (2026-11-25). Anonymous because a provider holds no
     // session; the lock is the calendar's own key in `x-booking-payment-key`, checked in
     // `booking::handlers::public_payment_notice`, which also refuses a wrong amount or an unknown
@@ -2489,6 +2499,13 @@ mod tests {
             src: include_str!("../booking/mod.rs"),
             func: "public_router",
         },
+        // The booking page's Core-Swift account doors (kanban t_dc73741d) — its own router module,
+        // mounted as its own nest beside the public booking nest.
+        Nest {
+            prefix: "/api/public/booking/account",
+            src: include_str!("../booking/account.rs"),
+            func: "router",
+        },
         Nest {
             prefix: "/api",
             src: include_str!("../tickets/mod.rs"),
@@ -3929,17 +3946,20 @@ mod tests {
     /// MEASURED 2026-01-02 (kanban t_7832c786): the pin read 1356 while the router reported 1358 —
     /// the two `/api/consent/connection` mounts from kanban t_1cddfe59 had landed without moving it,
     /// so this census was already red at HEAD before the capture routes (+2) were added: 1360.
+    ///
+    /// +3 mounts (2026-01-02, kanban t_dc73741d — the booking page's Core-Swift account doors):
+    /// `/api/public/booking/account/signin`, `/signup` and `/session`, all on `/api`: 1363.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1360,
+            1363,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1321,
+            api, 1324,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

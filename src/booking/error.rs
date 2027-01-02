@@ -24,6 +24,11 @@ pub enum BookingError {
     /// itself — a page that offers no instant price is a fact about the page, not a server fault.
     #[error("{0}")]
     NoPriceCalculator(String),
+    /// The booking-page credential in the Authorization header is not valid (expired, another
+    /// purpose, or the account is closed/inactive). 401 — a present-but-wrong credential must never
+    /// silently fall back to the guest path (kanban t_dc73741d).
+    #[error("{0}")]
+    Unauthorized(String),
     #[error(transparent)]
     Db(#[from] sqlx::Error),
 }
@@ -46,6 +51,7 @@ impl IntoResponse for BookingError {
     fn into_response(self) -> Response {
         let (status, msg) = match &self {
             Self::NotFound(_) => (StatusCode::NOT_FOUND, self.to_string()),
+            Self::Unauthorized(_) => (StatusCode::UNAUTHORIZED, self.to_string()),
             Self::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, self.to_string()),
             Self::Conflict(_) => (StatusCode::CONFLICT, self.to_string()),
             Self::Forbidden(_) => (StatusCode::FORBIDDEN, self.to_string()),

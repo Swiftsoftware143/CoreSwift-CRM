@@ -2027,7 +2027,9 @@ fn booking_err_to_tool(e: crate::booking::BookingError) -> ToolError {
     use crate::booking::BookingError as B;
     match e {
         B::NotFound(_) | B::NoPriceCalculator(_) => ToolError::NotFound,
-        B::Invalid(m) | B::Conflict(m) | B::Forbidden(m) | B::Limit(m) => ToolError::Invalid(m),
+        B::Invalid(m) | B::Conflict(m) | B::Forbidden(m) | B::Limit(m) | B::Unauthorized(m) => {
+            ToolError::Invalid(m)
+        }
         B::Db(inner) => ToolError::Internal(format!("booking read: {inner}")),
     }
 }

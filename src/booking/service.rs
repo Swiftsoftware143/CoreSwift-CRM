@@ -2465,7 +2465,19 @@ async fn release_date_exclusivity(
 pub async fn create_order(
     pool: &PgPool,
     cal: &Calendar,
+    input: NewOrder,
+) -> Result<OrderWithBookings> {
+    create_order_for(pool, cal, input, None).await
+}
+
+/// [`create_order`], carrying the CoreSwift account the order is linked to when the visitor booked
+/// while signed in (or right after creating a free account) on the public booking page
+/// (kanban t_dc73741d). `None` is the unchanged guest path.
+pub async fn create_order_for(
+    pool: &PgPool,
+    cal: &Calendar,
     mut input: NewOrder,
+    booker: Option<Booker>,
 ) -> Result<OrderWithBookings> {
     validate_items(&input.items)?;
     // CARD 19 — REPEAT PICKUPS. A standing collection ("every week, six more times") is the SAME
@@ -2838,8 +2850,8 @@ pub async fn create_order(
 
     let order = sqlx::query_as::<_, Order>(
         "INSERT INTO booking_orders
-           (tenant_id, calendar_id, contact_id, customer_name, customer_email, subtotal_cents, discount_cents, total_cents, bundle_id, hold_expires_at, notes, phone, sms_opt_in, answers, tracking_url, public_code)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *",
+           (tenant_id, calendar_id, contact_id, customer_name, customer_email, subtotal_cents, discount_cents, total_cents, bundle_id, hold_expires_at, notes, phone, sms_opt_in, answers, tracking_url, public_code, booker_user_id, booker_tenant_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING *",
     )
     .bind(cal.tenant_id)
     .bind(cal.id)
@@ -2859,6 +2871,9 @@ pub async fn create_order(
     .bind(&answers)
     .bind(&tracking)
     .bind(random_public_code())
+    // THE SIGNED-IN BOOKER'S CORE-SWIFT ACCOUNT (kanban t_dc73741d, migration 398): NULL for a guest.
+    .bind(booker.map(|b| b.user_id))
+    .bind(booker.map(|b| b.tenant_id))
     .fetch_one(&mut *tx)
     .await?;
 
@@ -4521,7 +4536,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-fn auth_secret() -> String {
+pub(crate) fn auth_secret() -> String {
     std::env::var("JWT_SECRET").unwrap_or_default()
 }
 

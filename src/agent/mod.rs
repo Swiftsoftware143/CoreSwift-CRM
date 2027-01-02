@@ -599,6 +599,7 @@ mod tests {
             iat: 0,
             iss: Some("coreswift".into()),
             aud: Some("coreswift-api".into()),
+            scope: None,
         }
     }
 

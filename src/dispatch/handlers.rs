@@ -94,6 +94,7 @@ fn booking_err(e: crate::booking::BookingError) -> AppError {
         B::Forbidden(m) => AppError::ForbiddenReason(m),
         B::Limit(m) => AppError::UpgradeRequired(m),
         B::NoPriceCalculator(m) => AppError::NotFound(m),
+        B::Unauthorized(m) => AppError::ForbiddenReason(m),
         B::Db(err) => AppError::Database(err),
     }
 }

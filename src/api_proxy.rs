@@ -417,6 +417,7 @@ pub async fn call(
         iat: now as usize,
         aud: Some("coreswift-api".to_string()),
         iss: Some("coreswift".to_string()),
+        scope: None,
     };
     // Two minutes on purpose: the token exists for this one forwarded call and nothing else.
     let token = crate::auth::middleware::create_access_token(&claims, &state.config.jwt_secret)?;

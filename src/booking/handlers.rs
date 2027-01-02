@@ -1997,12 +1997,33 @@ pub async fn public_create_order(
     Path(slug): Path<String>,
     Query(q): Query<WsQuery>,
     headers: axum::http::HeaderMap,
-    Json(body): Json<NewOrder>,
+    Json(mut body): Json<NewOrder>,
 ) -> Result<(StatusCode, Json<Value>)> {
+    // A SIGNED-IN BOOKER (kanban t_dc73741d): the booking page holds a booking-scoped credential
+    // after the visitor signed in or created a free CoreSwift account there. The order carries the
+    // ACCOUNT's own name and email (never retyped by the visitor) and is linked to that account
+    // (`booker_user_id` / `booker_tenant_id`, migration 398). No Authorization header = the guest
+    // path, byte-for-byte unchanged.
+    let mut booker_link: Option<Booker> = None;
+    if let Some(who) =
+        super::account::identity_from_headers(&pool, &headers, &service::auth_secret()).await?
+    {
+        let name = if who.name.trim().is_empty() {
+            who.email.clone()
+        } else {
+            who.name.clone()
+        };
+        body.customer_name = name;
+        body.customer_email = who.email.clone();
+        booker_link = Some(Booker {
+            user_id: who.user_id,
+            tenant_id: who.tenant_id,
+        });
+    }
     let mut c = pool.acquire().await?;
     let cal = calendar_for_public_link(&mut c, &slug, &q, &headers).await?;
     drop(c);
-    let created = service::create_order(&pool, &cal, body).await?;
+    let created = service::create_order_for(&pool, &cal, body, booker_link).await?;
     let code = service::ensure_public_code(&pool, created.order.id).await;
     if created.order.status != "confirmed" && created.order.total_cents == 0 {
         // nothing to pay, so there is nothing to wait for

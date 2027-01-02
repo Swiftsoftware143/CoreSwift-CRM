@@ -217,6 +217,7 @@ fn cal_err(e: BookingError) -> CalError {
         BookingError::Forbidden(m) => CalError::Forbidden(m),
         BookingError::Limit(m) => CalError::Forbidden(m),
         BookingError::NoPriceCalculator(m) => CalError::NotFound(m),
+        BookingError::Unauthorized(m) => CalError::Forbidden(m),
         BookingError::Db(e) => CalError::Host(e.to_string()),
     }
 }
