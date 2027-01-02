@@ -193,6 +193,20 @@ pub async fn handle_tag_sync(
             // whichever row won, so this stays a get-or-create.
             let (first_name, last_name) = split_name(&name);
             let mut created: Option<Uuid> = None;
+            // WARM-ELIGIBILITY (kanban t_651d821d, G4): a lead another app synced in is a contact
+            // from an outside source; the consent layer answers before the row exists (shadow:
+            // log only).
+            if let Some(sentence) = crate::consent_layer::warm_gate(
+                &s.db,
+                tenant_id,
+                Some(&email),
+                None,
+                "cross-app-tag-sync",
+            )
+            .await
+            {
+                return Err(AppError::ForbiddenReason(sentence));
+            }
             let mut adopted: Option<(Uuid, bool)> = None;
             for _ in 0..2 {
                 let candidate = Uuid::new_v4();
@@ -283,6 +297,15 @@ pub async fn handle_tag_sync(
             contact_id = eid;
             is_new = false;
         } else {
+            // WARM-ELIGIBILITY (kanban t_651d821d, G4): a name-only contact from another app has no
+            // email or phone to ask the consent layer about, which is a fail-closed refusal in
+            // enforce mode (shadow: log only).
+            if let Some(sentence) =
+                crate::consent_layer::warm_gate(&s.db, tenant_id, None, None, "cross-app-tag-sync")
+                    .await
+            {
+                return Err(AppError::ForbiddenReason(sentence));
+            }
             contact_id = Uuid::new_v4();
             let (first_name, last_name) = split_name(&name);
             sqlx::query(

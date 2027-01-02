@@ -528,6 +528,18 @@ pub(crate) async fn upsert_contact(
     //
     // The UPDATE arm above stays ungated too: a re-delivered lead must keep resolving to its row
     // rather than start 402ing (t_f49e4299).
+    //
+    // WARM-ELIGIBILITY (kanban t_651d821d, G4): a lead another app pushed is still a contact from
+    // another system, so the consent layer answers before the row exists. Inert when this account
+    // has no consent credential; log-only in shadow; in enforce a NO refuses the row with a
+    // plain-English sentence and nothing is written.
+    let door = format!("hub-ingest:{source_app}");
+    if let Some(sentence) =
+        crate::consent_layer::warm_gate(&s.db, tenant_id, email.as_deref(), phone.as_deref(), &door)
+            .await
+    {
+        return Err(AppError::ForbiddenReason(sentence));
+    }
     let id = Uuid::new_v4();
     // The pipeline-facing label. A probe row is 'probe' from the first push; every other lead keeps
     // the spoke slug exactly as before (the handler already defaulted `source` to it).

@@ -503,6 +503,23 @@ pub async fn import_contacts(
             None => None,
         };
 
+        // WARM-ELIGIBILITY (kanban t_651d821d, G4): an imported file is a contact from an outside
+        // source. The consent layer answers per row; in shadow the answer is logged and the row
+        // still lands, in enforce a NO skips the row with the plain-English reason.
+        if let Some(sentence) = crate::consent_layer::warm_gate(
+            &app_state.db,
+            account_id,
+            email.as_deref(),
+            phone.as_deref(),
+            "csv-import",
+        )
+        .await
+        {
+            errors.push(format!("Row {}: {}", row_num, sentence));
+            skipped += 1;
+            continue;
+        }
+
         let result: Result<Uuid, sqlx::Error> = sqlx::query_scalar(
             r#"INSERT INTO contacts
                (id, tenant_id, email, phone, first_name, last_name, company, company_id, title, notes,

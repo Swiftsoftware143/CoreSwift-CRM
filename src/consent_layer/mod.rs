@@ -400,6 +400,78 @@ impl Client {
         };
         Ok((status, json))
     }
+
+    /// GET /v1/identities/{id}/warm-eligibility — may this account hold this person as a contact?
+    ///
+    /// Fail closed (kanban t_651d821d): anything other than a readable `eligible: true` is a NO.
+    pub async fn warm_eligibility(&self, identity_id: &str) -> WarmAnswer {
+        let id = identity_id.trim();
+        if id.is_empty() {
+            return WarmAnswer::Unavailable {
+                why: "no identity id was given".to_string(),
+            };
+        }
+        let path = format!("/v1/identities/{id}/warm-eligibility");
+        match self.call_api("GET", &path, None).await {
+            Ok((200, body)) => {
+                let eligible = body.get("eligible").and_then(|v| v.as_bool());
+                let reason = body
+                    .get("reason")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                match eligible {
+                    Some(true) => WarmAnswer::Eligible { reason },
+                    Some(false) => WarmAnswer::Refused { reason },
+                    None => WarmAnswer::Unavailable {
+                        why: "the reply did not match the documented shape".to_string(),
+                    },
+                }
+            }
+            Ok((status, body)) => WarmAnswer::Unavailable {
+                why: format!("HTTP {status} — {}", service_error_text(&body)),
+            },
+            Err(why) => WarmAnswer::Unavailable { why },
+        }
+    }
+
+    /// POST /v1/identities/search for ONE exact identifier → the identity that holds it.
+    ///
+    /// `Ok(None)` = the service holds no record of this address or number (a cold record by
+    /// definition). `Err` = the service could not be asked, so the caller must fail closed.
+    pub async fn identity_for_identifier(
+        &self,
+        kind: &str,
+        value: &str,
+    ) -> Result<Option<String>, String> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Ok(None);
+        }
+        let body = serde_json::json!({ "identifier": { "kind": kind, "value": value } });
+        let (status, reply) = self
+            .call_api("POST", "/v1/identities/search", Some(&body))
+            .await?;
+        if status != 200 {
+            return Err(format!("HTTP {status} — {}", service_error_text(&reply)));
+        }
+        Ok(reply
+            .as_array()
+            .and_then(|list| list.first())
+            .and_then(|v| v.get("id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string))
+    }
+}
+
+/// The service's own error sentence from a failed reply, or the clipped body when there is none.
+fn service_error_text(body: &serde_json::Value) -> String {
+    body.get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .map(first_words)
+        .unwrap_or_else(|| first_words(&body.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -524,6 +596,162 @@ fn decide(verdict: Verdict) -> Option<String> {
         }
     }
     verdict.block_reason()
+}
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// WARM-ELIGIBILITY AT CONTACT CREATION (kanban t_651d821d, G4)
+//
+// The consent service holds one record per person and answers `GET /v1/identities/{id}/warm-
+// eligibility`: may CoreSwift hold this person as a contact? A cold record (a scraped prospect, an
+// imported list, a name nobody has heard from) is refused; a real engagement — the person replied,
+// opted in, booked, or bought — makes them warm. Every contact door that takes a person from
+// ANOTHER system asks this BEFORE the row is created. CoreSwift's own operator typing a contact
+// by hand is not an outside source and keeps working.
+//
+// Mode: `CONSENT_LAYER_WARM_MODE`. `shadow` (the default) writes the answer to the log and the
+// audit trail and still creates the contact — the switch stays here until the operator screen
+// exists (no contact is EVER auto-deleted). `enforce` makes a NO stop the contact.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+/// The consent layer's answer to "may CoreSwift hold this person as a contact?"
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WarmAnswer {
+    /// A real engagement is on record (an opt-in, a reply, a booking or a purchase).
+    Eligible { reason: String },
+    /// Cold record, suppressed, or no record at all: do not create the contact.
+    Refused { reason: String },
+    /// The service could not be asked or answered something unreadable — fail closed.
+    Unavailable { why: String },
+}
+
+impl WarmAnswer {
+    pub fn is_eligible(&self) -> bool {
+        matches!(self, WarmAnswer::Eligible { .. })
+    }
+
+    /// The plain-English sentence a contact door refuses with. `None` = the contact may be created.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            WarmAnswer::Eligible { .. } => None,
+            WarmAnswer::Refused { reason } => {
+                let reason = reason.trim();
+                Some(if reason.is_empty() {
+                    "This person cannot be added to CoreSwift yet: the consent layer says a contact may not be created from this record.".to_string()
+                } else {
+                    format!("This person cannot be added to CoreSwift yet. {reason}")
+                })
+            }
+            WarmAnswer::Unavailable { why } => Some(format!(
+                "CoreSwift could not confirm whether this person may be added ({why}), so no contact was created. Please try again shortly."
+            )),
+        }
+    }
+}
+
+/// `true` when the warm-eligibility answer stops a contact from being created.
+///
+/// Default SHADOW (log-only) until the operator screen exists; `CONSENT_LAYER_WARM_MODE=enforce`
+/// turns the answer into a refusal.
+pub fn warm_enforce() -> bool {
+    matches!(
+        std::env::var("CONSENT_LAYER_WARM_MODE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "enforce" | "on" | "1" | "true" | "block"
+    )
+}
+
+/// Resolve this person in the consent layer and ask warm-eligibility, by email then by phone.
+///
+/// A person the service has never heard of has no record, which is a cold record: refused.
+pub async fn warm_answer(client: &Client, email: Option<&str>, phone: Option<&str>) -> WarmAnswer {
+    let email = email.map(str::trim).filter(|v| !v.is_empty());
+    let phone = phone.map(str::trim).filter(|v| !v.is_empty());
+    if email.is_none() && phone.is_none() {
+        return WarmAnswer::Unavailable {
+            why: "there is no email address or phone number to check".to_string(),
+        };
+    }
+    for (kind, value) in [("email", email), ("phone", phone)] {
+        let Some(value) = value else { continue };
+        match client.identity_for_identifier(kind, value).await {
+            Ok(Some(identity_id)) => return client.warm_eligibility(&identity_id).await,
+            Ok(None) => continue,
+            Err(why) => return WarmAnswer::Unavailable { why },
+        }
+    }
+    WarmAnswer::Refused {
+        reason: "The consent layer holds no record of this person replying, opting in, booking or buying.".to_string(),
+    }
+}
+
+/// THE contact-creation gate for a person arriving from another system (kanban t_651d821d).
+///
+/// `None` = create the contact: the seam is off, this account has no consent credential, the
+/// person is warm, or the mode is shadow. `Some(sentence)` = do NOT create the contact; answer the
+/// caller with this plain-English sentence.
+///
+/// Every answer that is not an allow is logged and written to `audit_logs` (action
+/// `contact.warm_eligibility`, carrying the door it came from and whether the mode was shadow or
+/// enforce), so an operator can see what shadow would have refused. Nothing is ever deleted.
+pub async fn warm_gate(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    email: Option<&str>,
+    phone: Option<&str>,
+    door: &str,
+) -> Option<String> {
+    let client = client_for_account(db, tenant_id, CredentialSlot::Operator).await?;
+    let answer = warm_answer(&client, email, phone).await;
+    if answer.is_eligible() {
+        tracing::debug!(tenant = %tenant_id, door, "consent layer: warm-eligibility says yes");
+        return None;
+    }
+    let enforce = warm_enforce();
+    let (verdict, why) = match &answer {
+        WarmAnswer::Refused { reason } => ("not_eligible", reason.clone()),
+        WarmAnswer::Unavailable { why } => ("unavailable", why.clone()),
+        WarmAnswer::Eligible { .. } => ("eligible", String::new()),
+    };
+    if enforce {
+        tracing::warn!(
+            tenant = %tenant_id,
+            door,
+            verdict,
+            "consent layer: contact creation REFUSED ({verdict}) — {why}"
+        );
+    } else {
+        tracing::info!(
+            tenant = %tenant_id,
+            door,
+            verdict,
+            "consent layer (shadow): would refuse this contact from {door} — {why}"
+        );
+    }
+    crate::audit::logger::log_event(
+        db,
+        tenant_id,
+        None,
+        "contact.warm_eligibility",
+        "contact",
+        None,
+        Some(serde_json::json!({
+            "door": door,
+            "eligible": false,
+            "verdict": verdict,
+            "mode": if enforce { "enforce" } else { "shadow" },
+            "reason": why,
+        })),
+        None,
+    )
+    .await;
+    if enforce {
+        answer.refusal()
+    } else {
+        None
+    }
 }
 
 /// The service's reason vocabulary for what CoreSwift records locally.
@@ -941,6 +1169,125 @@ mod tests {
         assert_eq!(purpose_for_sms_class("transactional"), "service");
         assert_eq!(purpose_for_sms_class(""), "marketing");
         assert_eq!(purpose_for_sms_class("bulk_typo"), "marketing");
+    }
+
+    /// A stub consent service that knows one person: `hits` is the identity-search reply, and the
+    /// warm-eligibility route answers `warm_status` + `warm_body` for any id.
+    async fn warm_stub(
+        hits: &'static str,
+        warm_status: StatusCode,
+        warm_body: &'static str,
+    ) -> String {
+        let app = Router::new()
+            .route(
+                "/v1/identities/search",
+                post(move || async move { (StatusCode::OK, hits) }),
+            )
+            .route(
+                "/v1/identities/:id/warm-eligibility",
+                axum::routing::get(move || async move { (warm_status, warm_body) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://{addr}")
+    }
+
+    const WARM_HIT: &str = r#"[{"id":"0198c0de-0000-7000-8000-000000000001","lifecycle":"warm"}]"#;
+    const EMPTY_HITS: &str = r#"[]"#;
+
+    #[tokio::test]
+    async fn a_warm_identity_is_eligible() {
+        let base = warm_stub(
+            WARM_HIT,
+            StatusCode::OK,
+            r#"{"eligible":true,"reason":"A real engagement is on record."}"#,
+        )
+        .await;
+        let c = client(&base, 2000);
+        let a = warm_answer(&c, Some("warm@example.com"), None).await;
+        assert!(a.is_eligible(), "{a:?}");
+        assert_eq!(a.refusal(), None);
+    }
+
+    #[tokio::test]
+    async fn a_cold_record_is_refused_with_the_services_reason() {
+        let base = warm_stub(
+            WARM_HIT,
+            StatusCode::OK,
+            r#"{"eligible":false,"reason":"This is a cold record. It has not replied, opted in, booked or bought."}"#,
+        )
+        .await;
+        let c = client(&base, 2000);
+        let a = warm_answer(&c, Some("scraped@example.com"), None).await;
+        assert_eq!(
+            a,
+            WarmAnswer::Refused {
+                reason: "This is a cold record. It has not replied, opted in, booked or bought."
+                    .to_string()
+            }
+        );
+        let sentence = a.refusal().expect("a cold record must be refused");
+        assert!(
+            sentence.contains("cannot be added to CoreSwift yet"),
+            "{sentence}"
+        );
+        assert!(sentence.contains("cold record"), "{sentence}");
+    }
+
+    #[tokio::test]
+    async fn a_person_with_no_record_at_all_is_refused() {
+        let base = warm_stub(EMPTY_HITS, StatusCode::OK, r#"{"eligible":true}"#).await;
+        let c = client(&base, 2000);
+        let a = warm_answer(&c, Some("never.seen@example.com"), None).await;
+        assert!(matches!(&a, WarmAnswer::Refused { .. }), "{a:?}");
+        assert!(a.refusal().unwrap().contains("no record"), "{a:?}");
+    }
+
+    #[tokio::test]
+    async fn a_phone_finds_the_identity_when_the_email_has_none() {
+        // Search answers [] for the email (first POST) and a hit for the phone: one stub cannot
+        // tell them apart, so the phone-only case is the same stub with no email given.
+        let base = warm_stub(
+            WARM_HIT,
+            StatusCode::OK,
+            r#"{"eligible":true,"reason":"A engagement is on record."}"#,
+        )
+        .await;
+        let c = client(&base, 2000);
+        let a = warm_answer(&c, None, Some("+130****1234")).await;
+        assert!(a.is_eligible(), "{a:?}");
+    }
+
+    #[tokio::test]
+    async fn a_warm_answer_with_no_address_fails_closed() {
+        let c = client("http://127.0.0.1:1", 300);
+        let a = warm_answer(&c, Some(""), Some("  ")).await;
+        assert!(matches!(&a, WarmAnswer::Unavailable { .. }), "{a:?}");
+        assert!(a.refusal().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_service_that_cannot_be_read_fails_closed() {
+        let unreadable = warm_stub(WARM_HIT, StatusCode::OK, r#"{"nope":1}"#).await;
+        let a = warm_answer(&client(&unreadable, 2000), Some("a@example.com"), None).await;
+        assert!(matches!(&a, WarmAnswer::Unavailable { .. }), "{a:?}");
+        assert!(a.refusal().unwrap().contains("could not confirm"), "{a:?}");
+
+        let down = warm_stub(
+            WARM_HIT,
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":{"message":"busy"}}"#,
+        )
+        .await;
+        let a = warm_answer(&client(&down, 2000), Some("a@example.com"), None).await;
+        assert!(matches!(&a, WarmAnswer::Unavailable { .. }), "{a:?}");
+
+        let dead = client("http://127.0.0.1:1", 300);
+        let a = warm_answer(&dead, Some("a@example.com"), None).await;
+        assert!(matches!(&a, WarmAnswer::Unavailable { .. }), "{a:?}");
     }
 
     /// Real-service smoke: only runs when the proof server is named in the environment

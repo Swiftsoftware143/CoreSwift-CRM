@@ -318,6 +318,20 @@ pub async fn handle_tag_provision(
     );
 
     // 5. Create the contact record
+    // WARM-ELIGIBILITY (kanban t_651d821d, G4): a provisioned capture is a contact from an outside
+    // source. The gate speaks with this workspace's own consent credential; a workspace minted
+    // here has none yet, so this door stays inert until one is seeded (shadow default: log only).
+    if let Some(sentence) = crate::consent_layer::warm_gate(
+        &s.db,
+        tenant_id,
+        Some(&lookup_email),
+        phone.as_deref(),
+        "hub-provision",
+    )
+    .await
+    {
+        return Err(AppError::ForbiddenReason(sentence));
+    }
     let contact_id = Uuid::new_v4();
 
     sqlx::query(

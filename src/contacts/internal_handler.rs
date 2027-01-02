@@ -76,6 +76,19 @@ pub async fn internal_create(
     }
 
     let id = Uuid::new_v4();
+    // WARM-ELIGIBILITY (kanban t_651d821d, G4): a sibling app created this person through the
+    // internal API, so the consent layer answers before the row exists (shadow: log only).
+    if let Some(sentence) = crate::consent_layer::warm_gate(
+        &s.db,
+        tenant_id,
+        email.as_deref(),
+        phone.as_deref(),
+        "internal-contacts-legacy",
+    )
+    .await
+    {
+        return Err(AppError::ForbiddenReason(sentence));
+    }
     sqlx::query(
         "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company_id, notes, title) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"
     )

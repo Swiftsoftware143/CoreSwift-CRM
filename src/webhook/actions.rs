@@ -98,6 +98,24 @@ pub async fn route_action(
             let last = body.get("last_name").and_then(|v| v.as_str()).unwrap_or("");
             let email = body.get("email").and_then(|v| v.as_str()).unwrap_or("");
             let phone = body.get("phone").and_then(|v| v.as_str());
+            // WARM-ELIGIBILITY (kanban t_651d821d, G4): a webhook action creates a contact from an
+            // outside system. The consent layer answers before the row exists (shadow: log only).
+            let gate_email = if email.trim().is_empty() {
+                None
+            } else {
+                Some(email)
+            };
+            if let Some(sentence) = crate::consent_layer::warm_gate(
+                db,
+                tenant_id,
+                gate_email,
+                phone,
+                "webhook-contacts-create",
+            )
+            .await
+            {
+                return Err(ActionError::Forbidden(sentence));
+            }
             sqlx::query(
                 "INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone) VALUES ($1, $2, $3, $4, $5, $6)"
             )

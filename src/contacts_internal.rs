@@ -129,6 +129,19 @@ pub async fn internal_create(
     // one contacts get-or-create that fix did not cover). A NULL email is outside the partial index,
     // so this conflict target is still inferable and an all-NULL insert always lands.
     let candidate = Uuid::new_v4();
+    // WARM-ELIGIBILITY (kanban t_651d821d, G4): this is the internal sync door — a sibling app's
+    // contact. The consent layer answers before the row exists (shadow: log only).
+    if let Some(sentence) = crate::consent_layer::warm_gate(
+        &s.db,
+        tenant_id,
+        email.as_deref(),
+        phone.as_deref(),
+        "internal-contacts",
+    )
+    .await
+    {
+        return Err(AppError::ForbiddenReason(sentence));
+    }
     let created: Option<(Uuid,)> = sqlx::query_as(
         r#"INSERT INTO contacts (id, tenant_id, first_name, last_name, email, phone, company_id, notes, title)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

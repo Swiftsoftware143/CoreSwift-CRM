@@ -362,6 +362,21 @@ pub async fn prequal_submit(
             id
         }
         None => {
+            // WARM-ELIGIBILITY (kanban t_651d821d, G4): a public prequal form is a contact from an
+            // outside source. The consent layer answers first; in shadow the answer is logged,
+            // in enforce a NO refuses the person and no contact row is written.
+            let door = format!("prequal:{}", slug.trim());
+            if let Some(sentence) = crate::consent_layer::warm_gate(
+                &state.db,
+                tenant,
+                Some(&email),
+                phone.as_deref(),
+                &door,
+            )
+            .await
+            {
+                return Err(AppError::ForbiddenReason(sentence));
+            }
             sqlx::query_scalar(
                 "INSERT INTO contacts
                 (id, tenant_id, email, first_name, last_name, phone, company, source, metadata)

@@ -294,6 +294,24 @@ pub async fn receive_v3_contact_sync(
             existing_id
         } else {
             // INSERT
+            // WARM-ELIGIBILITY (kanban t_651d821d, G4): a satellite contact sync is a contact from
+            // an outside system; the consent layer answers before the row exists (shadow: log only).
+            let gate_email = if email.trim().is_empty() {
+                None
+            } else {
+                Some(email)
+            };
+            if let Some(sentence) = crate::consent_layer::warm_gate(
+                &state.db,
+                tenant_id,
+                gate_email,
+                phone,
+                "inbound-contact-sync",
+            )
+            .await
+            {
+                return Err(AppError::ForbiddenReason(sentence));
+            }
             let new_id = Uuid::new_v4();
             sqlx::query(
                 r#"INSERT INTO contacts (id, tenant_id, email, phone, first_name, last_name, title, city, state, company, source, metadata, notes)
@@ -320,6 +338,18 @@ pub async fn receive_v3_contact_sync(
         }
     } else {
         // No email — insert by name only
+        // WARM-ELIGIBILITY (kanban t_651d821d, G4): no email, so only the phone can answer.
+        if let Some(sentence) = crate::consent_layer::warm_gate(
+            &state.db,
+            tenant_id,
+            None,
+            phone,
+            "inbound-contact-sync",
+        )
+        .await
+        {
+            return Err(AppError::ForbiddenReason(sentence));
+        }
         let new_id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO contacts (id, tenant_id, phone, first_name, last_name, title, city, state, company, source, metadata, notes)

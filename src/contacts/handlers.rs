@@ -400,6 +400,31 @@ pub async fn create(
 
     // No existing contact found — INSERT as normal.
     //
+    // WARM-ELIGIBILITY (kanban t_651d821d, G4): a contact typed in by the workspace's own operator
+    // (`Manual` — the default when no source is named) is NOT a contact from another system and is
+    // never blocked. Any other named source says the person arrived from that channel, so the
+    // consent layer answers before the row exists (shadow: log only). The audit row below carries
+    // the source either way.
+    let source_label = crate::contacts::source::label(req.source.as_deref().unwrap_or("Manual"))
+        .unwrap_or("Other");
+    let operator_typed = source_label == "Manual";
+    let mut warm_verdict = "skipped-operator-typed";
+    if !operator_typed {
+        let door = format!("contacts-api:{source_label}");
+        if let Some(sentence) = crate::consent_layer::warm_gate(
+            &state.db,
+            account_id,
+            req.email.as_deref(),
+            req.phone.as_deref(),
+            &door,
+        )
+        .await
+        {
+            return Err(AppError::ForbiddenReason(sentence));
+        }
+        warm_verdict = "eligible-or-logged";
+    }
+    //
     // Usage ceiling (`limit_max_contacts`, the admin-assignable limit feature of the `limits`
     // module). The guard sits HERE, on the arm that ADDS a row, and nowhere else: the merge/update
     // arm above is deliberately not gated, or a workspace already at its ceiling could not edit a
@@ -475,6 +500,25 @@ pub async fn create(
         req.source.as_deref().unwrap_or("Manual"),
     )
     .await?;
+
+    // THE AUDIT ROW carries the source and whether the warm-eligibility gate was asked (kanban
+    // t_651d821d, G4): a contact the workspace's own operator typed is flagged `Manual` here and
+    // is never blocked; a contact from a named outside channel is flagged with its gate answer.
+    audit::logger::log_event(
+        &state.db,
+        account_id,
+        Uuid::parse_str(&claims.sub).ok(),
+        "contact.created",
+        "contact",
+        Some(contact.id),
+        Some(json!({
+            "source": source_label,
+            "origin": if operator_typed { "operator" } else { "outside-source" },
+            "warm_eligibility": warm_verdict,
+        })),
+        None,
+    )
+    .await;
 
     Ok((StatusCode::CREATED, Json(json!(contact))))
 }
