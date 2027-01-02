@@ -1044,6 +1044,13 @@
       subject = 'Fwd: ' + ((m && m.subject) || '');
       body = '\n\n— forwarded —\nFrom: ' + ((m && m.from_address) || '') + '\n' + ((m && m.body_plain) || '');
     }
+    // THE ORIGINAL'S FILES (kanban t_c15cc6e5): a forward carries the files the message arrived with,
+    // copied by the server from this account's own stored rows — the reader never re-uploads them.
+    // Only the chips the reader shows as files count (an inline logo belongs to the original body),
+    // and only the ones whose bytes were kept. The box starts ticked; unticking sends the text alone.
+    var fwdFiles = (mode === 'forward' && m && m.attachments)
+      ? m.attachments.filter(function (a) { return !a.is_inline && !a.not_stored_reason; })
+      : [];
 
     // What the SERVER says this mailbox's signature is. `include` starts at `has` so a mailbox set to
     // send without one never shows a ticked box that does nothing.
@@ -1096,6 +1103,16 @@
       + '<input type="file" id="cFiles" multiple style="width:100%;padding:6px 0">'
       + '<div id="cFilesList" style="font-size:12px;color:var(--muted);margin:2px 0 0">'
       + 'Up to 10 MB each, 18 MB in total, 20 files at most. They count toward your storage.</div>'
+      // The original's own files ride along from the server (kanban t_c15cc6e5). Shown only when
+      // there is something to carry, so the box is never a tick that does nothing — and it names
+      // what travels, so the writer knows before pressing Send.
+      + (fwdFiles.length
+        ? '<label id="cFwdRow" style="display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;font-size:13px;line-height:1.35">'
+          + '<input type="checkbox" id="cFwdOn" checked style="width:auto;margin:2px 0 0">'
+          + '<span>Include the original\'s files (' + fwdFiles.length + ': '
+          + esc(fwdFiles.map(function (a) { return a.filename; }).join(', ')) + '). '
+          + 'They come from the message you are forwarding; untick to send it without them.</span></label>'
+        : '')
       + '<label class="f">Signature</label>'
       + '<div id="cSigWrap" style="border:1px solid var(--line);border-radius:8px;padding:12px;background:#fff;max-height:200px;overflow:auto"></div>'
       + '<label id="cSigRow" style="display:flex;gap:8px;align-items:flex-start;margin:10px 0 0;font-size:13px;line-height:1.35">'
@@ -1193,7 +1210,7 @@
             // the same one sender; a new message goes through /send. Both append the signature in the
             // same server function, so the toggle means the same thing either way.
             if (m && (mode === 'reply' || mode === 'reply_all' || mode === 'forward')) {
-              resp = await api('POST', '/private-email/messages/' + m.id + '/reply', {
+              var rPayload = {
                 from_address: $('cFrom').value,
                 to: to2,
                 subject: $('cSubject').value || '',
@@ -1201,7 +1218,14 @@
                 mode: mode,
                 include_signature: signed,
                 attachments: files
-              });
+              };
+              // A forward keeps the original's files unless the writer unticked the box
+              // (kanban t_c15cc6e5). No box = nothing to carry = the server finds no files.
+              if (mode === 'forward') {
+                var fwdOn = $('cFwdOn');
+                rPayload.include_original_attachments = fwdOn ? !!fwdOn.checked : true;
+              }
+              resp = await api('POST', '/private-email/messages/' + m.id + '/reply', rPayload);
             } else {
               resp = await api('POST', '/private-email/send', {
                 from_address: $('cFrom').value,
@@ -1223,8 +1247,13 @@
             // "Sent with march-invoice.pdf" is the confirmation the customer needs and the one this
             // route's answer now supports.
             var n = (resp && resp.attachment_count) || 0;
+            var carried = (resp && resp.original_attachments_carried) || 0;
             var single = (n === 1 && resp.attachments && resp.attachments[0]) ? resp.attachments[0].filename : '';
             var note = n ? ('Sent with ' + (n === 1 ? single : n + ' files')) : 'Sent';
+            if (mode === 'forward') {
+              note = 'Forwarded' + (n ? ' with ' + (n === 1 ? single : n + ' files') : ' with no files');
+              if (carried) note += ' — the original\'s ' + (carried === 1 ? 'file is' : carried + ' files are') + ' included';
+            }
             closeModal(); toast(note); S.sel = null; await boot();
           } catch (e) { $('cErr').textContent = fail(e); btn.disabled = false; }
         };

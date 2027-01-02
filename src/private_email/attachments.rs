@@ -224,6 +224,87 @@ pub fn decode_uploads(items: &[AttachmentUpload]) -> Result<Vec<OutgoingAttachme
     Ok(out)
 }
 
+/// Hold a FINISHED outbound list to the same ceilings [`decode_uploads`] applies.
+///
+/// A forward (kanban t_c15cc6e5) adds the original message's own files SERVER-SIDE, so the list
+/// that actually leaves is not only what the composer posted. Measuring it once, here, means a
+/// copied file cannot slip past what a re-upload would be refused and the COMBINED total is what
+/// the outbound ceiling is checked against.
+pub fn check_outgoing_limits(items: &[OutgoingAttachment]) -> Result<(), AppError> {
+    if items.len() > MAX_FILES_PER_MESSAGE {
+        return Err(AppError::Validation(format!(
+            "One message may carry up to {} files — send fewer, or send a second message.",
+            MAX_FILES_PER_MESSAGE
+        )));
+    }
+    let mut total = 0usize;
+    for file in items {
+        if file.bytes.len() > MAX_OUTBOUND_FILE_BYTES {
+            return Err(AppError::Validation(format!(
+                "'{}' is {} — one attachment may be up to {}.",
+                file.filename,
+                crate::private_email::storage::human_bytes(file.bytes.len() as i64),
+                crate::private_email::storage::human_bytes(MAX_OUTBOUND_FILE_BYTES as i64)
+            )));
+        }
+        total += file.bytes.len();
+        if total > MAX_OUTBOUND_TOTAL_BYTES {
+            return Err(AppError::Validation(format!(
+                "Those attachments add up to more than {} — send fewer, or smaller, files.",
+                crate::private_email::storage::human_bytes(MAX_OUTBOUND_TOTAL_BYTES as i64)
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The original message's own files, ready to travel with a FORWARD (kanban t_c15cc6e5).
+///
+/// A server-side copy: the reader never re-uploads what this account already stores. Only the
+/// parts the reader shows as a file chip are carried — an inline `cid:` image belongs to the
+/// original body and has no place in the forwarded text — and only the parts whose bytes are
+/// stored (a file the receiver could not keep has nothing to carry and is left out rather than
+/// sent as an empty one). The combined list is still held to the outbound ceilings by
+/// [`check_outgoing_limits`].
+pub async fn original_files_for_forward(
+    db: &PgPool,
+    tenant_id: Uuid,
+    message_id: Uuid,
+) -> Result<Vec<OutgoingAttachment>, AppError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT filename, content_type, data
+          FROM private_email_attachments
+         WHERE tenant_id = $1 AND message_id = $2
+           AND is_inline = false AND not_stored_reason IS NULL
+         ORDER BY created_at ASC, id ASC
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(message_id)
+    .fetch_all(db)
+    .await
+    .map_err(AppError::Database)?;
+
+    Ok(rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let name: String = r.try_get("filename").unwrap_or_default();
+            let ctype: String = r.try_get("content_type").unwrap_or_default();
+            OutgoingAttachment {
+                filename: safe_filename(&name, i + 1),
+                content_type: if ctype.trim().is_empty() {
+                    "application/octet-stream".to_string()
+                } else {
+                    ctype
+                },
+                bytes: r.try_get("data").unwrap_or_default(),
+            }
+        })
+        .collect())
+}
+
 /// Write the parts the receiver could NOT keep, as zero-byte rows that carry the reason.
 ///
 /// Inbound mail is never refused, so this is how a full (or oversized) delivery stays honest: the
@@ -786,6 +867,42 @@ mod tests {
         assert_eq!(out[0].filename, "note.txt");
         assert_eq!(out[0].content_type, "text/plain");
         assert_eq!(out[0].bytes, b"hello");
+    }
+
+    fn outgoing(name: &str, size: usize) -> OutgoingAttachment {
+        OutgoingAttachment {
+            filename: name.into(),
+            content_type: "application/octet-stream".into(),
+            bytes: vec![0u8; size],
+        }
+    }
+
+    #[test]
+    fn a_forward_past_the_combined_total_is_refused_not_sent() {
+        // The original's file plus a fresh upload: each is legal on its own, the COMBINED list is
+        // over the outbound ceiling and must be refused server-side (kanban t_c15cc6e5).
+        let list = vec![
+            outgoing("original.pdf", MAX_OUTBOUND_TOTAL_BYTES - 1024),
+            outgoing("new.pdf", 4096),
+        ];
+        let err = check_outgoing_limits(&list).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_forward_over_the_count_ceiling_is_refused() {
+        let mut list: Vec<OutgoingAttachment> = (0..MAX_FILES_PER_MESSAGE)
+            .map(|i| outgoing(&format!("o{i}.txt"), 10))
+            .collect();
+        list.push(outgoing("carried.txt", 10));
+        let err = check_outgoing_limits(&list).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)), "{err:?}");
+    }
+
+    #[test]
+    fn a_forward_within_every_ceiling_passes() {
+        let list = vec![outgoing("original.pdf", 4096), outgoing("new.pdf", 1024)];
+        assert!(check_outgoing_limits(&list).is_ok());
     }
 }
 

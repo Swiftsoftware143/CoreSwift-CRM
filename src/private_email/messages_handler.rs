@@ -109,6 +109,12 @@ pub struct ReplyRequest {
     /// Files to send WITH this reply (kanban t_f919924f), the same shape Compose posts.
     #[serde(default)]
     pub attachments: Vec<AttachmentUpload>,
+    /// Forward only: carry the original message's own stored files into the forwarded copy
+    /// (kanban t_c15cc6e5). Absent means yes — a forward keeps the files it was sent, and the
+    /// composer's "include the original's files" box is ticked by default; unticking it sends the
+    /// text alone.
+    #[serde(default)]
+    pub include_original_attachments: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -793,6 +799,9 @@ pub async fn create_ticket_from_message(
 ///
 /// The send itself goes through the SAME provider path as /send (one sender, one credential), so a
 /// reply can never leave by a route the account's own sending does not use.
+///
+/// `mode: "forward"` also carries the ORIGINAL message's stored files into the forwarded copy,
+/// copied server-side (kanban t_c15cc6e5), unless `include_original_attachments` is false.
 pub async fn reply_to_message(
     State(state): State<AppState>,
     Extension(claims): Extension<Claims>,
@@ -881,7 +890,28 @@ pub async fn reply_to_message(
 
     // Files attached to this reply. Decoded and ceiling-checked BEFORE a byte leaves, so a refusal
     // can never arrive after the mail is gone (kanban t_f919924f).
-    let outgoing = attachments::decode_uploads(&req.attachments)?;
+    let mut outgoing = attachments::decode_uploads(&req.attachments)?;
+
+    // FORWARD CARRIES THE ORIGINAL'S FILES (kanban t_c15cc6e5). The files the message arrived with
+    // are copied SERVER-SIDE from this account's own stored attachment rows, so the reader never
+    // re-uploads them and a client cannot forget them. The combined list (copied + freshly
+    // attached) is held to the one outbound ceiling before anything leaves.
+    let mut carried_from_original = 0usize;
+    if mode == "forward" && req.include_original_attachments.unwrap_or(true) {
+        let carried =
+            attachments::original_files_for_forward(&state.db, tenant_id, message_id).await?;
+        if !carried.is_empty() {
+            carried_from_original = carried.len();
+            outgoing.extend(carried);
+            attachments::check_outgoing_limits(&outgoing).map_err(|e| match e {
+                AppError::Validation(msg) => AppError::Validation(format!(
+                    "{msg} The forward is also carrying the original's files — untick \
+                     \"Include the original's files\" to send without them."
+                )),
+                other => other,
+            })?;
+        }
+    }
 
     // Reuse the one send path.
     crate::private_email::send_handler::deliver(
@@ -946,6 +976,9 @@ pub async fn reply_to_message(
         "message_id": sent_id,
         "attachment_count": attachments.len(),
         "attachments": attachments,
+        // How many of those files came from the original message rather than from the composer
+        // (kanban t_c15cc6e5), so a caller can tell a carried forward from a fresh upload.
+        "original_attachments_carried": carried_from_original,
     })))
 }
 

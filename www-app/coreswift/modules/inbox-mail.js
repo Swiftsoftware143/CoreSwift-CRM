@@ -1764,6 +1764,19 @@
         + '<div id="peFwdBox" style="display:none;margin-top:8px">'
         + '<label style="display:block;font-size:12px;opacity:.75;margin-bottom:4px">Forward to</label>'
         + '<input id="peFwdTo" type="email" placeholder="name@example.com" style="width:100%;max-width:360px;margin-bottom:6px">'
+        // THE ORIGINAL'S FILES (kanban t_c15cc6e5): the server copies the files this message arrived
+        // with into the forwarded copy. Only the chips the reader shows as files count, and only the
+        // ones whose bytes were kept. Starts ticked — unticking sends the text alone — and is shown
+        // only when there is a file to carry, so the box is never a tick that does nothing.
+        + (function () {
+            var n = (m.attachments || []).filter(function (a) { return !a.is_inline && !a.not_stored_reason; });
+            if (!n.length) return '';
+            var names = n.map(function (a) { return a.filename; }).join(', ');
+            return '<label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;margin-bottom:6px;max-width:520px;opacity:.9">'
+              + '<input type="checkbox" id="peFwdFiles" checked style="width:auto;margin-top:2px">'
+              + '<span>Include the original\'s files (' + n.length + ': ' + esc(names) + '). '
+              + 'They are copied into the forward from your inbox; untick to send the text alone.</span></label>';
+          })()
         + '<div style="font-size:12px;opacity:.7;margin-bottom:6px">Edit the text in the box above, then press Send forward.</div>'
         + '<button class="btn btn-primary btn-sm" id="peFwdSend" onclick="peForward()">Send forward</button>'
         + '<span id="peFwdNote" style="margin-left:8px;font-size:13px;opacity:.8"></span>'
@@ -1895,14 +1908,23 @@
     if (!m.id) { if (note) note.textContent = 'Open a message first.'; return; }
     if (note) note.textContent = 'Forwarding…';
     try {
-      await api().post('/private-email/messages/' + m.id + '/reply', {
+      // The original's files ride along from the server unless the box was unticked
+      // (kanban t_c15cc6e5). No box = nothing to carry = the server finds no files.
+      var carryEl = document.getElementById('peFwdFiles');
+      var resp = await api().post('/private-email/messages/' + m.id + '/reply', {
         from_address: from,
         to: to,
         mode: 'forward',
         body: body,
-        include_signature: false
+        include_signature: false,
+        include_original_attachments: carryEl ? !!carryEl.checked : true
       });
-      if (note) note.textContent = 'Forwarded to ' + to;
+      var nSent = (resp && resp.attachment_count) || 0;
+      var carried = (resp && resp.original_attachments_carried) || 0;
+      var one = (nSent === 1 && resp.attachments && resp.attachments[0]) ? resp.attachments[0].filename : '';
+      if (note) note.textContent = 'Forwarded to ' + to
+        + (nSent ? ' with ' + (nSent === 1 ? one : nSent + ' files') : ' with no files')
+        + (carried ? ' — the original\'s ' + (carried === 1 ? 'file is' : carried + ' files are') + ' included' : '');
       var t = document.getElementById('peText'); if (t) t.value = '';
       load();
     } catch (e) {
