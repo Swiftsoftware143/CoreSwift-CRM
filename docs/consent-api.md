@@ -13,12 +13,16 @@ The service's own reference (shared by every product) is in the ConsentLayer rep
 - **Credential.** A console session (`Authorization: Bearer <session>`) or an issued account key
   (`Authorization: Bearer csk_...`). The account comes from the credential — a body that names
   `tenant_id`, `account_id`, `workspace_id` or similar is refused `400 invalid_request`.
-- **Which service credential is used.** One sealed pair per account in
+- **Which service credential is used.** Three sealed credentials per account in
   `consent_layer_credentials`: `operator_bearer_sealed` (service role `operator`, subject
-  `coreswift:<account>:operator`) for viewer/operator calls and `admin_bearer_sealed` (role
-  `admin`, subject `coreswift:<account>:admin`) for administrator calls. No row → `503
-  consent_not_enabled`. Provisioning: `POST /api/internal/consent-credential` with
-  `x-internal-key` (operator only) after the service mints the pair.
+  `coreswift:<account>:operator`) for viewer/operator calls, `admin_bearer_sealed` (role
+  `admin`, subject `coreswift:<account>:admin`) for administrator calls, and
+  `capture_bearer_sealed` (role `system_integration`, source system `coreswift`, subject
+  `coreswift:<account>:capture`) which ONLY the public-form consent capture path uses — the
+  consent service accepts a `form_submission` grant from a `system_integration` credential alone.
+  Connect and rotate mint all three from the account's admin credential; a disconnect clears all
+  three. No row → `503 consent_not_enabled`. Provisioning: `POST /api/internal/consent-credential`
+  with `x-internal-key` (operator only).
 - **Role map.** read-only key → `viewer`; workspace key or account member → `operator`; account
   owner/admin session or a platform administrator's key → `admin`.
 - **Fail closed.** An unreachable service, an unreadable reply, or a refused account credential

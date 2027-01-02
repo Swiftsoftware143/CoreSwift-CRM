@@ -386,7 +386,10 @@ pub fn build_event_json(row: &CaptureRow) -> serde_json::Value {
         "source": {
             "system": "coreswift",
             "record_id": row.submission_id.to_string(),
-            "context": { "form_id": row.form_id, "form_key": row.form_key },
+            // The service's source context takes ids only (form_id, campaign_id, agent_id,
+            // publication, city) — an unknown key is refused 400. The form key travels with the
+            // evidence payload instead.
+            "context": { "form_id": row.form_id },
         },
         "wording": { "version": row.wording_version, "text": row.wording_text },
         "captured_at": row.captured_at,
@@ -394,9 +397,9 @@ pub fn build_event_json(row: &CaptureRow) -> serde_json::Value {
         "evidence": {
             "reference": row.evidence_reference,
             "payload": if granted {
-                json!({ "checkbox": "checked_by_person" })
+                json!({ "checkbox": "checked_by_person", "form_key": row.form_key })
             } else {
-                json!({ "answer": "no" })
+                json!({ "answer": "no", "form_key": row.form_key })
             },
         },
         "idempotency_key": idempotency_key(row.submission_id, &row.purpose),
@@ -475,9 +478,19 @@ pub async fn sync_capture(db: &PgPool, capture_id: Uuid) -> Result<(), String> {
     }
 
     let Some(client) =
-        consent_layer::client_for_account(db, row.tenant_id, CredentialSlot::Operator).await
+        consent_layer::client_for_account(db, row.tenant_id, CredentialSlot::Capture).await
     else {
-        let why = "this account is not connected to the consent layer yet, so the grant is queued";
+        // Say WHICH of the two states the account is in: never connected, or connected by an older
+        // CoreSwift that did not mint the capture credential yet (one Rotate issues it).
+        let connected =
+            consent_layer::client_for_account(db, row.tenant_id, CredentialSlot::Operator)
+                .await
+                .is_some();
+        let why = if connected {
+            "this account's public-form capture credential has not been issued yet — press Rotate working credential on the Consents screen and the waiting answers are sent"
+        } else {
+            "this account is not connected to the consent layer yet, so the grant is queued"
+        };
         mark_queued(db, row.id, row.sync_attempts, why).await;
         tracing::info!(capture = %row.id, tenant = %row.tenant_id, "consent capture queued: {why}");
         return Err(why.to_string());
@@ -688,7 +701,7 @@ async fn mark_refused_with_event(db: &PgPool, id: Uuid, why: &str, event_id: Uui
 /// scope (a background job); every row carries its own tenant and speaks with that account's own
 /// credential. Returns how many it tried.
 pub async fn retry_queued(db: &PgPool, limit: i64) -> usize {
-    let ids: Vec<Uuid> = sqlx::query_scalar(
+    let rows: Result<Vec<Uuid>, sqlx::Error> = sqlx::query_scalar(
         "SELECT id FROM consent_captures
          WHERE sync_state = 'queued' AND sync_attempts < $2
            AND updated_at < now() - interval '75 seconds'
@@ -697,8 +710,14 @@ pub async fn retry_queued(db: &PgPool, limit: i64) -> usize {
     .bind(limit)
     .bind(MAX_SYNC_ATTEMPTS)
     .fetch_all(db)
-    .await
-    .unwrap_or_default();
+    .await;
+    let ids = match rows {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!(error = %e, "consent capture: the retry queue could not be read");
+            return 0;
+        }
+    };
     let mut tried = 0usize;
     for id in ids {
         let _ = sync_capture(db, id).await;
@@ -871,6 +890,16 @@ mod tests {
             format!("coreswift:submission:{}", Uuid::from_u128(3))
         );
         assert_eq!(ev["evidence"]["payload"]["checkbox"], "checked_by_person");
+        assert_eq!(ev["evidence"]["payload"]["form_key"], "prequal");
+        // The service's source context takes ids only: an extra key here is a 400.
+        let ctx = ev["source"]["context"].as_object().expect("context object");
+        assert!(
+            ctx.keys().all(
+                |k| ["form_id", "campaign_id", "agent_id", "publication", "city"]
+                    .contains(&k.as_str())
+            ),
+            "unknown key in source context: {ctx:?}"
+        );
         assert_eq!(
             ev["idempotency_key"],
             format!("{}:email:marketing", Uuid::from_u128(3))

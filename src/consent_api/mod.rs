@@ -901,6 +901,7 @@ async fn connection_json(
         "service_tenant_id": st.and_then(|s| s.service_tenant_id),
         "has_operator_credential": st.map(|s| s.has_operator).unwrap_or(false),
         "has_admin_credential": st.map(|s| s.has_admin).unwrap_or(false),
+        "has_capture_credential": st.map(|s| s.has_capture).unwrap_or(false),
         "server_canary": env_canary,
         "service_configured": crate::consent_layer::base_url().is_some(),
     })
@@ -1011,7 +1012,22 @@ pub async fn run_connection(
                 admin_token,
                 &subject,
                 "operator",
+                None,
                 label_text,
+            )
+            .await
+            .map_err(service_failure)?;
+            // The account's capture credential (kanban t_7832c786): the consent service accepts a
+            // `form_submission` grant ONLY from a `system_integration` credential, so the public
+            // newsletter page and lead form record through this one — never through the operator
+            // credential the console uses.
+            let capture = crate::consent_layer::mint_credential(
+                &base,
+                admin_token,
+                &format!("coreswift:{}:capture", actor.tenant_id),
+                "system_integration",
+                Some("coreswift"),
+                &format!("{label_text} (public forms)"),
             )
             .await
             .map_err(service_failure)?;
@@ -1022,6 +1038,8 @@ pub async fn run_connection(
                 admin_token,
                 &minted.token,
                 minted.id,
+                &capture.token,
+                capture.id,
                 who.tenant_id,
                 label,
             )
@@ -1031,10 +1049,17 @@ pub async fn run_connection(
                     "The credential could not be stored, so this account is not connected: {e}"
                 ))
             })?;
-            // Retire the credential this connection replaced, best effort (the local row is the
+            // Retire the credentials this connection replaced, best effort (the local row is the
             // account's truth; a failed retire is logged for the daily reconciliation).
-            if let Some(old) = prev.and_then(|s| s.operator_credential_id) {
-                if old != minted.id {
+            for old in [
+                prev.as_ref().and_then(|s| s.operator_credential_id),
+                prev.as_ref().and_then(|s| s.capture_credential_id),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let fresh = old == minted.id || old == capture.id;
+                if !fresh {
                     if let Ok(false) =
                         crate::consent_layer::revoke_credential(&base, admin_token, old).await
                     {
@@ -1078,6 +1103,7 @@ pub async fn run_connection(
                 &admin_token,
                 &subject,
                 "operator",
+                None,
                 &label_text,
             )
             .await
@@ -1092,8 +1118,39 @@ pub async fn run_connection(
             .map_err(|e| {
                 CallError::Unavailable(format!("The rotated credential could not be stored: {e}"))
             })?;
-            if let Some(old) = prev.and_then(|s| s.operator_credential_id) {
-                if old != minted.id {
+            // Rotate the capture credential too (kanban t_7832c786): a rotation replaces every
+            // working credential the account holds, never leaving the old one alive.
+            let capture = crate::consent_layer::mint_credential(
+                &base,
+                &admin_token,
+                &format!("coreswift:{}:capture", actor.tenant_id),
+                "system_integration",
+                Some("coreswift"),
+                &format!("{label_text} (public forms)"),
+            )
+            .await
+            .map_err(service_failure)?;
+            crate::consent_layer::replace_capture_credential(
+                &state.db,
+                actor.tenant_id,
+                &capture.token,
+                capture.id,
+            )
+            .await
+            .map_err(|e| {
+                CallError::Unavailable(format!(
+                    "The rotated capture credential could not be stored: {e}"
+                ))
+            })?;
+            for old in [
+                prev.as_ref().and_then(|s| s.operator_credential_id),
+                prev.as_ref().and_then(|s| s.capture_credential_id),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let fresh = old == minted.id || old == capture.id;
+                if !fresh {
                     if let Ok(false) =
                         crate::consent_layer::revoke_credential(&base, &admin_token, old).await
                     {

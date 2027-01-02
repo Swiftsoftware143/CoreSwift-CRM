@@ -865,6 +865,10 @@ pub fn from_sealed(base: &str, sealed: &str, tenant_id: Uuid, timeout: Duration)
 pub enum CredentialSlot {
     Operator,
     Admin,
+    /// The account's `system_integration` credential (`coreswift:<account>:capture`) — the ONLY
+    /// slot the consent service accepts a `form_submission` grant from (kanban t_7832c786). Used by
+    /// the public-form consent capture path alone; console, API and MCP calls keep Operator/Admin.
+    Capture,
 }
 
 /// The credential this account's consent calls speak with (`t_fae4f6a9`).
@@ -882,10 +886,10 @@ pub async fn client_for_account(
     // This is the app's own credential registry, looked up BY tenant id: it runs in the service
     // scope so the table's tenant_isolation policy never hides the row of the account the caller
     // has already been scoped to.
-    let row: Option<(Option<String>, Option<String>, String)> =
+    let row: Option<(Option<String>, Option<String>, Option<String>, String)> =
         crate::tenant_context::service(async {
             sqlx::query_as(
-                "SELECT operator_bearer_sealed, admin_bearer_sealed, status \
+                "SELECT operator_bearer_sealed, admin_bearer_sealed, capture_bearer_sealed, status \
                FROM consent_layer_credentials WHERE tenant_id = $1",
             )
             .bind(tenant_id)
@@ -895,7 +899,7 @@ pub async fn client_for_account(
             .flatten()
         })
         .await;
-    if let Some((op, admin, status)) = row {
+    if let Some((op, admin, capture, status)) = row {
         // A disconnected account (status 'revoked') answers nothing — fail closed, and NEVER
         // fall through to the env canary for it (that credential is not this account's).
         if !status.eq_ignore_ascii_case("active") {
@@ -904,6 +908,7 @@ pub async fn client_for_account(
         let sealed = match slot {
             CredentialSlot::Operator => op,
             CredentialSlot::Admin => admin,
+            CredentialSlot::Capture => capture,
         };
         let Some(sealed) = sealed else {
             return None;
@@ -939,9 +944,12 @@ pub struct CredentialState {
     pub label: Option<String>,
     pub has_operator: bool,
     pub has_admin: bool,
+    /// The account's `system_integration` capture credential — what the public forms record with.
+    pub has_capture: bool,
     pub service_tenant_id: Option<Uuid>,
     pub operator_credential_id: Option<Uuid>,
     pub admin_credential_id: Option<Uuid>,
+    pub capture_credential_id: Option<Uuid>,
     pub created_at: Option<chrono::DateTime<chrono::Utc>>,
     pub rotated_at: Option<chrono::DateTime<chrono::Utc>>,
     pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -955,8 +963,9 @@ pub async fn credential_state(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<Cred
             "SELECT status, label,
                     operator_bearer_sealed IS NOT NULL AS has_op,
                     admin_bearer_sealed IS NOT NULL AS has_admin,
+                    capture_bearer_sealed IS NOT NULL AS has_capture,
                     service_tenant_id, operator_credential_id, admin_credential_id,
-                    created_at, rotated_at, updated_at
+                    capture_credential_id, created_at, rotated_at, updated_at
                FROM consent_layer_credentials WHERE tenant_id = $1",
         )
         .bind(tenant_id)
@@ -969,9 +978,11 @@ pub async fn credential_state(db: &sqlx::PgPool, tenant_id: Uuid) -> Option<Cred
             label: row.try_get("label").ok().flatten(),
             has_operator: row.try_get("has_op").unwrap_or(false),
             has_admin: row.try_get("has_admin").unwrap_or(false),
+            has_capture: row.try_get("has_capture").unwrap_or(false),
             service_tenant_id: row.try_get("service_tenant_id").ok().flatten(),
             operator_credential_id: row.try_get("operator_credential_id").ok().flatten(),
             admin_credential_id: row.try_get("admin_credential_id").ok().flatten(),
+            capture_credential_id: row.try_get("capture_credential_id").ok().flatten(),
             created_at: row.try_get("created_at").ok(),
             rotated_at: row.try_get("rotated_at").ok(),
             updated_at: row.try_get("updated_at").ok(),
@@ -1019,6 +1030,8 @@ pub async fn store_connection(
     admin_token: &str,
     operator_token: &str,
     operator_credential_id: Uuid,
+    capture_token: &str,
+    capture_credential_id: Uuid,
     service_tenant_id: Option<Uuid>,
     label: Option<&str>,
 ) -> Result<(), String> {
@@ -1026,27 +1039,34 @@ pub async fn store_connection(
         .map_err(|_| "the server's encryption key is not configured".to_string())?;
     let op_sealed = crate::secret_box::seal(tenant_id, operator_token)
         .map_err(|_| "the server's encryption key is not configured".to_string())?;
+    let capture_sealed = crate::secret_box::seal(tenant_id, capture_token)
+        .map_err(|_| "the server's encryption key is not configured".to_string())?;
     let saved = crate::tenant_context::service(async {
         sqlx::query(
             "INSERT INTO consent_layer_credentials
-                 (tenant_id, operator_bearer_sealed, admin_bearer_sealed, label,
-                  status, rotated_at, operator_credential_id, service_tenant_id)
-             VALUES ($1, $2, $3, $4, 'active', now(), $5, $6)
+                 (tenant_id, operator_bearer_sealed, admin_bearer_sealed, capture_bearer_sealed,
+                  label, status, rotated_at, operator_credential_id, capture_credential_id,
+                  service_tenant_id)
+             VALUES ($1, $2, $3, $4, $5, 'active', now(), $6, $7, $8)
              ON CONFLICT (tenant_id) DO UPDATE SET
                  operator_bearer_sealed = EXCLUDED.operator_bearer_sealed,
                  admin_bearer_sealed    = EXCLUDED.admin_bearer_sealed,
+                 capture_bearer_sealed  = EXCLUDED.capture_bearer_sealed,
                  label                  = COALESCE(EXCLUDED.label, consent_layer_credentials.label),
                  status                 = 'active',
                  rotated_at             = now(),
                  operator_credential_id = EXCLUDED.operator_credential_id,
+                 capture_credential_id  = EXCLUDED.capture_credential_id,
                  service_tenant_id      = COALESCE(EXCLUDED.service_tenant_id, consent_layer_credentials.service_tenant_id),
                  updated_at             = now()",
         )
         .bind(tenant_id)
         .bind(&op_sealed)
         .bind(&admin_sealed)
+        .bind(&capture_sealed)
         .bind(label)
         .bind(operator_credential_id)
+        .bind(capture_credential_id)
         .bind(service_tenant_id)
         .execute(db)
         .await
@@ -1090,6 +1110,42 @@ pub async fn replace_operator_credential(
     }
 }
 
+/// Replace ONLY the capture (`system_integration`) credential after a rotation, keeping the
+/// operator and admin credentials and the label. `Err` when the account is not connected.
+pub async fn replace_capture_credential(
+    db: &sqlx::PgPool,
+    tenant_id: Uuid,
+    capture_token: &str,
+    capture_credential_id: Uuid,
+) -> Result<(), String> {
+    let sealed = crate::secret_box::seal(tenant_id, capture_token)
+        .map_err(|_| "the server's encryption key is not configured".to_string())?;
+    let done = crate::tenant_context::service(async {
+        sqlx::query(
+            "UPDATE consent_layer_credentials
+                SET capture_bearer_sealed = $2,
+                    capture_credential_id = $3,
+                    rotated_at             = now(),
+                    updated_at             = now()
+              WHERE tenant_id = $1 AND status = 'active'",
+        )
+        .bind(tenant_id)
+        .bind(&sealed)
+        .bind(capture_credential_id)
+        .execute(db)
+        .await
+        .map(|r| r.rows_affected())
+    })
+    .await;
+    match done {
+        Ok(0) => Err("this account is not connected to the consent layer".to_string()),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!(
+            "the rotated capture credential could not be stored ({e})"
+        )),
+    }
+}
+
 /// Disconnect: the row stays (for the record) as `revoked` with both sealed values cleared, so the
 /// account answers the fail-closed "not switched on" until an owner connects it again.
 pub async fn mark_disconnected(db: &sqlx::PgPool, tenant_id: Uuid) -> Result<(), String> {
@@ -1099,8 +1155,10 @@ pub async fn mark_disconnected(db: &sqlx::PgPool, tenant_id: Uuid) -> Result<(),
                 SET status                 = 'revoked',
                     operator_bearer_sealed = NULL,
                     admin_bearer_sealed    = NULL,
+                    capture_bearer_sealed  = NULL,
                     operator_credential_id = NULL,
                     admin_credential_id    = NULL,
+                    capture_credential_id  = NULL,
                     updated_at             = now()
               WHERE tenant_id = $1",
         )
@@ -1212,9 +1270,17 @@ pub async fn mint_credential(
     admin_bearer: &str,
     subject: &str,
     role: &str,
+    source_system: Option<&str>,
     label: &str,
 ) -> Result<MintedCredential, String> {
-    let body = serde_json::json!({ "subject": subject, "role": role, "label": label });
+    // `source_system` is required by the service for a `system_integration` credential and refused
+    // on any other role — so it is sent only when there is one.
+    let mut body = serde_json::json!({ "subject": subject, "role": role, "label": label });
+    if let Some(system) = source_system {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("source_system".to_string(), serde_json::json!(system));
+        }
+    }
     let (status, reply) = admin_call(
         "POST",
         base,
