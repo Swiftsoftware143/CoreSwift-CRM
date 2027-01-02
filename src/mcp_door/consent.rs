@@ -219,6 +219,134 @@ pub const TOOLS: &[Meta] = &[
     },
 ];
 
+/// The four ACCOUNT-CONNECTION tools (kanban t_1cddfe59, C2): the account's own consent-layer
+/// credential state, not one of the service's 25 consent operations. They call
+/// [`crate::consent_api::run_connection`] — the exact function the `/api/consent/connection`
+/// routes call — with the same actor mapping (ReadOnly → viewer, Workspace → operator,
+/// Admin → admin). Reading the state (no token) is open to every role; connecting, rotating and
+/// disconnecting need the door's Admin role, and the account always comes from the credential
+/// (`ctx.scope`), never from an argument. No token is ever returned.
+pub struct ConnectionMeta {
+    suffix: &'static str,
+    op: crate::consent_api::ConnectionOp,
+    min: ConsentRole,
+    title: &'static str,
+    detail: &'static str,
+    params: &'static [&'static str],
+}
+
+pub const CONNECTION_TOOLS: &[ConnectionMeta] = &[
+    ConnectionMeta {
+        suffix: "connection_status",
+        op: crate::consent_api::ConnectionOp::Status,
+        min: ConsentRole::Viewer,
+        title: "Consent-layer connection state",
+        detail: "INPUT: none. OUTPUT: whether this account has its own consent-layer credential (connected), its status, label and when it was connected/rotated — never a token. READ ONLY. Role: any (viewer and up).",
+        params: &[],
+    },
+    ConnectionMeta {
+        suffix: "connection_set",
+        op: crate::consent_api::ConnectionOp::Set,
+        min: ConsentRole::Admin,
+        title: "Connect this account to the consent layer",
+        detail: "INPUT: admin_credential (the account's consent-layer admin credential, starts with cl_) and an optional label. OUTPUT: the connection state. WRITES: seals the admin credential and the account's own working credential at the service; no token is returned. Role: account administrator (admin).",
+        params: &["admin_credential", "label"],
+    },
+    ConnectionMeta {
+        suffix: "connection_rotate",
+        op: crate::consent_api::ConnectionOp::Rotate,
+        min: ConsentRole::Admin,
+        title: "Rotate this account's consent-layer credential",
+        detail: "INPUT: none. OUTPUT: the connection state. WRITES: replaces the working credential at the consent layer and retires the old one; the admin credential stays. Role: account administrator (admin).",
+        params: &[],
+    },
+    ConnectionMeta {
+        suffix: "connection_disconnect",
+        op: crate::consent_api::ConnectionOp::Disconnect,
+        min: ConsentRole::Admin,
+        title: "Disconnect this account from the consent layer",
+        detail: "INPUT: none. OUTPUT: the connection state. WRITES: retires the working credential at the service and clears the stored ones — every consent call fails closed until it is connected again. Role: account administrator (admin).",
+        params: &[],
+    },
+];
+
+/// How many connection tools are on the door (tests, caps census).
+pub fn connection_tool_names() -> Vec<String> {
+    CONNECTION_TOOLS
+        .iter()
+        .map(|m| format!("coreswift_consent_{}", m.suffix))
+        .collect()
+}
+
+fn connection_tool_spec(meta: &ConnectionMeta) -> ToolSpec {
+    let mut props = serde_json::Map::new();
+    for p in meta.params {
+        match *p {
+            "admin_credential" => {
+                props.insert(
+                    "admin_credential".into(),
+                    json!({"type": "string", "description": "The account's consent-layer ADMIN credential (starts with cl_). It is sealed at once and never returned."}),
+                );
+            }
+            "label" => {
+                props.insert(
+                    "label".into(),
+                    json!({"type": "string", "description": "Optional short label for this connection, shown on the Consents screen."}),
+                );
+            }
+            _ => {}
+        }
+    }
+    let schema = json!({
+        "type": "object",
+        "properties": Value::Object(props),
+        "additionalProperties": false
+    });
+    let name = format!("coreswift_consent_{}", meta.suffix);
+    let description = format!("{}. {}", meta.title, meta.detail);
+    let spec = if meta.min == ConsentRole::Viewer {
+        ToolSpec::read(&name, &description)
+    } else {
+        ToolSpec::write(&name, &description)
+    };
+    spec.schema(schema).min_role(role_to_door(meta.min))
+}
+
+async fn call_connection(
+    state: &AppState,
+    meta: &ConnectionMeta,
+    ctx: &Ctx,
+    args: Value,
+) -> Result<Value, ToolError> {
+    let tenant_id = ctx
+        .scope
+        .ids()
+        .first()
+        .copied()
+        .ok_or(ToolError::NotFound)?;
+    let role = role_from_door(ctx.caller.role);
+    let actor = Actor {
+        tenant_id,
+        role,
+        subject: ctx.caller.subject.clone(),
+    };
+    let body = match args {
+        Value::Null => None,
+        Value::Object(m) if m.is_empty() => None,
+        Value::Object(m) => Some(Value::Object(m)),
+        _ => return Err(ToolError::Invalid("arguments must be a JSON object".into())),
+    };
+    match consent_api::run_connection(state, &actor, meta.op, body).await {
+        Ok((status, payload)) => Ok(json!({ "status": status, "body": payload })),
+        Err(CallError::Forbidden(m)) => Err(ToolError::Forbidden(m)),
+        Err(CallError::BadRequest(m)) => Err(ToolError::Invalid(m)),
+        Err(CallError::NotEnabled) => Err(ToolError::Unavailable(
+            "The consent layer is not switched on for this account yet.".into(),
+        )),
+        Err(CallError::Unavailable(why)) => Err(ToolError::Unavailable(why)),
+    }
+}
+
 fn role_to_door(role: ConsentRole) -> Role {
     match role {
         ConsentRole::Viewer => Role::ReadOnly,
@@ -314,6 +442,14 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
             let st = st.clone();
             Box::pin(async move { call(&st, meta, &ctx, args).await })
+        });
+    }
+    for meta in CONNECTION_TOOLS {
+        let spec = connection_tool_spec(meta);
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            Box::pin(async move { call_connection(&st, meta, &ctx, args).await })
         });
     }
     reg
@@ -545,5 +681,36 @@ mod tests {
             .expect("tool");
         assert_eq!(min_role(meta), Some(ConsentRole::Operator));
         assert!(meta.detail.contains("admin"));
+    }
+
+    #[test]
+    fn the_connection_tools_are_four_and_keep_their_role_gates() {
+        assert_eq!(CONNECTION_TOOLS.len(), 4, "status, set, rotate, disconnect");
+        let names: HashSet<String> = connection_tool_names().into_iter().collect();
+        assert_eq!(names.len(), 4, "connection tool names are unique");
+        let status = CONNECTION_TOOLS
+            .iter()
+            .find(|m| m.suffix == "connection_status")
+            .expect("tool");
+        assert_eq!(
+            status.min,
+            ConsentRole::Viewer,
+            "reading the state is open to every role"
+        );
+        for suffix in [
+            "connection_set",
+            "connection_rotate",
+            "connection_disconnect",
+        ] {
+            let meta = CONNECTION_TOOLS
+                .iter()
+                .find(|m| m.suffix == suffix)
+                .expect("tool");
+            assert_eq!(
+                meta.min,
+                ConsentRole::Admin,
+                "{suffix} must need the account administrator role"
+            );
+        }
     }
 }

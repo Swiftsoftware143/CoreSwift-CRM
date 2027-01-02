@@ -672,6 +672,17 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/match-reviews/:id/dismiss", post(dispatch))
         .route("/imports", post(dispatch))
         .route("/imports/:id", get(dispatch))
+        // THE ACCOUNT'S OWN CONNECTION (kanban t_1cddfe59): connect / reconnect with the account's
+        // consent-layer admin credential, rotate the working credential, disconnect, and read the
+        // state. Not proxied to the service — a local connection operation with its own actor
+        // gate inside `run_connection` (read: any member; change: account administrator).
+        .route(
+            "/connection",
+            get(connection_http)
+                .put(connection_http)
+                .delete(connection_http),
+        )
+        .route("/connection/rotate", post(connection_http))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::middleware::session_claims_if_present,
@@ -817,6 +828,399 @@ mod tests {
     }
 }
 
+// ── THE ACCOUNT'S OWN CONSENT-LAYER CONNECTION (kanban t_1cddfe59, C2) ─────────────────────────
+//
+// One credential per product per account. An account owner connects their account from the
+// Consents screen with the account's consent-layer ADMIN credential (issued at the consent
+// service, subject coreswift:<account>:admin). CoreSwift:
+//   1. asks the service who that credential is (`whoami`) and refuses anything that is not an
+//      admin credential for a tenant;
+//   2. mints the account's WORKING credential at the service (`POST /v1/admin/credentials`,
+//      subject coreswift:<account>:operator, role operator);
+//   3. seals BOTH tokens with `secret_box` and stores them in `consent_layer_credentials`
+//      (status active, rotated_at now) — neither token is ever returned to the browser, logged,
+//      or echoed in an error.
+// A rotation mints a new working credential and revokes the replaced one at the service; a
+// disconnect revokes the working credential, sets status revoked and clears the sealed values, so
+// every consent call for the account fails closed until it is connected again.
+//
+// The token hash and every field encryption stay in the service: CoreSwift stores only the bearer
+// credential (sealed at rest). No call here sends a message.
+
+/// What an account owner (or an agent speaking for the account) can do about its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectionOp {
+    /// Read the connection state. Any signed-in member may read it; it carries no token.
+    Status,
+    /// Connect: body `{admin_credential, label?}` — pasted account admin credential.
+    Set,
+    /// Rotate the working credential at the service, keeping the connected admin credential.
+    Rotate,
+    /// Disconnect: revoke the working credential, status revoked, sealed values cleared.
+    Disconnect,
+}
+
+fn need_account_admin(actor: &Actor, what: &str) -> Result<(), CallError> {
+    if actor.role.allows(Admin) {
+        Ok(())
+    } else {
+        Err(CallError::Forbidden(format!(
+            "Changing the consent-layer connection needs an account administrator ({what})."
+        )))
+    }
+}
+
+/// The wire shape of a connection: NEVER a token. `connected` means the account has its own active
+/// sealed credential pair; `server_canary` means this account is the one the server's env canary
+/// credential names (the last-resort fallback for a single account only).
+async fn connection_json(
+    state: &AppState,
+    tenant_id: Uuid,
+    st: Option<&crate::consent_layer::CredentialState>,
+) -> Value {
+    let active = st
+        .map(|s| s.status.eq_ignore_ascii_case("active"))
+        .unwrap_or(false);
+    let has_any = st.map(|s| s.has_operator || s.has_admin).unwrap_or(false);
+    let connected = active && has_any;
+    let env_canary = crate::consent_layer::env_canary_for(tenant_id);
+    let _ = state;
+    json!({
+        "connected": connected,
+        "ready": connected || env_canary,
+        "status": st.map(|s| s.status.clone()).unwrap_or_else(|| "none".to_string()),
+        "label": st.and_then(|s| s.label.clone()),
+        "created_at": st.and_then(|s| s.created_at.as_ref()).map(|t| t.to_rfc3339()),
+        "rotated_at": st.and_then(|s| s.rotated_at.as_ref()).map(|t| t.to_rfc3339()),
+        "updated_at": st.and_then(|s| s.updated_at.as_ref()).map(|t| t.to_rfc3339()),
+        "service_tenant_id": st.and_then(|s| s.service_tenant_id),
+        "has_operator_credential": st.map(|s| s.has_operator).unwrap_or(false),
+        "has_admin_credential": st.map(|s| s.has_admin).unwrap_or(false),
+        "server_canary": env_canary,
+        "service_configured": crate::consent_layer::base_url().is_some(),
+    })
+}
+
+/// Refusal of a pasted credential is the caller's to fix (a 400 with a sentence); a service that
+/// cannot be reached is a fail-closed 503.
+fn pasted_refusal(e: String) -> CallError {
+    if e == "refused" {
+        CallError::BadRequest(
+            "The consent layer did not accept that admin credential — paste the account's consent-layer admin credential (it starts with cl_)."
+                .into(),
+        )
+    } else {
+        CallError::Unavailable(format!(
+            "The consent layer could not be reached, so the credential was not stored: {e}"
+        ))
+    }
+}
+
+fn service_failure(e: String) -> CallError {
+    if e == "refused" {
+        CallError::Unavailable(
+            "The consent layer refused the stored admin credential, so nothing was changed. Connect the account again with a fresh admin credential."
+                .into(),
+        )
+    } else {
+        CallError::Unavailable(format!(
+            "The consent layer could not be reached, so nothing was changed: {e}"
+        ))
+    }
+}
+
+/// Run one connection operation for a resolved actor — the ONE place the HTTP routes, the console
+/// and the MCP tools all meet.
+pub async fn run_connection(
+    state: &AppState,
+    actor: &Actor,
+    op: ConnectionOp,
+    body: Option<Value>,
+) -> Result<(u16, Value), CallError> {
+    match op {
+        ConnectionOp::Status => {
+            let st = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+            Ok((
+                200,
+                connection_json(state, actor.tenant_id, st.as_ref()).await,
+            ))
+        }
+        ConnectionOp::Set => {
+            need_account_admin(actor, "connect")?;
+            let body = body.ok_or_else(|| {
+                CallError::BadRequest(
+                    "Send the account's consent-layer admin credential to connect it.".into(),
+                )
+            })?;
+            let obj = body.as_object().ok_or_else(|| {
+                CallError::BadRequest("The request body must be a JSON object.".into())
+            })?;
+            for k in obj.keys() {
+                if k != "admin_credential" && k != "label" {
+                    return Err(CallError::BadRequest(format!(
+                        "`{k}` is not a field of a consent-layer connection request — send only `admin_credential` and an optional `label`."
+                    )));
+                }
+            }
+            let admin_token = obj
+                .get("admin_credential")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    CallError::BadRequest(
+                        "Paste the account's consent-layer admin credential (it starts with cl_) to connect this account."
+                            .into(),
+                    )
+                })?;
+            if admin_token.len() > 512 {
+                return Err(CallError::BadRequest(
+                    "That does not look like a consent-layer credential (it is far too long)."
+                        .into(),
+                ));
+            }
+            let label = obj
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let base = crate::consent_layer::base_url().ok_or_else(|| {
+                CallError::Unavailable(
+                    "The consent service address is not set on this server, so the credential could not be stored."
+                        .into(),
+                )
+            })?;
+            let who = crate::consent_layer::whoami(&base, admin_token)
+                .await
+                .map_err(pasted_refusal)?;
+            if who.role != "admin" {
+                return Err(CallError::BadRequest(format!(
+                    "That is a {} credential. Connecting an account needs the account's admin credential from the consent layer.",
+                    who.role
+                )));
+            }
+            let subject = format!("coreswift:{}:operator", actor.tenant_id);
+            let label_text = label.unwrap_or("CoreSwift consents");
+            let minted = crate::consent_layer::mint_credential(
+                &base,
+                admin_token,
+                &subject,
+                "operator",
+                label_text,
+            )
+            .await
+            .map_err(service_failure)?;
+            let prev = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+            crate::consent_layer::store_connection(
+                &state.db,
+                actor.tenant_id,
+                admin_token,
+                &minted.token,
+                minted.id,
+                who.tenant_id,
+                label,
+            )
+            .await
+            .map_err(|e| {
+                CallError::Unavailable(format!(
+                    "The credential could not be stored, so this account is not connected: {e}"
+                ))
+            })?;
+            // Retire the credential this connection replaced, best effort (the local row is the
+            // account's truth; a failed retire is logged for the daily reconciliation).
+            if let Some(old) = prev.and_then(|s| s.operator_credential_id) {
+                if old != minted.id {
+                    if let Ok(false) =
+                        crate::consent_layer::revoke_credential(&base, admin_token, old).await
+                    {
+                        tracing::warn!(
+                            tenant = %actor.tenant_id,
+                            "consent layer: the replaced credential could not be revoked at the service"
+                        );
+                    }
+                }
+            }
+            let st = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+            Ok((
+                200,
+                connection_json(state, actor.tenant_id, st.as_ref()).await,
+            ))
+        }
+        ConnectionOp::Rotate => {
+            need_account_admin(actor, "rotate")?;
+            let base = crate::consent_layer::base_url().ok_or_else(|| {
+                CallError::Unavailable(
+                    "The consent service address is not set on this server, so nothing was rotated."
+                        .into(),
+                )
+            })?;
+            let admin_token = crate::consent_layer::open_admin_token(&state.db, actor.tenant_id)
+                .await
+                .ok_or_else(|| {
+                    CallError::BadRequest(
+                        "This account is not connected to the consent layer — connect it with its admin credential first."
+                            .into(),
+                    )
+                })?;
+            let prev = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+            let subject = format!("coreswift:{}:operator", actor.tenant_id);
+            let label_text = prev
+                .as_ref()
+                .and_then(|s| s.label.clone())
+                .unwrap_or_else(|| "CoreSwift consents".to_string());
+            let minted = crate::consent_layer::mint_credential(
+                &base,
+                &admin_token,
+                &subject,
+                "operator",
+                &label_text,
+            )
+            .await
+            .map_err(service_failure)?;
+            crate::consent_layer::replace_operator_credential(
+                &state.db,
+                actor.tenant_id,
+                &minted.token,
+                minted.id,
+            )
+            .await
+            .map_err(|e| {
+                CallError::Unavailable(format!("The rotated credential could not be stored: {e}"))
+            })?;
+            if let Some(old) = prev.and_then(|s| s.operator_credential_id) {
+                if old != minted.id {
+                    if let Ok(false) =
+                        crate::consent_layer::revoke_credential(&base, &admin_token, old).await
+                    {
+                        tracing::warn!(
+                            tenant = %actor.tenant_id,
+                            "consent layer: the replaced credential could not be revoked at the service"
+                        );
+                    }
+                }
+            }
+            let st = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+            Ok((
+                200,
+                connection_json(state, actor.tenant_id, st.as_ref()).await,
+            ))
+        }
+        ConnectionOp::Disconnect => {
+            need_account_admin(actor, "disconnect")?;
+            let prev = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+            let Some(prev) = prev else {
+                return Err(CallError::BadRequest(
+                    "This account is not connected to the consent layer.".into(),
+                ));
+            };
+            if !prev.status.eq_ignore_ascii_case("active") {
+                let st = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+                return Ok((
+                    200,
+                    connection_json(state, actor.tenant_id, st.as_ref()).await,
+                ));
+            }
+            // Retire the working credential at the service, best effort, BEFORE clearing it here.
+            let mut service_revoked = false;
+            if let (Some(base), Some(op_id)) = (
+                crate::consent_layer::base_url(),
+                prev.operator_credential_id,
+            ) {
+                if let Some(admin_token) =
+                    crate::consent_layer::open_admin_token(&state.db, actor.tenant_id).await
+                {
+                    service_revoked =
+                        crate::consent_layer::revoke_credential(&base, &admin_token, op_id)
+                            .await
+                            .unwrap_or(false);
+                }
+            }
+            crate::consent_layer::mark_disconnected(&state.db, actor.tenant_id)
+                .await
+                .map_err(|e| {
+                    CallError::Unavailable(format!(
+                        "The credential could not be disconnected, so the account stays connected: {e}"
+                    ))
+                })?;
+            let st = crate::consent_layer::credential_state(&state.db, actor.tenant_id).await;
+            let mut out = connection_json(state, actor.tenant_id, st.as_ref()).await;
+            out["service_revoked"] = json!(service_revoked);
+            Ok((200, out))
+        }
+    }
+}
+
+/// The ONE handler behind `GET|PUT|DELETE /api/consent/connection` and
+/// `POST /api/consent/connection/rotate`. Same session-or-issued-key actor as the 25 consent
+/// routes; the account comes from that credential, never from the body.
+async fn connection_http(State(state): State<AppState>, req: Request) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let headers = req.headers().clone();
+    let claims = req
+        .extensions()
+        .get::<crate::auth::models::Claims>()
+        .cloned();
+    let op = match (method.as_str(), path.ends_with("/rotate")) {
+        ("GET", false) => ConnectionOp::Status,
+        ("PUT", false) => ConnectionOp::Set,
+        ("DELETE", false) => ConnectionOp::Disconnect,
+        ("POST", true) => ConnectionOp::Rotate,
+        _ => {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                Json(json!({
+                    "error": true,
+                    "code": "method_not_allowed",
+                    "message": "That method is not offered on this consent-layer connection route.",
+                    "retryable": false
+                })),
+            )
+                .into_response();
+        }
+    };
+    let bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return error_response(CallError::BadRequest(
+                "the request body could not be read".into(),
+            ));
+        }
+    };
+    let body: Option<Value> = if bytes.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                return error_response(CallError::BadRequest(
+                    "the request body is not valid JSON".into(),
+                ));
+            }
+        }
+    };
+    let Some(actor) = actor(&state, &headers, claims.as_ref()).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "error": true,
+                "code": "unauthorized",
+                "message": "Sign in or present an API key.",
+                "retryable": false
+            })),
+        )
+            .into_response();
+    };
+    match run_connection(&state, &actor, op, body).await {
+        Ok((status, json)) => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            (code, [(header::CACHE_CONTROL, "no-store")], Json(json)).into_response()
+        }
+        Err(e) => error_response(e),
+    }
+}
+
 /// `POST /api/internal/consent-credential` — the operator/provisioning door that stores an
 /// account's two sealed consent credentials (`x-internal-key`). Used by the fleet's provisioning
 /// script after the consent service mints the pair (CLI `mint-credential`); not reachable by any
@@ -862,6 +1266,20 @@ pub async fn store_credential(
             "that account does not exist here".into(),
         ));
     }
+    // Server-side retire (kanban t_1cddfe59): `{"tenant_id": ..., "disconnect": true}` marks the
+    // account disconnected (status revoked, both sealed values cleared). Same effect as the
+    // owner's Disconnect button, for a provisioning script that has no session.
+    if body.get("disconnect").and_then(Value::as_bool) == Some(true) {
+        return match crate::consent_layer::mark_disconnected(&state.db, tenant_id).await {
+            Ok(()) => (
+                StatusCode::OK,
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(json!({ "disconnected": true, "tenant_id": tenant_id })),
+            )
+                .into_response(),
+            Err(why) => error_response(CallError::BadRequest(why)),
+        };
+    }
     let op_raw = body
         .get("operator_token")
         .and_then(Value::as_str)
@@ -901,21 +1319,42 @@ pub async fn store_credential(
         ));
     }
     let label = body.get("label").and_then(Value::as_str);
+    let op_cred_id = body
+        .get("operator_credential_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let admin_cred_id = body
+        .get("admin_credential_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let service_tenant_id = body
+        .get("service_tenant_id")
+        .and_then(Value::as_str)
+        .and_then(|s| Uuid::parse_str(s).ok());
     let saved = crate::tenant_context::service(async {
         sqlx::query(
             "INSERT INTO consent_layer_credentials
-                 (tenant_id, operator_bearer_sealed, admin_bearer_sealed, label)
-             VALUES ($1, $2, $3, $4)
+                 (tenant_id, operator_bearer_sealed, admin_bearer_sealed, label,
+                  status, rotated_at, operator_credential_id, admin_credential_id, service_tenant_id)
+             VALUES ($1, $2, $3, $4, 'active', now(), $5, $6, $7)
              ON CONFLICT (tenant_id) DO UPDATE SET
                  operator_bearer_sealed = COALESCE(EXCLUDED.operator_bearer_sealed, consent_layer_credentials.operator_bearer_sealed),
                  admin_bearer_sealed    = COALESCE(EXCLUDED.admin_bearer_sealed, consent_layer_credentials.admin_bearer_sealed),
                  label                  = COALESCE(EXCLUDED.label, consent_layer_credentials.label),
+                 status                 = 'active',
+                 rotated_at             = now(),
+                 operator_credential_id = COALESCE(EXCLUDED.operator_credential_id, consent_layer_credentials.operator_credential_id),
+                 admin_credential_id    = COALESCE(EXCLUDED.admin_credential_id, consent_layer_credentials.admin_credential_id),
+                 service_tenant_id      = COALESCE(EXCLUDED.service_tenant_id, consent_layer_credentials.service_tenant_id),
                  updated_at             = now()",
         )
         .bind(tenant_id)
         .bind(op_sealed)
         .bind(admin_sealed)
         .bind(label)
+        .bind(op_cred_id)
+        .bind(admin_cred_id)
+        .bind(service_tenant_id)
         .execute(&state.db)
         .await
     })

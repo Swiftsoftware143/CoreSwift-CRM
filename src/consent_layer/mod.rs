@@ -882,18 +882,19 @@ pub async fn client_for_account(
     // This is the app's own credential registry, looked up BY tenant id: it runs in the service
     // scope so the table's tenant_isolation policy never hides the row of the account the caller
     // has already been scoped to.
-    let row: Option<(Option<String>, Option<String>, String)> = crate::tenant_context::service(async {
-        sqlx::query_as(
-            "SELECT operator_bearer_sealed, admin_bearer_sealed, status \
+    let row: Option<(Option<String>, Option<String>, String)> =
+        crate::tenant_context::service(async {
+            sqlx::query_as(
+                "SELECT operator_bearer_sealed, admin_bearer_sealed, status \
                FROM consent_layer_credentials WHERE tenant_id = $1",
-        )
-        .bind(tenant_id)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten()
-    })
-    .await;
+            )
+            .bind(tenant_id)
+            .fetch_optional(db)
+            .await
+            .ok()
+            .flatten()
+        })
+        .await;
     if let Some((op, admin, status)) = row {
         // A disconnected account (status 'revoked') answers nothing — fail closed, and NEVER
         // fall through to the env canary for it (that credential is not this account's).
@@ -1214,8 +1215,14 @@ pub async fn mint_credential(
     label: &str,
 ) -> Result<MintedCredential, String> {
     let body = serde_json::json!({ "subject": subject, "role": role, "label": label });
-    let (status, reply) =
-        admin_call("POST", base, admin_bearer, "/v1/admin/credentials", Some(body)).await?;
+    let (status, reply) = admin_call(
+        "POST",
+        base,
+        admin_bearer,
+        "/v1/admin/credentials",
+        Some(body),
+    )
+    .await?;
     if status == 401 || status == 403 {
         return Err(REFUSED.to_string());
     }

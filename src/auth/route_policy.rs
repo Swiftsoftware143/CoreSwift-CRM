@@ -1408,6 +1408,12 @@ pub const API_KEY_ROUTES: &[&str] = &[
     "/api/consent/match-reviews/:id/dismiss",
     "/api/consent/imports",
     "/api/consent/imports/:id",
+    // THE ACCOUNT'S OWN CONSENT-LAYER CONNECTION (kanban t_1cddfe59): read the connection state,
+    // connect/reconnect with the account's consent-layer admin credential, rotate the working
+    // credential, disconnect. Session or issued key; the account comes from that credential, and
+    // every change is an account-administrator action enforced inside the handler.
+    "/api/consent/connection",
+    "/api/consent/connection/rotate",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1550,6 +1556,9 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/consent/identities/:id/permissions"),
     ("GET", "/api/consent/identities/:id/events"),
     ("GET", "/api/consent/checks/:id"),
+    // The connection STATE read (kanban t_1cddfe59): no token, so a read_only key may read it;
+    // every change arm (PUT / DELETE / rotate) stays refused to a read_only key at the boundary.
+    ("GET", "/api/consent/connection"),
 ];
 
 /// May a `read_only` issued key use this (method, path)?
