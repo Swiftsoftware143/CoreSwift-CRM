@@ -347,6 +347,123 @@ async fn call_connection(
     }
 }
 
+/// The account's OWN consent wording and capture evidence as named tools (kanban t_7832c786). Each
+/// calls [`crate::consent_api::run_wording`] — the exact function the `/api/consent/wording` and
+/// `/api/consent/captures` routes call — with the same role gate. The account always comes from
+/// the credential (`ctx.scope`), never from an argument.
+pub struct WordingMeta {
+    suffix: &'static str,
+    op: crate::consent_api::WordingOp,
+    min: ConsentRole,
+    title: &'static str,
+    detail: &'static str,
+    params: &'static [&'static str],
+}
+
+pub const WORDING_TOOLS: &[WordingMeta] = &[
+    WordingMeta {
+        suffix: "wording_get",
+        op: crate::consent_api::WordingOp::Get,
+        min: ConsentRole::Viewer,
+        title: "Consent wording on the public forms",
+        detail: "INPUT: none. OUTPUT: the two consent sentences this account shows on its public newsletter page and its lead form, each with the version string the consent service records. READ ONLY — writes nothing. Role: any (viewer and up).",
+        params: &[],
+    },
+    WordingMeta {
+        suffix: "wording_set",
+        op: crate::consent_api::WordingOp::Set,
+        min: ConsentRole::Admin,
+        title: "Change the consent sentence on a public form",
+        detail: "INPUT: purpose ('newsletter' or 'marketing') and text (the exact sentence a person agrees to). OUTPUT: the saved sentence, its version and whether the words changed. WRITES: replaces the sentence both public forms show; a changed word is a NEW version and the old version stays on the captures it produced. Role: account administrator (admin).",
+        params: &["purpose", "text"],
+    },
+    WordingMeta {
+        suffix: "captures_list",
+        op: crate::consent_api::WordingOp::Captures,
+        min: ConsentRole::Viewer,
+        title: "Recent consent captures from the public forms",
+        detail: "INPUT: none. OUTPUT: the newest 20 answers from the public forms — purpose, granted/denied, the wording version and text, the evidence reference (submission id), and whether the grant reached the consent service (sent, queued or refused). READ ONLY. Role: any (viewer and up).",
+        params: &[],
+    },
+];
+
+/// The tool names of the wording tools (tests, census).
+pub fn wording_tool_names() -> Vec<String> {
+    WORDING_TOOLS
+        .iter()
+        .map(|m| format!("coreswift_consent_{}", m.suffix))
+        .collect()
+}
+
+fn wording_tool_spec(meta: &WordingMeta) -> ToolSpec {
+    let mut props = serde_json::Map::new();
+    for p in meta.params {
+        match *p {
+            "purpose" => {
+                props.insert(
+                    "purpose".into(),
+                    json!({"type": "string", "enum": ["newsletter", "marketing"], "description": "Which box the sentence is for: the newsletter subscribe page + newsletter box, or the marketing box."}),
+                );
+            }
+            "text" => {
+                props.insert(
+                    "text".into(),
+                    json!({"type": "string", "description": "The exact sentence a person agrees to, shown beside the box. Changing the words makes a new version."}),
+                );
+            }
+            _ => {}
+        }
+    }
+    let schema = json!({
+        "type": "object",
+        "properties": Value::Object(props),
+        "additionalProperties": false
+    });
+    let name = format!("coreswift_consent_{}", meta.suffix);
+    let description = format!("{}. {}", meta.title, meta.detail);
+    let spec = if meta.min == ConsentRole::Viewer {
+        ToolSpec::read(&name, &description)
+    } else {
+        ToolSpec::write(&name, &description)
+    };
+    spec.schema(schema).min_role(role_to_door(meta.min))
+}
+
+async fn call_wording(
+    state: &AppState,
+    meta: &WordingMeta,
+    ctx: &Ctx,
+    args: Value,
+) -> Result<Value, ToolError> {
+    let tenant_id = ctx
+        .scope
+        .ids()
+        .first()
+        .copied()
+        .ok_or(ToolError::NotFound)?;
+    let role = role_from_door(ctx.caller.role);
+    let actor = Actor {
+        tenant_id,
+        role,
+        subject: ctx.caller.subject.clone(),
+    };
+    let body = match args {
+        Value::Null => None,
+        Value::Object(m) if m.is_empty() => None,
+        Value::Object(m) => Some(Value::Object(m)),
+        _ => return Err(ToolError::Invalid("arguments must be a JSON object".into())),
+    };
+    match consent_api::run_wording(state, &actor, meta.op, body).await {
+        Ok((status, payload)) => Ok(json!({ "status": status, "body": payload })),
+        Err(CallError::Forbidden(m)) => Err(ToolError::Forbidden(m)),
+        Err(CallError::BadRequest(m)) => Err(ToolError::Invalid(m)),
+        Err(CallError::NotEnabled) => Err(ToolError::Unavailable(
+            "The consent layer is not switched on for this account yet.".into(),
+        )),
+        Err(CallError::Unavailable(why)) => Err(ToolError::Unavailable(why)),
+    }
+}
+
 fn role_to_door(role: ConsentRole) -> Role {
     match role {
         ConsentRole::Viewer => Role::ReadOnly,
@@ -450,6 +567,14 @@ pub fn register(reg: Registry, state: &AppState) -> Registry {
         reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
             let st = st.clone();
             Box::pin(async move { call_connection(&st, meta, &ctx, args).await })
+        });
+    }
+    for meta in WORDING_TOOLS {
+        let spec = wording_tool_spec(meta);
+        let st = state.clone();
+        reg = reg.with_fn(spec, move |ctx: Ctx, args: Value| {
+            let st = st.clone();
+            Box::pin(async move { call_wording(&st, meta, &ctx, args).await })
         });
     }
     reg
@@ -712,5 +837,32 @@ mod tests {
                 "{suffix} must need the account administrator role"
             );
         }
+    }
+    #[test]
+    fn the_wording_tools_are_three_and_only_the_setter_is_admin() {
+        assert_eq!(WORDING_TOOLS.len(), 3, "get, set, captures");
+        let names: HashSet<String> = wording_tool_names().into_iter().collect();
+        assert_eq!(names.len(), 3, "wording tool names are unique");
+        for m in WORDING_TOOLS {
+            assert!(
+                m.detail.to_ascii_lowercase().contains("role"),
+                "{} description must name its role gate",
+                m.suffix
+            );
+        }
+        let setter = WORDING_TOOLS
+            .iter()
+            .find(|m| m.suffix == "wording_set")
+            .expect("tool");
+        assert_eq!(
+            setter.min,
+            ConsentRole::Admin,
+            "changing what a person agrees to is an account administrator's change"
+        );
+        let reader = WORDING_TOOLS
+            .iter()
+            .find(|m| m.suffix == "wording_get")
+            .expect("tool");
+        assert_eq!(reader.min, ConsentRole::Viewer);
     }
 }

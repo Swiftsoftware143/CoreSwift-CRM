@@ -683,6 +683,11 @@ pub fn router(state: AppState) -> Router<AppState> {
                 .delete(connection_http),
         )
         .route("/connection/rotate", post(connection_http))
+        // THE ACCOUNT'S OWN CONSENT WORDING (kanban t_7832c786): the exact sentence shown on the
+        // public newsletter page and the lead form, edited in one place, with its capture evidence.
+        // Local, not proxied — the wording lives in this app (migrations/396).
+        .route("/wording", get(wording_http).put(wording_http))
+        .route("/captures", get(wording_http))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::middleware::session_claims_if_present,
@@ -1150,6 +1155,107 @@ pub async fn run_connection(
     }
 }
 
+/// What the caller asked for on the account's OWN consent-wording routes (kanban t_7832c786).
+/// Not proxied to the service: the sentence an account shows on its own public forms is kept in
+/// `consent_wording`, one row per purpose, and is what a granted event records as the wording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WordingOp {
+    /// `GET /api/consent/wording` — both sentences with their versions.
+    Get,
+    /// `PUT /api/consent/wording` — save one sentence; a changed word is a NEW version.
+    Set,
+    /// `GET /api/consent/captures` — the newest evidence rows and where each stands.
+    Captures,
+}
+
+/// The account's own consent wording and its capture evidence. Same actor as every other consent
+/// route (session or issued key); the account comes from that credential, never from the body.
+pub async fn run_wording(
+    state: &AppState,
+    actor: &Actor,
+    op: WordingOp,
+    body: Option<Value>,
+) -> Result<(u16, Value), CallError> {
+    match op {
+        WordingOp::Get => {
+            let items = crate::consent_capture::wording_all(&state.db, actor.tenant_id)
+                .await
+                .map_err(|e| {
+                    CallError::Unavailable(format!("The consent wording could not be read: {e}"))
+                })?;
+            Ok((
+                200,
+                json!({
+                    "purposes": items.iter().map(|w| w.to_json()).collect::<Vec<_>>(),
+                }),
+            ))
+        }
+        WordingOp::Captures => {
+            let rows = crate::consent_capture::recent_for_tenant(&state.db, actor.tenant_id, 20)
+                .await
+                .map_err(|e| {
+                    CallError::Unavailable(format!(
+                        "The recent consent captures could not be read: {e}"
+                    ))
+                })?;
+            Ok((200, json!({ "captures": rows })))
+        }
+        WordingOp::Set => {
+            if !actor.role.allows(ConsentRole::Admin) {
+                return Err(CallError::Forbidden(
+                    "Only an account administrator can change the consent sentence on the public \
+                     forms."
+                        .to_string(),
+                ));
+            }
+            let body = body.unwrap_or(Value::Null);
+            if let Some(obj) = body.as_object() {
+                if ["tenant_id", "account_id", "workspace_id"]
+                    .iter()
+                    .any(|k| obj.contains_key(*k))
+                {
+                    return Err(CallError::BadRequest(
+                        "The account comes from your sign-in or API key, never from the body."
+                            .to_string(),
+                    ));
+                }
+            }
+            let purpose = body
+                .get("purpose")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let text = body.get("text").and_then(Value::as_str).unwrap_or("");
+            let writer: Option<Uuid> = match Uuid::parse_str(actor.subject.trim()) {
+                Ok(id) => sqlx::query_scalar("SELECT id FROM users WHERE id = $1")
+                    .bind(id)
+                    .fetch_optional(&state.db)
+                    .await
+                    .ok()
+                    .flatten(),
+                Err(_) => None,
+            };
+            let (wording, changed) = crate::consent_capture::set_wording(
+                &state.db,
+                actor.tenant_id,
+                &purpose,
+                text,
+                writer,
+            )
+            .await
+            .map_err(CallError::BadRequest)?;
+            Ok((
+                200,
+                json!({
+                    "wording": wording.to_json(),
+                    "changed": changed,
+                }),
+            ))
+        }
+    }
+}
+
 /// The ONE handler behind `GET|PUT|DELETE /api/consent/connection` and
 /// `POST /api/consent/connection/rotate`. Same session-or-issued-key actor as the 25 consent
 /// routes; the account comes from that credential, never from the body.
@@ -1213,6 +1319,76 @@ async fn connection_http(State(state): State<AppState>, req: Request) -> Respons
             .into_response();
     };
     match run_connection(&state, &actor, op, body).await {
+        Ok((status, json)) => {
+            let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            (code, [(header::CACHE_CONTROL, "no-store")], Json(json)).into_response()
+        }
+        Err(e) => error_response(e),
+    }
+}
+
+/// The ONE handler behind `GET|PUT /api/consent/wording` and `GET /api/consent/captures`.
+/// Same session-or-issued-key actor as the 25 consent routes; the account comes from that
+/// credential, never from the body.
+async fn wording_http(State(state): State<AppState>, req: Request) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let headers = req.headers().clone();
+    let claims = req
+        .extensions()
+        .get::<crate::auth::models::Claims>()
+        .cloned();
+    let op = match (method.as_str(), path.ends_with("/captures")) {
+        ("GET", false) => WordingOp::Get,
+        ("PUT", false) => WordingOp::Set,
+        ("GET", true) => WordingOp::Captures,
+        _ => {
+            return (
+                StatusCode::METHOD_NOT_ALLOWED,
+                Json(json!({
+                    "error": true,
+                    "code": "method_not_allowed",
+                    "message": "That method is not offered on this consent-wording route.",
+                    "retryable": false
+                })),
+            )
+                .into_response();
+        }
+    };
+    let bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return error_response(CallError::BadRequest(
+                "the request body could not be read".into(),
+            ));
+        }
+    };
+    let body: Option<Value> = if bytes.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) => Some(v),
+            Err(_) => {
+                return error_response(CallError::BadRequest(
+                    "the request body is not valid JSON".into(),
+                ));
+            }
+        }
+    };
+    let Some(actor) = actor(&state, &headers, claims.as_ref()).await else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({
+                "error": true,
+                "code": "unauthorized",
+                "message": "Sign in or present an API key.",
+                "retryable": false
+            })),
+        )
+            .into_response();
+    };
+    match run_wording(&state, &actor, op, body).await {
         Ok((status, json)) => {
             let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             (code, [(header::CACHE_CONTROL, "no-store")], Json(json)).into_response()

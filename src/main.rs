@@ -58,6 +58,7 @@ pub mod communications;
 pub mod companies;
 mod config;
 pub mod consent_api;
+pub mod consent_capture;
 pub mod consent_layer;
 pub mod contacts;
 pub mod contacts_internal;

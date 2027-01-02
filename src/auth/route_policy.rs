@@ -1414,6 +1414,12 @@ pub const API_KEY_ROUTES: &[&str] = &[
     // every change is an account-administrator action enforced inside the handler.
     "/api/consent/connection",
     "/api/consent/connection/rotate",
+    // THE ACCOUNT'S OWN CONSENT WORDING + CAPTURE EVIDENCE (kanban t_7832c786): the exact sentence
+    // shown on the public newsletter page and the lead form, edited in one place, and the answers
+    // the forms recorded. Local routes (not proxied); the change arm is an account-administrator
+    // action enforced inside the handler.
+    "/api/consent/wording",
+    "/api/consent/captures",
 ];
 
 /// The ONLY (method, path) pairs a `read_only` issued key may reach (kanban t_ce51cf34).
@@ -1559,6 +1565,10 @@ pub const READ_ONLY_KEY_ROUTES: &[(&str, &str)] = &[
     // The connection STATE read (kanban t_1cddfe59): no token, so a read_only key may read it;
     // every change arm (PUT / DELETE / rotate) stays refused to a read_only key at the boundary.
     ("GET", "/api/consent/connection"),
+    // The wording and the capture evidence are reads; the wording CHANGE (PUT) stays refused to a
+    // read_only key at the boundary (kanban t_7832c786).
+    ("GET", "/api/consent/wording"),
+    ("GET", "/api/consent/captures"),
 ];
 
 /// May a `read_only` issued key use this (method, path)?
@@ -3911,17 +3921,25 @@ mod tests {
     /// AUDIT GAPS 2.11, 2.12, 7.20 AND 12.8 (2026-12-31) add 36, all on `/api`: presence (2), ticket
     /// teamwork (10), milestones on both credential surfaces (9 + 9), the customer's four pages, and
     /// the two provisioning doors. MERGED both lanes; the count below is what the router reports now.
+    ///
+    /// +2 mounts (2026-01-02, kanban t_7832c786 — CONSENT CAPTURE): the account's own consent
+    /// wording `GET|PUT /api/consent/wording` and the capture evidence `GET /api/consent/captures`,
+    /// both on `/api`.
+    ///
+    /// MEASURED 2026-01-02 (kanban t_7832c786): the pin read 1356 while the router reported 1358 —
+    /// the two `/api/consent/connection` mounts from kanban t_1cddfe59 had landed without moving it,
+    /// so this census was already red at HEAD before the capture routes (+2) were added: 1360.
     #[test]
     fn the_census_shape_is_what_the_docs_say() {
         let mounted = mounted_routes();
         let api = mounted.iter().filter(|p| p.starts_with("/api")).count();
         assert_eq!(
             mounted.len(),
-            1356,
+            1360,
             "mounted route count moved — update the census in the module docs. The number to pin is the one THIS assertion reports as `left`: mounted_routes() walks the router itself; scripts/route-census.py is a partial PARSER and a LOWER BOUND, never pin its total."
         );
         assert_eq!(
-            api, 1317,
+            api, 1321,
             "the /api mount count moved — re-read the census in the module docs"
         );
         // ...and the 39 root-level mounts are the served surfaces plus the inbound receivers plus

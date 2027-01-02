@@ -32,6 +32,10 @@ pub struct SubmitRequest {
     pub email: String,
     pub answers: Option<Value>,
     pub attribution: Option<Attribution>,
+    /// The consent boxes (kanban t_7832c786): a ticked box is `true` (granted), a yes/no answered
+    /// no is `false` (denied), an absent key is a box left empty (no event).
+    #[serde(default)]
+    pub consent: Option<crate::consent_capture::ConsentBoxes>,
 }
 
 fn answer_matches(answer: Option<&Value>, expected: &str) -> bool {
@@ -87,6 +91,32 @@ pub async fn prequal_get(
         crate::legal_library::landing_footer_html(&state.db, tenant_id, overrides.as_ref()).await?;
     let consent_banner =
         crate::legal_library::consent_banner_html(&state.db, tenant_id, overrides.as_ref()).await?;
+
+    // CONSENT BOXES (kanban t_7832c786): the two sentences a person agrees to are the account's own
+    // wording (one row per purpose, edited in one place). Both are UNTICKED: an unticked box sends
+    // nothing at all (no event), only a tick is a grant.
+    let mut consent_boxes = String::new();
+    for purpose in crate::consent_capture::PURPOSES {
+        let w = match crate::consent_capture::wording_for(&state.db, tenant_id, purpose).await {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!(error = %e, purpose = %purpose, "prequal form: the consent wording could not be read; showing the starting sentence");
+                crate::consent_capture::Wording {
+                    purpose: purpose.to_string(),
+                    text: crate::consent_capture::default_wording(purpose).to_string(),
+                    version: crate::consent_capture::DEFAULT_VERSION.to_string(),
+                    is_default: true,
+                    updated_at: None,
+                }
+            }
+        };
+        consent_boxes.push_str(&format!(
+            "<div class=\"consentbox\"><label class=\"cbx\" for=\"c_{p}\"><input type=\"checkbox\" id=\"c_{p}\" data-purpose=\"{p}\" data-wording-version=\"{v}\"><span>{t}</span></label></div>",
+            p = purpose,
+            v = esc(&w.version),
+            t = esc(&w.text),
+        ));
+    }
 
     let mut body = String::new();
     if let Some(items) = questions.as_array() {
@@ -171,6 +201,10 @@ button{{margin-top:8px;width:100%;padding:12px;border:0;border-radius:9px;backgr
 .msg{{margin-top:14px;font-size:14px}}
 .ok{{color:#047857}} .err{{color:#b91c1c}}
 .ack{{font-size:12px;color:#4b5563;margin-top:10px;line-height:1.5}}
+.consentbox{{margin:12px 0 0;padding:12px;border:1px solid #e5e7eb;border-radius:10px;background:#f9fafb}}
+.cbx{{display:flex;gap:10px;align-items:flex-start;font-weight:500;font-size:14px;line-height:1.45;margin:0;cursor:pointer}}
+.cbx input{{width:auto;margin-top:3px}}
+.cbx span{{flex:1}}
 .legal-footer{{margin-top:10px;font-size:13px;display:flex;gap:14px;flex-wrap:wrap;align-items:center}}
 .legal-link{{color:#4f46e5;font-size:13px;text-decoration:underline}}
 button.legal-link{{width:auto;margin:0;padding:0;background:none;border:0;font-weight:500;cursor:pointer}}
@@ -182,6 +216,7 @@ button.legal-link{{width:auto;margin:0;padding:0;background:none;border:0;font-w
 <div class="q"><label for="nm">Your name</label><input id="nm" required autocomplete="name"></div>
 <div class="q"><label for="em">Work email</label><input id="em" type="email" required autocomplete="email"></div>
 {body}
+{consent_boxes}
 {legal_html}
 <button type="submit">Send my answers</button>
 <div class="msg" id="m"></div>
@@ -208,10 +243,17 @@ document.getElementById('f').addEventListener('submit', async function (ev) {{
   }});
   attrib.landing_url = location.href;
   if (document.referrer) attrib.referrer = document.referrer;
+  // Only a TICKED consent box is sent. A box left empty is absent from `consent`, so no event is
+  // recorded for it (kanban t_7832c786).
+  var consent = {{}};
+  ['newsletter', 'marketing'].forEach(function (p) {{
+    var el = document.getElementById('c_' + p);
+    if (el && el.checked) consent[p] = true;
+  }});
   try {{
     var r = await fetch(location.pathname, {{
       method: 'POST', headers: {{'Content-Type': 'application/json'}},
-      body: JSON.stringify({{ name: document.getElementById('nm').value, email: document.getElementById('em').value, answers: answers, attribution: attrib }})
+      body: JSON.stringify({{ name: document.getElementById('nm').value, email: document.getElementById('em').value, answers: answers, attribution: attrib, consent: consent }})
     }});
     var j = await r.json();
     if (!r.ok) throw new Error(j.message || j.error || 'Could not send');
@@ -227,6 +269,7 @@ document.getElementById('f').addEventListener('submit', async function (ev) {{
 </body></html>"#,
         title = esc(&title),
         body = body,
+        consent_boxes = consent_boxes,
         legal_html = legal_html,
         legal_script = legal_script,
         landing_footer = landing_footer,
@@ -546,12 +589,13 @@ pub async fn prequal_submit(
         });
     }
 
+    let submission_id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO prequal_submissions
             (id, tenant_id, form_id, contact_id, opportunity_id, email, name, answers, tags_applied)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
-    .bind(Uuid::new_v4())
+    .bind(submission_id)
     .bind(tenant)
     .bind(form_id)
     .bind(contact_id)
@@ -572,6 +616,32 @@ pub async fn prequal_submit(
     .await?;
 
     tx.commit().await?;
+
+    // CONSENT CAPTURE (kanban t_7832c786): one evidence row per answered box — granted for a ticked
+    // box, denied for a yes/no answered no, nothing at all for a box left empty — then the shared
+    // consent service hears of it off the request path. A refused or unreachable service leaves the
+    // row queued and the lead exactly as it was.
+    if let Some(boxes) = req.consent.as_ref() {
+        let answers = boxes.answers();
+        if !answers.is_empty() {
+            let form_id = format!("prequal:{}", slug.trim());
+            let sub = crate::consent_capture::Submission {
+                tenant_id: tenant,
+                submission_id,
+                form_key: "prequal",
+                form_id: &form_id,
+                address: &email,
+                contact_id: Some(contact_id),
+            };
+            let queued = crate::consent_capture::record_answers(&state.db, &sub, &answers).await;
+            if !queued.is_empty() {
+                let db = state.db.clone();
+                crate::tenant_context::spawn_scoped(async move {
+                    crate::consent_capture::deliver(&db, queued).await;
+                });
+            }
+        }
+    }
 
     // THE CANVAS HEARS THE FORM (Card 22, INSTALL.md step 5): the flow's `form_submitted` start
     // block, with the answers a person gave. The submission is already durable — a canvas that is

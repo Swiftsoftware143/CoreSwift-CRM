@@ -762,6 +762,23 @@ pub async fn start_worker(
     })?;
     sched.add(job_hd).await?;
 
+    // Job 16: EVERY 60 SECONDS — the consent-capture retry queue (kanban t_7832c786). A public form
+    // writes its consent evidence row `queued` and tells the consent service off the request path;
+    // when the service was refused, unreachable or the account was not connected yet, the row stays
+    // queued and this job delivers it later with the same idempotency key. Nothing is ever invented
+    // locally: a row is marked `sent` only after the service returned an event id for it.
+    let db_cc = db.clone();
+    let job_cc = Job::new_async("20 * * * * *", move |_uuid, _lock| {
+        let db = db_cc.clone();
+        svc(async move {
+            let tried = crate::consent_capture::retry_queued(&db, 25).await;
+            if tried > 0 {
+                tracing::info!(captures = tried, "consent capture retry pass");
+            }
+        })
+    })?;
+    sched.add(job_cc).await?;
+
     sched.start().await?;
     tracing::info!("Flawless Follow-up background worker started (10 cron jobs)");
 

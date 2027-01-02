@@ -280,6 +280,10 @@ pub async fn info(
             "list": m.list_name,
             "domain": m.domain,
             "subscribe_url": format!("{PUBLIC_BASE_URL}/s/subscribe/{}", token),
+            "consent": crate::consent_capture::wording_for(&s.db, m.tenant_id, "newsletter")
+                .await
+                .map(|w| w.to_json())
+                .unwrap_or(serde_json::Value::Null),
         })),
     ))
 }
@@ -396,6 +400,32 @@ pub async fn subscribe(
         tenant = %m.tenant_id, list = %m.list_id, city = %m.city, already = was_member,
         rejoined = rejoin, "public newsletter subscribe"
     );
+
+    // CONSENT CAPTURE (kanban t_7832c786): pressing Subscribe under the consent sentence IS the
+    // person's affirmative answer for the `newsletter` purpose. One evidence row (`granted`, the
+    // exact sentence + version shown, the form id, the submission id) is written here, and the
+    // shared consent service is told off the request path: a refused or unreachable service leaves
+    // the row queued and the subscription exactly as it was.
+    {
+        let submission_id = Uuid::new_v4();
+        let form_id = format!("newsletter_public:{}", m.list_id);
+        let sub = crate::consent_capture::Submission {
+            tenant_id: m.tenant_id,
+            submission_id,
+            form_key: "newsletter_public",
+            form_id: &form_id,
+            address: &email,
+            contact_id: Some(contact_id),
+        };
+        let queued =
+            crate::consent_capture::record_answers(&s.db, &sub, &[("newsletter", true)]).await;
+        if !queued.is_empty() {
+            let db = s.db.clone();
+            crate::tenant_context::spawn_scoped(async move {
+                crate::consent_capture::deliver(&db, queued).await;
+            });
+        }
+    }
 
     Ok((
         StatusCode::OK,
@@ -738,7 +768,13 @@ fn esc(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn page_html(token: &str, city: &str, publication: &str) -> String {
+fn page_html(
+    token: &str,
+    city: &str,
+    publication: &str,
+    wording: &str,
+    wording_version: &str,
+) -> String {
     let html = r##"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -767,7 +803,7 @@ hr{border:0;border-top:1px solid #e5e7eb;margin:26px 0 18px}
 .allrow input{margin-top:2px}
 </style></head><body><div class="wrap"><div class="card">
 <h1>__PUB__</h1>
-<p class="sub">Get __CITY__ news in your inbox. Enter your email to subscribe — it takes a second.</p>
+<p class="sub" id="consentLine" data-consent-version="__WVER__">__WORDING__</p>
 <form id="subForm" novalidate>
   <label for="email">Email address</label>
   <input id="email" name="email" type="email" required autocomplete="email" placeholder="name@example.com">
@@ -955,15 +991,47 @@ hr{border:0;border-top:1px solid #e5e7eb;margin:26px 0 18px}
   });
 })();
 </script></body></html>"##;
+    // The consent sentence is the account's own wording (migrations/396) — the same row the
+    // granted event records, so what is shown and what is on record can never differ.
     html.replace("__TOKEN__", &esc(token))
         .replace("__CITY__", &esc(city))
         .replace("__PUB__", &esc(publication))
+        .replace("__WVER__", &esc(wording_version))
+        .replace("__WORDING__", &esc(wording))
 }
 
 /// GET /s/subscribe/:token — the hosted subscribe page (root-level, outside the /api boundary).
 pub async fn page(State(s): State<AppState>, Path(token): Path<String>) -> Response {
     match mapping_by_token(&s, &token).await {
-        Ok(Some(m)) => Html(page_html(&token, &m.city, &m.publication)).into_response(),
+        Ok(Some(m)) => {
+            let wording = match crate::consent_capture::wording_for(
+                &s.db,
+                m.tenant_id,
+                "newsletter",
+            )
+            .await
+            {
+                Ok(w) => w,
+                Err(e) => {
+                    tracing::warn!(error = %e, "newsletter page: the consent wording could not be read; showing the starting sentence");
+                    crate::consent_capture::Wording {
+                        purpose: "newsletter".to_string(),
+                        text: crate::consent_capture::default_wording("newsletter").to_string(),
+                        version: crate::consent_capture::DEFAULT_VERSION.to_string(),
+                        is_default: true,
+                        updated_at: None,
+                    }
+                }
+            };
+            Html(page_html(
+                &token,
+                &m.city,
+                &m.publication,
+                &wording.text,
+                &wording.version,
+            ))
+            .into_response()
+        }
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Html(

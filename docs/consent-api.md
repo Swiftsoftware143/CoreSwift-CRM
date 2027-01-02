@@ -56,6 +56,22 @@ The service's own reference (shared by every product) is in the ConsentLayer rep
 
 A read-only key is additionally limited at the boundary to the three `GET` reads in this table.
 
+## This account's own capture wording and capture evidence (local routes, not proxied)
+
+The exact sentence a person agrees to on the account's public newsletter page and public lead form
+is stored in CoreSwift (`consent_wording`, one row per purpose), not in the service. These three
+routes read and write it and show the evidence the forms recorded.
+
+| # | Method & route | Role | What it does |
+|---|---|---|---|
+| 26 | `GET /api/consent/wording` | viewer | Both consent sentences (`newsletter`, `marketing`) with the version string each currently has |
+| 27 | `PUT /api/consent/wording` | admin | Save one sentence: `{purpose, text}`. A changed word is a NEW version (`<date>.<revision>`); the same sentence changes nothing (`changed: false`) |
+| 28 | `GET /api/consent/captures` | viewer | The newest 20 answers from the public forms: purpose, granted/denied, wording version, evidence reference (submission id), masked address, and delivery state (`sent`, `queued`, `refused`) with the reason |
+
+A `read_only` key may call the two `GET` routes and is refused the `PUT` at the boundary. The
+MCP door carries the same three as `coreswift_consent_wording_get`,
+`coreswift_consent_wording_set` and `coreswift_consent_captures_list`.
+
 ## Examples (synthetic)
 
 Check one contact:

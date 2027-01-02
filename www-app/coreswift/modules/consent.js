@@ -54,6 +54,19 @@ function conInit() {
       '<div id="conConnOut" style="margin-top:12px"></div>' +
     '</div></div>' +
 
+    /* ---- Consent wording on your public forms (kanban t_7832c786) ------------------- */
+    '<div class="card" style="margin-bottom:16px" data-con-card="wording"><div class="card-body">' +
+      '<h3 style="margin:0 0 4px">Consent wording on your public forms</h3>' +
+      '<p class="form-hint">Guide: this is the exact sentence a person agrees to on your public newsletter page and on your lead form. Edit it here once and both forms show the new sentence — a changed word is a new version, and every answer from the forms records the sentence and version the person saw. See the guide: Consents → The wording on your public forms.</p>' +
+      '<div id="conWordingBox"><div class="form-hint">Loading the consent wording…</div></div>' +
+      '<div id="conWordingOut" style="margin-top:8px"></div>' +
+      '<p class="form-hint" style="margin:10px 0 0">Guide: a ticked box grants that purpose for the address, and a box left empty records nothing at all. Answers reach the consent service straight away; when it cannot be reached the answer waits in the list below and is sent automatically later. Nothing is ever shown as given unless the consent service accepted it.</p>' +
+      '<details style="margin-top:10px" data-con-details="captures"><summary><strong>Recent answers from your public forms</strong></summary>' +
+        '<p class="form-hint">Guide: each answer shows the purpose, whether it was a yes or a no, the wording version the person saw, the evidence reference and whether the consent service accepted it (Sent) or it is still waiting (Queued, with the reason).</p>' +
+        '<div id="conCapturesBox"><div class="form-hint">Loading recent answers…</div></div>' +
+      '</details>' +
+    '</div></div>' +
+
     /* ---- Find a person -------------------------------------------------------------- */
     /* ---- Find a person -------------------------------------------------------------- */
     '<div class="card" style="margin-bottom:16px"><div class="card-body">' +
@@ -219,6 +232,105 @@ function conInit() {
       '</details>' +
     '</div></div>';
   conConnLoad();
+  conWordingLoad();
+  conCapturesLoad();
+}
+
+/* ---- CONSULT THE ACCOUNT'S OWN CONSENT WORDING (kanban t_7832c786) -------------------------
+ * Two sentences, one row each: the newsletter sentence (shown on the public newsletter page and as
+ * the newsletter box on the lead form) and the marketing sentence (the marketing box). Saving a
+ * changed word makes a NEW version; saving the same sentence changes nothing. A read_only key can
+ * read both; only an account administrator can change either.
+ */
+async function conWordingLoad() {
+  var box = document.getElementById('conWordingBox');
+  if (!box) return;
+  try {
+    var r = await API.get('/consent/wording');
+    if (!document.getElementById('conWordingBox')) return;
+    box.innerHTML = conWordingHtml(r);
+  } catch (e) {
+    box.innerHTML = conErr(e);
+  }
+}
+
+function conWordingHtml(r) {
+  var items = (r && r.purposes) || [];
+  if (!items.length) {
+    return '<p class="form-hint">No consent wording is stored for this account yet.</p>';
+  }
+  return items.map(function (w) {
+    var id = 'conW_' + conEsc(w.purpose);
+    return '<div data-con-wording="' + conEsc(w.purpose) + '" data-wording-version="' + conEsc(w.version) + '" style="margin:10px 0">' +
+      '<label for="' + id + '" style="display:block;font-weight:600;font-size:13px;margin-bottom:4px">' +
+        conEsc(w.label) +
+        ' <span class="badge" data-con-version="' + conEsc(w.version) + '">version ' + conEsc(w.version) + '</span>' +
+        (w.is_default ? ' <span class="form-hint">starting sentence — edit it to make it yours</span>' : '') +
+        (w.updated_at ? ' <span class="form-hint">updated ' + conEsc(conWhen(w.updated_at)) + '</span>' : '') +
+      '</label>' +
+      '<textarea id="' + id + '" class="form-input" rows="2" maxlength="600" style="width:100%">' + conEsc(w.text) + '</textarea>' +
+      '<div style="margin-top:6px"><button class="btn btn-secondary btn-sm" data-con-save="' + conEsc(w.purpose) + '" onclick="conWordingSave(\'' + conEsc(w.purpose) + '\')">Save ' + conEsc(w.label) + ' sentence</button></div>' +
+    '</div>';
+  }).join('');
+}
+
+async function conWordingSave(purpose) {
+  var el = document.getElementById('conW_' + purpose);
+  var out = document.getElementById('conWordingOut');
+  if (!el || !out) return;
+  var text = (el.value || '').trim();
+  if (!text) {
+    out.innerHTML = '<p class="form-hint">Write the sentence a person agrees to before saving it.</p>';
+    return;
+  }
+  out.innerHTML = '<p class="form-hint">Saving…</p>';
+  try {
+    var r = await API.put('/consent/wording', { purpose: purpose, text: text });
+    var v = (r && r.wording && r.wording.version) || '';
+    out.innerHTML = '<p class="form-hint" data-con-wording-out="' + conEsc(purpose) + '">' + (r && r.changed
+      ? 'Saved. Your public forms now show this sentence as version ' + conEsc(v) + '.'
+      : 'Nothing changed — that is the sentence your forms already show (version ' + conEsc(v) + ').') + '</p>';
+    conWordingLoad();
+  } catch (e) {
+    out.innerHTML = conErr(e);
+  }
+}
+
+async function conCapturesLoad() {
+  var box = document.getElementById('conCapturesBox');
+  if (!box) return;
+  try {
+    var r = await API.get('/consent/captures');
+    if (!document.getElementById('conCapturesBox')) return;
+    box.innerHTML = conCapturesHtml(r);
+  } catch (e) {
+    box.innerHTML = conErr(e);
+  }
+}
+
+function conCapturesHtml(r) {
+  var rows = (r && r.captures) || [];
+  if (!rows.length) {
+    return '<p class="form-hint">No answers from your public forms yet. Each one will appear here the moment a person submits the form.</p>';
+  }
+  var outcomeWord = { granted: 'Yes — granted', denied: 'No — denied' };
+  var syncWord = { sent: 'Sent to the consent service', queued: 'Queued — waiting to be sent', refused: 'Refused by the consent service' };
+  return '<div style="overflow-x:auto"><table class="table" style="width:100%;border-collapse:collapse" data-con-table="captures"><thead><tr>' +
+    '<th style="text-align:left">When</th><th style="text-align:left">Form</th><th style="text-align:left">Purpose</th>' +
+    '<th style="text-align:left">Answer</th><th style="text-align:left">Wording version</th><th style="text-align:left">Address</th>' +
+    '<th style="text-align:left">Delivery</th></tr></thead><tbody>' +
+    rows.map(function (c) {
+      return '<tr data-capture="' + conEsc(c.id) + '" data-capture-sync="' + conEsc(c.sync_state) + '" data-capture-outcome="' + conEsc(c.outcome) + '">' +
+        '<td>' + conEsc(conWhen(c.captured_at)) + '</td>' +
+        '<td>' + conEsc(c.form_id_label || c.form_key) + '</td>' +
+        '<td>' + conEsc(c.purpose_label || c.purpose) + '</td>' +
+        '<td>' + conEsc(outcomeWord[c.outcome] || c.outcome) + '</td>' +
+        '<td>' + conEsc(c.wording_version) + '</td>' +
+        '<td>' + conEsc(c.address_masked) + '</td>' +
+        '<td>' + conEsc(syncWord[c.sync_state] || c.sync_state) +
+          (c.last_error ? '<br><span class="form-hint">' + conEsc(c.last_error) + '</span>' : '') +
+          '<br><span class="form-hint">Evidence ' + conEsc(c.evidence_reference) + '</span></td></tr>';
+    }).join('') + '</tbody></table></div>';
 }
 
 async function conConnLoad() {
